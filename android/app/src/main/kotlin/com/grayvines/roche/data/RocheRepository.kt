@@ -1,131 +1,34 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
-import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
-import com.grayvines.roche.core.RocheLog
-import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.core.canonicalArxivAbstractUrl
-import com.grayvines.roche.core.canonicalizeSyncUrl
-import com.grayvines.roche.core.collectionEntryNaturalKey
-import com.grayvines.roche.core.deterministicFeedId
-import com.grayvines.roche.core.deterministicTagId
-import com.grayvines.roche.core.extractHostTitle
-import com.grayvines.roche.core.feedNaturalKey
-import com.grayvines.roche.core.inferFeedTypeWireValue
-import com.grayvines.roche.core.isLikelyFeedUrl
-import com.grayvines.roche.core.isLocalPdfUrl
-import com.grayvines.roche.core.isPlaceholderEntryTitle
-import com.grayvines.roche.core.isSyncableItemUrl
-import com.grayvines.roche.core.isSyncablePublicUrl
-import com.grayvines.roche.core.itemNaturalKey
-import com.grayvines.roche.core.normalizeTagName
-import com.grayvines.roche.core.nowUtcIso
-import com.grayvines.roche.core.parseTagCsv
-import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
-import com.grayvines.roche.data.boards.BoardDedupKey
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardPageResult
 import com.grayvines.roche.data.boards.BoardPromoteAction
-import com.grayvines.roche.data.boards.BoardPromoteParams
 import com.grayvines.roche.data.boards.BoardPromoteResult
 import com.grayvines.roche.data.boards.BoardReaderContent
-import com.grayvines.roche.data.boards.BoardReaderHtmlCache
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
-import com.grayvines.roche.data.boards.HackerNewsSection
-import com.grayvines.roche.data.boards.LocalBoardPoller
-import com.grayvines.roche.data.boards.buildBoardSummary
-import com.grayvines.roche.data.boards.createOrReactivateBoardInTx
-import com.grayvines.roche.data.boards.deleteBoardWithTombstonesInTx
-import com.grayvines.roche.data.boards.loadBoardItemReaderContent
-import com.grayvines.roche.data.boards.loadScopedBoardDedupLookup
-import com.grayvines.roche.data.boards.markBoardItemSeenInTx
-import com.grayvines.roche.data.boards.projectBoardCandidateView
-import com.grayvines.roche.data.boards.projectBoardItemView
-import com.grayvines.roche.data.boards.promoteBoardItemInTx
-import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
-import com.grayvines.roche.data.boards.resolveBoardItemForAction
-import com.grayvines.roche.data.boards.setBoardItemDismissedInTx
-import com.grayvines.roche.data.boards.updateBoardConfigInTx
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.attachEntryIdentifiers
-import com.grayvines.roche.data.catalog.deleteConsumedLogsInDao
 import com.grayvines.roche.data.catalog.hasYoutubeAlbumBrowseId
-import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
-import com.grayvines.roche.data.catalog.toDiaryEntryItem
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.enrichment.withResolvedStreamingIds
-import com.grayvines.roche.data.feeds.LocalFeedPoller
-import com.grayvines.roche.data.feeds.ParsedFeedBatch
-import com.grayvines.roche.data.feeds.buildLocalOpmlXml
-import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
-import com.grayvines.roche.data.feeds.copySharedPdfStreamToCache
-import com.grayvines.roche.data.feeds.discoverFeedFromUrl
-import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
-import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
-import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
-import com.grayvines.roche.data.feeds.validateEditedFeedUrl
-import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
-import com.grayvines.roche.data.local.CollectionEntryEntity
-import com.grayvines.roche.data.local.DbWriteLock
-import com.grayvines.roche.data.local.FeedRow
-import com.grayvines.roche.data.local.InboxItemRow
-import com.grayvines.roche.data.local.ItemTagRow
-import com.grayvines.roche.data.local.LocalSyncFlagEntity
-import com.grayvines.roche.data.local.PersistedHlcClock
-import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.TagRow
-import com.grayvines.roche.data.local.TombstoneEntity
-import com.grayvines.roche.data.local.attachTagsLocally
-import com.grayvines.roche.data.local.buildSqlContainsPattern
-import com.grayvines.roche.data.local.deleteFeedPreservingHistory
-import com.grayvines.roche.data.local.deleteItemPreservingHistory
-import com.grayvines.roche.data.local.ensureWantToReadSpecExists
-import com.grayvines.roche.data.local.extractFtsTokenQueries
-import com.grayvines.roche.data.local.insertItemTag
-import com.grayvines.roche.data.local.removeItemTag
-import com.grayvines.roche.data.local.setItemFavorite
-import com.grayvines.roche.data.local.setItemReadAt
-import com.grayvines.roche.data.local.setItemReadProgress
-import com.grayvines.roche.data.local.setItemStatusAndReadAt
-import com.grayvines.roche.data.local.updateFeedActiveGraph
-import com.grayvines.roche.data.local.updateFeedTitleGraph
-import com.grayvines.roche.data.local.updateFeedTypeGraph
-import com.grayvines.roche.data.local.updateFeedUrlGraph
-import com.grayvines.roche.data.local.upsertFeed
-import com.grayvines.roche.data.local.upsertItem
-import com.grayvines.roche.data.local.upsertTag
-import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
-import com.grayvines.roche.data.remote.ProblemDetailsException
-import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
-import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
-import com.grayvines.roche.data.settings.clampPlaybackSpeed
-import com.grayvines.roche.data.settings.keepTokenOnDiscovery
-import com.grayvines.roche.data.settings.normalizeServerUrl
-import com.grayvines.roche.data.settings.parsePairingInput
-import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
 import com.grayvines.roche.data.sync.NetworkTierProvider
-import com.grayvines.roche.data.sync.PeerSyncCoordinator
-import com.grayvines.roche.data.sync.pollCooperativeBoardsOnDevice
-import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.media.resolveCachedAudioFile
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.ContentType
@@ -136,31 +39,13 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
-import com.grayvines.roche.model.inferContentType
 import java.io.File
 import java.io.InputStream
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 enum class SavedResourceKind {
     ITEM,
@@ -217,111 +102,97 @@ data class RepositorySnapshot(
     val catalogRevisionStamp: String = "",
 )
 
-@Suppress("TooManyFunctions", "LargeClass", "LongParameterList")
-class RocheRepository(
-    private val database: RocheDatabase,
-    private val serverApi: RocheServerApi,
-    private val settings: SettingsRepository,
-    private val cacheDir: File? = null,
-    private val networkTierProvider: NetworkTierProvider = NetworkTierProvider { NetworkTier.WIFI },
-    private val backgroundScope: CoroutineScope? = null,
+internal class RocheRepositoryComponents(
+    val sync: SyncManager,
+    val catalog: CatalogStore,
+    val snapshotStream: WorkspaceSnapshotStream,
+    val inbox: InboxRepository,
+    val feeds: FeedRepository,
+    val boards: BoardRepository,
+    val albumStreamingResolver: AlbumStreamingResolver?,
+)
+
+@Suppress("TooManyFunctions", "LongParameterList")
+class RocheRepository
+internal constructor(
+    val sync: SyncManager,
+    val catalog: CatalogStore,
+    val snapshotStream: WorkspaceSnapshotStream,
+    val inbox: InboxRepository,
+    val feeds: FeedRepository,
+    val boards: BoardRepository,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
-    private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
-    catalogStore: CatalogStore? = null,
-    private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
-    maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
 ) {
-    private val dao = database.dao()
-    private val syncMutex = Mutex()
-    private val backgroundSyncRunning = AtomicBoolean(false)
-    private val backgroundSyncPending = AtomicBoolean(false)
-    private val activeSyncCount = AtomicInteger(0)
-    private val _isSyncActive = MutableStateFlow(false)
-    val isSyncActive: StateFlow<Boolean> = _isSyncActive.asStateFlow()
-    private val _syncStatus = MutableStateFlow(SyncStatusState())
-    val syncStatus: StateFlow<SyncStatusState> = _syncStatus.asStateFlow()
-    private val entryCache = InboxEntryCache()
-    private val activePeersFlow = MutableStateFlow<List<PeerNodeDto>>(emptyList())
-    private val boardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher)
-    private val boardReaderCache = BoardReaderHtmlCache()
+    val isSyncActive: StateFlow<Boolean>
+        get() = sync.isSyncActive
+
+    val syncStatus: StateFlow<SyncStatusState>
+        get() = sync.syncStatus
+
+    val inFlightOfflineEntryIds: StateFlow<Set<String>>
+        get() = inbox.inFlightOfflineEntryIds
+
+    val snapshot: Flow<RepositorySnapshot>
+        get() = snapshotStream.snapshot
+
+    internal val latestSnapshot: RepositorySnapshot?
+        get() = snapshotStream.latestSnapshot
+
+    internal val unifiedSnapshotLoader: UnifiedSnapshotLoader
+        get() = snapshotStream.unifiedSnapshotLoader
+
     internal val hasBackgroundScope: Boolean
-        get() = backgroundScope != null
+        get() = feeds.hasBackgroundScope
 
-    val catalog: CatalogStore =
-        (catalogStore
-                ?: CatalogStore(
-                    dao = dao,
-                    localPeerIdProvider = ::currentLocalPeerId,
-                    writeLock = database.writeLock,
-                ))
-            .also { store -> store.setOnLocalMutation(::triggerBackgroundSync) }
+    private val prewarmedAlbumKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
-    private val itemMutationMutex: DbWriteLock = database.writeLock
+    private constructor(
+        components: RocheRepositoryComponents
+    ) : this(
+        sync = components.sync,
+        catalog = components.catalog,
+        snapshotStream = components.snapshotStream,
+        inbox = components.inbox,
+        feeds = components.feeds,
+        boards = components.boards,
+        albumStreamingResolver = components.albumStreamingResolver,
+    )
 
-    init {
-        require(catalog.writeLock === database.writeLock) {
-            "CatalogStore must share database.writeLock"
-        }
-    }
-
-    @Volatile
-    internal var latestSnapshot: RepositorySnapshot? = null
-        private set
-
-    private val offlineCacheManager =
-        OfflineCacheManager(
-            dao = dao,
+    /**
+     * Convenience constructor that wires default focused repositories. When a custom [catalogStore]
+     * is supplied, it must share [database]'s `writeLock` and retains its own `mutationNotifier`.
+     */
+    constructor(
+        database: RocheDatabase,
+        serverApi: RocheServerApi,
+        settings: SettingsRepository,
+        cacheDir: File? = null,
+        networkTierProvider: NetworkTierProvider = NetworkTierProvider { NetworkTier.WIFI },
+        backgroundScope: CoroutineScope? = null,
+        albumStreamingResolver: AlbumStreamingResolver? = null,
+        thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
+        catalogStore: CatalogStore? = null,
+        publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
+        maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
+    ) : this(
+        buildRepositoryComponents(
+            database = database,
             serverApi = serverApi,
-            publicWebFetcher = publicWebFetcher,
             settings = settings,
             cacheDir = cacheDir,
+            networkTierProvider = networkTierProvider,
+            backgroundScope = backgroundScope,
+            albumStreamingResolver = albumStreamingResolver,
             thumbnailDiskCache = thumbnailDiskCache,
+            catalogStore = catalogStore,
+            publicWebFetcher = publicWebFetcher,
             maxOfflineCacheBytes = maxOfflineCacheBytes,
-            writeLock = database.writeLock,
         )
+    )
 
-    val inFlightOfflineEntryIds: StateFlow<Set<String>> = offlineCacheManager.inFlightEntryIds
+    suspend fun prewarm(): RepositorySnapshot = snapshotStream.prewarm()
 
-    internal val unifiedSnapshotLoader =
-        UnifiedSnapshotLoader(dao = dao, catalog = catalog, entryCache = entryCache)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val snapshot: Flow<RepositorySnapshot> =
-        combine(
-                dao.observeRepositoryStamp()
-                    .onStart { catalog.ensureSystemSeeded() }
-                    .distinctUntilChanged(),
-                activePeersFlow,
-            ) { stamp, _ ->
-                stamp to activePeersFlow.value
-            }
-            .distinctUntilChanged()
-            .conflate()
-            .mapLatest { (stamp, activePeers) ->
-                unifiedSnapshotLoader.loadSnapshot(activePeers, observedStamp = stamp).also {
-                    latestSnapshot = it
-                }
-            }
-            .flowOn(Dispatchers.Default)
-
-    private val prewarmedAlbumKeys: MutableSet<String> =
-        java.util.Collections.synchronizedSet(HashSet())
-
-    suspend fun prewarm(): RepositorySnapshot {
-        loadPersistedSyncStatus()
-        return snapshot.first()
-    }
-
-    internal suspend fun loadPersistedSyncStatus(): SyncStatusState {
-        val loaded =
-            SyncStatusState(
-                lastSyncedAtIso = dao.getLocalSyncFlag(FLAG_LAST_SYNCED_AT_ISO),
-                lastError = dao.getLocalSyncFlag(FLAG_LAST_SYNC_ERROR),
-                isAuthError = dao.getLocalSyncFlag(FLAG_LAST_SYNC_AUTH_ERROR) == "1",
-            )
-        _syncStatus.value = loaded
-        return loaded
-    }
+    internal suspend fun loadPersistedSyncStatus(): SyncStatusState = sync.loadPersistedSyncStatus()
 
     suspend fun resolveCollectionDrawStreaming(
         draw: CollectionDrawSnapshot,
@@ -345,187 +216,23 @@ class RocheRepository(
     }
 
     internal suspend fun searchDeepEntries(rawQuery: String): List<InboxEntry> =
-        searchWorkspace(rawQuery).entries
+        inbox.searchDeepEntries(rawQuery)
 
     internal suspend fun searchWorkspace(
         rawQuery: String,
         catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
-    ): WorkspaceSearchResult =
-        withContext(Dispatchers.Default) {
-            val cleanQuery = rawQuery.replace("\u0000", "").trim().trimStart('#').trim()
-            if (cleanQuery.isBlank()) {
-                WorkspaceSearchResult()
-            } else {
-                val likePattern = buildSqlContainsPattern(cleanQuery)
-                val tokenQueries = extractFtsTokenQueries(cleanQuery)
-                val matchedItems =
-                    dao.searchFullItemsByTokens(
-                        tokenQueries = tokenQueries,
-                        likePattern = likePattern,
-                    )
-                val entries =
-                    if (matchedItems.isEmpty()) {
-                        emptyList()
-                    } else {
-                        val tagNamesByItemId =
-                            groupSortedTagNamesByItemId(dao.getAllTags(), dao.getAllItemTags())
-                        matchedItems.map { entity ->
-                            toInboxEntry(entity, tagNamesByItemId[entity.id].orEmpty())
-                        }
-                    }
-                val snippetsById = buildFtsSnippetsMap(tokenQueries)
-                val matchedCollectionIds = dao.searchCollectionIdsByTitle(likePattern)
-                val globalTiers = (latestSnapshot?.catalog ?: catalog.getSnapshot()).globalTiers
-                val matchedDiaryRows =
-                    if (tokenQueries.isNotEmpty()) {
-                        val combinedMatch = tokenQueries.joinToString(" ")
-                        val diaryFtsQuery = "{title creatorsJson} : ($combinedMatch)"
-                        runSuspendCatching {
-                            dao.searchDiaryLogsWithFts(diaryFtsQuery, likePattern)
-                        }
-                            .getOrElse { dao.searchDiaryLogsByLike(likePattern) }
-                    } else {
-                        dao.searchDiaryLogsByLike(likePattern)
-                    }
-                val matchedDiaryLogs = matchedDiaryRows.map { toDiaryEntryItem(it, globalTiers) }
-                val catalogSearch =
-                    catalog.searchCatalogEntries(
-                        rawQuery = cleanQuery,
-                        includeWhenBlank = false,
-                        limit = catalogLimit,
-                        globalTiers = globalTiers,
-                    )
-                WorkspaceSearchResult(
-                    entries = entries,
-                    snippetsByEntryId = snippetsById,
-                    matchedCollectionIds = matchedCollectionIds,
-                    matchedDiaryLogs = matchedDiaryLogs,
-                    matchedCatalogEntries = catalogSearch.matches,
-                    catalogTotalCount = catalogSearch.totalCount,
-                )
-            }
-        }
+    ): WorkspaceSearchResult = inbox.searchWorkspace(rawQuery, catalogLimit)
 
-    private suspend fun buildFtsSnippetsMap(tokenQueries: List<String>): Map<String, String> {
-        val firstToken = tokenQueries.firstOrNull() ?: return emptyMap()
-        val combinedMatch = tokenQueries.joinToString(" ")
-        val snippets = LinkedHashMap<String, String>()
-        querySnippetsWithFallback(combinedMatch, firstToken, tokenQueries.size > 1) { q ->
-                dao.searchContentFtsSnippets(q)
-            }
-            .forEach { row ->
-                val clean = sanitizeSnippetExcerpt(row.excerpt)
-                if (clean.isNotEmpty() && row.entryId !in snippets) {
-                    snippets[row.entryId] = clean
-                }
-            }
-        querySnippetsWithFallback(combinedMatch, firstToken, tokenQueries.size > 1) { q ->
-                dao.searchEntryFtsSnippets(q)
-            }
-            .forEach { row ->
-                val clean = sanitizeSnippetExcerpt(row.excerpt)
-                if (clean.isNotEmpty() && row.entryId !in snippets) {
-                    snippets[row.entryId] = clean
-                }
-            }
-        return snippets
-    }
-
-    private suspend fun querySnippetsWithFallback(
-        combinedMatch: String,
-        firstToken: String,
-        hasMultipleTokens: Boolean,
-        query: suspend (String) -> List<com.grayvines.roche.data.local.SearchSnippetRow>,
-    ): List<com.grayvines.roche.data.local.SearchSnippetRow> {
-        val primary = runSuspendCatching { query(combinedMatch) }.getOrNull()
-        if (!primary.isNullOrEmpty()) return primary
-        return if (primary == null || hasMultipleTokens) {
-            runSuspendCatching { query(firstToken) }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-    }
-
-    fun currentNetworkTier(): NetworkTier = networkTierProvider.currentNetworkTier()
+    fun currentNetworkTier(): NetworkTier = sync.currentNetworkTier()
 
     suspend fun setArchiveState(itemId: String, archived: Boolean): ItemStatus? =
-        setArchiveStateWithSnapshot(itemId = itemId, archived = archived)?.previousStatus
+        inbox.setArchiveState(itemId = itemId, archived = archived)
 
     internal suspend fun setArchiveStateWithSnapshot(
         itemId: String,
         archived: Boolean,
-    ): ArchiveStateSnapshot? {
-        val nodeId = currentLocalPeerId()
-        val (snapshot, evictAudioCache) =
-            database.inWriteTx { archiveWithSnapshotInTx(itemId, archived, nodeId) }
-        if (snapshot == null) return null
-        if (evictAudioCache) {
-            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
-        }
-        triggerBackgroundSync()
-        return snapshot
-    }
-
-    private suspend fun archiveWithSnapshotInTx(
-        itemId: String,
-        archived: Boolean,
-        nodeId: String,
-    ): Pair<ArchiveStateSnapshot?, Boolean> {
-        val current = dao.getItemStateById(itemId) ?: return null to false
-        val nowIso = nowUtcIso()
-        val deletedLogs = deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
-        val wasFinished = current.isFinished || deletedLogs > 0
-        val transition = buildArchiveTransition(current, archived, wasFinished)
-        dao.setItemStatusAndReadAt(
-            itemId,
-            transition.newStatus.wireValue,
-            transition.newReadAt,
-            nodeId,
-        )
-        if (wasFinished) {
-            dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-        }
-        return transition.snapshot to transition.shouldEvictAudio
-    }
-
-    private data class ArchiveTransition(
-        val snapshot: ArchiveStateSnapshot,
-        val newStatus: ItemStatus,
-        val newReadAt: String?,
-        val shouldEvictAudio: Boolean,
-    )
-
-    private fun buildArchiveTransition(
-        current: com.grayvines.roche.data.local.ItemStateRow,
-        archived: Boolean,
-        wasFinished: Boolean,
-    ): ArchiveTransition {
-        val snapshot =
-            ArchiveStateSnapshot(
-                itemId = current.id,
-                previousStatus = ItemStatus.fromWireValue(current.status),
-                previousReadAt = current.readAt,
-                wasFinished = wasFinished,
-                previousProgress = current.readProgress,
-            )
-        val newStatus = if (archived) ItemStatus.ARCHIVED else ItemStatus.UNREAD
-        val isAudioItem =
-            current.contentType.equals(AUDIO_CONTENT_TYPE, ignoreCase = true) ||
-                !current.audioUrl.isNullOrBlank()
-        val isNonFeed = current.inboxState.equals("none", ignoreCase = true)
-        val newReadAt =
-            if (archived && isNonFeed) {
-                current.readAt?.takeIf { it.isNotBlank() } ?: nowUtcIso()
-            } else {
-                null
-            }
-        return ArchiveTransition(
-            snapshot = snapshot,
-            newStatus = newStatus,
-            newReadAt = newReadAt,
-            shouldEvictAudio = archived && current.isCachedOffline && isAudioItem,
-        )
-    }
+    ): ArchiveStateSnapshot? =
+        inbox.setArchiveStateWithSnapshot(itemId = itemId, archived = archived)
 
     internal suspend fun restoreStatus(
         itemId: String,
@@ -533,314 +240,63 @@ class RocheRepository(
         readAt: String? = null,
         wasFinished: Boolean = false,
         previousProgress: Double = 0.0,
-    ) {
-        val nodeId = currentLocalPeerId()
-        val updated = database.inWriteTx {
-            restoreStatusInTx(
-                itemId = itemId,
-                status = status,
-                readAt = readAt,
-                wasFinished = wasFinished,
-                previousProgress = previousProgress,
-                nodeId = nodeId,
-            )
-        }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-    }
+    ) =
+        inbox.restoreStatus(
+            itemId = itemId,
+            status = status,
+            readAt = readAt,
+            wasFinished = wasFinished,
+            previousProgress = previousProgress,
+        )
 
-    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>) {
-        if (snapshots.isEmpty()) return
-        val nodeId = currentLocalPeerId()
-        val anyUpdated = database.inWriteTx {
-            snapshots.fold(false) { updated, snapshot ->
-                restoreStatusInTx(
-                    itemId = snapshot.itemId,
-                    status = snapshot.previousStatus,
-                    readAt = snapshot.previousReadAt,
-                    wasFinished = snapshot.wasFinished,
-                    previousProgress = snapshot.previousProgress,
-                    nodeId = nodeId,
-                ) || updated
-            }
-        }
-        if (anyUpdated) {
-            triggerBackgroundSync()
-        }
-    }
+    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>) =
+        inbox.restoreArchiveSnapshots(snapshots)
 
-    @Suppress("LongParameterList")
-    private suspend fun restoreStatusInTx(
-        itemId: String,
-        status: ItemStatus,
-        readAt: String?,
-        wasFinished: Boolean,
-        previousProgress: Double,
-        nodeId: String,
-    ): Boolean {
-        val current = dao.getItemStateById(itemId) ?: return false
-        val nowIso = nowUtcIso()
-        val isNonFeed = current.inboxState.equals("none", ignoreCase = true)
-        val targetReadAt =
-            if (status == ItemStatus.ARCHIVED && (wasFinished || isNonFeed)) {
-                readAt?.takeIf { it.isNotBlank() } ?: nowIso
-            } else {
-                readAt?.takeIf { it.isNotBlank() }
-            }
-        dao.setItemStatusAndReadAt(itemId, status.wireValue, targetReadAt, nodeId)
-        if (wasFinished) {
-            logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
-            dao.setItemReadProgress(
-                itemId,
-                previousProgress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS),
-                null,
-                nodeId,
-            )
-        }
-        return true
-    }
+    suspend fun setReadState(itemId: String, isRead: Boolean) =
+        inbox.setReadState(itemId = itemId, isRead = isRead)
 
-    suspend fun setReadState(itemId: String, isRead: Boolean) {
-        val nodeId = currentLocalPeerId()
-        val updated = itemMutationMutex.withLock {
-            val current = dao.getItemStateById(itemId)
-            val currentlyRead = current != null && !current.readAt.isNullOrBlank()
-            if (current == null || currentlyRead == isRead) {
-                false
-            } else {
-                val nextReadAt = if (isRead) nowUtcIso() else null
-                dao.setItemReadAt(itemId, nextReadAt, nodeId)
-                true
-            }
-        }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-    }
+    suspend fun toggleReadState(itemId: String): Boolean = inbox.toggleReadState(itemId)
 
-    suspend fun toggleReadState(itemId: String): Boolean {
-        val nodeId = currentLocalPeerId()
-        val (nextIsRead, updated) =
-            itemMutationMutex.withLock {
-                val current = dao.getItemStateById(itemId)
-                if (current == null) {
-                    false to false
-                } else {
-                    val targetRead = current.readAt.isNullOrBlank()
-                    val nextReadAt = if (targetRead) nowUtcIso() else null
-                    dao.setItemReadAt(itemId, nextReadAt, nodeId)
-                    targetRead to true
-                }
-            }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-        return nextIsRead
-    }
+    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean =
+        inbox.toggleStar(itemId = itemId, targetFavorite = targetFavorite)
 
-    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean {
-        val (updated, changed) =
-            itemMutationMutex.withLock {
-                val current = dao.getItemStateById(itemId)
-                if (current == null) {
-                    false to false
-                } else {
-                    val nextFavorite = targetFavorite ?: !current.isFavorite
-                    val didChange = current.isFavorite != nextFavorite
-                    if (didChange) {
-                        dao.setItemFavorite(itemId, nextFavorite, currentLocalPeerId())
-                    }
-                    nextFavorite to didChange
-                }
-            }
-        if (changed) {
-            triggerBackgroundSync()
-        }
-        return updated
-    }
+    suspend fun toggleOfflineCache(itemId: String): Boolean = inbox.toggleOfflineCache(itemId)
 
-    suspend fun toggleOfflineCache(itemId: String): Boolean {
-        val current = dao.getItemStateById(itemId) ?: return false
-        val updated = !current.isCachedOffline
-        return offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = updated)
-    }
+    suspend fun cacheEntryOffline(itemId: String): Boolean = inbox.cacheEntryOffline(itemId)
 
-    suspend fun cacheEntryOffline(itemId: String): Boolean =
-        offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = true)
-
-    suspend fun removeOfflineCache(itemId: String): Boolean =
-        offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
+    suspend fun removeOfflineCache(itemId: String): Boolean = inbox.removeOfflineCache(itemId)
 
     internal suspend fun hydrateItemContentIfNeeded(
         itemId: String,
         onLocalLoaded: (ReaderItemContent) -> Unit = {},
-    ): ReaderItemContent? {
-        dao.getItemById(itemId)?.let { local ->
-            onLocalLoaded(ReaderItemContent(local.id, local.contentHtml, local.contentText))
-        }
-        offlineCacheManager.hydrateItemForReader(itemId)
-        val entity = dao.getItemById(itemId) ?: return null
-        return ReaderItemContent(
-            itemId = entity.id,
-            contentHtml = entity.contentHtml,
-            contentText = entity.contentText,
-        )
-    }
+    ): ReaderItemContent? =
+        inbox.hydrateItemContentIfNeeded(itemId = itemId, onLocalLoaded = onLocalLoaded)
 
     internal suspend fun archiveEntriesBatch(
         entryIds: List<String>,
         feedId: String? = null,
         allUnread: Boolean = false,
-    ): Int =
-        archiveBatchWithSnapshots(
-                entryIds = entryIds,
-                feedId = feedId,
-                allUnread = allUnread,
-            )
-            .size
+    ): Int = inbox.archiveEntriesBatch(entryIds = entryIds, feedId = feedId, allUnread = allUnread)
 
     internal suspend fun archiveBatchWithSnapshots(
         entryIds: List<String>,
         feedId: String? = null,
         allUnread: Boolean = false,
     ): List<ArchiveStateSnapshot> =
-        withContext(Dispatchers.Default) { archiveBatchInternal(entryIds, feedId, allUnread) }
+        inbox.archiveBatchWithSnapshots(entryIds = entryIds, feedId = feedId, allUnread = allUnread)
 
-    private suspend fun archiveBatchInternal(
-        entryIds: List<String>,
-        feedId: String?,
-        allUnread: Boolean,
-    ): List<ArchiveStateSnapshot> {
-        val audioIdsToEvict = ArrayList<String>()
-        val snapshots = itemMutationMutex.withLock {
-            val targetIds = resolveArchiveBatchTargetIds(dao, entryIds, feedId, allUnread)
-            val unarchivedItems = dao.getUnarchivedItemStates().filter { it.id in targetIds }
-            if (unarchivedItems.isEmpty()) {
-                emptyList()
-            } else {
-                collectBatchDismissSnapshots(unarchivedItems, audioIdsToEvict).also {
-                    commitBatchDismissInDao(unarchivedItems, nowUtcIso(), currentLocalPeerId())
-                }
-            }
-        }
-        if (snapshots.isEmpty()) return emptyList()
-        for (audioItemId in audioIdsToEvict) {
-            offlineCacheManager.setOfflineCacheState(itemId = audioItemId, enabled = false)
-        }
-        triggerBackgroundSync()
-        return snapshots
-    }
+    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) =
+        feeds.setFeedAutoDownload(feedId = feedId, enabled = enabled)
 
-    private fun collectBatchDismissSnapshots(
-        items: List<com.grayvines.roche.data.local.ItemStateRow>,
-        audioIdsToEvict: MutableList<String>,
-    ): List<ArchiveStateSnapshot> = items.map { item ->
-        val isAudio =
-            item.contentType.equals(AUDIO_CONTENT_TYPE, ignoreCase = true) ||
-                !item.audioUrl.isNullOrBlank()
-        if (item.isCachedOffline && isAudio) {
-            audioIdsToEvict.add(item.id)
-        }
-        ArchiveStateSnapshot(
-            itemId = item.id,
-            previousStatus = ItemStatus.fromWireValue(item.status),
-            previousReadAt = item.readAt,
-            wasFinished = item.isFinished,
-            previousProgress = item.readProgress,
-        )
-    }
-
-    private suspend fun commitBatchDismissInDao(
-        items: List<com.grayvines.roche.data.local.ItemStateRow>,
-        nowIso: String,
-        nodeId: String,
-    ) {
-        dao.executeInTransaction {
-            for (item in items) {
-                val isNonFeed = item.inboxState.equals("none", ignoreCase = true)
-                val nextReadAt =
-                    if (isNonFeed) {
-                        item.readAt?.takeIf { it.isNotBlank() } ?: nowIso
-                    } else {
-                        null
-                    }
-                dao.setItemStatusAndReadAt(
-                    item.id,
-                    ItemStatus.ARCHIVED.wireValue,
-                    nextReadAt,
-                    nodeId,
-                )
-            }
-        }
-    }
-
-    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) {
-        itemMutationMutex.withLock {
-            dao.updateFeedAutoDownload(feedId = feedId, enabled = enabled)
-        }
-        if (enabled) {
-            offlineCacheManager.autoDownloadNewEpisodes()
-        }
-    }
-
-    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) {
-        val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
-        itemMutationMutex.withLock { dao.updateFeedPlaybackSpeed(feedId = feedId, speed = clamped) }
-    }
+    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) =
+        feeds.setFeedPlaybackSpeed(feedId = feedId, speed = speed)
 
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
-        resolveCachedAudioFile(cacheDir = cacheDir, itemId = entry.id)?.absolutePath
-            ?: entry.audioUrl?.takeIf { it.isNotBlank() }
-            ?: entry.url
+        inbox.resolveAudioPlaybackSource(entry)
 
-    internal suspend fun importOpml(opmlXml: String): Result<Int> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val trimmed = opmlXml.trim()
-                check(trimmed.isNotBlank()) { "OPML file is empty" }
-                val currentSettings = settings.settings.first()
-                check(
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank()
-                ) {
-                    "Configure Server URL in Settings before importing OPML"
-                }
-                val imported =
-                    serverApi.importOpml(
-                        serverUrl = currentSettings.serverUrl,
-                        token = currentSettings.bearerToken,
-                        opmlXml = trimmed,
-                    )
-                syncWithServer()
-                imported
-            }
-        }
+    internal suspend fun importOpml(opmlXml: String): Result<Int> = feeds.importOpml(opmlXml)
 
-    internal suspend fun exportOpml(): Result<String> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val endpoint = resolveAuthorizedServer(settings.settings.first())
-                if (endpoint != null) {
-                    runSuspendCatching {
-                        serverApi.exportOpml(
-                            serverUrl = endpoint.serverUrl,
-                            token = endpoint.bearerToken,
-                        )
-                    }
-                        .onFailure { err ->
-                            RocheLog.warn(
-                                LOG_TAG,
-                                "Server OPML export failed; falling back to local",
-                                err,
-                            )
-                        }
-                        .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
-                } else {
-                    buildLocalOpmlXml(dao.getAllFeeds())
-                }
-            }
-        }
+    internal suspend fun exportOpml(): Result<String> = feeds.exportOpml()
 
     internal suspend fun updateReadProgress(
         itemId: String,
@@ -848,388 +304,51 @@ class RocheRepository(
         recordPlayedTimestamp: Boolean = false,
         syncRemote: Boolean = true,
         fromAudioPlayback: Boolean? = null,
-    ) {
-        if (!progress.isFinite()) return
-        val updated = itemMutationMutex.withLock {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
-                val explicitReadAt = if (recordPlayedTimestamp) nowUtcIso() else null
-                dao.setItemReadProgress(itemId, clamped, explicitReadAt, currentLocalPeerId())
-                maybeAutoFinishFromProgress(itemId, clamped, fromAudioPlayback)
-                true
-            }
-        }
-        if (updated && syncRemote) {
-            triggerBackgroundSync()
-        }
-    }
+    ) =
+        inbox.updateReadProgress(
+            itemId = itemId,
+            progress = progress,
+            recordPlayedTimestamp = recordPlayedTimestamp,
+            syncRemote = syncRemote,
+            fromAudioPlayback = fromAudioPlayback,
+        )
 
-    internal suspend fun recordEpisodePlaybackStarted(itemId: String) {
-        val updated = itemMutationMutex.withLock {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                val nowIso = nowUtcIso()
-                dao.setItemReadAt(itemId, nowIso, currentLocalPeerId())
-                true
-            }
-        }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-    }
+    internal suspend fun recordEpisodePlaybackStarted(itemId: String) =
+        inbox.recordEpisodePlaybackStarted(itemId)
 
-    internal suspend fun toggleTagOnItem(itemId: String, tagName: String) {
-        val normalized = normalizeTagName(tagName)
-        if (normalized.isBlank()) return
-        val nodeId = currentLocalPeerId()
-        val updated = database.inWriteTx {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                val existingTag =
-                    dao.getTagByName(normalized)
-                        ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
-                            dao.upsertTag(it, markDirty = true, nodeId = nodeId)
-                        }
-                val alreadyAssigned = dao.hasCollectionMembership(existingTag.id, itemId) > 0
-                if (alreadyAssigned) {
-                    dao.removeItemTag(
-                        itemId = itemId,
-                        tagId = existingTag.id,
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
-                } else {
-                    dao.insertItemTag(
-                        ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
-                }
-                true
-            }
-        }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-    }
+    internal suspend fun toggleTagOnItem(itemId: String, tagName: String) =
+        inbox.toggleTagOnItem(itemId = itemId, tagName = tagName)
 
-    internal suspend fun renameFeed(feedId: String, newTitle: String): String? {
-        val cleanTitle = newTitle.trim()
-        if (cleanTitle.isBlank()) return null
-        val changed =
-            itemMutationMutex.withLock {
-                dao.getFeedById(feedId)?.let { existing ->
-                    if (existing.title != cleanTitle) {
-                        dao.updateFeedTitleGraph(
-                            feedId = feedId,
-                            cleanTitle = cleanTitle,
-                            markDirty = isSyncablePublicUrl(existing.url),
-                            nodeId = currentLocalPeerId(),
-                        )
-                        true
-                    } else {
-                        false
-                    }
-                }
-            } ?: return null
-        if (changed) {
-            triggerBackgroundSync()
-        }
-        return cleanTitle
-    }
+    internal suspend fun renameFeed(feedId: String, newTitle: String): String? =
+        feeds.renameFeed(feedId = feedId, newTitle = newTitle)
 
     internal suspend fun updateFeedUrl(
         feedId: String,
         rawNewUrl: String,
-    ): Result<Pair<String, Boolean>> = runSuspendCatching {
-        val outcome = itemMutationMutex.withLock {
-            val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-            val trimmed = rawNewUrl.trim()
-            if (trimmed == existing.url) {
-                existing.url to false
-            } else {
-                val feedType = FeedType.fromWireValue(existing.feedType)
-                val normalized = validateEditedFeedUrl(trimmed, feedType)
-                if (canonicalizeSyncUrl(normalized) == canonicalizeSyncUrl(existing.url)) {
-                    existing.url to false
-                } else {
-                    val didUpdate =
-                        dao.updateFeedUrlGraph(
-                            feedId = feedId,
-                            newFeedUrl = normalized,
-                            markDirty = isSyncablePublicUrl(normalized),
-                            nodeId = currentLocalPeerId(),
-                        )
-                    normalized to didUpdate
-                }
-            }
-        }
-        if (outcome.second) {
-            triggerBackgroundSync()
-        }
-        outcome
-    }
+    ): Result<Pair<String, Boolean>> = feeds.updateFeedUrl(feedId = feedId, rawNewUrl = rawNewUrl)
 
     internal suspend fun setFeedType(feedId: String, targetType: FeedType): Result<FeedType> =
-        runSuspendCatching {
-            require(targetType == FeedType.RSS || targetType == FeedType.PODCAST) {
-                "Feeds can only be switched between RSS and Podcast"
-            }
-            val changed = itemMutationMutex.withLock {
-                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val currentType = FeedType.fromWireValue(existing.feedType)
-                require(currentType == FeedType.RSS || currentType == FeedType.PODCAST) {
-                    "Only RSS and Podcast feeds can switch type"
-                }
-                if (currentType == targetType) {
-                    false
-                } else {
-                    dao.updateFeedTypeGraph(
-                        feedId = feedId,
-                        targetFeedType = targetType.wireValue,
-                        markDirty = isSyncablePublicUrl(existing.url),
-                        nodeId = currentLocalPeerId(),
-                    )
-                    true
-                }
-            }
-            if (changed) {
-                triggerBackgroundSync()
-            }
-            targetType
-        }
+        feeds.setFeedType(feedId = feedId, targetType = targetType)
 
     suspend fun toggleFeedArchive(feedId: String): Result<Pair<String, Boolean>> =
-        runSuspendCatching {
-            val outcome = itemMutationMutex.withLock {
-                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val nextIsActive = !existing.isActive
-                dao.updateFeedActiveGraph(
-                    feedId = feedId,
-                    isActive = nextIsActive,
-                    markDirty = isSyncablePublicUrl(existing.url),
-                    nodeId = currentLocalPeerId(),
-                )
-                existing.title.ifBlank { feedId } to !nextIsActive
-            }
-            triggerBackgroundSync()
-            outcome
-        }
+        feeds.toggleFeedArchive(feedId)
 
-    internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int {
-        val normalized = normalizeTagName(tagName)
-        if (normalized.isBlank()) return 0
-        val nodeId = currentLocalPeerId()
-        val taggedCount = database.inWriteTx {
-            val itemIds = dao.getUnarchivedItemIdsForFeed(feedId)
-            if (itemIds.isEmpty()) {
-                0
-            } else {
-                val existingTag =
-                    dao.getTagByName(normalized)
-                        ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
-                            dao.upsertTag(it, markDirty = true, nodeId = nodeId)
-                        }
-                var count = 0
-                for (itemId in itemIds) {
-                    if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
-                        dao.insertItemTag(
-                            ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                            markDirty = true,
-                            nodeId = nodeId,
-                        )
-                        count++
-                    }
-                }
-                count
-            }
-        }
-        if (taggedCount > 0) {
-            triggerBackgroundSync()
-        }
-        return taggedCount
-    }
+    internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int =
+        feeds.applyTagToFeedItems(feedId = feedId, tagName = tagName)
 
-    suspend fun refreshFeed(feedId: String): Result<String> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                catalog.ensureSystemSeeded()
-                val currentSettings = settings.settings.first()
-                val localFeed = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val existingTitle = localFeed.title
-                val localPoll =
-                    LocalFeedPoller.pollFeed(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        feed = localFeed,
-                        localPeerId = currentSettings.peerId,
-                        writeLock = database.writeLock,
-                    )
-                if (resolveAuthorizedServer(currentSettings) != null) {
-                    val syncOutcome = syncWithServer()
-                    if (localPoll.isFailure && syncOutcome.isFailure) {
-                        localPoll.getOrThrow()
-                    }
-                } else {
-                    localPoll.getOrThrow()
-                }
-                offlineCacheManager.autoDownloadNewEpisodes()
-                dao.getFeedById(localFeed.id)?.title?.ifBlank { existingTitle.ifBlank { feedId } }
-                    ?: existingTitle.ifBlank { feedId }
-            }
-        }
-    }
+    suspend fun refreshFeed(feedId: String): Result<String> = feeds.refreshFeed(feedId)
 
-    suspend fun deleteFeed(feedId: String): Result<String> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val nodeId = currentLocalPeerId()
-                val (deletedTitle, evictedIds) =
-                    database.inWriteTx {
-                        val existing = dao.getFeedById(feedId)
-                        val isLocalOnly = existing != null && !isSyncablePublicUrl(existing.url)
-                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                        if (existing != null) {
-                            recordDeletedFeedTombstones(existing, hlc, isLocalOnly)
-                        }
-                        val ids =
-                            dao.deleteFeedPreservingHistory(
-                                feedId = feedId,
-                                recordTombstones = !isLocalOnly,
-                                nodeId = nodeId,
-                                hlcOverride = hlc,
-                            )
-                        (existing?.title ?: feedId) to ids
-                    }
-                for (itemId in evictedIds) {
-                    if (dao.getEntryContentById(itemId) == null) {
-                        offlineCacheManager.evictCachedItemFiles(itemId)
-                    }
-                }
-                triggerBackgroundSync()
-                deletedTitle
-            }
-        }
-
-    private suspend fun recordDeletedFeedTombstones(
-        existing: FeedRow,
-        hlc: String,
-        isLocalOnly: Boolean,
-    ) {
-        val deletedAtIso = nowUtcIso()
-        dao.upsertTombstone(
-            TombstoneEntity(
-                entityType = "feed",
-                naturalKey = feedNaturalKey(existing.url),
-                deletedAt = deletedAtIso,
-                hlc = hlc,
-                isLocalDirty = !isLocalOnly,
-            )
-        )
-        dao.upsertTombstone(
-            TombstoneEntity(
-                entityType = "feed",
-                naturalKey = existing.id,
-                deletedAt = deletedAtIso,
-                hlc = hlc,
-                isLocalDirty = !isLocalOnly,
-            )
-        )
-    }
+    suspend fun deleteFeed(feedId: String): Result<String> = feeds.deleteFeed(feedId)
 
     internal suspend fun cachedItemBytesByEntryId(): Map<String, Long> =
-        offlineCacheManager.cachedBytesByEntryId()
+        inbox.cachedItemBytesByEntryId()
 
-    internal suspend fun totalOfflineCacheBytes(): Long =
-        offlineCacheManager.totalOfflineCacheBytes()
+    internal suspend fun totalOfflineCacheBytes(): Long = inbox.totalOfflineCacheBytes()
 
     internal suspend fun enrichCatalogEntryOnline(entryId: String): Result<Boolean> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val cleanId = entryId.trim()
-                if (cleanId.isEmpty()) {
-                    false
-                } else {
-                    enrichEntryOnlineInternal(cleanId)
-                }
-            }
-        }
+        feeds.enrichCatalogEntryOnline(entryId)
 
-    private suspend fun enrichEntryOnlineInternal(cleanId: String): Boolean {
-        val currentSettings = settings.settings.first()
-        val localEntry = dao.getEntryById(cleanId)
-        val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
-        val endpoint = if (isLocalOnlyPdf) null else resolveAuthorizedServer(currentSettings)
-        var enriched = false
-        if (endpoint != null) {
-            val serverOk = runSuspendCatching {
-                serverApi.enrichCatalogEntry(
-                    serverUrl = endpoint.serverUrl,
-                    token = endpoint.bearerToken,
-                    entryId = cleanId,
-                )
-                syncWithServer().getOrThrow()
-            }
-                .isSuccess
-            if (serverOk) {
-                enriched = true
-            }
-        }
-        val deviceEnriched =
-            enrichDocumentEntryOnDevice(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                entryId = cleanId,
-                cacheDir = cacheDir,
-                forceRefresh = true,
-                nodeId = currentLocalPeerId(),
-                writeLock = database.writeLock,
-            )
-        if (deviceEnriched) {
-            enriched = true
-            triggerBackgroundSync()
-        }
-        return enriched
-    }
-
-    suspend fun deleteItem(itemId: String): Result<String> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val nodeId = currentLocalPeerId()
-                val title = database.inWriteTx {
-                    val existing = dao.getItemById(itemId)
-                    if (existing != null && existing.url.isNotBlank()) {
-                        val feedUrl =
-                            existing.feedUrl
-                                ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
-                        val nowIso = nowUtcIso()
-                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                        dao.upsertTombstone(
-                            TombstoneEntity(
-                                entityType = "item",
-                                naturalKey = itemNaturalKey(feedUrl, existing.url),
-                                deletedAt = nowIso,
-                                hlc = hlc,
-                                isLocalDirty = true,
-                            )
-                        )
-                    }
-                    dao.deleteItemPreservingHistory(
-                        itemId = itemId,
-                        recordTombstones = true,
-                        nodeId = nodeId,
-                    )
-                    existing?.title ?: itemId
-                }
-                offlineCacheManager.evictCachedItemFiles(itemId)
-                triggerBackgroundSync()
-                title
-            }
-        }
+    suspend fun deleteItem(itemId: String): Result<String> = inbox.deleteItem(itemId)
 
     suspend fun saveUrlOrFeed(
         inputUrl: String,
@@ -1237,30 +356,12 @@ class RocheRepository(
         tagCsv: String,
         feedType: FeedType? = null,
     ): SaveUrlResult =
-        withContext(Dispatchers.Default) {
-            val trimmedUrl = normalizeUserSubmittedUrl(inputUrl)
-            if (isLikelyFeedUrl(trimmedUrl)) {
-                val feedTitle =
-                    subscribeFeedLocal(
-                        url = trimmedUrl,
-                        titleOverride = titleOverride,
-                        requestedFeedType = feedType,
-                    )
-                triggerBackgroundSync()
-                SaveUrlResult(title = feedTitle, kind = SavedResourceKind.FEED)
-            } else {
-                addUrlToWantToRead(
-                    inputUrl = trimmedUrl,
-                    titleOverride = titleOverride,
-                    tagCsv = tagCsv,
-                )
-            }
-        }
-
-    private data class PersistedWantItem(
-        val row: InboxItemRow,
-        val wasNewlyInserted: Boolean,
-    )
+        feeds.saveUrlOrFeed(
+            inputUrl = inputUrl,
+            titleOverride = titleOverride,
+            tagCsv = tagCsv,
+            feedType = feedType,
+        )
 
     suspend fun addUrlToWantToRead(
         inputUrl: String,
@@ -1271,994 +372,81 @@ class RocheRepository(
         awaitPdfCacheCopy: Boolean = false,
         allowOverwriteExistingPdf: Boolean = false,
     ): SaveUrlResult =
-        withContext(Dispatchers.Default) {
-            val normalizedUrl = normalizeUserSubmittedUrl(inputUrl)
-            check(normalizedUrl.isNotBlank()) { "Enter a valid URL" }
-            val inferredType = forcedContentType ?: inferContentType(normalizedUrl)
-            val isLocalPdf = isLocalPdfUrl(normalizedUrl)
-            val hostTitle = if (isLocalPdf) "Local PDF" else extractHostTitle(normalizedUrl)
-            val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
-            val localEntity =
-                createSavedItemEntity(
-                    url = normalizedUrl,
-                    title = resolveSavedItemTitle(cleanTitleOverride, hostTitle, inferredType),
-                    hostTitle = hostTitle,
-                    type = inferredType,
-                    inboxState = "none",
-                )
-            val persisted =
-                persistWantToReadItemLocally(
-                    localEntity = localEntity,
-                    normalizedUrl = normalizedUrl,
-                    cleanTitleOverride = cleanTitleOverride,
-                    tags = parseTagCsv(tagCsv),
-                )
-            val remainingPdfStream =
-                handleSharedPdfCacheAttachment(
-                    persisted = persisted,
-                    isLocalPdf = isLocalPdf,
-                    pdfInputStream = pdfInputStream,
-                    awaitPdfCacheCopy = awaitPdfCacheCopy,
-                    allowOverwriteExistingPdf = allowOverwriteExistingPdf,
-                )
-            launchWantToReadEnrichment(
-                itemId = persisted.row.id,
-                url = normalizedUrl,
-                hasUserTitleOverride =
-                    cleanTitleOverride != null &&
-                        !isPlaceholderEntryTitle(cleanTitleOverride, normalizedUrl),
-                pdfInputStream = remainingPdfStream,
-            )
-            SaveUrlResult(title = persisted.row.title, kind = SavedResourceKind.ITEM)
-        }
-
-    private fun resolveSavedItemTitle(
-        cleanTitleOverride: String?,
-        hostTitle: String,
-        inferredType: ContentType,
-    ): String =
-        cleanTitleOverride
-            ?: if (inferredType == ContentType.PDF) {
-                "$hostTitle — PDF"
-            } else {
-                "$hostTitle — Saved Entry"
-            }
-
-    private suspend fun handleSharedPdfCacheAttachment(
-        persisted: PersistedWantItem,
-        isLocalPdf: Boolean,
-        pdfInputStream: InputStream?,
-        awaitPdfCacheCopy: Boolean,
-        allowOverwriteExistingPdf: Boolean,
-    ): InputStream? {
-        if (pdfInputStream == null) return null
-        val existingCachedPdfPresent =
-            isLocalPdf &&
-                cacheDir != null &&
-                com.grayvines.roche.media.findCachedPdfFileForEntry(cacheDir, persisted.row.id) !=
-                    null
-        val targetAlreadyProtected = !isLocalPdf || existingCachedPdfPresent
-        val refuseOverwrite =
-            !persisted.wasNewlyInserted && !allowOverwriteExistingPdf && targetAlreadyProtected
-        if (refuseOverwrite) {
-            runCatching { pdfInputStream.close() }
-            return null
-        }
-        if (!awaitPdfCacheCopy) return pdfInputStream
-        val copied =
-            copySharedPdfStreamToCache(
-                dao = dao,
-                writeLock = database.writeLock,
-                cacheDir = cacheDir,
-                itemId = persisted.row.id,
-                stream = pdfInputStream,
-                allowOverwriteExisting = allowOverwriteExistingPdf,
-            )
-        if (!copied && isLocalPdf) {
-            rollbackFailedLocalPdfSave(persisted)
-            error("Could not save shared PDF to offline cache (limit reached or already exists)")
-        }
-        return null
-    }
-
-    private suspend fun rollbackFailedLocalPdfSave(persisted: PersistedWantItem) {
-        if (!persisted.wasNewlyInserted) return
-        catalog.ensureSystemSeeded()
-        val nodeId = currentLocalPeerId()
-        database.inWriteTx {
-            dao.deleteItemPreservingHistory(
-                itemId = persisted.row.id,
-                recordTombstones = false,
-                detachWantQueues = true,
-                nodeId = nodeId,
-            )
-        }
-        offlineCacheManager.evictCachedItemFiles(persisted.row.id)
-    }
-
-    private suspend fun persistWantToReadItemLocally(
-        localEntity: InboxItemRow,
-        normalizedUrl: String,
-        cleanTitleOverride: String?,
-        tags: List<String>,
-    ): PersistedWantItem {
-        catalog.ensureSystemSeeded()
-        val nodeId = currentLocalPeerId()
-        return database.inWriteTx {
-            persistWantToReadInTx(
-                localEntity = localEntity,
-                normalizedUrl = normalizedUrl,
-                cleanTitleOverride = cleanTitleOverride,
-                tags = tags,
-                nodeId = nodeId,
-            )
-        }
-    }
-
-    private suspend fun persistWantToReadInTx(
-        localEntity: InboxItemRow,
-        normalizedUrl: String,
-        cleanTitleOverride: String?,
-        tags: List<String>,
-        nodeId: String,
-    ): PersistedWantItem {
-        val isSyncable = isSyncableItemUrl(normalizedUrl)
-        val nowIso = nowUtcIso()
-        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-        val existingItem = findExistingItemForSavedUrl(localEntity.id, normalizedUrl)
-        val targetEntity =
-            if (existingItem != null) {
-                mergeExistingItemOnResave(existingItem, cleanTitleOverride)
-            } else {
-                localEntity
-            }
-        dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-        if (isSyncable) {
-            dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
-                dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
-            }
-        }
-        dao.deleteTombstone("item", itemNaturalKey(null, normalizedUrl))
-        dao.deleteTombstone(
-            TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-            collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, targetEntity.id),
+        feeds.addUrlToWantToRead(
+            inputUrl = inputUrl,
+            titleOverride = titleOverride,
+            tagCsv = tagCsv,
+            forcedContentType = forcedContentType,
+            pdfInputStream = pdfInputStream,
+            awaitPdfCacheCopy = awaitPdfCacheCopy,
+            allowOverwriteExistingPdf = allowOverwriteExistingPdf,
         )
-        dao.upsertItem(targetEntity, markDirty = isSyncable, hlcOverride = hlc, nodeId = nodeId)
-        dao.upsertCollectionEntry(
-            CollectionEntryEntity(
-                collectionId = WANT_TO_READ_COLLECTION_ID,
-                entryId = targetEntity.id,
-                position = null,
-                addedAt = nowIso,
-                hlc = hlc,
-                isLocalDirty = isSyncable,
-            )
-        )
-        attachTagsLocally(
-            dao = dao,
-            itemId = targetEntity.id,
-            tagNames = tags,
-            markDirty = isSyncable,
-            nodeId = nodeId,
-        )
-        return PersistedWantItem(row = targetEntity, wasNewlyInserted = existingItem == null)
-    }
-
-    private suspend fun findExistingItemForSavedUrl(
-        candidateId: String,
-        normalizedUrl: String,
-    ): InboxItemRow? {
-        val byId = dao.getItemById(candidateId)
-        if (byId != null) return byId
-        val canonUrl = canonicalizeSyncUrl(normalizedUrl)
-        val ownerId =
-            canonUrl.takeIf { it.isNotEmpty() }?.let { dao.getEntryIdByIdentifier("url", it) }
-        val resolvedId = ownerId?.let { catalog.followMergedId(it) ?: it }
-        return resolvedId?.let { dao.getItemById(it) }
-    }
-
-    private fun mergeExistingItemOnResave(
-        existing: InboxItemRow,
-        cleanTitleOverride: String?,
-    ): InboxItemRow {
-        val resetReadAt =
-            if (existing.inboxState.equals("none", ignoreCase = true)) null else existing.readAt
-        return existing.copy(
-            title = cleanTitleOverride ?: existing.title,
-            readAt = resetReadAt,
-            interactionUpdatedAt = nowUtcIso(),
-        )
-    }
-
-    private suspend fun launchWantToReadEnrichment(
-        itemId: String,
-        url: String,
-        hasUserTitleOverride: Boolean,
-        pdfInputStream: InputStream?,
-    ) {
-        val scope = backgroundScope
-        if (scope != null) {
-            scope.launch {
-                if (pdfInputStream != null) {
-                    copySharedPdfStreamToCache(
-                        dao = dao,
-                        writeLock = database.writeLock,
-                        cacheDir = cacheDir,
-                        itemId = itemId,
-                        stream = pdfInputStream,
-                    )
-                }
-                runSuspendCatching {
-                    enrichWantToReadItemOnDevice(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        itemId = itemId,
-                        url = url,
-                        hasUserTitleOverride = hasUserTitleOverride,
-                        nodeId = currentLocalPeerId(),
-                        writeLock = database.writeLock,
-                        cacheDir = cacheDir,
-                    )
-                }
-                    .onFailure { err ->
-                        RocheLog.warn(LOG_TAG, "Background Want to Read enrichment failed", err)
-                    }
-                triggerBackgroundSync()
-            }
-        } else {
-            if (pdfInputStream != null) {
-                copySharedPdfStreamToCache(
-                    dao = dao,
-                    writeLock = database.writeLock,
-                    cacheDir = cacheDir,
-                    itemId = itemId,
-                    stream = pdfInputStream,
-                )
-            }
-            triggerBackgroundSync()
-        }
-    }
 
     suspend fun discoverAndSubscribeFeed(
         inputUrl: String,
         titleOverride: String? = null,
         feedType: FeedType? = null,
-    ): Result<SaveUrlResult> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val explicitWireType = feedType?.takeIf { it == FeedType.PODCAST }?.wireValue
-                val discovered =
-                    discoverFeedFromUrl(
-                            publicWebFetcher = publicWebFetcher,
-                            rawInputUrl = inputUrl,
-                            requestedFeedType = explicitWireType,
-                        )
-                        .getOrThrow()
-                val subscribedTitle =
-                    subscribeFeedLocal(
-                        url = discovered.feedUrl,
-                        titleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() },
-                        prefetchedBatch = discovered.prefetchedBatch,
-                        discoveredSiteTitle = discovered.siteTitle,
-                        requestedFeedType = feedType,
-                    )
-                triggerBackgroundSync()
-                SaveUrlResult(title = subscribedTitle, kind = SavedResourceKind.FEED)
-            }
-        }
-    }
-
-    private suspend fun subscribeFeedLocal(
-        url: String,
-        titleOverride: String?,
-        prefetchedBatch: ParsedFeedBatch? = null,
-        discoveredSiteTitle: String? = null,
-        requestedFeedType: FeedType? = null,
-    ): String {
-        val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
-        val canonicalUrl = canonicalizeFeedUrl(url)
-        val fallbackTitle =
-            cleanTitleOverride
-                ?: prefetchedBatch?.title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: discoveredSiteTitle?.trim()?.takeIf { it.isNotEmpty() }
-                ?: extractHostTitle(url)
-        val currentSettings = settings.settings.first()
-        val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-        val prepared =
-            upsertOrUnarchiveFeedLocked(
-                rawUrl = url,
-                canonicalUrl = canonicalUrl,
-                cleanTitleOverride = cleanTitleOverride,
-                fallbackTitle = fallbackTitle,
-                nodeId = nodeId,
-                hasPrefetchedBatch = prefetchedBatch != null,
-                requestedFeedType = requestedFeedType,
-            )
-        val subscribedEntity = prepared.first ?: return prepared.second
-        LocalFeedPoller.pollFeed(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                feed = subscribedEntity,
-                localPeerId = currentSettings.peerId,
-                prefetchedBatch = prefetchedBatch,
-                writeLock = database.writeLock,
-            )
-            .onFailure { err ->
-                RocheLog.warn(LOG_TAG, "Initial poll failed for subscribed feed $canonicalUrl", err)
-            }
-        return dao.getFeedById(subscribedEntity.id)?.title ?: subscribedEntity.title
-    }
-
-    @Suppress("LongParameterList")
-    private suspend fun upsertOrUnarchiveFeedLocked(
-        rawUrl: String,
-        canonicalUrl: String,
-        cleanTitleOverride: String?,
-        fallbackTitle: String,
-        nodeId: String,
-        hasPrefetchedBatch: Boolean,
-        requestedFeedType: FeedType? = null,
-    ): Pair<FeedRow?, String> = database.inWriteTx {
-        val isPublic = isSyncablePublicUrl(canonicalUrl)
-        val resolvedNewType = resolveNewFeedTypeWire(rawUrl, requestedFeedType)
-        val (existingLocal, newFeedId) = resolveFeedSubscriptionTarget(canonicalUrl)
-        if (existingLocal != null && !existingLocal.isActive) {
-            reactivateArchivedFeedLocked(
-                existingLocal = existingLocal,
-                cleanTitleOverride = cleanTitleOverride,
-                requestedFeedType = requestedFeedType,
-                nodeId = nodeId,
-                hasPrefetchedBatch = hasPrefetchedBatch,
-            )
-        } else {
-            val entity =
-                buildActiveSubscriptionFeedRow(
-                    existingLocal = existingLocal,
-                    newFeedId = newFeedId,
-                    canonicalUrl = canonicalUrl,
-                    fallbackTitle = fallbackTitle,
-                    cleanTitleOverride = cleanTitleOverride,
-                    resolvedNewType = resolvedNewType,
-                    requestedFeedType = requestedFeedType,
-                    isPublic = isPublic,
-                    nodeId = nodeId,
-                )
-            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-            dao.upsertFeed(
-                feed = entity,
-                markDirty = isPublic,
-                hlcOverride = hlc,
-                nodeId = nodeId,
-            )
-            entity to entity.title
-        }
-    }
-
-    private suspend fun resolveFeedSubscriptionTarget(
-        canonicalUrl: String
-    ): Pair<FeedRow?, String> {
-        val canonTarget = canonicalizeSyncUrl(canonicalUrl)
-        val detId = deterministicFeedId(canonTarget)
-        val allFeeds = dao.getAllFeeds()
-        val existingByUrl = allFeeds.firstOrNull { canonicalizeSyncUrl(it.url) == canonTarget }
-        val existingByDetId = if (existingByUrl == null) dao.getFeedById(detId) else null
-        val matchingExisting =
-            existingByUrl ?: existingByDetId?.takeIf { canonicalizeSyncUrl(it.url) == canonTarget }
-        val newFeedId =
-            if (existingByDetId != null && matchingExisting == null) {
-                UUID.randomUUID().toString()
-            } else {
-                detId
-            }
-        dao.deleteTombstone("feed", feedNaturalKey(canonicalUrl))
-        dao.deleteTombstone("feed", matchingExisting?.id ?: newFeedId)
-        return matchingExisting to newFeedId
-    }
-
-    @Suppress("LongParameterList")
-    private suspend fun buildActiveSubscriptionFeedRow(
-        existingLocal: FeedRow?,
-        newFeedId: String,
-        canonicalUrl: String,
-        fallbackTitle: String,
-        cleanTitleOverride: String?,
-        resolvedNewType: String,
-        requestedFeedType: FeedType?,
-        isPublic: Boolean,
-        nodeId: String,
-    ): FeedRow {
-        if (existingLocal == null) {
-            return FeedRow(
-                id = newFeedId,
-                title = fallbackTitle,
-                url = canonicalUrl,
-                siteUrl = null,
-                feedType = resolvedNewType,
-                lastPolled = null,
-            )
-        }
-        val nextFeedType =
-            applyFeedTypeIfToggleable(
-                existingLocal = existingLocal,
-                requestedFeedType = requestedFeedType?.takeIf { it == FeedType.PODCAST },
-                markDirty = isPublic,
-                nodeId = nodeId,
-            )
-        return existingLocal.copy(
-            title = cleanTitleOverride ?: existingLocal.title,
-            feedType = nextFeedType,
-            isActive = true,
+    ): Result<SaveUrlResult> =
+        feeds.discoverAndSubscribeFeed(
+            inputUrl = inputUrl,
+            titleOverride = titleOverride,
+            feedType = feedType,
         )
-    }
-
-    private fun resolveNewFeedTypeWire(rawUrl: String, requestedFeedType: FeedType?): String {
-        val inferredType = inferFeedTypeWireValue(rawUrl)
-        return if (requestedFeedType == FeedType.PODCAST && inferredType == "rss") {
-            FeedType.PODCAST.wireValue
-        } else {
-            inferredType
-        }
-    }
-
-    private suspend fun reactivateArchivedFeedLocked(
-        existingLocal: FeedRow,
-        cleanTitleOverride: String?,
-        requestedFeedType: FeedType?,
-        nodeId: String,
-        hasPrefetchedBatch: Boolean,
-    ): Pair<FeedRow?, String> {
-        val syncable = isSyncablePublicUrl(existingLocal.url)
-        dao.updateFeedActiveGraph(
-            feedId = existingLocal.id,
-            isActive = true,
-            markDirty = syncable,
-            nodeId = nodeId,
-        )
-        if (cleanTitleOverride != null && cleanTitleOverride != existingLocal.title) {
-            dao.updateFeedTitleGraph(
-                feedId = existingLocal.id,
-                cleanTitle = cleanTitleOverride,
-                markDirty = syncable,
-                nodeId = nodeId,
-            )
-        }
-        val nextFeedType =
-            applyFeedTypeIfToggleable(
-                existingLocal = existingLocal,
-                requestedFeedType = requestedFeedType,
-                markDirty = syncable,
-                nodeId = nodeId,
-            )
-        val nextTitle = cleanTitleOverride ?: existingLocal.title
-        val entityToPoll =
-            if (hasPrefetchedBatch) {
-                existingLocal.copy(title = nextTitle, feedType = nextFeedType, isActive = true)
-            } else {
-                null
-            }
-        return entityToPoll to nextTitle
-    }
-
-    private suspend fun applyFeedTypeIfToggleable(
-        existingLocal: FeedRow,
-        requestedFeedType: FeedType?,
-        markDirty: Boolean,
-        nodeId: String,
-    ): String {
-        val currentType = FeedType.fromWireValue(existingLocal.feedType)
-        val canToggle =
-            requestedFeedType != null &&
-                (requestedFeedType == FeedType.RSS || requestedFeedType == FeedType.PODCAST) &&
-                (currentType == FeedType.RSS || currentType == FeedType.PODCAST) &&
-                currentType != requestedFeedType
-        if (!canToggle) return existingLocal.feedType
-        dao.updateFeedTypeGraph(
-            feedId = existingLocal.id,
-            targetFeedType = requestedFeedType.wireValue,
-            markDirty = markDirty,
-            nodeId = nodeId,
-        )
-        return requestedFeedType.wireValue
-    }
 
     fun subscribeFeedInBackground(
         inputUrl: String,
         titleOverride: String? = null,
         feedType: FeedType? = null,
         onComplete: (Result<SaveUrlResult>) -> Unit = {},
-    ) {
-        val scope = backgroundScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        scope.launch {
-            val result =
-                discoverAndSubscribeFeed(
-                    inputUrl = inputUrl,
-                    titleOverride = titleOverride,
-                    feedType = feedType,
-                )
-            onComplete(result)
-        }
-    }
+    ) =
+        feeds.subscribeFeedInBackground(
+            inputUrl = inputUrl,
+            titleOverride = titleOverride,
+            feedType = feedType,
+            onComplete = onComplete,
+        )
 
     internal suspend fun discoverServer(
         tailnetDomains: List<String> = emptyList()
-    ): Result<String> = runSuspendCatching {
-        val savedUrl = settings.settings.first().serverUrl
-        val domains = tailnetDomains.ifEmpty { networkTierProvider.activeTailnetDomains() }
-        val discovered =
-            serverApi.discoverServer(
-                tailnetDomains = domains,
-                extraCandidates = tailscaleHttpsUpgrades(savedUrl),
-            )
-                ?: error(
-                    "No Roche server found on Tailnet (ensure Tailscale is active and 'roche serve' is running)"
-                )
-        val preferredUrl = normalizeServerUrl(discovered.preferredUrl)
-        check(preferredUrl.isNotBlank()) { "Discovered server returned an invalid URL" }
-        settings.update { current ->
-            val preservedToken =
-                if (keepTokenOnDiscovery(current.serverUrl, preferredUrl)) {
-                    current.bearerToken
-                } else {
-                    ""
-                }
-            current.copy(serverUrl = preferredUrl, bearerToken = preservedToken)
-        }
-        preferredUrl
-    }
+    ): Result<String> = sync.discoverServer(tailnetDomains)
 
     suspend fun pairWithCode(
         serverUrl: String,
         pairingCode: String,
         deviceName: String,
-    ): Result<String> = runSuspendCatching {
-        val (parsedUrl, cleanCode) = parsePairingInput(serverUrl, pairingCode)
-        check(cleanCode.isNotBlank()) { "Enter a valid pairing code" }
-        val resolvedUrl =
-            if (parsedUrl.isNotBlank()) {
-                parsedUrl
-            } else {
-                val savedUrl = normalizeServerUrl(settings.settings.first().serverUrl)
-                if (
-                    savedUrl.startsWith("https://", ignoreCase = true) ||
-                        savedUrl.startsWith("http://localhost", ignoreCase = true) ||
-                        savedUrl.startsWith("http://127.", ignoreCase = true)
-                ) {
-                    savedUrl
-                } else {
-                    serverApi
-                        .discoverServer(
-                            tailnetDomains = networkTierProvider.activeTailnetDomains(),
-                            extraCandidates = tailscaleHttpsUpgrades(savedUrl),
-                        )
-                        ?.let { normalizeServerUrl(it.preferredUrl) }
-                        .orEmpty()
-                }
-            }
-        check(resolvedUrl.isNotBlank()) {
-            "Could not auto-discover Roche server on Tailnet; paste the full https://...#code bundle"
-        }
-        val token =
-            serverApi.pairDevice(
-                serverUrl = resolvedUrl,
-                code = cleanCode,
-                deviceName = deviceName.trim().ifBlank { "Roche Android" },
-            )
-        settings.update { it.copy(serverUrl = resolvedUrl, bearerToken = token) }
-        recordSyncStatus(
-            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-            lastError = null,
-            isAuthError = false,
-        )
-        token
-    }
-
-    private inline fun <T> withSyncIndicator(block: () -> T): T {
-        if (activeSyncCount.getAndIncrement() == 0) {
-            _isSyncActive.value = true
-        }
-        return try {
-            block()
-        } finally {
-            if (activeSyncCount.decrementAndGet() <= 0) {
-                activeSyncCount.set(0)
-                _isSyncActive.value = false
-            }
-        }
-    }
-
-    suspend fun syncWithServer(): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            syncMutex.withLock {
-                val result = runSuspendCatching {
-                    catalog.ensureSystemSeeded()
-                    val currentSettings = settings.settings.first()
-                    val currentTier = networkTierProvider.currentNetworkTier()
-                    if (currentSettings.serverUrl.isBlank()) {
-                        check(currentTier != NetworkTier.OFFLINE) { "Device is currently offline" }
-                        pollOfflineLocalSources(currentSettings.peerId)
-                    } else {
-                        check(currentSettings.bearerToken.isNotBlank()) {
-                            "Pair device in Settings before syncing"
-                        }
-                        val syncedCount =
-                            peerSyncCoordinator(currentTier).syncAndCooperativePoll(currentSettings)
-                                ?: error("Peer sync endpoint unavailable on server")
-                        offlineCacheManager.autoDownloadNewEpisodes()
-                        syncedCount
-                    }
-                }
-                result
-                    .onSuccess {
-                        recordSyncStatus(
-                            lastSyncedAtIso = nowUtcIso(),
-                            lastError = null,
-                            isAuthError = false,
-                        )
-                    }
-                    .onFailure { err ->
-                        RocheLog.warn(LOG_TAG, "Sync failed", err)
-                        recordSyncStatus(
-                            lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
-                            lastError = err.message ?: "Sync failed",
-                            isAuthError = isAuthFailure(err),
-                        )
-                    }
-                result
-            }
-        }
-    }
-
-    private suspend fun pollOfflineLocalSources(peerId: String): Int {
-        database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-        val pollOutcome =
-            pollCooperativeFeedsOnDevice(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                localPeerId = peerId,
-                activePeers = emptyList(),
-                writeLock = database.writeLock,
-            )
-        val boardPollOutcome =
-            pollCooperativeBoardsOnDevice(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                localPeerId = peerId,
-                activePeers = emptyList(),
-                adapterRegistry = boardAdapterRegistry,
-                writeLock = database.writeLock,
-            )
-        offlineCacheManager.autoDownloadNewEpisodes()
-        return pollOutcome.polledFeedsCount + boardPollOutcome.polledFeedsCount
-    }
-
-    private suspend fun recordSyncStatus(
-        lastSyncedAtIso: String?,
-        lastError: String?,
-        isAuthError: Boolean,
-    ) {
-        val next =
-            SyncStatusState(
-                lastSyncedAtIso = lastSyncedAtIso,
-                lastError = lastError,
-                isAuthError = isAuthError,
-            )
-        _syncStatus.value = next
-        runSuspendCatching {
-            database.inWriteTx {
-                if (lastSyncedAtIso != null) {
-                    dao.upsertLocalSyncFlag(
-                        LocalSyncFlagEntity(FLAG_LAST_SYNCED_AT_ISO, lastSyncedAtIso)
-                    )
-                }
-                if (lastError != null) {
-                    dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_ERROR, lastError))
-                } else {
-                    dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_ERROR)
-                }
-                if (isAuthError) {
-                    dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_AUTH_ERROR, "1"))
-                } else {
-                    dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_AUTH_ERROR)
-                }
-            }
-        }
-            .onFailure { err -> RocheLog.warn(LOG_TAG, "Failed persisting sync status", err) }
-    }
-
-    suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            syncMutex.withLock {
-                runSuspendCatching {
-                    catalog.ensureSystemSeeded()
-                    val currentTier = networkTierProvider.currentNetworkTier()
-                    check(currentTier != NetworkTier.OFFLINE) { "Device is currently offline" }
-                    val currentSettings = settings.settings.first()
-                    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-                    val pollOutcome =
-                        pollCooperativeFeedsOnDevice(
-                            dao = dao,
-                            publicWebFetcher = publicWebFetcher,
-                            localPeerId = currentSettings.peerId,
-                            activePeers = activePeersFlow.value,
-                            writeLock = database.writeLock,
-                        )
-                    val boardPollOutcome =
-                        pollCooperativeBoardsOnDevice(
-                            dao = dao,
-                            publicWebFetcher = publicWebFetcher,
-                            localPeerId = currentSettings.peerId,
-                            activePeers = activePeersFlow.value,
-                            adapterRegistry = boardAdapterRegistry,
-                            writeLock = database.writeLock,
-                        )
-                    val totalPolled =
-                        pollOutcome.polledFeedsCount + boardPollOutcome.polledFeedsCount
-                    if (totalPolled > 0 && resolveAuthorizedServer(currentSettings) != null) {
-                        runSuspendCatching {
-                            peerSyncCoordinator(currentTier)
-                                .syncAndCooperativePoll(
-                                    currentSettings = currentSettings,
-                                    initialWeightOverride =
-                                        boardPollOutcome.measuredWeight
-                                            ?: pollOutcome.measuredWeight,
-                                )
-                        }
-                            .onFailure { err ->
-                                RocheLog.warn(LOG_TAG, "Post-poll sync failed", err)
-                            }
-                    }
-                    offlineCacheManager.autoDownloadNewEpisodes()
-                    totalPolled
-                }
-            }
-        }
-    }
-
-    suspend fun runBackgroundPeerSyncAndPoll(): Result<Int> {
-        val currentTier = networkTierProvider.currentNetworkTier()
-        if (currentTier == NetworkTier.OFFLINE) return Result.success(0)
-        val currentSettings = settings.settings.first()
-        if (resolveAuthorizedServer(currentSettings) != null) {
-            val syncResult = syncWithServer()
-            if (syncResult.isSuccess) return syncResult
-        }
-        return withSyncIndicator {
-            syncMutex.withLock {
-                runSuspendCatching {
-                    catalog.ensureSystemSeeded()
-                    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-                    val feedsPolled =
-                        pollCooperativeFeedsOnDevice(
-                                dao = dao,
-                                publicWebFetcher = publicWebFetcher,
-                                localPeerId = currentSettings.peerId,
-                                activePeers = activePeersFlow.value,
-                                writeLock = database.writeLock,
-                            )
-                            .polledFeedsCount
-                    val boardsPolled =
-                        pollCooperativeBoardsOnDevice(
-                                dao = dao,
-                                publicWebFetcher = publicWebFetcher,
-                                localPeerId = currentSettings.peerId,
-                                activePeers = activePeersFlow.value,
-                                adapterRegistry = boardAdapterRegistry,
-                                writeLock = database.writeLock,
-                            )
-                            .polledFeedsCount
-                    feedsPolled + boardsPolled
-                }
-            }
-        }
-    }
-
-    private suspend fun currentLocalPeerId(): String =
-        settings.settings.first().peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-
-    private fun triggerBackgroundSync() {
-        val scope = backgroundScope ?: return
-        backgroundSyncPending.set(true)
-        if (!backgroundSyncRunning.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                while (backgroundSyncPending.compareAndSet(true, false)) {
-                    if (canRunBackgroundSync()) {
-                        syncWithServer()
-                    } else {
-                        backgroundSyncPending.set(false)
-                    }
-                }
-            } finally {
-                backgroundSyncRunning.set(false)
-                if (backgroundSyncPending.get()) {
-                    triggerBackgroundSync()
-                }
-            }
-        }
-    }
-
-    private data class AuthorizedServerEndpoint(val serverUrl: String, val bearerToken: String)
-
-    private fun resolveAuthorizedServer(currentSettings: Settings): AuthorizedServerEndpoint? {
-        val url = currentSettings.serverUrl
-        val token = currentSettings.bearerToken
-        return if (url.isNotBlank() && token.isNotBlank() && isServerSyncAllowedByTransport(url)) {
-            AuthorizedServerEndpoint(serverUrl = url, bearerToken = token)
-        } else {
-            null
-        }
-    }
-
-    private suspend fun canRunBackgroundSync(): Boolean {
-        if (currentNetworkTier() == NetworkTier.OFFLINE) return false
-        return resolveAuthorizedServer(settings.settings.first()) != null
-    }
-
-    private fun isServerSyncAllowedByTransport(serverUrl: String): Boolean =
-        PublicUrlValidator.isServerEndpointAllowed(
-            rawServerUrl = serverUrl,
-            isVpnActive = networkTierProvider::isVpnTransportActive,
+    ): Result<String> =
+        sync.pairWithCode(
+            serverUrl = serverUrl,
+            pairingCode = pairingCode,
+            deviceName = deviceName,
         )
 
-    private fun peerSyncCoordinator(networkTier: NetworkTier): PeerSyncCoordinator =
-        PeerSyncCoordinator(
-            dao = dao,
-            serverApi = serverApi,
-            publicWebFetcher = publicWebFetcher,
-            networkTier = networkTier,
-            catalogStore = catalog,
-            writeLock = database.writeLock,
-            onPeersUpdated = { activePeersFlow.value = it },
-            onSyncCursorUpdated = { cursor ->
-                settings.update { it.copy(lastPeerSyncCursor = cursor) }
-            },
-        )
+    suspend fun syncWithServer(): Result<Int> = sync.syncWithServer()
 
-    internal suspend fun markFeedItemFinished(itemId: String): String? {
-        var evictAudioCache = false
-        val result =
-            itemMutationMutex.withLock {
-                dao.getItemStateById(itemId)?.let { state ->
-                    val isAudioItem =
-                        state.contentType.equals(AUDIO_CONTENT_TYPE, ignoreCase = true) ||
-                            !state.audioUrl.isNullOrBlank()
-                    evictAudioCache = state.isCachedOffline && isAudioItem
-                    val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowUtcIso()
-                    dao.setItemStatusAndReadAt(
-                        itemId,
-                        ItemStatus.ARCHIVED.wireValue,
-                        finishTs,
-                        currentLocalPeerId(),
-                    )
-                    catalog.logFeedItemCompletion(itemId)
-                }
-            } ?: return null
-        if (evictAudioCache) {
-            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
-        }
-        triggerBackgroundSync()
-        return result
-    }
+    suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = sync.pollDueFeedsOnDeviceNow()
 
-    internal suspend fun unfinishFeedItem(itemId: String): Boolean {
-        val nodeId = currentLocalPeerId()
-        val updated = database.inWriteTx {
-            val state = dao.getItemStateById(itemId)
-            if (state == null) {
-                false
-            } else {
-                val nowIso = nowUtcIso()
-                deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
-                dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
-                dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-                true
-            }
-        }
-        if (updated) {
-            triggerBackgroundSync()
-        }
-        return updated
-    }
+    suspend fun runBackgroundPeerSyncAndPoll(): Result<Int> = sync.runBackgroundPeerSyncAndPoll()
 
-    internal suspend fun prepareFeedItemForRank(itemId: String): Pair<String, EntryKind>? {
-        if (dao.getItemById(itemId) == null) return null
-        val resolvedId = catalog.followMergedId(itemId) ?: itemId
-        val kind =
-            dao.getEntryById(resolvedId)?.let { EntryKind.fromWireValue(it.kind) }
-                ?: EntryKind.ARTICLE
-        return resolvedId to kind
-    }
+    internal suspend fun markFeedItemFinished(itemId: String): String? =
+        inbox.markFeedItemFinished(itemId)
 
-    private suspend fun maybeAutoFinishFromProgress(
-        itemId: String,
-        progress: Double,
-        fromAudioPlayback: Boolean? = null,
-    ) {
-        if (progress < AUTO_FINISH_PROGRESS_THRESHOLD) return
-        val state = dao.getItemStateById(itemId) ?: return
-        if (!shouldAutoFinishState(state, fromAudioPlayback)) return
-        val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowUtcIso()
-        dao.setItemStatusAndReadAt(
-            itemId,
-            ItemStatus.ARCHIVED.wireValue,
-            finishTs,
-            currentLocalPeerId(),
-        )
-        catalog.logItemCompletionIfUnlogged(itemId)
-    }
+    internal suspend fun unfinishFeedItem(itemId: String): Boolean = inbox.unfinishFeedItem(itemId)
 
-    private fun shouldAutoFinishState(
-        state: com.grayvines.roche.data.local.ItemStateRow,
-        fromAudioPlayback: Boolean?,
-    ): Boolean {
-        val isPodcastOrAudioOnly =
-            state.entryKind.equals(ENTRY_KIND_PODCAST_EPISODE, ignoreCase = true) ||
-                state.contentType.equals(AUDIO_CONTENT_TYPE, ignoreCase = true)
-        val hasAudio = isPodcastOrAudioOnly || !state.audioUrl.isNullOrBlank()
-        val isVideo = !hasAudio && state.contentType.equals("video", ignoreCase = true)
-        return when {
-            isVideo -> false
-            fromAudioPlayback == true -> hasAudio
-            fromAudioPlayback == false -> !isPodcastOrAudioOnly
-            else -> true
-        }
-    }
-
-    // --- Boards API ---
+    internal suspend fun prepareFeedItemForRank(itemId: String): Pair<String, EntryKind>? =
+        inbox.prepareFeedItemForRank(itemId)
 
     suspend fun createBoard(
         adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS,
         sectionOrUrl: String,
         title: String? = null,
         pollInterval: Int = DEFAULT_BOARD_POLL_INTERVAL_MINUTES,
-    ): Result<BoardSummary> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val section =
-                    when (adapterType) {
-                        BoardAdapterType.HACKER_NEWS ->
-                            HackerNewsSection.fromSectionOrUrl(sectionOrUrl)
-                                ?: throw IllegalArgumentException(
-                                    "Unsupported Hacker News section or URL: $sectionOrUrl"
-                                )
-                    }
-                val currentSettings = settings.settings.first()
-                val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-                val created = database.inWriteTx {
-                    dao.createOrReactivateBoardInTx(
-                        adapterType = adapterType,
-                        sourceKey = section.sourceKey,
-                        sourceUrl = section.sourceUrl,
-                        sourceConfigJson = section.sourceConfigJson,
-                        title = title,
-                        defaultTitle = section.defaultTitle,
-                        orderMode = section.orderMode.wireValue,
-                        pollInterval = pollInterval,
-                        nodeId = nodeId,
-                    )
-                }
-                if (networkTierProvider.currentNetworkTier() != NetworkTier.OFFLINE) {
-                    pollBoardBestEffort(created, currentSettings.peerId)
-                }
-                triggerBackgroundSync()
-                loadBoardSummaryFromDao(created.id) ?: buildBoardSummary(created, emptyList())
-            }
-        }
-    }
-
-    private suspend fun pollBoardBestEffort(board: BoardEntity, peerId: String) {
-        LocalBoardPoller.pollBoard(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                board = board,
-                localPeerId = peerId,
-                adapterRegistry = boardAdapterRegistry,
-                writeLock = database.writeLock,
-            )
-            .onFailure { err ->
-                RocheLog.warn(LOG_TAG, "Initial poll failed for board ${board.sourceUrl}", err)
-            }
-    }
+    ): Result<BoardSummary> =
+        boards.createBoard(
+            adapterType = adapterType,
+            sectionOrUrl = sectionOrUrl,
+            title = title,
+            pollInterval = pollInterval,
+        )
 
     suspend fun updateBoard(
         boardId: String,
@@ -2267,197 +455,35 @@ class RocheRepository(
         isActive: Boolean? = null,
         orderMode: BoardOrderMode? = null,
     ): Result<BoardSummary> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val nodeId = currentLocalPeerId()
-                val updated = database.inWriteTx {
-                    dao.updateBoardConfigInTx(
-                        boardId = boardId,
-                        title = title,
-                        pollInterval = pollInterval,
-                        isActive = isActive,
-                        orderMode = orderMode,
-                        nodeId = nodeId,
-                    )
-                }
-                triggerBackgroundSync()
-                loadBoardSummaryFromDao(updated.id) ?: buildBoardSummary(updated, emptyList())
-            }
-        }
+        boards.updateBoard(
+            boardId = boardId,
+            title = title,
+            pollInterval = pollInterval,
+            isActive = isActive,
+            orderMode = orderMode,
+        )
 
-    suspend fun deleteBoard(boardId: String): Result<String> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val nodeId = currentLocalPeerId()
-                val deletedTitle = database.inWriteTx {
-                    dao.deleteBoardWithTombstonesInTx(boardId, nodeId)
-                }
-                boardReaderCache.clear()
-                triggerBackgroundSync()
-                deletedTitle ?: boardId
-            }
-        }
+    suspend fun deleteBoard(boardId: String): Result<String> = boards.deleteBoard(boardId)
 
-    suspend fun refreshBoard(boardId: String): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                catalog.ensureSystemSeeded()
-                check(networkTierProvider.currentNetworkTier() != NetworkTier.OFFLINE) {
-                    OFFLINE_BOARD_REFRESH_ERROR
-                }
-                val currentSettings = settings.settings.first()
-                val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
-                val localPoll =
-                    LocalBoardPoller.pollBoard(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        board = board,
-                        localPeerId = currentSettings.peerId,
-                        adapterRegistry = boardAdapterRegistry,
-                        writeLock = database.writeLock,
-                    )
-                if (resolveAuthorizedServer(currentSettings) != null) {
-                    val syncOutcome = syncWithServer()
-                    if (localPoll.isFailure && syncOutcome.isFailure) {
-                        localPoll.getOrThrow()
-                    }
-                } else {
-                    localPoll.getOrThrow()
-                }
-                localPoll.getOrDefault(dao.countBoardItems(boardId))
-            }
-        }
-    }
+    suspend fun refreshBoard(boardId: String): Result<Int> = boards.refreshBoard(boardId)
 
-    suspend fun refreshAllBoards(): Result<Int> = withSyncIndicator {
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                catalog.ensureSystemSeeded()
-                check(networkTierProvider.currentNetworkTier() != NetworkTier.OFFLINE) {
-                    OFFLINE_BOARD_REFRESH_ERROR
-                }
-                val currentSettings = settings.settings.first()
-                database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
-                val activeBoards = dao.getActiveBoards()
-                var polledCount = 0
-                for (board in activeBoards) {
-                    val outcome =
-                        LocalBoardPoller.pollBoard(
-                            dao = dao,
-                            publicWebFetcher = publicWebFetcher,
-                            board = board,
-                            localPeerId = currentSettings.peerId,
-                            adapterRegistry = boardAdapterRegistry,
-                            writeLock = database.writeLock,
-                        )
-                    if (outcome.isSuccess) {
-                        polledCount++
-                    }
-                }
-                if (resolveAuthorizedServer(currentSettings) != null) {
-                    syncWithServer()
-                }
-                polledCount
-            }
-        }
-    }
+    suspend fun refreshAllBoards(): Result<Int> = boards.refreshAllBoards()
 
     suspend fun fetchLiveBoardPage(
         boardId: String,
         offset: Int,
         limit: Int = BOARD_DEFAULT_PAGE_SIZE,
     ): Result<BoardPageResult> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
-                val adapter =
-                    boardAdapterRegistry.resolve(board.adapterType)
-                        ?: error("Unsupported board adapter: ${board.adapterType}")
-                val safeOffset = offset.coerceAtLeast(0)
-                val safeLimit = limit.coerceAtLeast(1)
-                val batch =
-                    adapter
-                        .fetchPage(
-                            sourceKey = board.sourceKey,
-                            sourceConfigJson = board.sourceConfigJson,
-                            offset = safeOffset,
-                            limit = safeLimit,
-                        )
-                        .getOrThrow()
-                val dedupKeys =
-                    batch.items.map { candidate ->
-                        BoardDedupKey(board.adapterType, candidate.url, candidate.externalId)
-                    }
-                val dedup = loadScopedBoardDedupLookup(dao, dedupKeys)
-                val statesByExtId =
-                    dao.getBoardItemStatesForBoard(board.id).associateBy { it.externalId }
-                val projected =
-                    batch.items.map { candidate ->
-                        projectBoardCandidateView(
-                            board = board,
-                            candidate = candidate,
-                            fetchedAtIso = batch.fetchedAtIso,
-                            state = statesByExtId[candidate.externalId],
-                            dedup = dedup,
-                            isEphemeralPageItem = true,
-                        )
-                    }
-                BoardPageResult(
-                    items = projected,
-                    offset = safeOffset,
-                    nextOffset = batch.nextOffset,
-                    totalAvailable = batch.totalAvailable,
-                    hasMore = batch.nextOffset < batch.totalAvailable,
-                )
-            }
-        }
+        boards.fetchLiveBoardPage(boardId = boardId, offset = offset, limit = limit)
 
-    suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean {
-        val nodeId = currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.markBoardItemSeenInTx(
-                boardId = boardId,
-                externalId = externalId,
-                nodeId = nodeId,
-            )
-        }
-        if (changed) {
-            triggerBackgroundSync()
-        }
-        return changed
-    }
+    suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean =
+        boards.markBoardItemSeen(boardId = boardId, externalId = externalId)
 
-    suspend fun dismissBoardItem(boardId: String, externalId: String): Boolean {
-        val nodeId = currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.setBoardItemDismissedInTx(
-                boardId = boardId,
-                externalId = externalId,
-                dismissed = true,
-                nodeId = nodeId,
-            )
-        }
-        if (changed) {
-            triggerBackgroundSync()
-        }
-        return changed
-    }
+    suspend fun dismissBoardItem(boardId: String, externalId: String): Boolean =
+        boards.dismissBoardItem(boardId = boardId, externalId = externalId)
 
-    suspend fun undismissBoardItem(boardId: String, externalId: String): Boolean {
-        val nodeId = currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.setBoardItemDismissedInTx(
-                boardId = boardId,
-                externalId = externalId,
-                dismissed = false,
-                nodeId = nodeId,
-            )
-        }
-        if (changed) {
-            triggerBackgroundSync()
-        }
-        return changed
-    }
+    suspend fun undismissBoardItem(boardId: String, externalId: String): Boolean =
+        boards.undismissBoardItem(boardId = boardId, externalId = externalId)
 
     suspend fun loadBoardItemReader(
         boardId: String,
@@ -2465,57 +491,20 @@ class RocheRepository(
         fallbackItem: BoardItemView? = null,
         forceRefresh: Boolean = false,
     ): Result<BoardReaderContent> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
-                markBoardItemSeen(boardId, externalId)
-                loadBoardItemReaderContent(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    adapterRegistry = boardAdapterRegistry,
-                    readerCache = boardReaderCache,
-                    board = board,
-                    externalId = externalId,
-                    fallbackItem = fallbackItem,
-                    forceRefresh = forceRefresh,
-                ) ?: error("Board item not found: $externalId")
-            }
-        }
+        boards.loadBoardItemReader(
+            boardId = boardId,
+            externalId = externalId,
+            fallbackItem = fallbackItem,
+            forceRefresh = forceRefresh,
+        )
 
     suspend fun unfinishBoardItem(
         boardId: String,
         externalId: String,
         entryId: String,
     ): Result<Unit> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val resolvedId = catalog.followMergedId(entryId) ?: entryId
-                val nodeId = currentLocalPeerId()
-                val updated = database.inWriteTx {
-                    if (dao.getEntryById(resolvedId) == null) {
-                        false
-                    } else {
-                        val nowIso = nowUtcIso()
-                        deleteConsumedLogsInDao(dao, resolvedId, nowIso, nodeId)
-                        dao.setItemStatusAndReadAt(
-                            itemId = resolvedId,
-                            status = ItemStatus.UNREAD.wireValue,
-                            readAt = null,
-                            nodeId = nodeId,
-                            restoreToWantToRead = false,
-                        )
-                        dao.setItemReadProgress(resolvedId, MIN_READ_PROGRESS, null, nodeId)
-                        true
-                    }
-                }
-                if (updated) {
-                    markBoardItemSeen(boardId, externalId)
-                    triggerBackgroundSync()
-                }
-            }
-        }
+        boards.unfinishBoardItem(boardId = boardId, externalId = externalId, entryId = entryId)
 
-    @Suppress("LongParameterList")
     suspend fun promoteBoardItem(
         boardId: String,
         externalId: String,
@@ -2526,71 +515,16 @@ class RocheRepository(
         tagName: String? = null,
         listId: String? = null,
     ): Result<BoardPromoteResult> =
-        withContext(Dispatchers.Default) {
-            runSuspendCatching {
-                val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
-                val resolvedItem =
-                    resolveBoardItemForAction(
-                        dao = dao,
-                        adapterRegistry = boardAdapterRegistry,
-                        board = board,
-                        externalId = externalId,
-                        fallbackItem = fallbackItem,
-                    ) ?: error("Board item not found: $externalId")
-                val cachedExtract = boardReaderCache.get(resolvedItem.url)
-                val effectiveHtml =
-                    extractedHtml?.takeIf { it.isNotBlank() } ?: cachedExtract?.contentHtml
-                val nodeId = currentLocalPeerId()
-                catalog.ensureSystemSeeded()
-                val commit = database.inWriteTx {
-                    dao.promoteBoardItemInTx(
-                        BoardPromoteParams(
-                            board = board,
-                            item = resolvedItem,
-                            action = action,
-                            extractedHtml = effectiveHtml,
-                            extractedSummary = cachedExtract?.summary,
-                            extractedAuthor = cachedExtract?.author,
-                            extractedThumbnailUrl = cachedExtract?.thumbnailUrl,
-                            notes = notes,
-                            tagName = tagName,
-                            listId = listId,
-                            nodeId = nodeId,
-                        )
-                    )
-                }
-                if (commit.needsHtmlEnrichment && backgroundScope != null) {
-                    launchWantToReadEnrichment(
-                        itemId = commit.result.entryId,
-                        url = canonicalArxivAbstractUrl(resolvedItem.url) ?: resolvedItem.url,
-                        hasUserTitleOverride = true,
-                        pdfInputStream = null,
-                    )
-                } else {
-                    triggerBackgroundSync()
-                }
-                commit.result
-            }
-        }
-
-    private suspend fun loadBoardSummaryFromDao(boardId: String): BoardSummary? {
-        val board = dao.getBoardById(boardId) ?: return null
-        val items = dao.getBoardItemsForBoard(boardId)
-        val statesByExtId = dao.getBoardItemStatesForBoard(boardId).associateBy { it.externalId }
-        val dedupKeys = items.map { item ->
-            BoardDedupKey(board.adapterType, item.url, item.externalId)
-        }
-        val dedup = loadScopedBoardDedupLookup(dao, dedupKeys)
-        val projected = items.map { item ->
-            projectBoardItemView(
-                board = board,
-                item = item,
-                state = statesByExtId[item.externalId],
-                dedup = dedup,
-            )
-        }
-        return buildBoardSummary(board, projected)
-    }
+        boards.promoteBoardItem(
+            boardId = boardId,
+            externalId = externalId,
+            action = action,
+            fallbackItem = fallbackItem,
+            extractedHtml = extractedHtml,
+            notes = notes,
+            tagName = tagName,
+            listId = listId,
+        )
 
     companion object {
         fun filterEntries(
@@ -2610,49 +544,159 @@ class RocheRepository(
     }
 }
 
-private const val LOG_TAG = "RocheRepository"
-private const val DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT = 24
-private const val OFFLINE_BOARD_REFRESH_ERROR = "Offline — connect to refresh boards"
-
-internal fun missingFeedError(feedId: String): Nothing = error("Feed not found: $feedId")
-
-internal fun missingBoardError(boardId: String): Nothing = error("Board not found: $boardId")
-
-private const val FLAG_LAST_SYNCED_AT_ISO = "last_synced_at_iso"
-private const val FLAG_LAST_SYNC_ERROR = "last_sync_error"
-private const val FLAG_LAST_SYNC_AUTH_ERROR = "last_sync_auth_error"
-private const val HTTP_UNAUTHORIZED = 401
-private const val HTTP_FORBIDDEN = 403
-private const val AUDIO_CONTENT_TYPE = "audio"
-private const val MIN_READ_PROGRESS = 0.0
-private const val MAX_READ_PROGRESS = 1.0
-private const val AUTO_FINISH_PROGRESS_THRESHOLD = 0.98
-
-internal fun isAuthFailure(error: Throwable): Boolean =
-    when (error) {
-        is ProblemDetailsException ->
-            error.statusCode == HTTP_UNAUTHORIZED || error.statusCode == HTTP_FORBIDDEN
-        is HttpStatusException ->
-            error.statusCode == HTTP_UNAUTHORIZED || error.statusCode == HTTP_FORBIDDEN
-        else -> false
+@Suppress("LongParameterList")
+internal fun buildRepositoryComponents(
+    database: RocheDatabase,
+    serverApi: RocheServerApi,
+    settings: SettingsRepository,
+    cacheDir: File?,
+    networkTierProvider: NetworkTierProvider,
+    backgroundScope: CoroutineScope?,
+    albumStreamingResolver: AlbumStreamingResolver?,
+    thumbnailDiskCache: ThumbnailDiskCache,
+    catalogStore: CatalogStore?,
+    publicWebFetcher: PublicWebFetcher,
+    maxOfflineCacheBytes: Long,
+): RocheRepositoryComponents {
+    require(catalogStore == null || catalogStore.writeLock === database.writeLock) {
+        "CatalogStore must share database.writeLock"
     }
+    val offlineCacheManager =
+        OfflineCacheManager(
+            dao = database.dao(),
+            serverApi = serverApi,
+            publicWebFetcher = publicWebFetcher,
+            settings = settings,
+            cacheDir = cacheDir,
+            thumbnailDiskCache = thumbnailDiskCache,
+            maxOfflineCacheBytes = maxOfflineCacheBytes,
+            writeLock = database.writeLock,
+        )
+    val boardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher)
+    val (syncManager, resolvedCatalog) =
+        buildSyncAndCatalog(
+            database = database,
+            serverApi = serverApi,
+            settings = settings,
+            networkTierProvider = networkTierProvider,
+            publicWebFetcher = publicWebFetcher,
+            boardAdapterRegistry = boardAdapterRegistry,
+            offlineCacheManager = offlineCacheManager,
+            catalogStore = catalogStore,
+            backgroundScope = backgroundScope,
+        )
+    return buildDomainRepositories(
+        database = database,
+        serverApi = serverApi,
+        settings = settings,
+        cacheDir = cacheDir,
+        backgroundScope = backgroundScope,
+        albumStreamingResolver = albumStreamingResolver,
+        publicWebFetcher = publicWebFetcher,
+        offlineCacheManager = offlineCacheManager,
+        boardAdapterRegistry = boardAdapterRegistry,
+        syncManager = syncManager,
+        resolvedCatalog = resolvedCatalog,
+    )
+}
 
-internal fun sanitizeSnippetExcerpt(raw: String): String =
-    raw.replace(SNIPPET_HTML_TAG_REGEX, " ").replace(SNIPPET_WHITESPACE_REGEX, " ").trim()
+@Suppress("LongParameterList")
+private fun buildDomainRepositories(
+    database: RocheDatabase,
+    serverApi: RocheServerApi,
+    settings: SettingsRepository,
+    cacheDir: File?,
+    backgroundScope: CoroutineScope?,
+    albumStreamingResolver: AlbumStreamingResolver?,
+    publicWebFetcher: PublicWebFetcher,
+    offlineCacheManager: OfflineCacheManager,
+    boardAdapterRegistry: BoardAdapterRegistry,
+    syncManager: SyncManager,
+    resolvedCatalog: CatalogStore,
+): RocheRepositoryComponents {
+    val snapshotStream =
+        WorkspaceSnapshotStream(
+            database = database,
+            catalog = resolvedCatalog,
+            syncManager = syncManager,
+        )
+    val inbox =
+        InboxRepository(
+            database = database,
+            catalog = resolvedCatalog,
+            offlineCacheManager = offlineCacheManager,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+            mutationNotifier = syncManager,
+            latestSnapshotProvider = { snapshotStream.latestSnapshot },
+            cacheDir = cacheDir,
+        )
+    val feeds =
+        FeedRepository(
+            database = database,
+            serverApi = serverApi,
+            publicWebFetcher = publicWebFetcher,
+            settings = settings,
+            catalog = resolvedCatalog,
+            offlineCacheManager = offlineCacheManager,
+            syncManager = syncManager,
+            mutationNotifier = syncManager,
+            cacheDir = cacheDir,
+            backgroundScope = backgroundScope,
+        )
+    val boards =
+        BoardRepository(
+            database = database,
+            publicWebFetcher = publicWebFetcher,
+            settings = settings,
+            catalog = resolvedCatalog,
+            boardAdapterRegistry = boardAdapterRegistry,
+            syncManager = syncManager,
+            feedRepository = feeds,
+        )
+    return RocheRepositoryComponents(
+        sync = syncManager,
+        catalog = resolvedCatalog,
+        snapshotStream = snapshotStream,
+        inbox = inbox,
+        feeds = feeds,
+        boards = boards,
+        albumStreamingResolver = albumStreamingResolver,
+    )
+}
 
-private val SNIPPET_HTML_TAG_REGEX = Regex("""<[^>]*>""")
-private val SNIPPET_WHITESPACE_REGEX = Regex("""\s+""")
-
-internal suspend fun resolveArchiveBatchTargetIds(
-    dao: RocheDao,
-    entryIds: List<String>,
-    feedId: String?,
-    allUnread: Boolean,
-): Set<String> {
-    if (entryIds.isNotEmpty()) return entryIds.toSet()
-    if (!feedId.isNullOrBlank()) return dao.getUnarchivedItemIdsForFeed(feedId).toSet()
-    if (allUnread) {
-        return dao.getUnarchivedItemStates().mapTo(HashSet()) { it.id }
-    }
-    return emptySet()
+@Suppress("LongParameterList")
+private fun buildSyncAndCatalog(
+    database: RocheDatabase,
+    serverApi: RocheServerApi,
+    settings: SettingsRepository,
+    networkTierProvider: NetworkTierProvider,
+    publicWebFetcher: PublicWebFetcher,
+    boardAdapterRegistry: BoardAdapterRegistry,
+    offlineCacheManager: OfflineCacheManager,
+    catalogStore: CatalogStore?,
+    backgroundScope: CoroutineScope?,
+): Pair<SyncManager, CatalogStore> {
+    val catalogRef = AtomicReference<CatalogStore?>(null)
+    val syncManager =
+        SyncManager(
+            database = database,
+            serverApi = serverApi,
+            settings = settings,
+            networkTierProvider = networkTierProvider,
+            publicWebFetcher = publicWebFetcher,
+            boardAdapterRegistry = boardAdapterRegistry,
+            offlineCacheManager = offlineCacheManager,
+            catalogProvider = { checkNotNull(catalogRef.get()) { "CatalogStore not initialized" } },
+            backgroundScope = backgroundScope,
+        )
+    val resolvedCatalog =
+        catalogStore
+            ?: CatalogStore(
+                dao = database.dao(),
+                writeLock = database.writeLock,
+                mutationNotifier = syncManager,
+                localPeerIdProvider = syncManager::currentLocalPeerId,
+            )
+    catalogRef.set(resolvedCatalog)
+    return syncManager to resolvedCatalog
 }

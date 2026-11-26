@@ -4,6 +4,7 @@ package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.HlcTimestamp
+import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COMPARISON
@@ -36,7 +37,6 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,10 +45,9 @@ class CatalogStore(
     private val dao: RocheDao,
     internal val writeLock: DbWriteLock,
     private val random: Random = Random.Default,
-    onLocalMutation: () -> Unit = {},
+    private val mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
 ) {
-    private val localMutationCallback = AtomicReference(onLocalMutation)
     private val seeder =
         CatalogSeeder(
             dao = dao,
@@ -1116,53 +1115,37 @@ class CatalogStore(
         return deleted
     }
 
-    internal suspend fun logFeedItemCompletion(itemId: String): String {
-        val resolvedId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            logFeedItemCompletionLocked(itemId)
-        }
-        notifyLocalMutation()
-        return resolvedId
+    internal suspend fun logFeedItemCompletionInTx(
+        itemId: String,
+        nowIso: String,
+        nodeId: String,
+    ): String {
+        val id =
+            logFeedItemConsumedInDao(
+                dao = dao,
+                itemId = itemId,
+                nowIso = nowIso,
+                nodeId = nodeId,
+            )
+        advanceActiveDrawsLocked(id, ConsumptionStatus.CONSUMED, nowIso, nodeId)
+        return id
     }
 
-    internal suspend fun logItemCompletionIfUnlogged(itemId: String): String? {
-        val resolvedId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val targetId = followMergedId(itemId) ?: itemId
-            if (dao.countTerminalLogsForEntry(targetId) > 0) {
-                null
-            } else {
-                logFeedItemCompletionLocked(itemId)
-            }
+    internal suspend fun logCompletionIfUnloggedInTx(
+        itemId: String,
+        nowIso: String,
+        nodeId: String,
+    ): String? {
+        val targetId = followMergedId(itemId) ?: itemId
+        return if (dao.countTerminalLogsForEntry(targetId) > 0) {
+            null
+        } else {
+            logFeedItemCompletionInTx(itemId = itemId, nowIso = nowIso, nodeId = nodeId)
         }
-        if (resolvedId != null) {
-            notifyLocalMutation()
-        }
-        return resolvedId
-    }
-
-    private suspend fun logFeedItemCompletionLocked(itemId: String): String {
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        return dao.executeInTransaction {
-            val id =
-                logFeedItemConsumedInDao(
-                    dao = dao,
-                    itemId = itemId,
-                    nowIso = nowIso,
-                    nodeId = nodeId,
-                )
-            advanceActiveDrawsLocked(id, ConsumptionStatus.CONSUMED, nowIso, nodeId)
-            id
-        }
-    }
-
-    internal fun setOnLocalMutation(callback: () -> Unit) {
-        localMutationCallback.set(callback)
     }
 
     internal fun notifyLocalMutation() {
-        localMutationCallback.get().invoke()
+        mutationNotifier.notifyLocalMutation()
     }
 
     internal suspend fun getEntryIdentifierSchemes(entryId: String): Set<String> =
