@@ -1,0 +1,278 @@
+@file:Suppress("StringLiteralDuplication")
+
+package com.grayvines.roche.data.local
+
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+
+internal const val DEFAULT_FTS_SEARCH_LIMIT = 150
+internal const val DEFAULT_FTS_TOKEN_ID_LIMIT = 600
+internal const val DEFAULT_EXTRA_SEARCH_LIMIT = 50
+
+internal const val ACTIVE_ENTRY_WHERE = "COALESCE(e.mergedIntoId, '') = ''"
+
+internal const val CONSUMED_LOG_EXISTS_EXPR =
+    "EXISTS (SELECT 1 FROM consumption_log cl " +
+        "WHERE cl.entryId = e.id AND cl.status = 'consumed')"
+
+internal const val CATALOG_SEARCH_KINDS_IN =
+    "('album', 'artist', 'movie', 'tv', 'book', 'game', 'song')"
+
+internal const val TITLE_ID_BEFORE_PREDICATE =
+    "(LOWER(e.title) < LOWER(:title) OR (LOWER(e.title) = LOWER(:title) AND e.id < :id))"
+
+internal const val TITLE_ID_AFTER_PREDICATE =
+    "(LOWER(e.title) > LOWER(:title) OR (LOWER(e.title) = LOWER(:title) AND e.id > :id))"
+
+internal const val EXCLUDED_ENTRY_IDS_PREDICATE =
+    "(:excludedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:excludedJson)))"
+
+internal const val FEED_ID_SUBQUERY =
+    "(SELECT ce_f.collectionId FROM collection_entries ce_f " +
+        "LEFT JOIN collection_specs cs_f ON cs_f.collectionId = ce_f.collectionId " +
+        "WHERE ce_f.entryId = e.id " +
+        "AND ce_f.collectionId NOT IN (" +
+        "'$STARRED_COLLECTION_ID', " +
+        "'$UP_NEXT_COLLECTION_ID', " +
+        "'$WANT_TO_READ_COLLECTION_ID'" +
+        ") " +
+        "AND (EXISTS (SELECT 1 FROM feed_sources fs_x WHERE fs_x.collectionId = ce_f.collectionId) " +
+        "OR cs_f.role = 'feed' " +
+        "OR (cs_f.collectionId IS NULL AND NOT EXISTS (" +
+        "SELECT 1 FROM entries e_f WHERE e_f.id = ce_f.collectionId " +
+        "AND e_f.kind NOT IN ('publication', 'podcast', 'channel', 'collection')" +
+        "))) " +
+        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+
+internal const val FEED_URL_SUBQUERY =
+    "(SELECT fs_f.feedUrl FROM collection_entries ce_f " +
+        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
+        "WHERE ce_f.entryId = e.id " +
+        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1)"
+
+internal const val FEED_TITLE_EXPR =
+    "COALESCE((" +
+        "SELECT COALESCE(NULLIF(fe.title, ''), NULLIF(fs_f.feedTitle, ''), fs_f.feedUrl) " +
+        "FROM collection_entries ce_f " +
+        "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
+        "INNER JOIN entries fe ON fe.id = fs_f.collectionId " +
+        "WHERE ce_f.entryId = e.id " +
+        "ORDER BY ce_f.addedAt ASC, ce_f.collectionId ASC LIMIT 1" +
+        "), NULLIF(ec.fallbackFeedTitle, ''), 'Saved Link')"
+
+internal const val AUTHOR_SUBQUERY =
+    "(SELECT GROUP_CONCAT(value, ', ') FROM json_each(" +
+        "CASE WHEN json_valid(e.creatorsJson) THEN e.creatorsJson ELSE '[]' END))"
+
+internal const val IS_FAVORITE_EXPR =
+    "EXISTS (SELECT 1 FROM collection_entries ce_fav " +
+        "WHERE ce_fav.collectionId = '$STARRED_COLLECTION_ID' " +
+        "AND ce_fav.entryId = e.id)"
+
+internal const val IS_FINISHED_EXPR =
+    "EXISTS (SELECT 1 FROM consumption_log cl_fin " +
+        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed')"
+
+internal const val HACKER_NEWS_ID_SUBQUERY =
+    "(SELECT ei_hn.value FROM entry_identifiers ei_hn " +
+        "WHERE ei_hn.entryId = e.id AND ei_hn.scheme = 'hacker_news' " +
+        "ORDER BY ei_hn.value ASC LIMIT 1)"
+
+internal const val STATUS_EXPR =
+    "CASE WHEN es.inboxState = 'dismissed' " +
+        "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
+        "SELECT 1 FROM collection_entries ce_wtr " +
+        "WHERE ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
+        "AND ce_wtr.entryId = e.id)) " +
+        "THEN 'archived' ELSE 'unread' END"
+
+internal const val CONTENT_TYPE_EXPR =
+    "COALESCE(ec.contentType, CASE e.kind " +
+        "WHEN 'video' THEN 'video' " +
+        "WHEN 'paper' THEN 'paper' " +
+        "WHEN 'podcast_episode' THEN 'audio' " +
+        "ELSE 'article' END)"
+
+internal const val IS_LIVE_ITEM_WHERE =
+    "e.mergedIntoId IS NULL " +
+        "AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+        "AND (es.inboxState IN ('unread', 'dismissed') " +
+        "OR ec.entryId IS NOT NULL " +
+        "OR (e.kind IN ('article', 'paper', 'video', 'podcast_episode') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_li " +
+        "INNER JOIN collection_specs cs_li ON cs_li.collectionId = ce_li.collectionId " +
+        "WHERE ce_li.entryId = e.id AND cs_li.role IN ('want', 'list'))))"
+
+internal const val INBOX_FROM_WHERE =
+    "FROM entries e " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE $IS_LIVE_ITEM_WHERE"
+
+internal const val LIVE_INBOX_IDS_CTE =
+    "WITH live_inbox_ids(id) AS (" +
+        "SELECT entryId FROM entry_state WHERE inboxState IN ('unread', 'dismissed') " +
+        "UNION " +
+        "SELECT entryId FROM entry_content " +
+        "UNION " +
+        "SELECT e_r.id FROM entries e_r " +
+        "WHERE e_r.kind IN ('article', 'paper', 'video', 'podcast_episode') " +
+        "AND e_r.mergedIntoId IS NULL " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_li " +
+        "INNER JOIN collection_specs cs_li ON cs_li.collectionId = ce_li.collectionId " +
+        "WHERE ce_li.entryId = e_r.id AND cs_li.role IN ('want', 'list'))" +
+        ") "
+
+internal const val INBOX_CTE_FROM_WHERE =
+    "FROM live_inbox_ids l " +
+        "CROSS JOIN entries e ON e.id = l.id " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
+
+private const val INBOX_COMMON_LEAD_COLUMNS =
+    "SELECT e.id AS id, " +
+        "$FEED_ID_SUBQUERY AS feedId, " +
+        "$FEED_TITLE_EXPR AS feedTitle, " +
+        "e.title AS title, " +
+        "COALESCE(e.url, '') AS url, " +
+        "$AUTHOR_SUBQUERY AS author, "
+
+private const val INBOX_COMMON_TAIL_COLUMNS =
+    "$CONTENT_TYPE_EXPR AS contentType, " +
+        "$STATUS_EXPR AS status, " +
+        "$IS_FAVORITE_EXPR AS isFavorite, " +
+        "COALESCE(es.isCachedOffline, 0) AS isCachedOffline, " +
+        "e.publishedAt AS publishedAt, " +
+        "e.createdAt AS createdAt, " +
+        "COALESCE(es.progress, 0.0) AS readProgress, " +
+        "ec.thumbnailMediaId AS thumbnailMediaId, " +
+        "ec.duration AS duration, " +
+        "es.readAt AS readAt, " +
+        "e.thumbnailUrl AS thumbnailUrl, " +
+        "$FEED_URL_SUBQUERY AS feedUrl, " +
+        "es.interactionUpdatedAt AS interactionUpdatedAt, " +
+        "ec.audioUrl AS audioUrl, " +
+        "COALESCE(es.inboxState, 'none') AS inboxState, " +
+        "e.kind AS entryKind, " +
+        "$IS_FINISHED_EXPR AS isFinished, " +
+        "e.metadataJson AS metadataJson, " +
+        "$HACKER_NEWS_ID_SUBQUERY AS hackerNewsId, " +
+        "e.releaseYear AS releaseYear "
+
+internal const val INBOX_LIST_COLUMNS =
+    INBOX_COMMON_LEAD_COLUMNS +
+        "SUBSTR(e.summary, 1, 1024) AS summary, " +
+        "SUBSTR(ec.contentText, 1, 2048) AS contentText, " +
+        "SUBSTR(ec.contentHtml, 1, 2048) AS contentHtml, " +
+        INBOX_COMMON_TAIL_COLUMNS
+
+internal const val INBOX_FULL_COLUMNS =
+    INBOX_COMMON_LEAD_COLUMNS +
+        "SUBSTR(e.summary, 1, 16384) AS summary, " +
+        "SUBSTR(ec.contentText, 1, 262144) AS contentText, " +
+        "SUBSTR(ec.contentHtml, 1, 512000) AS contentHtml, " +
+        INBOX_COMMON_TAIL_COLUMNS
+
+internal const val INBOX_SEARCH_COLUMNS =
+    INBOX_COMMON_LEAD_COLUMNS +
+        "SUBSTR(e.summary, 1, 16384) AS summary, " +
+        "SUBSTR(ec.contentText, 1, 65536) AS contentText, " +
+        "SUBSTR(ec.contentHtml, 1, 65536) AS contentHtml, " +
+        INBOX_COMMON_TAIL_COLUMNS
+
+internal const val INBOX_SELECT_LIST_PREFIX = "$INBOX_LIST_COLUMNS$INBOX_FROM_WHERE"
+
+internal const val INBOX_SELECT_FULL_PREFIX = "$INBOX_FULL_COLUMNS$INBOX_FROM_WHERE"
+
+internal const val INBOX_SELECT_LIST_CTE =
+    "$LIVE_INBOX_IDS_CTE$INBOX_LIST_COLUMNS$INBOX_CTE_FROM_WHERE"
+
+internal const val INBOX_SELECT_FULL_CTE =
+    "$LIVE_INBOX_IDS_CTE$INBOX_FULL_COLUMNS$INBOX_CTE_FROM_WHERE"
+
+internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FROM_WHERE"
+
+internal const val CATALOG_STAMP_SELECT =
+    "SELECT " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entries'), 0) AS entriesStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_identifiers'), 0) AS identsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'collection_specs'), 0) AS specsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'collection_entries'), 0) AS membersStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'collection_generators'), 0) AS generatorsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'consumption_log'), 0) AS logsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'comparisons'), 0) AS comparisonsStamp"
+
+internal const val REPOSITORY_STAMP_SELECT =
+    "$CATALOG_STAMP_SELECT, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_state'), 0) AS statesStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_content'), 0) AS contentsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'feed_sources'), 0) AS feedsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'boards'), 0) AS boardsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_items'), 0) AS boardItemsStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_item_states'), 0) AS boardItemStatesStamp"
+
+internal const val DIARY_ACTIVE_ENTRY_WHERE = "(e.mergedIntoId IS NULL OR e.mergedIntoId = '')"
+
+internal const val DIARY_NON_SONG_KIND_IN =
+    "('article', 'paper', 'video', 'podcast_episode', " +
+        "'movie', 'book', 'game', 'album', 'tv', 'collection')"
+
+internal const val DIARY_VISIBLE_ENTRY_WHERE =
+    "$DIARY_ACTIVE_ENTRY_WHERE " +
+        "AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')"
+
+internal const val DIARY_LOG_ROW_COLUMNS =
+    "cl.id AS id, " +
+        "cl.entryId AS entryId, " +
+        "e.kind AS kind, " +
+        "e.title AS title, " +
+        "e.creatorsJson AS creatorsJson, " +
+        "e.releaseYear AS releaseYear, " +
+        "e.url AS url, " +
+        "e.thumbnailUrl AS thumbnailUrl, " +
+        "cl.ts AS ts, " +
+        "cl.status AS status, " +
+        "cl.notes AS notes"
+
+internal const val DIARY_LOG_ROW_SELECT =
+    "SELECT $DIARY_LOG_ROW_COLUMNS " +
+        "FROM consumption_log cl " +
+        "INNER JOIN entries e ON e.id = cl.entryId " +
+        "WHERE $DIARY_VISIBLE_ENTRY_WHERE"
+
+internal const val DIARY_LOG_ROW_CROSS_SELECT =
+    "SELECT $DIARY_LOG_ROW_COLUMNS " +
+        "FROM consumption_log cl " +
+        "CROSS JOIN entries e ON e.id = cl.entryId " +
+        "WHERE $DIARY_VISIBLE_ENTRY_WHERE"
+
+internal const val DIARY_LOG_ROW_ENTRIES_CROSS_SELECT =
+    "SELECT $DIARY_LOG_ROW_COLUMNS " +
+        "FROM entries e " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
+        "WHERE $DIARY_ACTIVE_ENTRY_WHERE"
+
+internal const val FEED_ROW_SELECT =
+    "SELECT fs.collectionId AS id, " +
+        "COALESCE(NULLIF(e.title, ''), NULLIF(fs.feedTitle, ''), fs.feedUrl) AS title, " +
+        "fs.feedUrl AS url, " +
+        "fs.siteUrl AS siteUrl, " +
+        "fs.sourceType AS feedType, " +
+        "e.summary AS description, " +
+        "fs.language AS language, " +
+        "fs.pollInterval AS pollInterval, " +
+        "fs.lastPolledAt AS lastPolled, " +
+        "fs.lastPolledBy AS lastPolledBy, " +
+        "fs.lastError AS lastError, " +
+        "fs.lastErrorBy AS lastErrorBy, " +
+        "fs.consecutiveFailures AS consecutiveFailures, " +
+        "fs.isActive AS isActive, " +
+        "fs.autoDownloadEpisodes AS autoDownloadEpisodes, " +
+        "fs.customPlaybackSpeed AS customPlaybackSpeed, " +
+        "fs.hlc AS hlc, " +
+        "(fs.isLocalDirty OR e.isLocalDirty) AS isLocalDirty " +
+        "FROM feed_sources fs " +
+        "INNER JOIN entries e ON e.id = fs.collectionId " +
+        "WHERE e.mergedIntoId IS NULL"
