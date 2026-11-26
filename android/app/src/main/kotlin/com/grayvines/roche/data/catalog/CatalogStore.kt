@@ -1272,43 +1272,66 @@ class CatalogStore(
         return snap.generatorFor(collectionId)?.currentDraw?.takeIf { it.entryId == entryId }
     }
 
-    internal suspend fun resolveOverviewSnapshot(
-        observedStamp: CatalogStampRow? = null
-    ): CatalogSnapshot {
-        ensureSystemSeeded()
-        return snapshotCacheMutex.withLock {
-            val existing = cachedState
-            if (observedStamp != null && existing != null && existing.stamp == observedStamp) {
-                catalogSnapshotCacheHits += 1
-                existing.snapshot
-            } else {
-                val (finalStamp, fresh) =
-                    dao.executeInTransaction {
-                        val currentStamp = dao.getCatalogStamp()
-                        val built =
-                            if (existing == null || existing.stamp != currentStamp) {
-                                catalogTableReloads += 1
-                                loadCatalogOverviewSnapshot(dao, epScoreCache)
-                            } else {
-                                null
-                            }
-                        currentStamp to built
-                    }
-                if (fresh == null && existing != null && existing.stamp == finalStamp) {
-                    catalogSnapshotCacheHits += 1
-                    existing.snapshot
-                } else {
-                    val snapshot = checkNotNull(fresh)
-                    catalogSnapshotBuilds += 1
-                    cachedState = CachedCatalogState(finalStamp, snapshot)
-                    snapshot
-                }
-            }
+    internal suspend fun <T> withSnapshotCacheLock(block: suspend () -> T): T =
+        snapshotCacheMutex.withLock {
+            block()
+        }
+
+    internal fun hitCachedOverviewLocked(observedStamp: CatalogStampRow): CatalogSnapshot? {
+        val existing = cachedState
+        return if (existing != null && existing.stamp == observedStamp) {
+            catalogSnapshotCacheHits += 1
+            existing.snapshot
+        } else {
+            null
         }
     }
 
-    internal suspend fun getOrBuildCatalogSnapshot(): CatalogSnapshot = resolveOverviewSnapshot()
+    internal suspend fun resolveOverviewInTxLocked(
+        currentStamp: CatalogStampRow
+    ): ResolvedOverviewSnapshot {
+        val existing = cachedState
+        return if (existing != null && existing.stamp == currentStamp) {
+            ResolvedOverviewSnapshot(
+                stamp = currentStamp,
+                snapshot = existing.snapshot,
+                rebuilt = false,
+            )
+        } else {
+            ResolvedOverviewSnapshot(
+                stamp = currentStamp,
+                snapshot = loadCatalogOverviewSnapshot(dao, epScoreCache),
+                rebuilt = true,
+            )
+        }
+    }
+
+    internal fun commitOverviewSnapshotLocked(resolved: ResolvedOverviewSnapshot): CatalogSnapshot {
+        if (resolved.rebuilt) {
+            catalogTableReloads += 1
+            catalogSnapshotBuilds += 1
+            cachedState = CachedCatalogState(resolved.stamp, resolved.snapshot)
+        } else {
+            catalogSnapshotCacheHits += 1
+        }
+        return resolved.snapshot
+    }
+
+    internal suspend fun getOrBuildCatalogSnapshot(): CatalogSnapshot {
+        ensureSystemSeeded()
+        return snapshotCacheMutex.withLock {
+            commitOverviewSnapshotLocked(
+                dao.executeInTransaction { resolveOverviewInTxLocked(dao.getCatalogStamp()) }
+            )
+        }
+    }
 }
+
+internal data class ResolvedOverviewSnapshot(
+    val stamp: CatalogStampRow,
+    val snapshot: CatalogSnapshot,
+    val rebuilt: Boolean,
+)
 
 internal fun resolveDiaryYearBounds(year: String?): Pair<String, String> {
     val yr = year?.trim()?.toIntOrNull()?.takeIf { it in MIN_DIARY_YEAR..MAX_DIARY_YEAR }

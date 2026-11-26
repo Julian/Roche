@@ -13,6 +13,7 @@ import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.EntryKind
+import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.redactedForUi
@@ -238,9 +239,10 @@ class MainViewModel(
             migrateLegacyNonAudioQueue(
                 repository = repository,
                 settingsRepository = settingsRepository,
-                playbackOrchestrator = playbackOrchestrator,
-                playerController = playerController,
                 snapshotFlow = sharedSnapshotFlow,
+                onQueueMigrated = {
+                    playbackOrchestrator.syncActivePlayerQueueState(playerController)
+                },
             )
         }
         restoredNavState?.let(::restoreNavigationSideEffects)

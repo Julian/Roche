@@ -5,6 +5,7 @@ import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.boards.projectBoardsSnapshot
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.ResolvedOverviewSnapshot
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.ItemTagRow
@@ -32,107 +33,159 @@ internal class UnifiedSnapshotLoader(
         private set
 
     @Volatile
-    internal var unifiedTableLoads: Int = 0
-        private set
-
-    @Volatile
-    internal var entriesTableLoads: Int = 0
-        private set
-
-    @Volatile
     internal var inboxProjectionRebuilds: Int = 0
         private set
 
-    private data class SnapshotTxResult(
-        val stamp: RepositoryStampRow,
-        val inboxBase: RepositorySnapshot,
-        val boardsProjection: ProjectedBoardsSnapshot,
+    private sealed interface InboxTxRead {
+        data class Cached(val state: CachedInboxBase) : InboxTxRead
+
+        data class Fresh(val stamp: InboxInputStamp, val tables: ProjectedInboxTables) : InboxTxRead
+    }
+
+    private data class BoardsResolution(
+        val state: CachedBoardsBase,
+        val nextTables: CachedBoardTablesState?,
     )
 
+    private data class SnapshotTxResult(
+        val stamp: RepositoryStampRow,
+        val inbox: InboxTxRead,
+        val boards: BoardsResolution,
+        val catalog: ResolvedOverviewSnapshot,
+    )
+
+    /**
+     * Loads a transactionally consistent workspace snapshot (inbox, boards, and catalog overview)
+     * in a single SQLite transaction. Lock order is strictly `loadMutex` ->
+     * `catalog.snapshotCacheMutex` -> Room transaction, matching standalone
+     * [CatalogStore.getOrBuildCatalogSnapshot] (`snapshotCacheMutex` -> Room transaction).
+     */
     suspend fun loadSnapshot(
         activePeers: List<PeerNodeDto>,
         observedStamp: RepositoryStampRow? = null,
-    ): RepositorySnapshot = loadMutex.withLock {
+    ): RepositorySnapshot {
+        catalog.ensureSystemSeeded()
+        return loadMutex.withLock {
+            catalog.withSnapshotCacheLock { loadSnapshotLocked(activePeers, observedStamp) }
+        }
+    }
+
+    private suspend fun loadSnapshotLocked(
+        activePeers: List<PeerNodeDto>,
+        observedStamp: RepositoryStampRow?,
+    ): RepositorySnapshot {
+        tryShortCircuitLocked(observedStamp, activePeers)?.let {
+            return it
+        }
+        val txResult = dao.executeInTransaction {
+            val currentStamp = dao.getRepositoryStamp()
+            SnapshotTxResult(
+                stamp = currentStamp,
+                inbox = resolveInboxTablesInTx(currentStamp),
+                boards = resolveBoardsProjectionInTx(currentStamp),
+                catalog = catalog.resolveOverviewInTxLocked(currentStamp.toCatalogStamp()),
+            )
+        }
+        return commitSnapshotLocked(txResult, activePeers)
+    }
+
+    private fun tryShortCircuitLocked(
+        observedStamp: RepositoryStampRow?,
+        activePeers: List<PeerNodeDto>,
+    ): RepositorySnapshot? {
         val lastStamp = cachedStamp
-        val canShortCircuit =
-            observedStamp != null &&
-                lastStamp != null &&
-                observedStamp == lastStamp &&
-                cachedInboxState != null &&
-                cachedBoardsState != null
-        val txResult =
-            if (canShortCircuit) {
-                SnapshotTxResult(
-                    stamp = lastStamp,
-                    inboxBase = checkNotNull(cachedInboxState).base,
-                    boardsProjection = checkNotNull(cachedBoardsState).projected,
-                )
-            } else {
-                dao.executeInTransaction {
-                        val currentStamp = dao.getRepositoryStamp()
-                        if (currentStamp != lastStamp) {
-                            unifiedTxCount += 1
-                        }
-                        SnapshotTxResult(
-                            stamp = currentStamp,
-                            inboxBase = resolveInboxBaseInTx(currentStamp, activePeers),
-                            boardsProjection = resolveBoardsProjectionInTx(currentStamp),
-                        )
-                    }
-                    .also { cachedStamp = it.stamp }
-            }
-        val finalStamp = txResult.stamp
-        val catalogSnap: CatalogSnapshot =
-            catalog.resolveOverviewSnapshot(observedStamp = finalStamp.toCatalogStamp())
-        txResult.inboxBase.copy(
+        if (observedStamp == null || observedStamp != lastStamp) return null
+        val existingInbox = cachedInboxState ?: return null
+        val existingBoards = cachedBoardsState ?: return null
+        val cachedCatalog =
+            catalog.hitCachedOverviewLocked(observedStamp.toCatalogStamp()) ?: return null
+        return assembleSnapshot(
+            stamp = lastStamp,
+            inboxBase = existingInbox.base,
+            boardsProjection = existingBoards.projected,
+            catalogSnap = cachedCatalog,
             activePeers = activePeers,
-            catalog = catalogSnap,
-            boards = txResult.boardsProjection.boards,
-            boardItems = txResult.boardsProjection.boardItems,
-            boardItemStates = txResult.boardsProjection.boardItemStates,
-            diaryRevisionStamp = "${finalStamp.logsStamp}|${finalStamp.entriesStamp}",
-            catalogRevisionStamp = formatCatalogRevisionStamp(finalStamp),
         )
     }
 
-    private suspend fun resolveInboxBaseInTx(
-        stamp: RepositoryStampRow,
+    private fun commitSnapshotLocked(
+        txResult: SnapshotTxResult,
         activePeers: List<PeerNodeDto>,
     ): RepositorySnapshot {
+        val inboxState =
+            when (val inbox = txResult.inbox) {
+                is InboxTxRead.Cached -> {
+                    inbox.state
+                }
+                is InboxTxRead.Fresh -> {
+                    val base =
+                        buildSnapshot(
+                            items = inbox.tables.items,
+                            feeds = inbox.tables.feeds,
+                            tags = inbox.tables.tags,
+                            itemTags = inbox.tables.itemTags,
+                            activePeers = emptyList(),
+                            entryCache = entryCache,
+                        )
+                    CachedInboxBase(stamp = inbox.stamp, base = base)
+                }
+            }
+        cachedStamp = txResult.stamp
+        cachedInboxState = inboxState
+        txResult.boards.nextTables?.let { cachedBoardTables = it }
+        cachedBoardsState = txResult.boards.state
+        unifiedTxCount += 1
+        if (txResult.inbox is InboxTxRead.Fresh) {
+            inboxProjectionRebuilds += 1
+        }
+        val catalogSnap = catalog.commitOverviewSnapshotLocked(txResult.catalog)
+        return assembleSnapshot(
+            stamp = txResult.stamp,
+            inboxBase = inboxState.base,
+            boardsProjection = txResult.boards.state.projected,
+            catalogSnap = catalogSnap,
+            activePeers = activePeers,
+        )
+    }
+
+    private fun assembleSnapshot(
+        stamp: RepositoryStampRow,
+        inboxBase: RepositorySnapshot,
+        boardsProjection: ProjectedBoardsSnapshot,
+        catalogSnap: CatalogSnapshot,
+        activePeers: List<PeerNodeDto>,
+    ): RepositorySnapshot =
+        inboxBase.copy(
+            activePeers = activePeers,
+            catalog = catalogSnap,
+            boards = boardsProjection.boards,
+            boardItems = boardsProjection.boardItems,
+            boardItemStates = boardsProjection.boardItemStates,
+            diaryRevisionStamp = "${stamp.logsStamp}|${stamp.entriesStamp}",
+            catalogRevisionStamp = formatCatalogRevisionStamp(stamp),
+        )
+
+    private suspend fun resolveInboxTablesInTx(stamp: RepositoryStampRow): InboxTxRead {
         val inboxStamp = stamp.toInboxInputStamp()
         val existing = cachedInboxState
         if (existing != null && existing.stamp == inboxStamp) {
-            return existing.base
+            return InboxTxRead.Cached(existing)
         }
-        inboxProjectionRebuilds += 1
-        unifiedTableLoads += 1
-        val projected =
+        val tables =
             ProjectedInboxTables(
                 items = dao.getAllPreviewItems(),
                 feeds = dao.getAllFeeds(),
                 tags = dao.getAllTags(),
                 itemTags = dao.getAllItemTags(),
             )
-        val base =
-            buildSnapshot(
-                items = projected.items,
-                feeds = projected.feeds,
-                tags = projected.tags,
-                itemTags = projected.itemTags,
-                activePeers = activePeers,
-                entryCache = entryCache,
-            )
-        cachedInboxState = CachedInboxBase(stamp = inboxStamp, base = base)
-        return base
+        return InboxTxRead.Fresh(stamp = inboxStamp, tables = tables)
     }
 
-    private suspend fun resolveBoardsProjectionInTx(
-        stamp: RepositoryStampRow
-    ): ProjectedBoardsSnapshot {
+    private suspend fun resolveBoardsProjectionInTx(stamp: RepositoryStampRow): BoardsResolution {
         val boardsStamp = stamp.toBoardsInputStamp()
         val existing = cachedBoardsState
         if (existing != null && existing.stamp == boardsStamp) {
-            return existing.projected
+            return BoardsResolution(state = existing, nextTables = null)
         }
         val prevTables = cachedBoardTables
         val prevStamp = prevTables?.stamp
@@ -160,23 +213,18 @@ internal class UnifiedSnapshotLoader(
                         dao.getAllBoardItemStates()
                     },
             )
-        cachedBoardTables = CachedBoardTablesState(stamp = stamp, tables = boardTables)
         val projected = projectBoardsSnapshot(dao, boardTables)
-        cachedBoardsState = CachedBoardsBase(stamp = boardsStamp, projected = projected)
-        return projected
+        return BoardsResolution(
+            state = CachedBoardsBase(stamp = boardsStamp, projected = projected),
+            nextTables = CachedBoardTablesState(stamp = stamp, tables = boardTables),
+        )
     }
 
     private suspend fun <T> reloadSlice(
         changed: Boolean,
         previous: T?,
         loader: suspend () -> T,
-    ): T =
-        if (!changed && previous != null) {
-            previous
-        } else {
-            unifiedTableLoads += 1
-            loader()
-        }
+    ): T = if (!changed && previous != null) previous else loader()
 }
 
 internal fun formatCatalogRevisionStamp(stamp: RepositoryStampRow): String =
@@ -217,10 +265,7 @@ internal data class CachedBoardsBase(
     val projected: ProjectedBoardsSnapshot,
 )
 
-internal data class CachedInboxBase(
-    val stamp: InboxInputStamp,
-    val base: RepositorySnapshot,
-)
+internal data class CachedInboxBase(val stamp: InboxInputStamp, val base: RepositorySnapshot)
 
 internal data class ProjectedInboxTables(
     val items: List<InboxItemRow>,
