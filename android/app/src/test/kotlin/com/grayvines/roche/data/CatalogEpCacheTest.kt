@@ -343,16 +343,16 @@ class CatalogEpCacheTest {
 
             val loader = repository.unifiedSnapshotLoader
             val inboxRebuilds1 = loader.inboxProjectionRebuilds
-            val entriesLoads1 = loader.entriesTableLoads
+            val txCount1 = loader.unifiedTxCount
 
-            // 1. Comparison-only write skips inbox rebuild and entries reload
+            // 1. Comparison-only write skips inbox rebuild and still takes one unified tx
             catalog.recordComparison(listOf(listOf(fixture.movie2), listOf(fixture.movie3)))
             val snap2 = repository.snapshot.first()
             assertEquals(snap1.catalog.comparisonCount + 1, snap2.catalog.comparisonCount)
             assertEquals(inboxRebuilds1, loader.inboxProjectionRebuilds)
-            assertEquals(entriesLoads1, loader.entriesTableLoads)
+            assertEquals(txCount1 + 1, loader.unifiedTxCount)
 
-            // 2. Entry-state-only write skips catalog rebuild, EP recompute, and entries reload
+            // 2. Entry-state-only write skips catalog rebuild and EP recompute
             val catalogBuildsBeforeState = catalog.catalogSnapshotBuilds
             val epGlobalBeforeState = catalog.epCacheStats.globalRecomputes
             val targetItemId = snap2.entries.first().id
@@ -366,14 +366,14 @@ class CatalogEpCacheTest {
             assertEquals(PROGRESS_SAMPLE, updatedEntry.readProgress, EP_PARITY_TOLERANCE)
             assertEquals(catalogBuildsBeforeState, catalog.catalogSnapshotBuilds)
             assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
-            assertEquals(entriesLoads1, loader.entriesTableLoads)
+            assertEquals(txCount1 + 2, loader.unifiedTxCount)
 
-            // 3. Entry write never loads the full entries table and does 0 EP recomputation
+            // 3. Entry write does 0 EP recomputation and updates in a single unified tx
             catalog.upsertEntry(
                 UpsertCatalogEntryInput(kind = EntryKind.MOVIE, title = "Andrei Rublev")
             )
             repository.snapshot.first()
-            assertEquals(0, loader.entriesTableLoads)
+            assertEquals(txCount1 + 3, loader.unifiedTxCount)
             assertEquals(epGlobalBeforeState, catalog.epCacheStats.globalRecomputes)
         }
 }

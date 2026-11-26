@@ -103,7 +103,10 @@ class CatalogScaleAndOnDemandTest {
             val songsId = songsSpec.collectionId
 
             val snap = env.repository.snapshot.first()
-            assertEquals(0, env.repository.unifiedSnapshotLoader.entriesTableLoads)
+            val txAfterSnap = env.repository.unifiedSnapshotLoader.unifiedTxCount
+            assertTrue(txAfterSnap >= 1)
+            env.repository.snapshot.first()
+            assertEquals(txAfterSnap, env.repository.unifiedSnapshotLoader.unifiedTxCount)
             val songsSummary = snap.catalog.lists.first { it.collectionId == songsId }
             assertEquals(620, songsSummary.entryCount)
             assertTrue(songsSummary.previewThumbnails.size <= 4)
@@ -449,6 +452,7 @@ class CatalogScaleAndOnDemandTest {
             val story = withBoard.boardItemsByBoardId["board-hn"]!!.single()
             assertTrue(story.isStarred)
             assertEquals(2026, withBoard.entryById[articleId]?.releaseYear)
+            val txBeforeOnDemand = env.repository.unifiedSnapshotLoader.unifiedTxCount
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(albumId))
             val albumDetail =
@@ -473,7 +477,7 @@ class CatalogScaleAndOnDemandTest {
             val searchRes = env.repository.searchWorkspace("Radiohead")
             assertTrue(searchRes.matchedCatalogEntries.any { it.entry.id == albumId })
             assertTrue(searchRes.catalogTotalCount >= 2)
-            assertEquals(0, env.repository.unifiedSnapshotLoader.entriesTableLoads)
+            assertEquals(txBeforeOnDemand, env.repository.unifiedSnapshotLoader.unifiedTxCount)
 
             uiJob.cancel()
         }
