@@ -271,23 +271,13 @@ private suspend fun countManualZeroBandTotal(
         return (ctx.totalCount - excludeIds.size).coerceAtLeast(0)
     }
     val kindsJson = encodeSqlStringJsonArray(kindFilters.map { it.wireValue })
-    return when {
-        excludeIds.isEmpty() && ctx.hasGenerator ->
-            dao.countGenColByKinds(ctx.collectionId, kindsJson)
-        excludeIds.isEmpty() -> dao.countManualColByKinds(ctx.collectionId, kindsJson)
-        ctx.hasGenerator ->
-            dao.countGenColKindsExcl(
-                collectionId = ctx.collectionId,
-                kindsJson = kindsJson,
-                excludedJson = encodeSqlIdJsonArray(excludeIds),
-            )
-        else ->
-            dao.countManualColKindsExcl(
-                collectionId = ctx.collectionId,
-                kindsJson = kindsJson,
-                excludedJson = encodeSqlIdJsonArray(excludeIds),
-            )
-    }
+    val excludedJson = if (excludeIds.isEmpty()) null else encodeSqlStringJsonArray(excludeIds)
+    return dao.countCollectionEntriesByKinds(
+        collectionId = ctx.collectionId,
+        consumedOnly = ctx.hasGenerator,
+        kindsJson = kindsJson,
+        excludedJson = excludedJson,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -299,54 +289,22 @@ private suspend fun fetchManualZeroBandSqlSlice(
     zeroOffset: Int,
     limit: Int,
 ): List<EntryEntity> {
-    val colId = ctx.collectionId
-    val excludedJson = if (excludeIds.isEmpty()) null else encodeSqlIdJsonArray(excludeIds)
+    val excludedJson = if (excludeIds.isEmpty()) null else encodeSqlStringJsonArray(excludeIds)
     val kindsJson =
         if (kindFilters.isEmpty()) {
             null
         } else {
             encodeSqlStringJsonArray(kindFilters.map { it.wireValue })
         }
-    return if (ctx.hasGenerator) {
-        fetchGeneratorZeroSlice(dao, colId, kindsJson, excludedJson, limit, zeroOffset)
-    } else {
-        fetchPlainManualZeroSlice(dao, colId, kindsJson, excludedJson, limit, zeroOffset)
-    }
+    return dao.getCollectionEntriesPage(
+        collectionId = ctx.collectionId,
+        consumedOnly = ctx.hasGenerator,
+        kindsJson = kindsJson,
+        excludedJson = excludedJson,
+        limit = limit,
+        offset = zeroOffset,
+    )
 }
-
-@Suppress("LongParameterList")
-private suspend fun fetchPlainManualZeroSlice(
-    dao: RocheDao,
-    colId: String,
-    kindsJson: String?,
-    excludedJson: String?,
-    limit: Int,
-    offset: Int,
-): List<EntryEntity> =
-    when {
-        kindsJson == null && excludedJson == null ->
-            dao.getManualCollectionPage(colId, limit, offset)
-        kindsJson == null -> dao.getManualColPageExcl(colId, excludedJson!!, limit, offset)
-        excludedJson == null -> dao.getManualColKindsPage(colId, kindsJson, limit, offset)
-        else -> dao.getManualColKindsPageExcl(colId, kindsJson, excludedJson, limit, offset)
-    }
-
-@Suppress("LongParameterList")
-private suspend fun fetchGeneratorZeroSlice(
-    dao: RocheDao,
-    colId: String,
-    kindsJson: String?,
-    excludedJson: String?,
-    limit: Int,
-    offset: Int,
-): List<EntryEntity> =
-    when {
-        kindsJson == null && excludedJson == null ->
-            dao.getGeneratorCollectionPage(colId, limit, offset)
-        kindsJson == null -> dao.getGenColPageExcl(colId, excludedJson!!, limit, offset)
-        excludedJson == null -> dao.getGenColKindsPage(colId, kindsJson, limit, offset)
-        else -> dao.getGenColKindsPageExcl(colId, kindsJson, excludedJson, limit, offset)
-    }
 
 @Suppress("LongParameterList")
 private suspend fun buildBandedManualContext(
@@ -565,41 +523,25 @@ private suspend fun findManualZeroNeighbor(
     forward: Boolean,
 ): EntryEntity? {
     val excludedJson =
-        if (ctx.nonZeroBandIds.isEmpty()) null else encodeSqlIdJsonArray(ctx.nonZeroBandIds)
-    return if (ctx.hasGenerator) {
-        findGeneratorZeroNeighbor(dao, ctx.collectionId, raw, forward, excludedJson)
+        if (ctx.nonZeroBandIds.isEmpty()) null else encodeSqlStringJsonArray(ctx.nonZeroBandIds)
+    return if (forward) {
+        dao.getCollectionEntryNext(
+            collectionId = ctx.collectionId,
+            title = raw.title,
+            id = raw.id,
+            consumedOnly = ctx.hasGenerator,
+            excludedJson = excludedJson,
+        )
     } else {
-        findPlainManualZeroNeighbor(dao, ctx.collectionId, raw, forward, excludedJson)
+        dao.getCollectionEntryPrev(
+            collectionId = ctx.collectionId,
+            title = raw.title,
+            id = raw.id,
+            consumedOnly = ctx.hasGenerator,
+            excludedJson = excludedJson,
+        )
     }
 }
-
-private suspend fun findPlainManualZeroNeighbor(
-    dao: RocheDao,
-    colId: String,
-    raw: EntryEntity,
-    forward: Boolean,
-    excludedJson: String?,
-): EntryEntity? =
-    when {
-        forward && excludedJson == null -> dao.getManualCollectionNext(colId, raw.title, raw.id)
-        forward -> dao.getManualColNextExcl(colId, raw.title, raw.id, excludedJson!!)
-        excludedJson == null -> dao.getManualCollectionPrev(colId, raw.title, raw.id)
-        else -> dao.getManualColPrevExcl(colId, raw.title, raw.id, excludedJson)
-    }
-
-private suspend fun findGeneratorZeroNeighbor(
-    dao: RocheDao,
-    colId: String,
-    raw: EntryEntity,
-    forward: Boolean,
-    excludedJson: String?,
-): EntryEntity? =
-    when {
-        forward && excludedJson == null -> dao.getGeneratorCollectionNext(colId, raw.title, raw.id)
-        forward -> dao.getGenColNextExcl(colId, raw.title, raw.id, excludedJson!!)
-        excludedJson == null -> dao.getGeneratorCollectionPrev(colId, raw.title, raw.id)
-        else -> dao.getGenColPrevExcl(colId, raw.title, raw.id, excludedJson)
-    }
 
 private suspend fun countManualZeroBandBefore(
     dao: RocheDao,
@@ -607,11 +549,12 @@ private suspend fun countManualZeroBandBefore(
     raw: EntryEntity,
 ): Int {
     val rawBefore =
-        if (ctx.hasGenerator) {
-            dao.countGeneratorCollectionBefore(ctx.collectionId, raw.title, raw.id)
-        } else {
-            dao.countManualCollectionBefore(ctx.collectionId, raw.title, raw.id)
-        }
+        dao.countCollectionEntriesBefore(
+            collectionId = ctx.collectionId,
+            title = raw.title,
+            id = raw.id,
+            consumedOnly = ctx.hasGenerator,
+        )
     val asciiTarget = asciiLowercase(raw.title)
     val excludedBefore =
         (ctx.bands.bandAbove + ctx.bands.bandBelow).count { item ->
@@ -641,11 +584,11 @@ internal suspend fun loadLargeManualRankCandidates(
         }
     val sampleLimit = LARGE_RANK_UNCOMPARED_SAMPLE_SIZE + excludedOpponentIds.size
     val sampleRaw =
-        if (hasGenerator) {
-            dao.getRandomGenColEntries(spec.collectionId, sampleLimit)
-        } else {
-            dao.getRandomManualColEntries(spec.collectionId, sampleLimit)
-        }
+        dao.getRandomCollectionEntries(
+            collectionId = spec.collectionId,
+            limit = sampleLimit,
+            consumedOnly = hasGenerator,
+        )
     val rawById = LinkedHashMap<String, EntryEntity>(sampleRaw.size + ep.scores.size + 1)
     for (row in sampleRaw) {
         if (row.id !in excludedOpponentIds) rawById[row.id] = row
@@ -683,13 +626,7 @@ private suspend fun loadManualMembersInIdsChunked(
     if (candidateIds.isEmpty()) return emptyList()
     val result = ArrayList<EntryEntity>()
     for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-        val rows =
-            if (hasGenerator) {
-                dao.getGenColMembersIn(collectionId, chunk)
-            } else {
-                dao.getManualColMembersIn(collectionId, chunk)
-            }
-        result.addAll(rows)
+        result.addAll(dao.getCollectionMembersIn(collectionId, chunk, consumedOnly = hasGenerator))
     }
     return result
 }
@@ -698,15 +635,8 @@ internal suspend fun loadManualKindCounts(
     dao: RocheDao,
     collectionId: String,
     hasGenerator: Boolean,
-): List<Pair<EntryKind, Int>> {
-    val rows =
-        if (hasGenerator) {
-            dao.getGenColKindCounts(collectionId)
-        } else {
-            dao.getManualCollectionKindCounts(collectionId)
-        }
-    return coalesceKindCounts(rows)
-}
+): List<Pair<EntryKind, Int>> =
+    coalesceKindCounts(dao.getCollectionKindCounts(collectionId, consumedOnly = hasGenerator))
 
 private fun coalesceKindCounts(rows: List<KindCountRow>): List<Pair<EntryKind, Int>> {
     val sums = LinkedHashMap<EntryKind, Int>(rows.size)
@@ -723,9 +653,7 @@ private fun coalesceKindCounts(rows: List<KindCountRow>): List<Pair<EntryKind, I
         .map { it.key to it.value }
 }
 
-private fun encodeSqlIdJsonArray(ids: List<String>): String = encodeSqlStringJsonArray(ids)
-
-private fun encodeSqlStringJsonArray(values: List<String>): String =
+internal fun encodeSqlStringJsonArray(values: List<String>): String =
     Json.encodeToString(ListSerializer(String.serializer()), values)
 
 private const val MAX_SLICE_INIT_CAP = 256
@@ -765,12 +693,7 @@ internal suspend fun loadDiaryPageFromDao(
     val totalFiltered = monthRows.sumOf { it.count }
     val rows = loadDiaryLogRowsForFilter(dao, status, kindFilter, minTs, maxTs, limit, offset)
 
-    val nonSongKindRows =
-        if (status == null) {
-            dao.getDiaryNonSongKindCounts(minTs, maxTs)
-        } else {
-            dao.getDiaryNonSongKindsStatus(status.wireValue, minTs, maxTs)
-        }
+    val nonSongKindRows = dao.getDiaryNonSongKindCounts(status?.wireValue, minTs, maxTs)
     val nonSongKindCounts = coalesceKindCounts(nonSongKindRows)
     val hasSongLogs = dao.hasAnyDiarySongLogs()
     val hasAnyEntries =
@@ -812,11 +735,7 @@ private suspend fun loadDiaryMonthCountsForFilter(
 ): List<DiaryMonthCountRow> =
     when (kindFilter) {
         DiaryKindFilter.DefaultNonSong ->
-            if (status == null) {
-                dao.getDiaryMonthCountsNonSong(minTs, maxTs)
-            } else {
-                dao.getDiaryMonthNonSongStatus(status.wireValue, minTs, maxTs)
-            }
+            dao.getDiaryMonthCountsNonSong(status?.wireValue, minTs, maxTs)
         DiaryKindFilter.All ->
             when (status) {
                 null -> dao.getDiaryMonthCounts(minTs, maxTs)
@@ -830,14 +749,12 @@ private suspend fun loadDiaryMonthCountsForFilter(
                     status != ConsumptionStatus.CONSUMED
             ) {
                 dao.getDiaryMonthSongStatus(status.wireValue, minTs, maxTs)
-            } else if (status == null) {
-                dao.getDiaryMonthCountsForKind(kindFilter.kind.wireValue, minTs, maxTs)
             } else {
-                dao.getDiaryMonthKindStatus(
-                    kindFilter.kind.wireValue,
-                    status.wireValue,
-                    minTs,
-                    maxTs,
+                dao.getDiaryMonthCountsForKind(
+                    kind = kindFilter.kind.wireValue,
+                    status = status?.wireValue,
+                    minTs = minTs,
+                    maxTs = maxTs,
                 )
             }
     }
@@ -854,11 +771,7 @@ private suspend fun loadDiaryLogRowsForFilter(
 ): List<DiaryLogRow> =
     when (kindFilter) {
         DiaryKindFilter.DefaultNonSong ->
-            if (status == null) {
-                dao.getDiaryLogPageNonSong(minTs, maxTs, limit, offset)
-            } else {
-                dao.getDiaryLogPageNonSongByStatus(status.wireValue, minTs, maxTs, limit, offset)
-            }
+            dao.getDiaryLogPageNonSong(status?.wireValue, minTs, maxTs, limit, offset)
         DiaryKindFilter.All ->
             if (status == null) {
                 dao.getDiaryLogPage(minTs, maxTs, limit, offset)
@@ -878,16 +791,14 @@ private suspend fun loadDiaryLogRowsForFilter(
                         offset,
                     )
                 }
-            } else if (status == null) {
-                dao.getDiaryLogPageForKind(kindFilter.kind.wireValue, minTs, maxTs, limit, offset)
             } else {
-                dao.getDiaryLogPageForKindByStatus(
-                    kindFilter.kind.wireValue,
-                    status.wireValue,
-                    minTs,
-                    maxTs,
-                    limit,
-                    offset,
+                dao.getDiaryLogPageForKind(
+                    kind = kindFilter.kind.wireValue,
+                    status = status?.wireValue,
+                    minTs = minTs,
+                    maxTs = maxTs,
+                    limit = limit,
+                    offset = offset,
                 )
             }
     }

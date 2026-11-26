@@ -1,0 +1,165 @@
+@file:Suppress("TooManyFunctions")
+
+package com.grayvines.roche.data.local
+
+import androidx.room3.Dao
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.Query
+import androidx.room3.Transaction
+import androidx.room3.Update
+
+@Dao
+interface BoardDao {
+    @Query("SELECT * FROM boards ORDER BY title COLLATE NOCASE ASC, id ASC")
+    suspend fun getAllBoards(): List<BoardEntity>
+
+    @Query("SELECT * FROM boards WHERE isActive = 1 ORDER BY title COLLATE NOCASE ASC, id ASC")
+    suspend fun getActiveBoards(): List<BoardEntity>
+
+    @Query("SELECT * FROM boards WHERE isLocalDirty = 1 OR isSnapshotDirty = 1")
+    suspend fun getDirtyBoards(): List<BoardEntity>
+
+    @Query("SELECT * FROM boards WHERE id = :id LIMIT 1")
+    suspend fun getBoardById(id: String): BoardEntity?
+
+    @Query(
+        "SELECT * FROM boards " +
+            "WHERE LOWER(adapterType) = LOWER(:adapterType) " +
+            "AND LOWER(sourceKey) = LOWER(:sourceKey) LIMIT 1"
+    )
+    suspend fun getBoardBySourceKey(adapterType: String, sourceKey: String): BoardEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBoardIgnore(board: BoardEntity): Long
+
+    @Update suspend fun updateBoard(board: BoardEntity)
+
+    @Transaction
+    suspend fun upsertBoard(board: BoardEntity) {
+        if (insertBoardIgnore(board) == -1L) {
+            updateBoard(board)
+        }
+    }
+
+    @Query("DELETE FROM boards WHERE id = :id") suspend fun deleteBoardById(id: String)
+
+    @Query(
+        "UPDATE boards SET isLocalDirty = 0 " +
+            "WHERE id = :id AND hlc = :expectedHlc " +
+            "AND snapshotHlc = :expectedSnapshotHlc " +
+            "AND COALESCE(lastPolledAt, '') = :expectedLastPolledAt"
+    )
+    suspend fun clearBoardDirtyIfSameHlc(
+        id: String,
+        expectedHlc: String,
+        expectedSnapshotHlc: String,
+        expectedLastPolledAt: String,
+    )
+
+    @Suppress("FunctionNameMaxLength")
+    @Query(
+        "UPDATE boards SET isSnapshotDirty = 0 " +
+            "WHERE id = :id AND snapshotHlc = :expectedSnapshotHlc"
+    )
+    suspend fun clearBoardSnapshotDirtyIfSameHlc(id: String, expectedSnapshotHlc: String)
+
+    @Query("SELECT * FROM board_items ORDER BY boardId ASC, rank ASC")
+    suspend fun getAllBoardItems(): List<BoardItemEntity>
+
+    @Query("SELECT * FROM board_items WHERE boardId = :boardId ORDER BY rank ASC")
+    suspend fun getBoardItemsForBoard(boardId: String): List<BoardItemEntity>
+
+    @Query("SELECT * FROM board_items WHERE boardId IN (:boardIds) ORDER BY boardId ASC, rank ASC")
+    suspend fun getBoardItemsByBoardIds(boardIds: List<String>): List<BoardItemEntity>
+
+    @Query(
+        "SELECT * FROM board_items WHERE boardId = :boardId AND externalId = :externalId LIMIT 1"
+    )
+    suspend fun getBoardItem(boardId: String, externalId: String): BoardItemEntity?
+
+    @Query("SELECT COUNT(*) FROM board_items WHERE boardId = :boardId")
+    suspend fun countBoardItems(boardId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBoardItems(items: List<BoardItemEntity>)
+
+    @Query("DELETE FROM board_items WHERE boardId = :boardId")
+    suspend fun deleteBoardItemsForBoard(boardId: String)
+
+    @Transaction
+    suspend fun replaceBoardItemsInTx(
+        boardId: String,
+        items: List<BoardItemEntity>,
+        snapshotFetchedAt: String,
+    ) {
+        deleteBoardItemsForBoard(boardId)
+        if (items.isNotEmpty()) {
+            insertBoardItems(items)
+            val externalIds = items.map { it.externalId }.distinct()
+            for (chunk in externalIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
+                touchBoardStatesInSnapshot(boardId, chunk, snapshotFetchedAt)
+            }
+        }
+    }
+
+    @Query("SELECT * FROM board_item_states")
+    suspend fun getAllBoardItemStates(): List<BoardItemStateEntity>
+
+    @Query("SELECT * FROM board_item_states WHERE isLocalDirty = 1")
+    suspend fun getDirtyBoardItemStates(): List<BoardItemStateEntity>
+
+    @Query("SELECT * FROM board_item_states WHERE boardId = :boardId")
+    suspend fun getBoardItemStatesForBoard(boardId: String): List<BoardItemStateEntity>
+
+    @Query(
+        "SELECT * FROM board_item_states " +
+            "WHERE boardId = :boardId AND externalId = :externalId LIMIT 1"
+    )
+    suspend fun getBoardItemState(boardId: String, externalId: String): BoardItemStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBoardItemState(state: BoardItemStateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBoardItemStates(states: List<BoardItemStateEntity>)
+
+    @Query("DELETE FROM board_item_states WHERE boardId = :boardId AND externalId = :externalId")
+    suspend fun deleteBoardItemState(boardId: String, externalId: String)
+
+    @Suppress("FunctionNameMaxLength")
+    @Query(
+        "UPDATE board_item_states SET isLocalDirty = 0 " +
+            "WHERE boardId = :boardId AND externalId = :externalId AND hlc = :expectedHlc"
+    )
+    suspend fun clearBoardItemStateDirtyIfSameHlc(
+        boardId: String,
+        externalId: String,
+        expectedHlc: String,
+    )
+
+    @Query(
+        "UPDATE board_item_states " +
+            "SET lastSeenInSnapshotAt = CASE " +
+            "WHEN julianday(lastSeenInSnapshotAt) IS NULL " +
+            "OR julianday(lastSeenInSnapshotAt) < julianday(:fetchedAt) " +
+            "THEN :fetchedAt ELSE lastSeenInSnapshotAt END " +
+            "WHERE boardId = :boardId AND externalId IN (:externalIds)"
+    )
+    suspend fun touchBoardStatesInSnapshot(
+        boardId: String,
+        externalIds: List<String>,
+        fetchedAt: String,
+    )
+
+    @Query(
+        "DELETE FROM board_item_states " +
+            "WHERE julianday(lastSeenInSnapshotAt) < julianday(:cutoffIso) " +
+            "AND julianday(updatedAt) < julianday(:cutoffIso) " +
+            "AND NOT EXISTS (" +
+            "SELECT 1 FROM board_items bi " +
+            "WHERE bi.boardId = board_item_states.boardId " +
+            "AND bi.externalId = board_item_states.externalId)"
+    )
+    suspend fun pruneExpiredBoardItemStates(cutoffIso: String): Int
+}

@@ -59,7 +59,7 @@ internal suspend fun loadCatalogOverviewSnapshot(
     epScoreCache?.evictUnusedScopes(buckets.activeWantScopeIds)
 
     val recentDiary =
-        dao.getDiaryLogPageNonSongByStatus(
+        dao.getDiaryLogPageNonSong(
                 status = ConsumptionStatus.CONSUMED.wireValue,
                 minTs = "",
                 maxTs = OVERVIEW_MAX_ISO_TS_BOUND,
@@ -337,17 +337,11 @@ private suspend fun loadManualPreviewThumbnails(
     hasGenerator: Boolean,
 ): List<CatalogThumbnailPreview> {
     val rows =
-        if (hasGenerator) {
-            ctx.dao.getGeneratorThumbPreviews(
-                collectionId = collectionId,
-                limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
-            )
-        } else {
-            ctx.dao.getManualThumbPreviews(
-                collectionId = collectionId,
-                limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
-            )
-        }
+        ctx.dao.getCollectionThumbPreviews(
+            collectionId = collectionId,
+            limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
+            consumedOnly = hasGenerator,
+        )
     return rows.mapNotNull { row ->
         row.thumbnailUrl
             ?.takeIf { it.isNotBlank() }

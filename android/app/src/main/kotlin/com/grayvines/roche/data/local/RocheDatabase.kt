@@ -41,10 +41,26 @@ import kotlin.coroutines.CoroutineContext
 abstract class RocheDatabase : RoomDatabase() {
     internal val writeLock: DbWriteLock = DbWriteLock()
 
-    abstract fun dao(): RocheDao
+    private val compositeDao: RocheDao by lazy { CompositeRocheDao(this) }
+
+    fun dao(): RocheDao = compositeDao
+
+    abstract fun inboxDao(): InboxDao
+
+    abstract fun feedDao(): FeedDao
+
+    abstract fun catalogEntryDao(): CatalogEntryDao
+
+    abstract fun collectionDao(): CollectionDao
+
+    abstract fun diaryDao(): DiaryDao
+
+    abstract fun syncDao(): SyncDao
+
+    abstract fun boardDao(): BoardDao
 
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
-        writeLock.withWriteTx(dao(), block)
+        writeLock.withWriteTx(syncDao(), block)
 
     companion object {
         private const val DATABASE_NAME = "roche.db"
@@ -297,6 +313,16 @@ abstract class RocheDatabase : RoomDatabase() {
         }
     }
 }
+
+private class CompositeRocheDao(db: RocheDatabase) :
+    RocheDao,
+    InboxDao by db.inboxDao(),
+    FeedDao by db.feedDao(),
+    CatalogEntryDao by db.catalogEntryDao(),
+    CollectionDao by db.collectionDao(),
+    DiaryDao by db.diaryDao(),
+    SyncDao by db.syncDao(),
+    BoardDao by db.boardDao()
 
 internal fun migrateItemsFtsSchemaV9(connection: SQLiteConnection) {
     connection.execSQL("DROP TABLE IF EXISTS `items_fts`")

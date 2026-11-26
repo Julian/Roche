@@ -1,0 +1,319 @@
+@file:Suppress("TooManyFunctions", "StringLiteralDuplication")
+
+package com.grayvines.roche.data.local
+
+import androidx.room3.Dao
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.Query
+import androidx.room3.Transaction
+import androidx.room3.Update
+
+@Dao
+interface InboxDao {
+    // --- Satellite `entry_content` (FTS-safe upserts) ---
+
+    @Query(
+        "SELECT entryId, contentType, " +
+            "SUBSTR(contentText, 1, 2048) AS contentText, " +
+            "SUBSTR(contentHtml, 1, 2048) AS contentHtml, " +
+            "audioUrl, duration, thumbnailMediaId, fallbackFeedTitle " +
+            "FROM entry_content"
+    )
+    suspend fun getAllEntryContentPreviews(): List<EntryContentPreviewRow>
+
+    @Query("SELECT * FROM entry_content WHERE entryId IN (:ids)")
+    suspend fun getEntryContentsByIds(ids: List<String>): List<EntryContentEntity>
+
+    @Query("SELECT * FROM entry_content WHERE entryId = :entryId LIMIT 1")
+    suspend fun getEntryContentById(entryId: String): EntryContentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntryContentIgnore(content: EntryContentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntryContentsIgnore(contents: List<EntryContentEntity>): List<Long>
+
+    @Update suspend fun updateEntryContent(content: EntryContentEntity)
+
+    @Update suspend fun updateEntryContents(contents: List<EntryContentEntity>)
+
+    @Transaction
+    suspend fun upsertEntryContent(content: EntryContentEntity) {
+        if (insertEntryContentIgnore(content) == -1L) {
+            updateEntryContent(content)
+        }
+    }
+
+    @Transaction
+    suspend fun upsertEntryContents(contents: List<EntryContentEntity>) {
+        if (contents.isEmpty()) return
+        val deduped = contents.associateBy { it.entryId }.values.toList()
+        val rowIds = insertEntryContentsIgnore(deduped)
+        val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
+        if (existing.isNotEmpty()) {
+            updateEntryContents(existing)
+        }
+    }
+
+    @Query("DELETE FROM entry_content WHERE entryId = :entryId")
+    suspend fun deleteEntryContentById(entryId: String)
+
+    @Query(
+        "UPDATE entry_content SET fallbackFeedTitle = NULL " +
+            "WHERE entryId IN (SELECT entryId FROM collection_entries WHERE collectionId = :feedId)"
+    )
+    suspend fun clearFallbackFeedTitleForFeed(feedId: String)
+
+    // --- Satellite `entry_state` ---
+
+    @Query("SELECT * FROM entry_state") suspend fun getAllEntryStates(): List<EntryStateEntity>
+
+    @Query("SELECT * FROM entry_state WHERE entryId IN (:ids)")
+    suspend fun getEntryStatesByIds(ids: List<String>): List<EntryStateEntity>
+
+    @Query("SELECT * FROM entry_state WHERE isLocalDirty = 1")
+    suspend fun getDirtyEntryStates(): List<EntryStateEntity>
+
+    @Query("SELECT * FROM entry_state ORDER BY interactionUpdatedAt DESC LIMIT :limit")
+    suspend fun getRecentEntryStatesPage(limit: Int): List<EntryStateEntity>
+
+    @Query("SELECT * FROM entry_state WHERE entryId = :entryId LIMIT 1")
+    suspend fun getEntryStateById(entryId: String): EntryStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEntryState(state: EntryStateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEntryStates(states: List<EntryStateEntity>)
+
+    @Query("DELETE FROM entry_state WHERE entryId = :entryId")
+    suspend fun deleteEntryStateById(entryId: String)
+
+    @Query("UPDATE entry_state SET isCachedOffline = :isCachedOffline WHERE entryId = :itemId")
+    suspend fun updateItemCachedOffline(itemId: String, isCachedOffline: Boolean)
+
+    @Query("UPDATE entry_state SET isLocalDirty = 0 WHERE entryId = :id AND hlc = :expectedHlc")
+    suspend fun clearEntryStateDirtyIfSameHlc(id: String, expectedHlc: String)
+
+    // --- Inbox Projections & Search ---
+
+    @Query("$LIVE_INBOX_IDS_CTE SELECT COUNT(*) $INBOX_CTE_FROM_WHERE")
+    suspend fun countItems(): Int
+
+    @Query("$INBOX_SELECT_FULL_PREFIX AND e.id = :id LIMIT 1")
+    suspend fun getItemById(id: String): InboxItemRow?
+
+    @Query(INBOX_SELECT_FULL_CTE) suspend fun getAllItems(): List<InboxItemRow>
+
+    @Query("$INBOX_SELECT_LIST_CTE ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC")
+    suspend fun getAllPreviewItems(): List<InboxItemRow>
+
+    @Query("$INBOX_SELECT_LIST_PREFIX AND e.id IN (:ids)")
+    suspend fun getPreviewItemsByIds(ids: List<String>): List<InboxItemRow>
+
+    @Query(
+        "$INBOX_SELECT_FULL_PREFIX AND (" +
+            "EXISTS (SELECT 1 FROM collection_entries ce_m " +
+            "WHERE ce_m.entryId = e.id AND ce_m.collectionId = :feedId) " +
+            "OR EXISTS (SELECT 1 FROM collection_entries ce_u " +
+            "INNER JOIN feed_sources fs_u ON fs_u.collectionId = ce_u.collectionId " +
+            "WHERE ce_u.entryId = e.id AND LOWER(fs_u.feedUrl) = LOWER(:feedUrl)))"
+    )
+    suspend fun getItemsForFeed(feedId: String, feedUrl: String): List<InboxItemRow>
+
+    @Query(
+        "SELECT e.id AS id, " +
+            "$STATUS_EXPR AS status, " +
+            "$IS_FAVORITE_EXPR AS isFavorite, " +
+            "COALESCE(es.isCachedOffline, 0) AS isCachedOffline, " +
+            "$CONTENT_TYPE_EXPR AS contentType, " +
+            "es.readAt AS readAt, " +
+            "COALESCE(es.progress, 0.0) AS readProgress, " +
+            "ec.audioUrl AS audioUrl, " +
+            "COALESCE(es.inboxState, 'none') AS inboxState, " +
+            "e.kind AS entryKind, " +
+            "$IS_FINISHED_EXPR AS isFinished " +
+            "$INBOX_FROM_WHERE AND e.id = :id LIMIT 1"
+    )
+    suspend fun getItemStateById(id: String): ItemStateRow?
+
+    @Query(
+        "SELECT e.id AS id, " +
+            "$STATUS_EXPR AS status, " +
+            "$IS_FAVORITE_EXPR AS isFavorite, " +
+            "es.isCachedOffline AS isCachedOffline, " +
+            "$CONTENT_TYPE_EXPR AS contentType, " +
+            "es.readAt AS readAt, " +
+            "es.progress AS readProgress, " +
+            "ec.audioUrl AS audioUrl, " +
+            "es.inboxState AS inboxState, " +
+            "e.kind AS entryKind, " +
+            "$IS_FINISHED_EXPR AS isFinished " +
+            "FROM entries e " +
+            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' AND NOT $IS_FINISHED_EXPR"
+    )
+    suspend fun getUnarchivedItemStates(): List<ItemStateRow>
+
+    @Query(
+        "SELECT ce.entryId FROM collection_entries ce " +
+            "INNER JOIN entry_state es ON es.entryId = ce.entryId " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :feedId AND e.mergedIntoId IS NULL " +
+            "AND es.inboxState = 'unread' AND NOT $IS_FINISHED_EXPR"
+    )
+    suspend fun getUnarchivedItemIdsForFeed(feedId: String): List<String>
+
+    @Query("SELECT entryId FROM collection_entries WHERE collectionId = :feedId")
+    suspend fun getItemIdsForFeed(feedId: String): List<String>
+
+    @Query(
+        "SELECT e.id FROM entries e " +
+            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
+            "AND NOT $IS_FINISHED_EXPR " +
+            "AND (es.readAt IS NULL OR es.readAt = '') AND es.isCachedOffline = 0 " +
+            "AND (LOWER(COALESCE(ec.contentType, '')) = 'audio' " +
+            "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '')) " +
+            "AND EXISTS (SELECT 1 FROM collection_entries ce " +
+            "WHERE ce.entryId = e.id AND ce.collectionId IN (:feedIds))"
+    )
+    suspend fun getUncachedUnreadAudioItemIds(feedIds: List<String>): List<String>
+
+    @Query(
+        "$INBOX_SELECT_SEARCH_PREFIX AND (" +
+            "e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH :tokenMatchQuery) " +
+            "OR e.id IN (SELECT ec2.entryId FROM entry_content ec2 " +
+            "INNER JOIN entry_content_fts ON ec2.rowid = entry_content_fts.rowid " +
+            "WHERE entry_content_fts MATCH :tokenMatchQuery) " +
+            "OR EXISTS (SELECT 1 FROM collection_entries ce_ft " +
+            "INNER JOIN feed_sources fs_ft ON fs_ft.collectionId = ce_ft.collectionId " +
+            "INNER JOIN entries fe_ft ON fe_ft.id = fs_ft.collectionId " +
+            "INNER JOIN entries_fts ON fe_ft.rowid = entries_fts.rowid " +
+            "WHERE ce_ft.entryId = e.id AND entries_fts MATCH :tokenMatchQuery) " +
+            "OR EXISTS (SELECT 1 FROM collection_entries ce_tg " +
+            "INNER JOIN collection_specs cs_tg ON cs_tg.collectionId = ce_tg.collectionId " +
+            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+            "WHERE ce_tg.entryId = e.id AND cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
+            "AND te_tg.title LIKE :likePattern ESCAPE '\\')" +
+            ") ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
+    )
+    suspend fun searchSingleTokenFullItems(
+        tokenMatchQuery: String,
+        likePattern: String,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<InboxItemRow>
+
+    @Query(
+        "SELECT e.id FROM entries e " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
+            "WHERE $IS_LIVE_ITEM_WHERE " +
+            "AND entries_fts MATCH :tokenMatchQuery " +
+            "UNION " +
+            "SELECT ec.entryId FROM entry_content ec " +
+            "LEFT JOIN entry_state es2 ON es2.entryId = ec.entryId " +
+            "INNER JOIN entries e2 ON e2.id = ec.entryId " +
+            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
+            "WHERE e2.mergedIntoId IS NULL " +
+            "AND COALESCE(es2.inboxState, 'none') != 'deleted' " +
+            "AND entry_content_fts MATCH :tokenMatchQuery " +
+            "UNION " +
+            "SELECT ce.entryId FROM collection_entries ce " +
+            "INNER JOIN entry_state es3 ON es3.entryId = ce.entryId " +
+            "INNER JOIN entries e3 ON e3.id = ce.entryId " +
+            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+            "INNER JOIN entries_fts ON fe.rowid = entries_fts.rowid " +
+            "WHERE e3.mergedIntoId IS NULL AND es3.inboxState IN ('unread', 'dismissed') " +
+            "AND entries_fts MATCH :tokenMatchQuery " +
+            "LIMIT :limit"
+    )
+    suspend fun matchItemIdsForFtsToken(
+        tokenMatchQuery: String,
+        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
+    ): List<String>
+
+    @Query(
+        "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
+            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
+            "INNER JOIN entries te ON te.id = cs.collectionId " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE cs.role = 'tag' AND te.mergedIntoId IS NULL " +
+            "AND $IS_LIVE_ITEM_WHERE " +
+            "AND te.title LIKE :likePattern ESCAPE '\\' " +
+            "LIMIT :limit"
+    )
+    suspend fun matchItemIdsByTagLike(
+        likePattern: String,
+        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
+    ): List<String>
+
+    @Query(
+        "$INBOX_SELECT_SEARCH_PREFIX AND e.id IN (:ids) " +
+            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
+    )
+    suspend fun getSearchItemsByIdsChunk(
+        ids: List<String>,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<InboxItemRow>
+
+    @Query(
+        "$INBOX_SELECT_SEARCH_PREFIX AND EXISTS (" +
+            "SELECT 1 FROM collection_entries ce_tg " +
+            "INNER JOIN collection_specs cs_tg ON cs_tg.collectionId = ce_tg.collectionId " +
+            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+            "WHERE ce_tg.entryId = e.id AND cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
+            "AND te_tg.title LIKE :likePattern ESCAPE '\\'" +
+            ") ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
+    )
+    suspend fun searchItemsByTagOnly(
+        likePattern: String,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<InboxItemRow>
+
+    @Query(
+        "SELECT e.id AS entryId, " +
+            "snippet(entries_fts, -1, '', '', '…', 14) AS excerpt " +
+            "FROM entries e " +
+            "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
+            "WHERE e.mergedIntoId IS NULL AND entries_fts MATCH :tokenMatchQuery " +
+            "LIMIT :limit"
+    )
+    suspend fun searchEntryFtsSnippets(
+        tokenMatchQuery: String,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<SearchSnippetRow>
+
+    @Query(
+        "SELECT ec.entryId AS entryId, " +
+            "snippet(entry_content_fts, -1, '', '', '…', 14) AS excerpt " +
+            "FROM entry_content ec " +
+            "INNER JOIN entries e ON e.id = ec.entryId " +
+            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
+            "WHERE e.mergedIntoId IS NULL AND entry_content_fts MATCH :tokenMatchQuery " +
+            "LIMIT :limit"
+    )
+    suspend fun searchContentFtsSnippets(
+        tokenMatchQuery: String,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<SearchSnippetRow>
+
+    @Transaction
+    suspend fun searchFullItemsByTokens(
+        tokenQueries: List<String>,
+        likePattern: String,
+        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
+    ): List<InboxItemRow> =
+        when (tokenQueries.size) {
+            0 -> searchItemsByTagOnly(likePattern, limit)
+            1 -> searchSingleTokenFullItems(tokenQueries.single(), likePattern, limit)
+            else -> executeMultiTokenSearch(tokenQueries, likePattern, limit)
+        }
+}

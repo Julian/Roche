@@ -179,7 +179,7 @@ private fun escapeSqlLikeValue(rawQuery: String): String {
     }
 }
 
-internal suspend fun RocheDao.executeMultiTokenSearch(
+internal suspend fun InboxDao.executeMultiTokenSearch(
     tokenQueries: List<String>,
     likePattern: String,
     limit: Int = 150,

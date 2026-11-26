@@ -254,12 +254,7 @@ private suspend fun loadCollectionMembersFromDao(
     hasGenerator: Boolean,
 ): List<CatalogEntryItem> {
     if (!spec.isDynamic) {
-        val raw =
-            if (hasGenerator) {
-                dao.getConsumedCollectionEntries(spec.collectionId)
-            } else {
-                dao.getActiveEntriesForCollection(spec.collectionId)
-            }
+        val raw = dao.getActiveEntriesForCollection(spec.collectionId, consumedOnly = hasGenerator)
         return hydrateDomainEntriesFromDao(dao, raw)
     }
     val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
@@ -372,51 +367,14 @@ private suspend fun fetchZeroBandSqlSlice(
     zeroOffset: Int,
     limit: Int,
 ): List<EntryEntity> {
-    val excluded = ctx.nonZeroBandIds
-    return when {
-        excluded.isEmpty() -> dao.getConsumedKindEntriesPage(ctx.kind.wireValue, limit, zeroOffset)
-        excluded.size <= CATALOG_SQL_BIND_CHUNK_SIZE ->
-            dao.getConsumedKindPageExcluding(
-                kind = ctx.kind.wireValue,
-                excludedIds = excluded,
-                limit = limit,
-                offset = zeroOffset,
-            )
-        else ->
-            collectNonExcludedZeroSlice(
-                dao,
-                ctx.kind.wireValue,
-                excluded.toHashSet(),
-                zeroOffset,
-                limit,
-            )
-    }
-}
-
-private suspend fun collectNonExcludedZeroSlice(
-    dao: RocheDao,
-    kindWire: String,
-    excludedSet: Set<String>,
-    zeroOffset: Int,
-    limit: Int,
-): List<EntryEntity> {
-    val collected = ArrayList<EntryEntity>(limit)
-    var skipped = 0
-    var sqlOffset = 0
-    val batchSize = maxOf(limit * 2, DEFAULT_COLLECTION_PAGE_SIZE)
-    while (collected.size < limit) {
-        val batch = dao.getConsumedKindEntriesPage(kindWire, batchSize, sqlOffset)
-        if (batch.isEmpty()) break
-        sqlOffset += batch.size
-        val eligible = batch.filterNot { it.id in excludedSet }
-        val toSkip = minOf(eligible.size, zeroOffset - skipped)
-        skipped += toSkip
-        val remaining = limit - collected.size
-        if (toSkip < eligible.size && remaining > 0) {
-            collected.addAll(eligible.subList(toSkip, minOf(eligible.size, toSkip + remaining)))
-        }
-    }
-    return collected
+    val excludedJson =
+        if (ctx.nonZeroBandIds.isEmpty()) null else encodeSqlStringJsonArray(ctx.nonZeroBandIds)
+    return dao.getConsumedKindEntriesPage(
+        kind = ctx.kind.wireValue,
+        excludedJson = excludedJson,
+        limit = limit,
+        offset = zeroOffset,
+    )
 }
 
 private suspend fun buildBandedDynamicContext(
@@ -896,63 +854,14 @@ private suspend fun findZeroBandNeighbor(
     raw: EntryEntity,
     forward: Boolean,
 ): EntryEntity? {
-    val excluded = ctx.nonZeroBandIds
+    val excludedJson =
+        if (ctx.nonZeroBandIds.isEmpty()) null else encodeSqlStringJsonArray(ctx.nonZeroBandIds)
     val kindWire = ctx.kind.wireValue
-    return when {
-        excluded.isEmpty() -> {
-            if (forward) {
-                dao.getConsumedKindNext(kindWire, raw.title, raw.id)
-            } else {
-                dao.getConsumedKindPrev(kindWire, raw.title, raw.id)
-            }
-        }
-        excluded.size <= CATALOG_SQL_BIND_CHUNK_SIZE -> {
-            if (forward) {
-                dao.getConsumedKindNextExcl(kindWire, raw.title, raw.id, excluded)
-            } else {
-                dao.getConsumedKindPrevExcl(kindWire, raw.title, raw.id, excluded)
-            }
-        }
-        else -> {
-            stepZeroBandNeighborBatch(dao, kindWire, raw, excluded.toHashSet(), forward)
-        }
+    return if (forward) {
+        dao.getConsumedKindNext(kindWire, raw.title, raw.id, excludedJson)
+    } else {
+        dao.getConsumedKindPrev(kindWire, raw.title, raw.id, excludedJson)
     }
-}
-
-private suspend fun stepZeroBandNeighborBatch(
-    dao: RocheDao,
-    kindWire: String,
-    origin: EntryEntity,
-    excludedSet: Set<String>,
-    forward: Boolean,
-): EntryEntity? {
-    var cursorTitle = origin.title
-    var cursorId = origin.id
-    var match: EntryEntity? = null
-    while (match == null) {
-        val batch =
-            if (forward) {
-                dao.getConsumedKindNextBatch(
-                    kindWire,
-                    cursorTitle,
-                    cursorId,
-                    ZERO_NEIGHBOR_BATCH_SIZE,
-                )
-            } else {
-                dao.getConsumedKindPrevBatch(
-                    kindWire,
-                    cursorTitle,
-                    cursorId,
-                    ZERO_NEIGHBOR_BATCH_SIZE,
-                )
-            }
-        match = batch.firstOrNull { it.id !in excludedSet }
-        if (match != null || batch.size < ZERO_NEIGHBOR_BATCH_SIZE) break
-        val last = batch.last()
-        cursorTitle = last.title
-        cursorId = last.id
-    }
-    return match
 }
 
 private suspend fun countZeroBandEntriesBefore(
@@ -960,28 +869,9 @@ private suspend fun countZeroBandEntriesBefore(
     ctx: BandedDynamicContext,
     raw: EntryEntity,
 ): Int {
-    val excluded = ctx.nonZeroBandIds
-    return when {
-        excluded.isEmpty() -> dao.countConsumedKindBefore(ctx.kind.wireValue, raw.title, raw.id)
-        excluded.size <= CATALOG_SQL_BIND_CHUNK_SIZE ->
-            dao.countConsumedKindBeforeExcl(ctx.kind.wireValue, raw.title, raw.id, excluded)
-        else -> countZeroBandBeforeOverflow(dao, ctx, raw)
-    }
-}
-
-private suspend fun countZeroBandBeforeOverflow(
-    dao: RocheDao,
-    ctx: BandedDynamicContext,
-    raw: EntryEntity,
-): Int {
-    val rawCount = dao.countConsumedKindBefore(ctx.kind.wireValue, raw.title, raw.id)
-    val asciiTarget = asciiLowercase(raw.title)
-    val excludedBefore =
-        (ctx.bands.bandAbove + ctx.bands.bandBelow).count { item ->
-            val cmp = asciiLowercase(item.title).compareTo(asciiTarget)
-            cmp < 0 || cmp == 0 && item.id < raw.id
-        }
-    return (rawCount - excludedBefore).coerceAtLeast(0)
+    val excludedJson =
+        if (ctx.nonZeroBandIds.isEmpty()) null else encodeSqlStringJsonArray(ctx.nonZeroBandIds)
+    return dao.countConsumedKindBefore(ctx.kind.wireValue, raw.title, raw.id, excludedJson)
 }
 
 /** Matches SQLite's built-in ASCII-only `LOWER()` semantics for exact cursor parity. */
@@ -1417,7 +1307,6 @@ private val SEARCHABLE_CATALOG_ENTRY_KINDS =
         EntryKind.SONG,
     )
 private const val CATALOG_SEARCH_SQL_FETCH_FLOOR = 64
-private const val ZERO_NEIGHBOR_BATCH_SIZE = 32
 private const val MAX_DYNAMIC_SLICE_CAP = 256
 private const val ASCII_CASE_DELTA = 'a'.code - 'A'.code
 private const val MIN_CATALOG_YEAR = 1_000

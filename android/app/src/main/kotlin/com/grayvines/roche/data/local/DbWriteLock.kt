@@ -28,7 +28,7 @@ class DbWriteLock {
     }
 
     internal suspend fun <T> withWriteTx(
-        dao: RocheDao,
+        dao: SyncDao,
         block: suspend () -> T,
     ): T = withLock { dao.executeInTransaction(block) }
 }
