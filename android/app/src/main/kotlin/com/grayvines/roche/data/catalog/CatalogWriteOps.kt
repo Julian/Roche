@@ -34,6 +34,7 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
 import com.grayvines.roche.data.local.nextLocalHlc
 
@@ -504,29 +505,6 @@ internal suspend fun removeFromWantQueuesInDao(
             )
         }
     }
-}
-
-internal suspend fun followMergedIdInDao(dao: RocheDao, entryId: String): String? {
-    var current = entryId.trim()
-    if (current.isEmpty()) return null
-    val visited = HashSet<String>()
-    var result: String? = null
-    var keepWalking = true
-    while (keepWalking && visited.add(current)) {
-        val row = dao.getEntryById(current)
-        if (row == null) {
-            keepWalking = false
-        } else {
-            val next = row.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() }
-            if (next == null) {
-                result = row.id
-                keepWalking = false
-            } else {
-                current = next
-            }
-        }
-    }
-    return result
 }
 
 internal suspend fun ensureWantCollectionInDao(

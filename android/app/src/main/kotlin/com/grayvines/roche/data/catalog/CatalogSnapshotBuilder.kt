@@ -303,22 +303,21 @@ internal fun extractMetadataGenres(metadataJson: String): List<String> {
         .take(MAX_GENRE_CHIPS)
 }
 
-internal fun toDomainCatalogEntry(
-    raw: EntryEntity,
-    identifiers: List<EntryIdentifierDto>,
+internal fun EntryEntity.toCatalogEntryItem(
+    identifiers: List<EntryIdentifierDto>
 ): CatalogEntryItem =
     CatalogEntryItem(
-        id = raw.id,
-        kind = EntryKind.fromWireValue(raw.kind),
-        title = raw.title,
-        creators = decodeCreatorsJson(raw.creatorsJson),
-        url = raw.url?.takeIf { it.isNotBlank() },
-        publishedAt = raw.publishedAt?.takeIf { it.isNotBlank() },
-        releaseYear = raw.releaseYear,
-        summary = raw.summary?.takeIf { it.isNotBlank() },
-        thumbnailUrl = raw.thumbnailUrl?.takeIf { it.isNotBlank() },
+        id = id,
+        kind = EntryKind.fromWireValue(kind),
+        title = title,
+        creators = decodeCreatorsJson(creatorsJson),
+        url = url?.takeIf { it.isNotBlank() },
+        publishedAt = publishedAt?.takeIf { it.isNotBlank() },
+        releaseYear = releaseYear,
+        summary = summary?.takeIf { it.isNotBlank() },
+        thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() },
         identifiers = identifiers,
-        metadataJson = raw.metadataJson,
+        metadataJson = metadataJson,
     )
 
 internal fun CatalogEntryItem.toMusicLaunchSnapshot(): CollectionDrawSnapshot {

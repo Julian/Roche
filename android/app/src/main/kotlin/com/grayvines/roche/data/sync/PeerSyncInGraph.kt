@@ -44,6 +44,7 @@ import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
@@ -119,7 +120,7 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
     dao: RocheDao,
     catalogStore: CatalogStore?,
     response: PeerSyncResponseDto,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     suppressedEntryIds: Set<String> = emptySet(),
     serverNode: String,
     localPeerId: String = DEFAULT_LOCAL_HLC_NODE,
@@ -174,7 +175,7 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
 
 private suspend fun shouldEnforceItemTombstones(
     response: PeerSyncResponseDto,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     cache: GraphEdgesBatchCache,
 ): Boolean {
     val hasItemTombstone =
@@ -194,7 +195,7 @@ private suspend fun shouldEnforceItemTombstones(
                 val rawId = ce.collectionId.trim()
                 rawId == WANT_TO_READ_COLLECTION_ID ||
                     rawId in feedIds ||
-                    followMergedInMap(rawId, redirects) in feedIds
+                    redirects.resolve(rawId) in feedIds
             }
         }
     }
@@ -325,7 +326,7 @@ private suspend fun mergeCollectionEntriesInDao(
     dao: RocheDao,
     cache: GraphEdgesBatchCache,
     incoming: List<SyncCollectionEntryDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     suppressedEntryIds: Set<String>,
     serverNode: String,
     nowIso: String,
@@ -375,7 +376,7 @@ private suspend fun mergeCollectionEntriesInDao(
 
 private fun collectMembershipCandidateIds(
     incoming: List<SyncCollectionEntryDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): Set<String> =
     buildSet(incoming.size * 2) {
         for (ce in incoming) {
@@ -387,19 +388,19 @@ private fun collectMembershipCandidateIds(
 private fun addRawAndRedirected(
     out: MutableSet<String>,
     rawId: String,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ) {
     val clean = rawId.trim()
     if (clean.isEmpty()) return
     out.add(clean)
-    val resolved = followMergedInMap(clean, redirects)
+    val resolved = redirects.resolve(clean)
     if (resolved.isNotEmpty()) out.add(resolved)
 }
 
 private suspend fun loadBatchExistingMemberships(
     dao: RocheDao,
     incoming: List<SyncCollectionEntryDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     knownEntryIds: Set<String>,
 ): MutableMap<Pair<String, String>, CollectionEntryEntity> {
     val entryIds =
@@ -421,7 +422,7 @@ private suspend fun loadBatchExistingMemberships(
 private suspend fun loadCycleCheckEdgesForBatch(
     dao: RocheDao,
     incoming: List<SyncCollectionEntryDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     knownEntryIds: Set<String>,
 ): MutableMap<String, MutableSet<String>> {
     val parentIds = LinkedHashSet<String>()
@@ -440,7 +441,7 @@ private suspend fun loadCycleCheckEdgesForBatch(
 
 @Suppress("LongParameterList")
 private data class IncomingMembershipCtx(
-    val redirects: Map<String, String>,
+    val redirects: MergeRedirectIndex,
     val suppressedEntryIds: Set<String>,
     val knownEntryIds: Set<String>,
     val existingMemberships: Map<Pair<String, String>, CollectionEntryEntity>,
@@ -451,12 +452,12 @@ private data class IncomingMembershipCtx(
 
 private fun resolveKnownEntryId(
     rawId: String,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     knownEntryIds: Set<String>,
 ): String? {
     val clean = rawId.trim()
     if (clean.isEmpty()) return null
-    val resolved = followMergedInMap(clean, redirects)
+    val resolved = redirects.resolve(clean)
     return when {
         resolved.isNotEmpty() && resolved in knownEntryIds -> resolved
         clean in knownEntryIds -> clean
@@ -548,7 +549,7 @@ private suspend fun mergeConsumptionLogsInDao(
     dao: RocheDao,
     cache: GraphEdgesBatchCache,
     incoming: List<SyncConsumptionLogDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     serverNode: String,
     nowIso: String,
     nowMs: Long,
@@ -749,7 +750,7 @@ private suspend fun mergeIncomingComparisonsInDao(
     dao: RocheDao,
     cache: GraphEdgesBatchCache,
     incoming: List<SyncComparisonDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     serverNode: String,
     nowIso: String,
     nowMs: Long,
@@ -787,7 +788,7 @@ private suspend fun resolveIncomingComparisonDto(
     knownScopeIds: Set<String>,
     compTombstones: Map<String, TombstoneEntity>,
     comp: SyncComparisonDto,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     serverNode: String,
     nowIso: String,
     nowMs: Long,
@@ -846,13 +847,13 @@ private suspend fun isComparisonTombstoned(
 
 private fun canonicalizeIncomingOrdering(
     ordering: List<List<String>>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): List<List<String>> {
-    if (redirects.isEmpty()) return ordering
+    if (redirects.isEmpty) return ordering
     val seen = HashSet<String>()
     return ordering.mapNotNull { group ->
         group
-            .map { followMergedInMap(it, redirects) }
+            .map { redirects.resolve(it) }
             .filter { it.isNotEmpty() && seen.add(it) }
             .takeIf { it.isNotEmpty() }
     }
@@ -864,14 +865,14 @@ private suspend fun mergeIncomingGeneratorsInDao(
     cache: GraphEdgesBatchCache,
     catalogStore: CatalogStore?,
     incoming: List<SyncCollectionGeneratorDto>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     serverNode: String,
     localPeerId: String,
     nowIso: String,
     nowMs: Long,
     allowLocalAutoAdvance: Boolean,
 ) {
-    if (incoming.isEmpty() && !allowLocalAutoAdvance && redirects.isEmpty()) return
+    if (incoming.isEmpty() && !allowLocalAutoAdvance && redirects.isEmpty) return
     val specsById = cache.specsById()
     val localByColId = dao.getAllCollectionGenerators().associateBy { it.collectionId }
     val remoteByColId =
@@ -937,13 +938,13 @@ private suspend fun filterTombstonedGenerators(
 private fun indexEligibleRemoteGenerators(
     incoming: List<SyncCollectionGeneratorDto>,
     specsById: Map<String, CollectionSpecEntity>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): Map<String, SyncCollectionGeneratorDto> {
     val remoteByColId = LinkedHashMap<String, SyncCollectionGeneratorDto>()
     for (remote in incoming) {
         val rawColId = remote.collectionId.trim()
         if (rawColId.isNotEmpty()) {
-            val resolvedColId = followMergedInMap(rawColId, redirects)
+            val resolvedColId = redirects.resolve(rawColId)
             val spec = specsById[resolvedColId]
             if (spec != null && isGeneratorEligible(spec)) {
                 remoteByColId[resolvedColId] = remote.copy(collectionId = resolvedColId)
@@ -961,7 +962,7 @@ private suspend fun reconcileSingleGeneratorInDao(
     colId: String,
     localGen: CollectionGeneratorEntity?,
     remoteGen: SyncCollectionGeneratorDto?,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     serverNode: String,
     localPeerId: String,
     nowIso: String,
@@ -978,8 +979,7 @@ private suspend fun reconcileSingleGeneratorInDao(
             nowIso,
             nowMs,
         )
-    val activeId =
-        base.currentEntryId?.takeIf { it.isNotBlank() }?.let { followMergedInMap(it, redirects) }
+    val activeId = base.currentEntryId?.takeIf { it.isNotBlank() }?.let { redirects.resolve(it) }
     if (activeId != base.currentEntryId) {
         base = base.copy(currentEntryId = activeId)
     }

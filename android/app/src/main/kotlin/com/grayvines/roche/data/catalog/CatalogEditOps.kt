@@ -24,6 +24,7 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.nextLocalHlc
 
 internal suspend fun updateEntryInDao(
@@ -326,23 +327,6 @@ private suspend fun syncContentTypeAfterKindEdit(
         dao.upsertEntryContent(existingContent.copy(contentType = nextContentType))
     }
 }
-
-private fun EntryEntity.toCatalogEntryItem(
-    identifiers: List<EntryIdentifierDto>
-): CatalogEntryItem =
-    CatalogEntryItem(
-        id = id,
-        kind = EntryKind.fromWireValue(kind),
-        title = title,
-        creators = decodeCreatorsJson(creatorsJson),
-        url = url,
-        publishedAt = publishedAt,
-        releaseYear = releaseYear,
-        summary = summary,
-        thumbnailUrl = thumbnailUrl,
-        metadataJson = metadataJson,
-        identifiers = identifiers,
-    )
 
 private const val MIN_EDIT_YEAR = 1000
 private const val MAX_EDIT_YEAR = 2100

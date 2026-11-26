@@ -1,7 +1,7 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.data.local.ComparisonEntity
-import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.ranking.EpRankingEngine
 
 internal class EpScoreCache {
@@ -29,7 +29,7 @@ internal class EpScoreCache {
 
     fun resolveGlobal(
         comparisons: List<ComparisonEntity>,
-        redirects: Map<String, String>,
+        redirects: MergeRedirectIndex,
     ): CachedEpScores =
         synchronized(lock) {
             if (comparisons.isEmpty()) {
@@ -53,7 +53,7 @@ internal class EpScoreCache {
     fun resolveLocal(
         scopeCollectionId: String,
         comparisons: List<ComparisonEntity>,
-        redirects: Map<String, String>,
+        redirects: MergeRedirectIndex,
     ): CachedEpScores =
         synchronized(lock) {
             if (comparisons.isEmpty()) {
@@ -113,41 +113,13 @@ internal data class EpScoreKey(
     val merges: List<Pair<String, String>>,
 )
 
-internal data class CachedEpEntry(
-    val key: EpScoreKey,
-    val result: CachedEpScores,
-)
+internal data class CachedEpEntry(val key: EpScoreKey, val result: CachedEpScores)
 
 internal val EMPTY_CACHED_EP_SCORES = CachedEpScores(emptyList(), emptyMap())
 
-private const val REDIRECT_VISITED_CAPACITY = 4
-
-internal fun buildCatalogMergeRedirects(entries: List<EntryEntity>): Map<String, String> {
-    var map: HashMap<String, String>? = null
-    for (entry in entries) {
-        val target = entry.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() && it != entry.id }
-        if (target != null) {
-            val resolvedMap = map ?: HashMap<String, String>().also { map = it }
-            resolvedMap[entry.id] = target
-        }
-    }
-    return map ?: emptyMap()
-}
-
-internal fun followCatalogMergeRedirect(id: String, redirects: Map<String, String>): String {
-    var current = id.trim()
-    if (current.isEmpty() || redirects.isEmpty()) return current
-    val visited = HashSet<String>(REDIRECT_VISITED_CAPACITY)
-    while (visited.add(current)) {
-        val next = redirects[current] ?: break
-        current = next
-    }
-    return current
-}
-
 internal fun computeEpScoresCold(
     comparisons: List<ComparisonEntity>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): CachedEpScores {
     if (comparisons.isEmpty()) return EMPTY_CACHED_EP_SCORES
     val orderings = decodeCanonicalOrderings(comparisons, redirects)
@@ -161,21 +133,21 @@ internal fun computeEpScoresCold(
 
 internal fun decodeCanonicalOrderings(
     comparisons: List<ComparisonEntity>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): List<List<List<String>>> = comparisons.mapNotNull { comp ->
     decodeComparisonOrdering(comp.orderingJson)?.let { decoded ->
-        if (redirects.isEmpty()) decoded else remapOrderingWithRedirects(decoded, redirects)
+        if (redirects.isEmpty) decoded else remapOrderingWithRedirects(decoded, redirects)
     }
 }
 
 internal fun remapOrderingWithRedirects(
     ordering: List<List<String>>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): List<List<String>>? {
     val seen = HashSet<String>()
     val remapped = ordering.mapNotNull { group ->
         group
-            .map { followCatalogMergeRedirect(it, redirects) }
+            .map { redirects.resolve(it) }
             .filter { it.isNotEmpty() && seen.add(it) }
             .takeIf { it.isNotEmpty() }
     }
@@ -184,20 +156,16 @@ internal fun remapOrderingWithRedirects(
 
 internal fun buildEpScoreKey(
     comparisons: List<ComparisonEntity>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
 ): EpScoreKey {
     val compKeys = comparisons.map { comp ->
-        ComparisonFingerprint(
-            id = comp.id,
-            orderingJson = comp.orderingJson,
-            hlc = comp.hlc,
-        )
+        ComparisonFingerprint(id = comp.id, orderingJson = comp.orderingJson, hlc = comp.hlc)
     }
     val mergeKeys =
-        if (redirects.isEmpty()) {
+        if (redirects.isEmpty) {
             emptyList()
         } else {
-            redirects.entries
+            redirects.redirects.entries
                 .map { it.key to it.value }
                 .sortedWith(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
         }

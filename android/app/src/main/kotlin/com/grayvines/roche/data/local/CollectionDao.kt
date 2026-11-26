@@ -248,6 +248,7 @@ interface CollectionDao {
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
             "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $TITLE_ID_BEFORE_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE"
     )
@@ -256,6 +257,7 @@ interface CollectionDao {
         title: String,
         id: String,
         consumedOnly: Boolean,
+        excludedJson: String? = null,
     ): Int
 
     @Query(

@@ -9,6 +9,7 @@ import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 
 private val BOARD_DEDUP_CONTAINER_KINDS =
@@ -78,13 +79,14 @@ internal suspend fun loadScopedBoardDedupLookup(
 
     val rawEntryIds = matchedIdents.mapTo(LinkedHashSet()) { it.entryId }
     val resolved = resolveScopedEntryRedirects(dao, rawEntryIds)
+    val scopedRedirects = MergeRedirectIndex(resolved.redirects)
     val entryIdByUrl = HashMap<String, String>()
     val entryIdByArxiv = HashMap<String, String>()
     val entryIdByHn = HashMap<String, String>()
     val canonicalOwnerIds = HashSet<String>(rawEntryIds.size)
 
     for (ident in matchedIdents) {
-        val owner = followRedirect(ident.entryId, resolved.redirects)
+        val owner = scopedRedirects.resolve(ident.entryId)
         val kind = resolved.kindById[owner]
         if (kind != null && kind !in BOARD_DEDUP_CONTAINER_KINDS) {
             canonicalOwnerIds.add(owner)
@@ -97,7 +99,7 @@ internal suspend fun loadScopedBoardDedupLookup(
     }
     if (canonicalOwnerIds.isEmpty()) return BoardDedupLookup()
 
-    val allRedirects = mergeAllEntryRedirects(dao, resolved.redirects)
+    val allRedirects = scopedRedirects.mergedWith(MergeRedirectIndex.load(dao))
     val badgeQueryIds = collectBadgeQueryIds(rawEntryIds, canonicalOwnerIds, allRedirects)
     val inQueueIds = loadBadgeEntryIds(badgeQueryIds, allRedirects) { dao.getWantEntryIdsIn(it) }
     val starredIds = loadBadgeEntryIds(badgeQueryIds, allRedirects) { dao.getStarredEntryIdsIn(it) }
@@ -191,33 +193,16 @@ private suspend fun fetchRedirectFrontier(
     return nextFrontier
 }
 
-private suspend fun mergeAllEntryRedirects(
-    dao: RocheDao,
-    scopedRedirects: Map<String, String>,
-): Map<String, String> {
-    val mergedRows = dao.getMergedEntryRedirects()
-    if (mergedRows.isEmpty()) return scopedRedirects
-    val combined = HashMap<String, String>(scopedRedirects.size + mergedRows.size)
-    combined.putAll(scopedRedirects)
-    for (row in mergedRows) {
-        val target = row.mergedIntoId.trim()
-        if (target.isNotEmpty() && target != row.id) {
-            combined[row.id] = target
-        }
-    }
-    return combined
-}
-
 private fun collectBadgeQueryIds(
     rawEntryIds: Set<String>,
     canonicalOwnerIds: Set<String>,
-    allRedirects: Map<String, String>,
+    allRedirects: MergeRedirectIndex,
 ): List<String> {
     val ids = LinkedHashSet<String>(rawEntryIds.size + canonicalOwnerIds.size)
     ids.addAll(rawEntryIds)
     ids.addAll(canonicalOwnerIds)
-    for (src in allRedirects.keys) {
-        if (followRedirect(src, allRedirects) in canonicalOwnerIds) {
+    for (src in allRedirects.redirects.keys) {
+        if (allRedirects.resolve(src) in canonicalOwnerIds) {
             ids.add(src)
         }
     }
@@ -226,13 +211,13 @@ private fun collectBadgeQueryIds(
 
 private suspend fun loadBadgeEntryIds(
     entryIds: List<String>,
-    redirects: Map<String, String>,
+    redirects: MergeRedirectIndex,
     query: suspend (List<String>) -> List<String>,
 ): Set<String> {
     val result = HashSet<String>()
     for (chunk in entryIds.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
         for (id in query(chunk)) {
-            result.add(followRedirect(id, redirects))
+            result.add(redirects.resolve(id))
         }
     }
     return result
@@ -398,15 +383,4 @@ internal fun buildBoardSummary(
         dismissedItemCount = dismissedCount,
         bufferedItemCount = projectedItems.size,
     )
-}
-
-private fun followRedirect(entryId: String, redirects: Map<String, String>): String {
-    var cur = entryId
-    if (redirects.isEmpty()) return cur
-    val visited = HashSet<String>(4)
-    while (visited.add(cur)) {
-        val next = redirects[cur] ?: break
-        cur = next
-    }
-    return cur
 }

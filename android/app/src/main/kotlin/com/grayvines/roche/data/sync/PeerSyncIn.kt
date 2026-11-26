@@ -57,7 +57,6 @@ import com.grayvines.roche.data.catalog.SyncEntryRecordDto
 import com.grayvines.roche.data.catalog.SyncEntryStateDto
 import com.grayvines.roche.data.catalog.SyncFeedSourceDto
 import com.grayvines.roche.data.catalog.chooseDeterministicEntryId
-import com.grayvines.roche.data.catalog.followMergedIdInDao
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
 import com.grayvines.roche.data.feeds.pickRicherString
 import com.grayvines.roche.data.local.CollectionSpecEntity
@@ -72,7 +71,7 @@ import com.grayvines.roche.data.local.LIST_PREVIEW_SUMMARY_CHARS
 import com.grayvines.roche.data.local.LIST_PREVIEW_TEXT_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
-import com.grayvines.roche.data.local.MergeRedirectRow
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.SQLITE_DELETE_CHUNK_SIZE
 import com.grayvines.roche.data.local.TombstoneEntity
@@ -83,6 +82,7 @@ import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.ensureStarredSpecExists
 import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.local.entryKindForFeedTypeWire
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.local.replaceEntryIdentifier
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
@@ -644,7 +644,7 @@ private enum class ItemTombstoneAction {
 }
 
 private data class MergedIncomingEntriesResult(
-    val redirects: Map<String, String>,
+    val redirects: MergeRedirectIndex,
     val suppressedEntryIds: Set<String>,
 )
 
@@ -680,7 +680,7 @@ private suspend fun mergeIncomingEntriesInTx(
                 response.comparisons.isNotEmpty() ||
                 response.collectionGenerators.isNotEmpty()
         val mergeRedirects =
-            if (needsRedirects) buildMergeRedirectMap(dao.getMergedEntryRedirects()) else emptyMap()
+            if (needsRedirects) MergeRedirectIndex.load(dao) else MergeRedirectIndex.EMPTY
         return MergedIncomingEntriesResult(
             redirects = mergeRedirects,
             suppressedEntryIds = emptySet(),
@@ -690,8 +690,8 @@ private suspend fun mergeIncomingEntriesInTx(
     val explicitMerges = ArrayList<Pair<String, String>>()
     mergeOrderedIncomingEntries(dao, response.entries, ctx, explicitMerges)
 
-    val mergeRedirects = buildMergeRedirectMap(dao.getMergedEntryRedirects())
-    val combinedRedirects = ctx.idRemap + mergeRedirects
+    val mergeRedirects = MergeRedirectIndex.load(dao)
+    val combinedRedirects = MergeRedirectIndex(ctx.idRemap).mergedWith(mergeRedirects)
     val arrivedIds = HashSet<String>(response.entries.size + ctx.idRemap.size)
     for (rec in response.entries) {
         val rawId = rec.id.trim()
@@ -794,8 +794,8 @@ private suspend fun enforceMovedMemberTombstone(
 private suspend fun foldIncomingAndDeferredMerges(
     dao: RocheDao,
     explicitMerges: List<Pair<String, String>>,
-    mergeRedirects: Map<String, String>,
-    combinedRedirects: Map<String, String>,
+    mergeRedirects: MergeRedirectIndex,
+    combinedRedirects: MergeRedirectIndex,
     arrivedIds: Set<String>,
     nowIso: String,
 ) {
@@ -817,20 +817,20 @@ private suspend fun foldIncomingAndDeferredMerges(
 
 private fun collectPendingMergeFolds(
     explicitMerges: List<Pair<String, String>>,
-    mergeRedirects: Map<String, String>,
-    combinedRedirects: Map<String, String>,
+    mergeRedirects: MergeRedirectIndex,
+    combinedRedirects: MergeRedirectIndex,
     arrivedIds: Set<String>,
 ): Map<String, String> {
     val pending = LinkedHashMap<String, String>()
     for ((dupId, rawCanonId) in explicitMerges) {
-        val canonId = followMergedInMap(rawCanonId, combinedRedirects)
+        val canonId = combinedRedirects.resolve(rawCanonId)
         if (canonId.isNotEmpty() && canonId != dupId) {
             pending[dupId] = canonId
         }
     }
     if (arrivedIds.isNotEmpty()) {
-        for ((dupId, rawCanonId) in mergeRedirects) {
-            val canonId = followMergedInMap(rawCanonId, combinedRedirects)
+        for ((dupId, rawCanonId) in mergeRedirects.redirects) {
+            val canonId = combinedRedirects.resolve(rawCanonId)
             val touchesArrived = canonId in arrivedIds || rawCanonId in arrivedIds
             if (touchesArrived && canonId != dupId && dupId !in pending) {
                 pending[dupId] = canonId
@@ -2521,24 +2521,3 @@ internal fun isProtectedSpec(spec: CollectionSpecEntity): Boolean =
     spec.collectionId in PROTECTED_SYSTEM_COLLECTION_IDS ||
         CollectionRole.fromWireValue(spec.role) == CollectionRole.SYSTEM ||
         spec.isDynamic
-
-private fun buildMergeRedirectMap(entries: Collection<MergeRedirectRow>): Map<String, String> =
-    buildMap {
-        for (entry in entries) {
-            val target = entry.mergedIntoId.trim().takeIf { it.isNotEmpty() && it != entry.id }
-            if (target != null) {
-                put(entry.id, target)
-            }
-        }
-    }
-
-internal fun followMergedInMap(id: String, redirects: Map<String, String>): String {
-    var current = id.trim()
-    if (current.isEmpty() || redirects.isEmpty()) return current
-    val visited = HashSet<String>(4)
-    while (visited.add(current)) {
-        val next = redirects[current] ?: break
-        current = next
-    }
-    return current
-}
