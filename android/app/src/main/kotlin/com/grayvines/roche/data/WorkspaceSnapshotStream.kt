@@ -1,0 +1,61 @@
+package com.grayvines.roche.data
+
+import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.local.RocheDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
+
+class WorkspaceSnapshotStream
+internal constructor(
+    database: RocheDatabase,
+    private val catalog: CatalogStore,
+    private val syncManager: SyncManager,
+) {
+    private val dao = database.dao()
+    private val entryCache = InboxEntryCache()
+
+    init {
+        require(catalog.writeLock === database.writeLock) {
+            "CatalogStore must share database.writeLock"
+        }
+    }
+
+    internal val unifiedSnapshotLoader =
+        UnifiedSnapshotLoader(dao = dao, catalog = catalog, entryCache = entryCache)
+
+    @Volatile
+    internal var latestSnapshot: RepositorySnapshot? = null
+        private set
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val snapshot: Flow<RepositorySnapshot> =
+        combine(
+                dao.observeRepositoryStamp()
+                    .onStart { catalog.ensureSystemSeeded() }
+                    .distinctUntilChanged(),
+                syncManager.activePeers,
+            ) { stamp, _ ->
+                stamp to syncManager.activePeers.value
+            }
+            .distinctUntilChanged()
+            .conflate()
+            .mapLatest { (stamp, activePeers) ->
+                unifiedSnapshotLoader.loadSnapshot(activePeers, observedStamp = stamp).also {
+                    latestSnapshot = it
+                }
+            }
+            .flowOn(Dispatchers.Default)
+
+    suspend fun prewarm(): RepositorySnapshot {
+        syncManager.loadPersistedSyncStatus()
+        return snapshot.first()
+    }
+}

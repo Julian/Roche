@@ -1,8 +1,13 @@
 package com.grayvines.roche
 
 import android.content.Context
-import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.data.BoardRepository
+import com.grayvines.roche.data.FeedRepository
+import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.SyncManager
+import com.grayvines.roche.data.WorkspaceSnapshotStream
+import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
@@ -15,6 +20,7 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.ThumbnailDiskCache
 import com.grayvines.roche.media.ThumbnailLoader
@@ -76,27 +82,100 @@ class AppGraph(context: Context) : AutoCloseable {
         ThumbnailDiskCache(cacheDir = offlineCacheDir)
     }
 
-    val repository: RocheRepository by lazy {
-        val catalogStore =
-            CatalogStore(
-                dao = database.dao(),
-                localPeerIdProvider = {
-                    settings.settings.first().peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-                },
-                writeLock = database.writeLock,
-            )
-        val resolver = AlbumStreamingResolver(transport = publicWebFetcher.transport)
-        RocheRepository(
-            database = database,
+    internal val offlineCacheManager: OfflineCacheManager by lazy {
+        OfflineCacheManager(
+            dao = database.dao(),
             serverApi = serverApi,
             publicWebFetcher = publicWebFetcher,
             settings = settings,
             cacheDir = offlineCacheDir,
-            networkTierProvider = networkTierProvider,
-            backgroundScope = appScope,
-            albumStreamingResolver = resolver,
             thumbnailDiskCache = thumbnailDiskCache,
-            catalogStore = catalogStore,
+            writeLock = database.writeLock,
+        )
+    }
+
+    internal val boardAdapterRegistry: BoardAdapterRegistry by lazy {
+        BoardAdapterRegistry.default(publicWebFetcher)
+    }
+
+    val syncManager: SyncManager by lazy {
+        SyncManager(
+            database = database,
+            serverApi = serverApi,
+            settings = settings,
+            networkTierProvider = networkTierProvider,
+            publicWebFetcher = publicWebFetcher,
+            boardAdapterRegistry = boardAdapterRegistry,
+            offlineCacheManager = offlineCacheManager,
+            catalogProvider = { catalogStore },
+            backgroundScope = appScope,
+        )
+    }
+
+    val catalogStore: CatalogStore by lazy {
+        CatalogStore(
+            dao = database.dao(),
+            writeLock = database.writeLock,
+            mutationNotifier = syncManager,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+        )
+    }
+
+    val workspaceSnapshotStream: WorkspaceSnapshotStream by lazy {
+        WorkspaceSnapshotStream(
+            database = database,
+            catalog = catalogStore,
+            syncManager = syncManager,
+        )
+    }
+
+    val inboxRepository: InboxRepository by lazy {
+        InboxRepository(
+            database = database,
+            catalog = catalogStore,
+            offlineCacheManager = offlineCacheManager,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+            mutationNotifier = syncManager,
+            latestSnapshotProvider = { workspaceSnapshotStream.latestSnapshot },
+            cacheDir = offlineCacheDir,
+        )
+    }
+
+    val feedRepository: FeedRepository by lazy {
+        FeedRepository(
+            database = database,
+            serverApi = serverApi,
+            publicWebFetcher = publicWebFetcher,
+            settings = settings,
+            catalog = catalogStore,
+            offlineCacheManager = offlineCacheManager,
+            syncManager = syncManager,
+            cacheDir = offlineCacheDir,
+            backgroundScope = appScope,
+        )
+    }
+
+    val boardRepository: BoardRepository by lazy {
+        BoardRepository(
+            database = database,
+            publicWebFetcher = publicWebFetcher,
+            settings = settings,
+            catalog = catalogStore,
+            boardAdapterRegistry = boardAdapterRegistry,
+            syncManager = syncManager,
+            feedRepository = feedRepository,
+        )
+    }
+
+    val repository: RocheRepository by lazy {
+        RocheRepository(
+            sync = syncManager,
+            catalog = catalogStore,
+            snapshotStream = workspaceSnapshotStream,
+            inbox = inboxRepository,
+            feeds = feedRepository,
+            boards = boardRepository,
+            albumStreamingResolver = AlbumStreamingResolver(transport = publicWebFetcher.transport),
         )
     }
 

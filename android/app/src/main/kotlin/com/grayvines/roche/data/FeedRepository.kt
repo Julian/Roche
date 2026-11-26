@@ -1,0 +1,1054 @@
+package com.grayvines.roche.data
+
+import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheLog
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.collectionEntryNaturalKey
+import com.grayvines.roche.core.deterministicFeedId
+import com.grayvines.roche.core.deterministicTagId
+import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.core.feedNaturalKey
+import com.grayvines.roche.core.inferFeedTypeWireValue
+import com.grayvines.roche.core.isLikelyFeedUrl
+import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isPlaceholderEntryTitle
+import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.itemNaturalKey
+import com.grayvines.roche.core.normalizeTagName
+import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.parseTagCsv
+import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.feeds.LocalFeedPoller
+import com.grayvines.roche.data.feeds.ParsedFeedBatch
+import com.grayvines.roche.data.feeds.buildLocalOpmlXml
+import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
+import com.grayvines.roche.data.feeds.copySharedPdfStreamToCache
+import com.grayvines.roche.data.feeds.discoverFeedFromUrl
+import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
+import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
+import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
+import com.grayvines.roche.data.feeds.validateEditedFeedUrl
+import com.grayvines.roche.data.local.CollectionEntryEntity
+import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.InboxItemRow
+import com.grayvines.roche.data.local.ItemTagRow
+import com.grayvines.roche.data.local.PersistedHlcClock
+import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.data.local.TagRow
+import com.grayvines.roche.data.local.TombstoneEntity
+import com.grayvines.roche.data.local.attachTagsLocally
+import com.grayvines.roche.data.local.deleteFeedPreservingHistory
+import com.grayvines.roche.data.local.deleteItemPreservingHistory
+import com.grayvines.roche.data.local.ensureWantToReadSpecExists
+import com.grayvines.roche.data.local.insertItemTag
+import com.grayvines.roche.data.local.updateFeedActiveGraph
+import com.grayvines.roche.data.local.updateFeedTitleGraph
+import com.grayvines.roche.data.local.updateFeedTypeGraph
+import com.grayvines.roche.data.local.updateFeedUrlGraph
+import com.grayvines.roche.data.local.upsertFeed
+import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.local.upsertTag
+import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.data.settings.clampPlaybackSpeed
+import com.grayvines.roche.media.OfflineCacheManager
+import com.grayvines.roche.media.findCachedPdfFileForEntry
+import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.inferContentType
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Suppress("LongParameterList", "TooManyFunctions")
+class FeedRepository
+internal constructor(
+    private val database: RocheDatabase,
+    private val serverApi: RocheServerApi,
+    private val publicWebFetcher: PublicWebFetcher,
+    private val settings: SettingsRepository,
+    private val catalog: CatalogStore,
+    private val offlineCacheManager: OfflineCacheManager,
+    private val syncManager: SyncManager,
+    private val mutationNotifier: LocalMutationNotifier = syncManager,
+    private val cacheDir: File? = null,
+    private val backgroundScope: CoroutineScope? = null,
+) {
+    private val dao = database.dao()
+
+    internal val hasBackgroundScope: Boolean
+        get() = backgroundScope != null
+
+    init {
+        require(catalog.writeLock === database.writeLock) {
+            "CatalogStore must share database.writeLock"
+        }
+    }
+
+    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) {
+        database.writeLock.withLock {
+            dao.updateFeedAutoDownload(feedId = feedId, enabled = enabled)
+        }
+        if (enabled) {
+            offlineCacheManager.autoDownloadNewEpisodes()
+        }
+    }
+
+    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) {
+        val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
+        database.writeLock.withLock {
+            dao.updateFeedPlaybackSpeed(feedId = feedId, speed = clamped)
+        }
+    }
+
+    internal suspend fun importOpml(opmlXml: String): Result<Int> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val trimmed = opmlXml.trim()
+                check(trimmed.isNotBlank()) { "OPML file is empty" }
+                val currentSettings = settings.settings.first()
+                check(
+                    currentSettings.serverUrl.isNotBlank() &&
+                        currentSettings.bearerToken.isNotBlank()
+                ) {
+                    "Configure Server URL in Settings before importing OPML"
+                }
+                val imported =
+                    serverApi.importOpml(
+                        serverUrl = currentSettings.serverUrl,
+                        token = currentSettings.bearerToken,
+                        opmlXml = trimmed,
+                    )
+                syncManager.syncWithServer()
+                imported
+            }
+        }
+
+    internal suspend fun exportOpml(): Result<String> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val endpoint = syncManager.resolveAuthorizedServer(settings.settings.first())
+                if (endpoint != null) {
+                    runSuspendCatching {
+                        serverApi.exportOpml(
+                            serverUrl = endpoint.serverUrl,
+                            token = endpoint.bearerToken,
+                        )
+                    }
+                        .onFailure { err ->
+                            RocheLog.warn(
+                                FEED_LOG_TAG,
+                                "Server OPML export failed; falling back to local",
+                                err,
+                            )
+                        }
+                        .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
+                } else {
+                    buildLocalOpmlXml(dao.getAllFeeds())
+                }
+            }
+        }
+
+    internal suspend fun renameFeed(feedId: String, newTitle: String): String? {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isBlank()) return null
+        val nodeId = syncManager.currentLocalPeerId()
+        val changed =
+            database.inWriteTx {
+                dao.getFeedById(feedId)?.let { existing ->
+                    if (existing.title != cleanTitle) {
+                        dao.updateFeedTitleGraph(
+                            feedId = feedId,
+                            cleanTitle = cleanTitle,
+                            markDirty = isSyncablePublicUrl(existing.url),
+                            nodeId = nodeId,
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+            } ?: return null
+        if (changed) {
+            mutationNotifier.notifyLocalMutation()
+        }
+        return cleanTitle
+    }
+
+    internal suspend fun updateFeedUrl(
+        feedId: String,
+        rawNewUrl: String,
+    ): Result<Pair<String, Boolean>> = runSuspendCatching {
+        val nodeId = syncManager.currentLocalPeerId()
+        val outcome = database.inWriteTx {
+            val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+            val trimmed = rawNewUrl.trim()
+            if (trimmed == existing.url) {
+                existing.url to false
+            } else {
+                val feedType = FeedType.fromWireValue(existing.feedType)
+                val normalized = validateEditedFeedUrl(trimmed, feedType)
+                if (canonicalizeSyncUrl(normalized) == canonicalizeSyncUrl(existing.url)) {
+                    existing.url to false
+                } else {
+                    val didUpdate =
+                        dao.updateFeedUrlGraph(
+                            feedId = feedId,
+                            newFeedUrl = normalized,
+                            markDirty = isSyncablePublicUrl(normalized),
+                            nodeId = nodeId,
+                        )
+                    normalized to didUpdate
+                }
+            }
+        }
+        if (outcome.second) {
+            mutationNotifier.notifyLocalMutation()
+        }
+        outcome
+    }
+
+    internal suspend fun setFeedType(feedId: String, targetType: FeedType): Result<FeedType> =
+        runSuspendCatching {
+            require(targetType == FeedType.RSS || targetType == FeedType.PODCAST) {
+                "Feeds can only be switched between RSS and Podcast"
+            }
+            val nodeId = syncManager.currentLocalPeerId()
+            val changed = database.inWriteTx {
+                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                val currentType = FeedType.fromWireValue(existing.feedType)
+                require(currentType == FeedType.RSS || currentType == FeedType.PODCAST) {
+                    "Only RSS and Podcast feeds can switch type"
+                }
+                if (currentType == targetType) {
+                    false
+                } else {
+                    dao.updateFeedTypeGraph(
+                        feedId = feedId,
+                        targetFeedType = targetType.wireValue,
+                        markDirty = isSyncablePublicUrl(existing.url),
+                        nodeId = nodeId,
+                    )
+                    true
+                }
+            }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            targetType
+        }
+
+    suspend fun toggleFeedArchive(feedId: String): Result<Pair<String, Boolean>> =
+        runSuspendCatching {
+            val nodeId = syncManager.currentLocalPeerId()
+            val outcome = database.inWriteTx {
+                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                val nextIsActive = !existing.isActive
+                dao.updateFeedActiveGraph(
+                    feedId = feedId,
+                    isActive = nextIsActive,
+                    markDirty = isSyncablePublicUrl(existing.url),
+                    nodeId = nodeId,
+                )
+                existing.title.ifBlank { feedId } to !nextIsActive
+            }
+            mutationNotifier.notifyLocalMutation()
+            outcome
+        }
+
+    internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int {
+        val normalized = normalizeTagName(tagName)
+        if (normalized.isBlank()) return 0
+        val nodeId = syncManager.currentLocalPeerId()
+        val taggedCount = database.inWriteTx {
+            val itemIds = dao.getUnarchivedItemIdsForFeed(feedId)
+            if (itemIds.isEmpty()) {
+                0
+            } else {
+                val existingTag =
+                    dao.getTagByName(normalized)
+                        ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
+                            dao.upsertTag(it, markDirty = true, nodeId = nodeId)
+                        }
+                var count = 0
+                for (itemId in itemIds) {
+                    if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
+                        dao.insertItemTag(
+                            ItemTagRow(itemId = itemId, tagId = existingTag.id),
+                            markDirty = true,
+                            nodeId = nodeId,
+                        )
+                        count++
+                    }
+                }
+                count
+            }
+        }
+        if (taggedCount > 0) {
+            mutationNotifier.notifyLocalMutation()
+        }
+        return taggedCount
+    }
+
+    suspend fun refreshFeed(feedId: String): Result<String> = syncManager.withSyncIndicator {
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                catalog.ensureSystemSeeded()
+                val currentSettings = settings.settings.first()
+                val localFeed = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                val existingTitle = localFeed.title
+                val localPoll =
+                    LocalFeedPoller.pollFeed(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        feed = localFeed,
+                        localPeerId = currentSettings.peerId,
+                        writeLock = database.writeLock,
+                    )
+                if (syncManager.resolveAuthorizedServer(currentSettings) != null) {
+                    val syncOutcome = syncManager.syncWithServer()
+                    if (localPoll.isFailure && syncOutcome.isFailure) {
+                        localPoll.getOrThrow()
+                    }
+                } else {
+                    localPoll.getOrThrow()
+                }
+                offlineCacheManager.autoDownloadNewEpisodes()
+                dao.getFeedById(localFeed.id)?.title?.ifBlank { existingTitle.ifBlank { feedId } }
+                    ?: existingTitle.ifBlank { feedId }
+            }
+        }
+    }
+
+    suspend fun deleteFeed(feedId: String): Result<String> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val nodeId = syncManager.currentLocalPeerId()
+                val (deletedTitle, evictedIds) =
+                    database.inWriteTx {
+                        val existing = dao.getFeedById(feedId)
+                        val isLocalOnly = existing != null && !isSyncablePublicUrl(existing.url)
+                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                        if (existing != null) {
+                            recordDeletedFeedTombstones(dao, existing, hlc, isLocalOnly)
+                        }
+                        val ids =
+                            dao.deleteFeedPreservingHistory(
+                                feedId = feedId,
+                                recordTombstones = !isLocalOnly,
+                                nodeId = nodeId,
+                                hlcOverride = hlc,
+                            )
+                        (existing?.title ?: feedId) to ids
+                    }
+                for (itemId in evictedIds) {
+                    if (dao.getEntryContentById(itemId) == null) {
+                        offlineCacheManager.evictCachedItemFiles(itemId)
+                    }
+                }
+                mutationNotifier.notifyLocalMutation()
+                deletedTitle
+            }
+        }
+
+    internal suspend fun enrichCatalogEntryOnline(entryId: String): Result<Boolean> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val cleanId = entryId.trim()
+                if (cleanId.isEmpty()) {
+                    false
+                } else {
+                    enrichEntryOnlineInternal(cleanId)
+                }
+            }
+        }
+
+    suspend fun saveUrlOrFeed(
+        inputUrl: String,
+        titleOverride: String?,
+        tagCsv: String,
+        feedType: FeedType? = null,
+    ): SaveUrlResult =
+        withContext(Dispatchers.Default) {
+            val trimmedUrl = normalizeUserSubmittedUrl(inputUrl)
+            if (isLikelyFeedUrl(trimmedUrl)) {
+                val feedTitle =
+                    subscribeFeedLocal(
+                        url = trimmedUrl,
+                        titleOverride = titleOverride,
+                        requestedFeedType = feedType,
+                    )
+                mutationNotifier.notifyLocalMutation()
+                SaveUrlResult(title = feedTitle, kind = SavedResourceKind.FEED)
+            } else {
+                addUrlToWantToRead(
+                    inputUrl = trimmedUrl,
+                    titleOverride = titleOverride,
+                    tagCsv = tagCsv,
+                )
+            }
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun addUrlToWantToRead(
+        inputUrl: String,
+        titleOverride: String? = null,
+        tagCsv: String = "",
+        forcedContentType: ContentType? = null,
+        pdfInputStream: InputStream? = null,
+        awaitPdfCacheCopy: Boolean = false,
+        allowOverwriteExistingPdf: Boolean = false,
+    ): SaveUrlResult =
+        withContext(Dispatchers.Default) {
+            val normalizedUrl = normalizeUserSubmittedUrl(inputUrl)
+            check(normalizedUrl.isNotBlank()) { "Enter a valid URL" }
+            val inferredType = forcedContentType ?: inferContentType(normalizedUrl)
+            val isLocalPdf = isLocalPdfUrl(normalizedUrl)
+            val hostTitle = if (isLocalPdf) "Local PDF" else extractHostTitle(normalizedUrl)
+            val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
+            val localEntity =
+                createSavedItemEntity(
+                    url = normalizedUrl,
+                    title = resolveSavedItemTitle(cleanTitleOverride, hostTitle, inferredType),
+                    hostTitle = hostTitle,
+                    type = inferredType,
+                    inboxState = "none",
+                )
+            val persisted =
+                persistWantToReadItemLocally(
+                    database = database,
+                    catalog = catalog,
+                    syncManager = syncManager,
+                    localEntity = localEntity,
+                    normalizedUrl = normalizedUrl,
+                    cleanTitleOverride = cleanTitleOverride,
+                    tags = parseTagCsv(tagCsv),
+                )
+            val remainingPdfStream =
+                handleSharedPdfCacheAttachment(
+                    database = database,
+                    catalog = catalog,
+                    offlineCacheManager = offlineCacheManager,
+                    syncManager = syncManager,
+                    cacheDir = cacheDir,
+                    persisted = persisted,
+                    isLocalPdf = isLocalPdf,
+                    pdfInputStream = pdfInputStream,
+                    awaitPdfCacheCopy = awaitPdfCacheCopy,
+                    allowOverwriteExistingPdf = allowOverwriteExistingPdf,
+                )
+            launchWantToReadEnrichment(
+                itemId = persisted.row.id,
+                url = normalizedUrl,
+                hasUserTitleOverride =
+                    cleanTitleOverride != null &&
+                        !isPlaceholderEntryTitle(cleanTitleOverride, normalizedUrl),
+                pdfInputStream = remainingPdfStream,
+            )
+            SaveUrlResult(title = persisted.row.title, kind = SavedResourceKind.ITEM)
+        }
+
+    suspend fun discoverAndSubscribeFeed(
+        inputUrl: String,
+        titleOverride: String? = null,
+        feedType: FeedType? = null,
+    ): Result<SaveUrlResult> = syncManager.withSyncIndicator {
+        withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                val explicitWireType = feedType?.takeIf { it == FeedType.PODCAST }?.wireValue
+                val discovered =
+                    discoverFeedFromUrl(
+                            publicWebFetcher = publicWebFetcher,
+                            rawInputUrl = inputUrl,
+                            requestedFeedType = explicitWireType,
+                        )
+                        .getOrThrow()
+                val subscribedTitle =
+                    subscribeFeedLocal(
+                        url = discovered.feedUrl,
+                        titleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() },
+                        prefetchedBatch = discovered.prefetchedBatch,
+                        discoveredSiteTitle = discovered.siteTitle,
+                        requestedFeedType = feedType,
+                    )
+                mutationNotifier.notifyLocalMutation()
+                SaveUrlResult(title = subscribedTitle, kind = SavedResourceKind.FEED)
+            }
+        }
+    }
+
+    fun subscribeFeedInBackground(
+        inputUrl: String,
+        titleOverride: String? = null,
+        feedType: FeedType? = null,
+        onComplete: (Result<SaveUrlResult>) -> Unit = {},
+    ) {
+        val scope =
+            checkNotNull(backgroundScope) {
+                "subscribeFeedInBackground requires a managed backgroundScope"
+            }
+        scope.launch {
+            val result =
+                discoverAndSubscribeFeed(
+                    inputUrl = inputUrl,
+                    titleOverride = titleOverride,
+                    feedType = feedType,
+                )
+            onComplete(result)
+        }
+    }
+
+    internal suspend fun launchWantToReadEnrichment(
+        itemId: String,
+        url: String,
+        hasUserTitleOverride: Boolean,
+        pdfInputStream: InputStream?,
+    ) {
+        val scope = backgroundScope
+        if (scope != null) {
+            scope.launch {
+                if (pdfInputStream != null) {
+                    copySharedPdfStreamToCache(
+                        dao = dao,
+                        writeLock = database.writeLock,
+                        cacheDir = cacheDir,
+                        itemId = itemId,
+                        stream = pdfInputStream,
+                    )
+                }
+                runSuspendCatching {
+                    enrichWantToReadItemOnDevice(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        itemId = itemId,
+                        url = url,
+                        hasUserTitleOverride = hasUserTitleOverride,
+                        nodeId = syncManager.currentLocalPeerId(),
+                        writeLock = database.writeLock,
+                        cacheDir = cacheDir,
+                    )
+                }
+                    .onFailure { err ->
+                        RocheLog.warn(
+                            FEED_LOG_TAG,
+                            "Background Want to Read enrichment failed",
+                            err,
+                        )
+                    }
+                mutationNotifier.notifyLocalMutation()
+            }
+        } else {
+            if (pdfInputStream != null) {
+                copySharedPdfStreamToCache(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    cacheDir = cacheDir,
+                    itemId = itemId,
+                    stream = pdfInputStream,
+                )
+            }
+            mutationNotifier.notifyLocalMutation()
+        }
+    }
+
+    private suspend fun enrichEntryOnlineInternal(cleanId: String): Boolean {
+        val currentSettings = settings.settings.first()
+        val localEntry = dao.getEntryById(cleanId)
+        val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
+        val endpoint =
+            if (isLocalOnlyPdf) null else syncManager.resolveAuthorizedServer(currentSettings)
+        var enriched = false
+        if (endpoint != null) {
+            val serverOk = runSuspendCatching {
+                serverApi.enrichCatalogEntry(
+                    serverUrl = endpoint.serverUrl,
+                    token = endpoint.bearerToken,
+                    entryId = cleanId,
+                )
+                syncManager.syncWithServer().getOrThrow()
+            }
+                .isSuccess
+            if (serverOk) {
+                enriched = true
+            }
+        }
+        val deviceEnriched =
+            enrichDocumentEntryOnDevice(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                entryId = cleanId,
+                cacheDir = cacheDir,
+                forceRefresh = true,
+                nodeId = syncManager.currentLocalPeerId(),
+                writeLock = database.writeLock,
+            )
+        if (deviceEnriched) {
+            enriched = true
+            mutationNotifier.notifyLocalMutation()
+        }
+        return enriched
+    }
+
+    private suspend fun subscribeFeedLocal(
+        url: String,
+        titleOverride: String?,
+        prefetchedBatch: ParsedFeedBatch? = null,
+        discoveredSiteTitle: String? = null,
+        requestedFeedType: FeedType? = null,
+    ): String {
+        val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
+        val canonicalUrl = canonicalizeFeedUrl(url)
+        val fallbackTitle =
+            cleanTitleOverride
+                ?: prefetchedBatch?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: discoveredSiteTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: extractHostTitle(url)
+        val currentSettings = settings.settings.first()
+        val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
+        val prepared =
+            upsertOrUnarchiveFeedLocked(
+                database = database,
+                rawUrl = url,
+                canonicalUrl = canonicalUrl,
+                cleanTitleOverride = cleanTitleOverride,
+                fallbackTitle = fallbackTitle,
+                nodeId = nodeId,
+                hasPrefetchedBatch = prefetchedBatch != null,
+                requestedFeedType = requestedFeedType,
+            )
+        val subscribedEntity = prepared.first ?: return prepared.second
+        LocalFeedPoller.pollFeed(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                feed = subscribedEntity,
+                localPeerId = currentSettings.peerId,
+                prefetchedBatch = prefetchedBatch,
+                writeLock = database.writeLock,
+            )
+            .onFailure { err ->
+                RocheLog.warn(
+                    FEED_LOG_TAG,
+                    "Initial poll failed for subscribed feed $canonicalUrl",
+                    err,
+                )
+            }
+        return dao.getFeedById(subscribedEntity.id)?.title ?: subscribedEntity.title
+    }
+}
+
+private const val FEED_LOG_TAG = "FeedRepository"
+
+@Suppress("LongParameterList")
+internal suspend fun handleSharedPdfCacheAttachment(
+    database: RocheDatabase,
+    catalog: CatalogStore,
+    offlineCacheManager: OfflineCacheManager,
+    syncManager: SyncManager,
+    cacheDir: File?,
+    persisted: PersistedWantItem,
+    isLocalPdf: Boolean,
+    pdfInputStream: InputStream?,
+    awaitPdfCacheCopy: Boolean,
+    allowOverwriteExistingPdf: Boolean,
+): InputStream? {
+    if (pdfInputStream == null) return null
+    val existingCachedPdfPresent =
+        isLocalPdf &&
+            cacheDir != null &&
+            findCachedPdfFileForEntry(cacheDir, persisted.row.id) != null
+    val targetAlreadyProtected = !isLocalPdf || existingCachedPdfPresent
+    val refuseOverwrite =
+        !persisted.wasNewlyInserted && !allowOverwriteExistingPdf && targetAlreadyProtected
+    if (refuseOverwrite) {
+        runCatching { pdfInputStream.close() }
+        return null
+    }
+    if (!awaitPdfCacheCopy) return pdfInputStream
+    val copied =
+        copySharedPdfStreamToCache(
+            dao = database.dao(),
+            writeLock = database.writeLock,
+            cacheDir = cacheDir,
+            itemId = persisted.row.id,
+            stream = pdfInputStream,
+            allowOverwriteExisting = allowOverwriteExistingPdf,
+        )
+    if (!copied && isLocalPdf) {
+        rollbackFailedLocalPdfSave(
+            database = database,
+            catalog = catalog,
+            offlineCacheManager = offlineCacheManager,
+            syncManager = syncManager,
+            persisted = persisted,
+        )
+        error("Could not save shared PDF to offline cache (limit reached or already exists)")
+    }
+    return null
+}
+
+private suspend fun rollbackFailedLocalPdfSave(
+    database: RocheDatabase,
+    catalog: CatalogStore,
+    offlineCacheManager: OfflineCacheManager,
+    syncManager: SyncManager,
+    persisted: PersistedWantItem,
+) {
+    if (!persisted.wasNewlyInserted) return
+    catalog.ensureSystemSeeded()
+    val nodeId = syncManager.currentLocalPeerId()
+    val dao = database.dao()
+    database.inWriteTx {
+        dao.deleteItemPreservingHistory(
+            itemId = persisted.row.id,
+            recordTombstones = false,
+            detachWantQueues = true,
+            nodeId = nodeId,
+        )
+    }
+    offlineCacheManager.evictCachedItemFiles(persisted.row.id)
+}
+
+@Suppress("LongParameterList")
+internal suspend fun persistWantToReadItemLocally(
+    database: RocheDatabase,
+    catalog: CatalogStore,
+    syncManager: SyncManager,
+    localEntity: InboxItemRow,
+    normalizedUrl: String,
+    cleanTitleOverride: String?,
+    tags: List<String>,
+): PersistedWantItem {
+    catalog.ensureSystemSeeded()
+    val nodeId = syncManager.currentLocalPeerId()
+    return database.inWriteTx {
+        persistWantToReadInTx(
+            dao = database.dao(),
+            catalog = catalog,
+            localEntity = localEntity,
+            normalizedUrl = normalizedUrl,
+            cleanTitleOverride = cleanTitleOverride,
+            tags = tags,
+            nodeId = nodeId,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+private suspend fun persistWantToReadInTx(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    localEntity: InboxItemRow,
+    normalizedUrl: String,
+    cleanTitleOverride: String?,
+    tags: List<String>,
+    nodeId: String,
+): PersistedWantItem {
+    val isSyncable = isSyncableItemUrl(normalizedUrl)
+    val nowIso = nowUtcIso()
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    val existingItem = findExistingItemForSavedUrl(dao, catalog, localEntity.id, normalizedUrl)
+    val targetEntity =
+        if (existingItem != null) {
+            mergeExistingItemOnResave(existingItem, cleanTitleOverride)
+        } else {
+            localEntity
+        }
+    dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+    if (isSyncable) {
+        dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
+            dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+        }
+    }
+    dao.deleteTombstone("item", itemNaturalKey(null, normalizedUrl))
+    dao.deleteTombstone(
+        TOMBSTONE_ENTITY_COLLECTION_ENTRY,
+        collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, targetEntity.id),
+    )
+    dao.upsertItem(targetEntity, markDirty = isSyncable, hlcOverride = hlc, nodeId = nodeId)
+    dao.upsertCollectionEntry(
+        CollectionEntryEntity(
+            collectionId = WANT_TO_READ_COLLECTION_ID,
+            entryId = targetEntity.id,
+            position = null,
+            addedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = isSyncable,
+        )
+    )
+    attachTagsLocally(
+        dao = dao,
+        itemId = targetEntity.id,
+        tagNames = tags,
+        markDirty = isSyncable,
+        nodeId = nodeId,
+    )
+    return PersistedWantItem(row = targetEntity, wasNewlyInserted = existingItem == null)
+}
+
+private suspend fun findExistingItemForSavedUrl(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    candidateId: String,
+    normalizedUrl: String,
+): InboxItemRow? {
+    val byId = dao.getItemById(candidateId)
+    if (byId != null) return byId
+    val canonUrl = canonicalizeSyncUrl(normalizedUrl)
+    val ownerId = canonUrl.takeIf { it.isNotEmpty() }?.let { dao.getEntryIdByIdentifier("url", it) }
+    val resolvedId = ownerId?.let { catalog.followMergedId(it) ?: it }
+    return resolvedId?.let { dao.getItemById(it) }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun upsertOrUnarchiveFeedLocked(
+    database: RocheDatabase,
+    rawUrl: String,
+    canonicalUrl: String,
+    cleanTitleOverride: String?,
+    fallbackTitle: String,
+    nodeId: String,
+    hasPrefetchedBatch: Boolean,
+    requestedFeedType: FeedType? = null,
+): Pair<FeedRow?, String> = database.inWriteTx {
+    val dao = database.dao()
+    val isPublic = isSyncablePublicUrl(canonicalUrl)
+    val resolvedNewType = resolveNewFeedTypeWire(rawUrl, requestedFeedType)
+    val (existingLocal, newFeedId) = resolveFeedSubscriptionTarget(dao, canonicalUrl)
+    if (existingLocal != null && !existingLocal.isActive) {
+        reactivateArchivedFeedLocked(
+            dao = dao,
+            existingLocal = existingLocal,
+            cleanTitleOverride = cleanTitleOverride,
+            requestedFeedType = requestedFeedType,
+            nodeId = nodeId,
+            hasPrefetchedBatch = hasPrefetchedBatch,
+        )
+    } else {
+        val entity =
+            buildActiveSubscriptionFeedRow(
+                dao = dao,
+                existingLocal = existingLocal,
+                newFeedId = newFeedId,
+                canonicalUrl = canonicalUrl,
+                fallbackTitle = fallbackTitle,
+                cleanTitleOverride = cleanTitleOverride,
+                resolvedNewType = resolvedNewType,
+                requestedFeedType = requestedFeedType,
+                isPublic = isPublic,
+                nodeId = nodeId,
+            )
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+        dao.upsertFeed(
+            feed = entity,
+            markDirty = isPublic,
+            hlcOverride = hlc,
+            nodeId = nodeId,
+        )
+        entity to entity.title
+    }
+}
+
+internal data class PersistedWantItem(
+    val row: InboxItemRow,
+    val wasNewlyInserted: Boolean,
+)
+
+internal fun missingFeedError(feedId: String): Nothing = error("Feed not found: $feedId")
+
+internal fun resolveSavedItemTitle(
+    cleanTitleOverride: String?,
+    hostTitle: String,
+    inferredType: ContentType,
+): String =
+    cleanTitleOverride
+        ?: if (inferredType == ContentType.PDF) {
+            "$hostTitle — PDF"
+        } else {
+            "$hostTitle — Saved Entry"
+        }
+
+private fun mergeExistingItemOnResave(
+    existing: InboxItemRow,
+    cleanTitleOverride: String?,
+): InboxItemRow {
+    val resetReadAt =
+        if (existing.inboxState.equals("none", ignoreCase = true)) null else existing.readAt
+    return existing.copy(
+        title = cleanTitleOverride ?: existing.title,
+        readAt = resetReadAt,
+        interactionUpdatedAt = nowUtcIso(),
+    )
+}
+
+internal suspend fun recordDeletedFeedTombstones(
+    dao: RocheDao,
+    existing: FeedRow,
+    hlc: String,
+    isLocalOnly: Boolean,
+) {
+    val deletedAtIso = nowUtcIso()
+    dao.upsertTombstone(
+        TombstoneEntity(
+            entityType = "feed",
+            naturalKey = feedNaturalKey(existing.url),
+            deletedAt = deletedAtIso,
+            hlc = hlc,
+            isLocalDirty = !isLocalOnly,
+        )
+    )
+    dao.upsertTombstone(
+        TombstoneEntity(
+            entityType = "feed",
+            naturalKey = existing.id,
+            deletedAt = deletedAtIso,
+            hlc = hlc,
+            isLocalDirty = !isLocalOnly,
+        )
+    )
+}
+
+private suspend fun resolveFeedSubscriptionTarget(
+    dao: RocheDao,
+    canonicalUrl: String,
+): Pair<FeedRow?, String> {
+    val canonTarget = canonicalizeSyncUrl(canonicalUrl)
+    val detId = deterministicFeedId(canonTarget)
+    val allFeeds = dao.getAllFeeds()
+    val existingByUrl = allFeeds.firstOrNull { canonicalizeSyncUrl(it.url) == canonTarget }
+    val existingByDetId = if (existingByUrl == null) dao.getFeedById(detId) else null
+    val matchingExisting =
+        existingByUrl ?: existingByDetId?.takeIf { canonicalizeSyncUrl(it.url) == canonTarget }
+    val newFeedId =
+        if (existingByDetId != null && matchingExisting == null) {
+            UUID.randomUUID().toString()
+        } else {
+            detId
+        }
+    dao.deleteTombstone("feed", feedNaturalKey(canonicalUrl))
+    dao.deleteTombstone("feed", matchingExisting?.id ?: newFeedId)
+    return matchingExisting to newFeedId
+}
+
+@Suppress("LongParameterList")
+private suspend fun buildActiveSubscriptionFeedRow(
+    dao: RocheDao,
+    existingLocal: FeedRow?,
+    newFeedId: String,
+    canonicalUrl: String,
+    fallbackTitle: String,
+    cleanTitleOverride: String?,
+    resolvedNewType: String,
+    requestedFeedType: FeedType?,
+    isPublic: Boolean,
+    nodeId: String,
+): FeedRow {
+    if (existingLocal == null) {
+        return FeedRow(
+            id = newFeedId,
+            title = fallbackTitle,
+            url = canonicalUrl,
+            siteUrl = null,
+            feedType = resolvedNewType,
+            lastPolled = null,
+        )
+    }
+    val nextFeedType =
+        applyFeedTypeIfToggleable(
+            dao = dao,
+            existingLocal = existingLocal,
+            requestedFeedType = requestedFeedType?.takeIf { it == FeedType.PODCAST },
+            markDirty = isPublic,
+            nodeId = nodeId,
+        )
+    return existingLocal.copy(
+        title = cleanTitleOverride ?: existingLocal.title,
+        feedType = nextFeedType,
+        isActive = true,
+    )
+}
+
+private fun resolveNewFeedTypeWire(rawUrl: String, requestedFeedType: FeedType?): String {
+    val inferredType = inferFeedTypeWireValue(rawUrl)
+    return if (requestedFeedType == FeedType.PODCAST && inferredType == "rss") {
+        FeedType.PODCAST.wireValue
+    } else {
+        inferredType
+    }
+}
+
+@Suppress("LongParameterList")
+private suspend fun reactivateArchivedFeedLocked(
+    dao: RocheDao,
+    existingLocal: FeedRow,
+    cleanTitleOverride: String?,
+    requestedFeedType: FeedType?,
+    nodeId: String,
+    hasPrefetchedBatch: Boolean,
+): Pair<FeedRow?, String> {
+    val syncable = isSyncablePublicUrl(existingLocal.url)
+    dao.updateFeedActiveGraph(
+        feedId = existingLocal.id,
+        isActive = true,
+        markDirty = syncable,
+        nodeId = nodeId,
+    )
+    if (cleanTitleOverride != null && cleanTitleOverride != existingLocal.title) {
+        dao.updateFeedTitleGraph(
+            feedId = existingLocal.id,
+            cleanTitle = cleanTitleOverride,
+            markDirty = syncable,
+            nodeId = nodeId,
+        )
+    }
+    val nextFeedType =
+        applyFeedTypeIfToggleable(
+            dao = dao,
+            existingLocal = existingLocal,
+            requestedFeedType = requestedFeedType,
+            markDirty = syncable,
+            nodeId = nodeId,
+        )
+    val nextTitle = cleanTitleOverride ?: existingLocal.title
+    val entityToPoll =
+        if (hasPrefetchedBatch) {
+            existingLocal.copy(title = nextTitle, feedType = nextFeedType, isActive = true)
+        } else {
+            null
+        }
+    return entityToPoll to nextTitle
+}
+
+private suspend fun applyFeedTypeIfToggleable(
+    dao: RocheDao,
+    existingLocal: FeedRow,
+    requestedFeedType: FeedType?,
+    markDirty: Boolean,
+    nodeId: String,
+): String {
+    val currentType = FeedType.fromWireValue(existingLocal.feedType)
+    val canToggle =
+        requestedFeedType != null &&
+            (requestedFeedType == FeedType.RSS || requestedFeedType == FeedType.PODCAST) &&
+            (currentType == FeedType.RSS || currentType == FeedType.PODCAST) &&
+            currentType != requestedFeedType
+    if (!canToggle) return existingLocal.feedType
+    dao.updateFeedTypeGraph(
+        feedId = existingLocal.id,
+        targetFeedType = requestedFeedType.wireValue,
+        markDirty = markDirty,
+        nodeId = nodeId,
+    )
+    return requestedFeedType.wireValue
+}

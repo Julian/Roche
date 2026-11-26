@@ -15,6 +15,9 @@ import kotlinx.coroutines.withContext
 class DbWriteLock {
     private val mutex = Mutex()
 
+    internal val isLocked: Boolean
+        get() = mutex.isLocked
+
     private class HeldElement(val owner: DbWriteLock) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<HeldElement>
     }

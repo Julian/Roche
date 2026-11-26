@@ -4,6 +4,7 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.DiscussionLink
+import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
@@ -63,10 +64,7 @@ import com.grayvines.roche.model.EntryKind
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-private val CONTAINER_ENTRY_KINDS =
-    setOf("publication", "podcast", "channel", "collection", "artist")
 private const val SCHEME_URL = "url"
-private const val SCHEME_ARXIV = "arxiv"
 private const val INBOX_STATE_NONE = "none"
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_DISMISSED = "dismissed"
@@ -354,7 +352,7 @@ private suspend fun resolveActiveEntryId(
     val raw = candidateId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val resolvedId = followMergedIdInDao(dao, raw) ?: return null
     val entry = dao.getEntryById(resolvedId) ?: return null
-    return resolvedId.takeIf { entry.kind !in CONTAINER_ENTRY_KINDS }
+    return resolvedId.takeIf { entry.kind !in BOARD_DEDUP_CONTAINER_KINDS }
 }
 
 internal suspend fun RocheDao.promoteBoardItemInTx(

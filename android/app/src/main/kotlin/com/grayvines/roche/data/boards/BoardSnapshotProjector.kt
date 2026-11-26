@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.boards
 
+import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -14,7 +15,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 
-private val BOARD_DEDUP_CONTAINER_KINDS =
+internal val BOARD_DEDUP_CONTAINER_KINDS =
     setOf("publication", "podcast", "channel", "collection", "artist")
 private const val BOARD_DEDUP_CHUNK_SIZE = 450
 
@@ -94,7 +95,7 @@ internal suspend fun loadScopedBoardDedupLookup(
             canonicalOwnerIds.add(owner)
             when (ident.scheme) {
                 "url" -> entryIdByUrl.putIfAbsent(ident.value, owner)
-                "arxiv" -> entryIdByArxiv.putIfAbsent(ident.value, owner)
+                SCHEME_ARXIV -> entryIdByArxiv.putIfAbsent(ident.value, owner)
                 SCHEME_HACKER_NEWS -> entryIdByHn.putIfAbsent(ident.value, owner)
             }
         }
@@ -133,7 +134,7 @@ private suspend fun queryScopedIdentifiers(
             .distinct()
             .toList()
     val matched = ArrayList<EntryIdentifierEntity>()
-    querySchemeValuesChunked(dao, "arxiv", arxivValues, matched)
+    querySchemeValuesChunked(dao, SCHEME_ARXIV, arxivValues, matched)
     querySchemeValuesChunked(dao, "url", urlValues, matched)
     querySchemeValuesChunked(dao, SCHEME_HACKER_NEWS, hnValues, matched)
     return matched
