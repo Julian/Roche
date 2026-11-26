@@ -12,12 +12,12 @@ import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.NoOpAudioPlayerBackend

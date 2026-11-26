@@ -5,9 +5,12 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicTagId
+import com.grayvines.roche.core.extractAllImageUrlsFromHtml
+import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.resolveSafeChildFile
 import com.grayvines.roche.core.runSuspendCatching
@@ -24,9 +27,6 @@ import com.grayvines.roche.data.remote.RemoteItemDto
 import com.grayvines.roche.data.remote.RemoteMediaDto
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
-import com.grayvines.roche.model.extractAllImageUrlsFromHtml
-import com.grayvines.roche.model.extractFirstImageUrlFromHtml
-import com.grayvines.roche.model.isNonThumbnailUrl
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap

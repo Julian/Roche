@@ -66,11 +66,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grayvines.roche.data.boards.BoardAdapterType
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DismissIcon

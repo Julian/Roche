@@ -27,13 +27,13 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.ConsumptionStatus
 import com.grayvines.roche.data.catalog.DiaryEntryItem
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry

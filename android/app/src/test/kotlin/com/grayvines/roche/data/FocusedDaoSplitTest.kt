@@ -3,8 +3,6 @@ package com.grayvines.roche.data
 import androidx.room3.Room
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.encodeSqlStringJsonArray
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
@@ -20,6 +18,8 @@ import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach

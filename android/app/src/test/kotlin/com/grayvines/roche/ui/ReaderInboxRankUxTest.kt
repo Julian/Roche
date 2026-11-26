@@ -4,12 +4,13 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.data.matchesScope
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus

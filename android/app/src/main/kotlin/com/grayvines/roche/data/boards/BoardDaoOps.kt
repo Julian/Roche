@@ -1,6 +1,6 @@
 @file:Suppress("TooManyFunctions")
 
-package com.grayvines.roche.data.local
+package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.DiscussionLink
@@ -33,19 +33,33 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
-import com.grayvines.roche.data.boards.BOARD_STATE_GRACE_HOURS
-import com.grayvines.roche.data.boards.BoardAdapterType
-import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardOrderMode
-import com.grayvines.roche.data.boards.BoardPromoteAction
-import com.grayvines.roche.data.boards.BoardPromoteResult
-import com.grayvines.roche.data.boards.isExtractableBoardHtmlUrl
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.addCollectionMemberInDao
 import com.grayvines.roche.data.catalog.appendConsumptionInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
+import com.grayvines.roche.data.local.BoardEntity
+import com.grayvines.roche.data.local.BoardItemStateEntity
+import com.grayvines.roche.data.local.CollectionEntryEntity
+import com.grayvines.roche.data.local.EntryContentEntity
+import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.data.local.EntryIdentifierEntity
+import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.LIST_PREVIEW_HTML_CHARS
+import com.grayvines.roche.data.local.LIST_PREVIEW_SUMMARY_CHARS
+import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
+import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
+import com.grayvines.roche.data.local.PersistedHlcClock
+import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.TombstoneEntity
+import com.grayvines.roche.data.local.attachTagsLocally
+import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
+import com.grayvines.roche.data.local.ensureStarredSpecExists
+import com.grayvines.roche.data.local.ensureWantToReadSpecExists
+import com.grayvines.roche.data.local.followMergedIdInDao
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 

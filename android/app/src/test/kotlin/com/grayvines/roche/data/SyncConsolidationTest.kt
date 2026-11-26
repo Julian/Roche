@@ -11,11 +11,6 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_TAG
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.EntryKind
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
-import com.grayvines.roche.data.catalog.SyncFeedSourceDto
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -35,6 +30,9 @@ import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncBoardItemStateDto
+import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
+import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
@@ -44,6 +42,8 @@ import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.foldMergedDuplicateInDao
 import com.grayvines.roche.data.sync.mergeSameSourcePollTelemetry
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.test.runTest

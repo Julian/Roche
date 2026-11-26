@@ -52,14 +52,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.data.catalog.CatalogListSummary
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.model.extractCleanDomain
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle

@@ -6,11 +6,11 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.io.File
 import kotlinx.coroutines.Dispatchers

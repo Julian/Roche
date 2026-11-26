@@ -12,11 +12,6 @@ import com.grayvines.roche.core.isPublicIpAddress
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncComparisonDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
@@ -30,6 +25,11 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
+import com.grayvines.roche.data.remote.SyncCollectionEntryDto
+import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
+import com.grayvines.roche.data.remote.SyncComparisonDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.remote.rocheJson
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse

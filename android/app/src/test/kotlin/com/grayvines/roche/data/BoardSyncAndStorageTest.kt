@@ -17,15 +17,14 @@ import com.grayvines.roche.core.mergeDiscussionIntoMetadata
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.parseDiscussionLinks
 import com.grayvines.roche.core.parseMetadataJsonObject
-import com.grayvines.roche.data.boards.BoardAdapterType
 import com.grayvines.roche.data.boards.BoardPromoteAction
 import com.grayvines.roche.data.boards.HackerNewsSection
+import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.NetworkTier
@@ -43,6 +42,7 @@ import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.data.sync.shouldPeerPollBoard
 import com.grayvines.roche.data.sync.stripEntriesFor413Retry
+import com.grayvines.roche.model.BoardAdapterType
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.flow.first

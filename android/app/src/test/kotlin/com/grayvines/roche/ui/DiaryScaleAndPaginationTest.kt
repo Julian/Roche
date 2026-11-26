@@ -2,19 +2,19 @@ package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.data.TestRocheEnv
-import com.grayvines.roche.data.catalog.ConsumptionStatus
 import com.grayvines.roche.data.catalog.DEFAULT_DIARY_PAGE_SIZE
 import com.grayvines.roche.data.catalog.DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
 import com.grayvines.roche.data.catalog.DiaryKindFilter
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.RECENT_DIARY_PREVIEW_LIMIT
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi

@@ -1,10 +1,10 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.TestRocheEnv
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import java.io.File
 import kotlinx.coroutines.test.runTest

@@ -1,12 +1,12 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.toCatalogEntryItem
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.MergeRedirectRow
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.followMergedIdInDao
+import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals

@@ -1,8 +1,6 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LOCAL_PDF_SCHEME
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
@@ -15,6 +13,8 @@ import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals

@@ -6,13 +6,13 @@ import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.nowUtcIso
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.ItemTagRow
 import com.grayvines.roche.data.local.TagRow
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry

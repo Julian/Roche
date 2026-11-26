@@ -64,8 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
-import com.grayvines.roche.model.FeedListFilter
-import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.TagItem

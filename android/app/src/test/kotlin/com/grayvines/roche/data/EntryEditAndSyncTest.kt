@@ -12,9 +12,6 @@ import com.grayvines.roche.core.extractPdfMetadataFromBytes
 import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.EntryIdentifierDto
-import com.grayvines.roche.data.catalog.EntryKind
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
@@ -24,7 +21,10 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File

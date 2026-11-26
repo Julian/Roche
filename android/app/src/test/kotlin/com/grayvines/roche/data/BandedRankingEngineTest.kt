@@ -2,14 +2,14 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach

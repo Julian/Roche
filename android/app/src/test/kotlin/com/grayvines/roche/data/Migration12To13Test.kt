@@ -7,13 +7,13 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.grayvines.roche.core.coreJson
-import com.grayvines.roche.data.catalog.SyncCollectionSpecDto
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.local.migrateCatalogAndSyncSchemaV8
 import com.grayvines.roche.data.local.migrateCatalogSchemaV7
 import com.grayvines.roche.data.local.migrateSchemaV11ToV12
+import com.grayvines.roche.data.remote.SyncCollectionSpecDto
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals

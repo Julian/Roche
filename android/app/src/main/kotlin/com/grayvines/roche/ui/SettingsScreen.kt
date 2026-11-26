@@ -50,11 +50,11 @@ import androidx.compose.ui.zIndex
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
-import com.grayvines.roche.model.extractCleanDomain
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.HeaderActionButton

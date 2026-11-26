@@ -6,12 +6,12 @@ import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
-import com.grayvines.roche.data.boards.BoardAdapterType
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardPageResult
 import com.grayvines.roche.data.boards.BoardPromoteAction
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.HackerNewsSection
+import com.grayvines.roche.model.BoardAdapterType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch

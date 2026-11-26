@@ -14,17 +14,6 @@ import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseDurationToSecondsLong
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.EntryIdentifierDto
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncCollectionSpecDto
-import com.grayvines.roche.data.catalog.SyncComparisonDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
-import com.grayvines.roche.data.catalog.SyncEntryContentDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
-import com.grayvines.roche.data.catalog.SyncEntryStateDto
-import com.grayvines.roche.data.catalog.SyncFeedSourceDto
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.local.BoardEntity
@@ -48,7 +37,18 @@ import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.SyncBoardDto
 import com.grayvines.roche.data.remote.SyncBoardItemDto
 import com.grayvines.roche.data.remote.SyncBoardItemStateDto
+import com.grayvines.roche.data.remote.SyncCollectionEntryDto
+import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
+import com.grayvines.roche.data.remote.SyncCollectionSpecDto
+import com.grayvines.roche.data.remote.SyncComparisonDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
+import com.grayvines.roche.data.remote.SyncEntryContentDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
+import com.grayvines.roche.data.remote.SyncEntryStateDto
+import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryIdentifierDto
 import kotlinx.serialization.json.JsonObject
 
 internal const val MAX_PEER_SYNC_PAYLOAD_BYTES = 4 * 1024 * 1024

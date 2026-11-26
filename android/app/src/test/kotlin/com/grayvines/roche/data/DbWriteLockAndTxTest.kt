@@ -1,7 +1,6 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
@@ -10,6 +9,7 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred

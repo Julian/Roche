@@ -12,6 +12,10 @@ import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.DiaryLogRow
 import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter

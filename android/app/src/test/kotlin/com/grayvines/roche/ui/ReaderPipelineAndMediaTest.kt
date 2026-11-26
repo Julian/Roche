@@ -7,6 +7,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
+import com.grayvines.roche.core.extractAllImageUrlsFromHtml
+import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.remote.HttpResponse
@@ -29,8 +31,6 @@ import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
-import com.grayvines.roche.model.extractAllImageUrlsFromHtml
-import com.grayvines.roche.model.extractFirstImageUrlFromHtml
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.applyMarkBackgroundHex

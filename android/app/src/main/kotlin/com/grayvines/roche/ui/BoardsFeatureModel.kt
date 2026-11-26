@@ -7,12 +7,12 @@ import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
-import com.grayvines.roche.data.boards.BoardAdapterType
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
-import com.grayvines.roche.data.catalog.ConsumptionStatus
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.inferContentType

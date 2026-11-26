@@ -3,8 +3,6 @@ package com.grayvines.roche.data
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.grayvines.roche.core.externalIdentifierUrl
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.EntryIdentifierDto
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.attachEntryIdentifiers
 import com.grayvines.roche.data.catalog.candidateStreamingUrls
@@ -19,6 +17,8 @@ import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope

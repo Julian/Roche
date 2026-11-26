@@ -14,7 +14,6 @@ import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.systemCollectionUuid
-import com.grayvines.roche.data.catalog.CollectionRole
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.SeedData
@@ -32,6 +31,7 @@ import com.grayvines.roche.data.sync.computeThroughputWeight
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.data.sync.selectFeedPoller
 import com.grayvines.roche.data.sync.shouldPeerPollFeed
+import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.extractInboxSnippet

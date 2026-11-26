@@ -4,10 +4,6 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.EntryKind
-import com.grayvines.roche.data.catalog.SyncEntryContentDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
-import com.grayvines.roche.data.catalog.SyncFeedSourceDto
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.resolveCandidateContentType
 import com.grayvines.roche.data.local.CollectionEntryEntity
@@ -23,12 +19,16 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RemoteItemDto
+import com.grayvines.roche.data.remote.SyncEntryContentDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
+import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.media.mergeHydratedItemDetail
 import com.grayvines.roche.media.resolveOfflineAudioUrl
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import java.time.Instant
 import kotlinx.coroutines.test.runTest

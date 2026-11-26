@@ -22,12 +22,6 @@ import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.EntryKind
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
-import com.grayvines.roche.data.catalog.SyncEntryContentDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
-import com.grayvines.roche.data.catalog.SyncEntryStateDto
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
@@ -54,6 +48,11 @@ import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.ResponseTooLargeException
 import com.grayvines.roche.data.remote.RocheProblemTypes
+import com.grayvines.roche.data.remote.SyncCollectionEntryDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
+import com.grayvines.roche.data.remote.SyncEntryContentDto
+import com.grayvines.roche.data.remote.SyncEntryRecordDto
+import com.grayvines.roche.data.remote.SyncEntryStateDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.remote.rocheJson
 import com.grayvines.roche.data.settings.Settings
@@ -69,6 +68,7 @@ import com.grayvines.roche.data.sync.isPayloadTooLargeProblem
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.isAllowedSharedContentUri
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException

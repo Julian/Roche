@@ -13,11 +13,6 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncComparisonDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.sanitizeFeedHtml
 import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
@@ -33,6 +28,9 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
+import com.grayvines.roche.data.remote.SyncComparisonDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.remote.isCleartextAllowed
 import com.grayvines.roche.data.remote.rocheJson
@@ -45,6 +43,8 @@ import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.data.sync.buildPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.isAllowedSharedContentUri
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.openValidatedPdfStream
 import java.io.ByteArrayInputStream
 import java.io.File
