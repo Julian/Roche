@@ -29,10 +29,10 @@ internal object LocalBoardPoller {
         publicWebFetcher: PublicWebFetcher,
         board: BoardEntity,
         localPeerId: String,
+        writeLock: DbWriteLock,
         adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
         nowInstant: Instant? = null,
         clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-        writeLock: DbWriteLock = DbWriteLock(),
     ): Result<Int> =
         withContext(Dispatchers.Default) {
             pollBoardInternal(
@@ -107,11 +107,12 @@ internal object LocalBoardPoller {
         localPeerId: String,
         syncableBoard: Boolean,
         nodeId: String,
-    ): Int = writeLock.withLock {
-        var count = 0
-        dao.executeInTransaction {
+    ): Int =
+        writeLock.withWriteTx(dao) {
             val fresh = dao.getBoardById(boardId)
-            if (fresh != null) {
+            if (fresh == null) {
+                0
+            } else {
                 val snapshotHlc = nextLocalHlc(dao, nodeId)
                 val items =
                     batch.items.mapIndexed { index, candidate ->
@@ -148,11 +149,9 @@ internal object LocalBoardPoller {
                         isSnapshotDirty = syncableBoard || fresh.isSnapshotDirty,
                     )
                 )
-                count = items.size
+                items.size
             }
         }
-        count
-    }
 
     @Suppress("LongParameterList")
     private suspend fun recordBoardPollFailure(
@@ -164,23 +163,21 @@ internal object LocalBoardPoller {
         syncableBoard: Boolean,
         writeLock: DbWriteLock,
     ) {
-        writeLock.withLock {
-            dao.executeInTransaction {
-                val fresh = dao.getBoardById(boardId)
-                if (fresh != null) {
-                    val prevFailures =
-                        normalizeConsecutiveFailures(fresh.lastError, fresh.consecutiveFailures)
-                    val nextFailures = (prevFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
-                    dao.upsertBoard(
-                        fresh.copy(
-                            lastPolledAt = completedIso,
-                            lastError = errorMessage,
-                            lastErrorBy = localPeerId,
-                            consecutiveFailures = nextFailures,
-                            isLocalDirty = syncableBoard || fresh.isLocalDirty,
-                        )
+        writeLock.withWriteTx(dao) {
+            val fresh = dao.getBoardById(boardId)
+            if (fresh != null) {
+                val prevFailures =
+                    normalizeConsecutiveFailures(fresh.lastError, fresh.consecutiveFailures)
+                val nextFailures = (prevFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
+                dao.upsertBoard(
+                    fresh.copy(
+                        lastPolledAt = completedIso,
+                        lastError = errorMessage,
+                        lastErrorBy = localPeerId,
+                        consecutiveFailures = nextFailures,
+                        isLocalDirty = syncableBoard || fresh.isLocalDirty,
                     )
-                }
+                )
             }
         }
     }

@@ -1431,6 +1431,7 @@ class RocheRepositoryTest {
                     serverApi = serverApi,
                     publicWebFetcher = publicWebFetcher,
                     settings = settings,
+                    writeLock = database.writeLock,
                     cacheDir = sharedCacheDir,
                     thumbnailDiskCache = sharedDiskCache,
                 )

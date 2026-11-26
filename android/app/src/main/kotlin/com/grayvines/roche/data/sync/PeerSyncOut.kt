@@ -130,31 +130,38 @@ internal suspend fun buildPeerSyncRequest(
     config: PeerSyncRequestConfig,
 ): PeerSyncRequestDto = buildTrackedPeerSyncRequest(dao, config).request
 
+private data class OutgoingTxSnapshot(
+    val snap: OutgoingGraphSnapshot,
+    val slices: PreparedOutgoingSlices,
+    val contentsById: Map<String, EntryContentEntity>,
+    val identsByEntryId: Map<String, List<EntryIdentifierDto>>,
+)
+
 internal suspend fun buildTrackedPeerSyncRequest(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
 ): TrackedOutgoingSyncBatch {
-    var snap: OutgoingGraphSnapshot? = null
-    var slices: PreparedOutgoingSlices? = null
-    var contentsById: Map<String, EntryContentEntity> = emptyMap()
-    var identsByEntryId: Map<String, List<EntryIdentifierDto>> = emptyMap()
-    dao.executeInTransaction {
+    val txSnap = dao.executeInTransaction {
         val loadedSnap = loadOutgoingGraphSnapshot(dao, config)
         val loadedSlices = prepareOutgoingSlices(loadedSnap, config)
         val cappedIds = loadedSlices.eligibleEntries.take(MAX_PEER_SYNC_ENTRIES).map { it.id }
-        contentsById = loadEntryContentsByIds(dao, cappedIds, loadedSlices.unsyncedFeedIds)
-        identsByEntryId = loadDeltaIdentsByEntryId(dao, cappedIds.toSet())
-        snap = loadedSnap
-        slices = loadedSlices
+        val contentsById = loadEntryContentsByIds(dao, cappedIds, loadedSlices.unsyncedFeedIds)
+        val identsByEntryId = loadDeltaIdentsByEntryId(dao, cappedIds.toSet())
+        OutgoingTxSnapshot(
+            snap = loadedSnap,
+            slices = loadedSlices,
+            contentsById = contentsById,
+            identsByEntryId = identsByEntryId,
+        )
     }
-    val resolvedSnap = checkNotNull(snap)
-    val resolvedSlices = checkNotNull(slices)
+    val resolvedSnap = txSnap.snap
+    val resolvedSlices = txSnap.slices
     val part =
         partitionOutgoingEntries(
             resolvedSlices.eligibleEntries,
             resolvedSnap,
-            contentsById,
-            identsByEntryId,
+            txSnap.contentsById,
+            txSnap.identsByEntryId,
             resolvedSlices.unsyncedFeedIds,
             config.maxPayloadBytes,
             config.maxEntries,

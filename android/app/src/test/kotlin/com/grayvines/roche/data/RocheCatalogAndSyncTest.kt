@@ -506,7 +506,7 @@ class RocheCatalogAndSyncTest {
             val managedPeerDb = ManagedTestDatabase()
             val peerDb = managedPeerDb.database
             try {
-                val peerCatalog = CatalogStore(peerDb.dao())
+                val peerCatalog = CatalogStore(dao = peerDb.dao(), writeLock = peerDb.writeLock)
                 val serverHlc = "001780000001000-0000-server-1"
                 val simulatedServerResponse =
                     PeerSyncResponseDto(
@@ -588,6 +588,7 @@ class RocheCatalogAndSyncTest {
 
                 reconcilePeerSyncResponse(
                     dao = peerDb.dao(),
+                    writeLock = peerDb.writeLock,
                     response = simulatedServerResponse,
                     localPeerId = "peer-2",
                     catalogStore = peerCatalog,
@@ -726,6 +727,7 @@ class RocheCatalogAndSyncTest {
                 )
             reconcilePeerSyncResponse(
                 dao = database.dao(),
+                writeLock = database.writeLock,
                 response = mergeResponse,
                 localPeerId = "peer-1",
                 catalogStore = catalog,
@@ -956,6 +958,7 @@ class RocheCatalogAndSyncTest {
 
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response = serverResp,
                 localPeerId = "peer-android",
                 sentBatch = built,
@@ -1037,6 +1040,7 @@ class RocheCatalogAndSyncTest {
                 )
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response = resp,
                 localPeerId = "peer-1",
                 catalogStore = repository.catalog,
@@ -1070,7 +1074,7 @@ class RocheCatalogAndSyncTest {
                     body = """{"title":"Bad Gateway","detail":"INTERNAL_SECRET_TOKEN_LEAK"}""",
                 )
             }
-            LocalFeedPoller.pollFeed(dao, failingFetcher, errFeed, "peer-1")
+            LocalFeedPoller.pollFeed(dao, failingFetcher, errFeed, "peer-1", database.writeLock)
             assertEquals("HTTP 502", dao.getFeedById("f-err")?.lastError)
 
             val schemeXml =
@@ -1083,7 +1087,7 @@ class RocheCatalogAndSyncTest {
             val schemeFetcher = PublicWebFetcher {
                 HttpResponse(statusCode = 200, body = schemeXml)
             }
-            LocalFeedPoller.pollFeed(dao, schemeFetcher, errFeed, "peer-1")
+            LocalFeedPoller.pollFeed(dao, schemeFetcher, errFeed, "peer-1", database.writeLock)
             val parsedItem = dao.getAllItems().single { it.feedId == "f-err" }
             assertEquals("ValidLinkBadAudio", parsedItem.title)
             assertEquals(null, parsedItem.audioUrl)
@@ -1612,7 +1616,8 @@ class RocheCatalogAndSyncTest {
                     .joinToString("\n")
             val pollClient = PublicWebFetcher { HttpResponse(statusCode = 200, body = rssXml) }
             val feed = dao.getFeedById("feed-placeholder")!!
-            LocalFeedPoller.pollFeed(dao, pollClient, feed, "peer-local").getOrThrow()
+            LocalFeedPoller.pollFeed(dao, pollClient, feed, "peer-local", database.writeLock)
+                .getOrThrow()
 
             assertEquals("Promoted Feed Title99", dao.getItemById("older-item-1")?.feedTitle)
             assertTrue(
@@ -1832,9 +1837,21 @@ class RocheCatalogAndSyncTest {
             }
 
             // Failure #1 (HTTP) -> 1, Failure #2 (XML parse) -> 2
-            LocalFeedPoller.pollFeed(dao, httpFailClient, dao.getFeedById("f-backoff")!!, "peer-a")
+            LocalFeedPoller.pollFeed(
+                dao,
+                httpFailClient,
+                dao.getFeedById("f-backoff")!!,
+                "peer-a",
+                database.writeLock,
+            )
             assertEquals(1, dao.getFeedById("f-backoff")?.consecutiveFailures)
-            LocalFeedPoller.pollFeed(dao, badXmlClient, dao.getFeedById("f-backoff")!!, "peer-b")
+            LocalFeedPoller.pollFeed(
+                dao,
+                badXmlClient,
+                dao.getFeedById("f-backoff")!!,
+                "peer-b",
+                database.writeLock,
+            )
             val afterTwo = dao.getFeedById("f-backoff")!!
             assertEquals(2, afterTwo.consecutiveFailures)
             assertEquals("Feed XML parse failed", afterTwo.lastError)
@@ -1842,7 +1859,13 @@ class RocheCatalogAndSyncTest {
 
             // Cap at MAX_CONSECUTIVE_FAILURES (20)
             dao.upsertFeed(afterTwo.copy(consecutiveFailures = MAX_CONSECUTIVE_FAILURES))
-            LocalFeedPoller.pollFeed(dao, httpFailClient, dao.getFeedById("f-backoff")!!, "peer-a")
+            LocalFeedPoller.pollFeed(
+                dao,
+                httpFailClient,
+                dao.getFeedById("f-backoff")!!,
+                "peer-a",
+                database.writeLock,
+            )
             assertEquals(
                 MAX_CONSECUTIVE_FAILURES,
                 dao.getFeedById("f-backoff")?.consecutiveFailures,
@@ -1862,9 +1885,21 @@ class RocheCatalogAndSyncTest {
             assertEquals(null, afterUnarchive.lastErrorBy)
 
             // Poll failure followed by poll success resets consecutiveFailures to 0
-            LocalFeedPoller.pollFeed(dao, httpFailClient, afterUnarchive, "peer-a")
+            LocalFeedPoller.pollFeed(
+                dao,
+                httpFailClient,
+                afterUnarchive,
+                "peer-a",
+                database.writeLock,
+            )
             assertEquals(1, dao.getFeedById("f-backoff")?.consecutiveFailures)
-            LocalFeedPoller.pollFeed(dao, okClient, dao.getFeedById("f-backoff")!!, "peer-a")
+            LocalFeedPoller.pollFeed(
+                    dao,
+                    okClient,
+                    dao.getFeedById("f-backoff")!!,
+                    "peer-a",
+                    database.writeLock,
+                )
                 .getOrThrow()
             val afterSuccess = dao.getFeedById("f-backoff")!!
             assertEquals(0, afterSuccess.consecutiveFailures)
@@ -1925,6 +1960,7 @@ class RocheCatalogAndSyncTest {
             val outcome1 =
                 pollCooperativeFeedsOnDevice(
                     dao = dao,
+                    writeLock = database.writeLock,
                     publicWebFetcher = mixedFetcher,
                     localPeerId = "android-1",
                     activePeers = listOf(PeerNodeDto("android-1", "Pixel", "wifi", 0.8)),
@@ -1950,6 +1986,7 @@ class RocheCatalogAndSyncTest {
             val outcomeFail =
                 pollCooperativeFeedsOnDevice(
                     dao = dao,
+                    writeLock = database.writeLock,
                     publicWebFetcher = failOnlyFetcher,
                     localPeerId = "android-1",
                     activePeers = listOf(PeerNodeDto("android-1", "Pixel", "wifi", 0.5)),
@@ -1964,6 +2001,7 @@ class RocheCatalogAndSyncTest {
             val outcome2 =
                 pollCooperativeFeedsOnDevice(
                     dao = dao,
+                    writeLock = database.writeLock,
                     publicWebFetcher =
                         PublicWebFetcher { HttpResponse(statusCode = 200, body = rssBody) },
                     localPeerId = "android-1",
@@ -2006,6 +2044,7 @@ class RocheCatalogAndSyncTest {
             val serverHlc = "001780000002000-0000-server"
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -2051,6 +2090,7 @@ class RocheCatalogAndSyncTest {
             )
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -2100,6 +2140,7 @@ class RocheCatalogAndSyncTest {
             val remoteUnarchiveHlc = "001780000004000-0000-server"
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -2152,6 +2193,7 @@ class RocheCatalogAndSyncTest {
             dao.updateFeedActiveGraph(feedId, isActive = true, markDirty = true)
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",

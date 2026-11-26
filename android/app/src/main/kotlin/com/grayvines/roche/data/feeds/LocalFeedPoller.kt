@@ -87,10 +87,10 @@ internal object LocalFeedPoller {
         publicWebFetcher: PublicWebFetcher,
         feed: FeedRow,
         localPeerId: String,
+        writeLock: DbWriteLock,
         nowInstant: Instant? = null,
         prefetchedBatch: ParsedFeedBatch? = null,
         clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-        writeLock: DbWriteLock = DbWriteLock(),
     ): Result<Int> =
         withContext(Dispatchers.Default) {
             pollFeedInternal(
@@ -178,11 +178,12 @@ internal object LocalFeedPoller {
         localPeerId: String,
         syncableFeed: Boolean,
         nodeId: String,
-    ): Int = writeLock.withLock {
-        var count = 0
-        dao.executeInTransaction {
+    ): Int =
+        writeLock.withWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
-            if (freshFeed != null) {
+            if (freshFeed == null) {
+                0
+            } else {
                 val updatedFeed =
                     buildUpdatedPolledFeed(freshFeed, batch, nowIso, localPeerId, syncableFeed)
                 val configChanged =
@@ -193,19 +194,16 @@ internal object LocalFeedPoller {
                     markDirty = configChanged && syncableFeed,
                     nodeId = nodeId,
                 )
-                count =
-                    upsertPolledItems(
-                        dao = dao,
-                        feed = updatedFeed,
-                        candidates = batch.items,
-                        nowIso = nowIso,
-                        markDirty = syncableFeed,
-                        nodeId = nodeId,
-                    )
+                upsertPolledItems(
+                    dao = dao,
+                    feed = updatedFeed,
+                    candidates = batch.items,
+                    nowIso = nowIso,
+                    markDirty = syncableFeed,
+                    nodeId = nodeId,
+                )
             }
         }
-        count
-    }
 
     @Suppress("LongParameterList")
     private suspend fun recordPollFailure(
@@ -218,28 +216,26 @@ internal object LocalFeedPoller {
         nodeId: String,
         writeLock: DbWriteLock,
     ) {
-        writeLock.withLock {
-            dao.executeInTransaction {
-                val freshFeed = dao.getFeedById(feed.id)
-                if (freshFeed != null) {
-                    val previousFailures =
-                        normalizeConsecutiveFailures(
-                            freshFeed.lastError,
-                            freshFeed.consecutiveFailures,
-                        )
-                    val nextFailures = (previousFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
-                    dao.upsertFeed(
-                        feed =
-                            freshFeed.copy(
-                                lastPolled = completedIso,
-                                lastError = errorMessage,
-                                lastErrorBy = localPeerId,
-                                consecutiveFailures = nextFailures,
-                                isLocalDirty = syncableFeed || freshFeed.isLocalDirty,
-                            ),
-                        nodeId = nodeId,
+        writeLock.withWriteTx(dao) {
+            val freshFeed = dao.getFeedById(feed.id)
+            if (freshFeed != null) {
+                val previousFailures =
+                    normalizeConsecutiveFailures(
+                        freshFeed.lastError,
+                        freshFeed.consecutiveFailures,
                     )
-                }
+                val nextFailures = (previousFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
+                dao.upsertFeed(
+                    feed =
+                        freshFeed.copy(
+                            lastPolled = completedIso,
+                            lastError = errorMessage,
+                            lastErrorBy = localPeerId,
+                            consecutiveFailures = nextFailures,
+                            isLocalDirty = syncableFeed || freshFeed.isLocalDirty,
+                        ),
+                    nodeId = nodeId,
+                )
             }
         }
     }

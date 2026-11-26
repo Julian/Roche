@@ -59,12 +59,8 @@ internal suspend fun attachIdentifiersInDao(
     identifiers: Map<String, String>,
     nowIso: String = nowUtcIso(),
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean {
-    var attached = false
-    dao.executeInTransaction {
-        attached = attachIdentifiersInTx(dao, entryId, identifiers, nowIso, nodeId)
-    }
-    return attached
+): Boolean = dao.executeInTransaction {
+    attachIdentifiersInTx(dao, entryId, identifiers, nowIso, nodeId)
 }
 
 private suspend fun attachIdentifiersInTx(

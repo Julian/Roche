@@ -1055,6 +1055,7 @@ class RocheRssWorkflowTest {
                         serverHlc = "001780000001000-0000-server",
                         syncTimestamp = "2026-06-01T12:00:00Z",
                     ),
+                writeLock = database.writeLock,
                 localPeerId = "peer-android",
                 sentBatch = fullSync,
             )

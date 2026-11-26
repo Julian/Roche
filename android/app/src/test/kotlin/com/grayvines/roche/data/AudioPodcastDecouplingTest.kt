@@ -112,6 +112,7 @@ class AudioPodcastDecouplingTest {
                 assertTrue(
                     LocalFeedPoller.pollFeed(
                             dao = dao,
+                            writeLock = env.database.writeLock,
                             publicWebFetcher = fetcher,
                             feed = feed,
                             localPeerId = "android-test",
@@ -200,6 +201,7 @@ class AudioPodcastDecouplingTest {
                 assertTrue(
                     LocalFeedPoller.pollFeed(
                             dao = dao,
+                            writeLock = env.database.writeLock,
                             publicWebFetcher = lateAudioFetcher,
                             feed = activePodFeed,
                             localPeerId = "android-test",
@@ -434,6 +436,7 @@ class AudioPodcastDecouplingTest {
 
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             entries =
@@ -497,6 +500,7 @@ class AudioPodcastDecouplingTest {
                 val staleHlc = "001794000000000-0000-server"
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             entries =
@@ -523,6 +527,7 @@ class AudioPodcastDecouplingTest {
                 // Newer HLC removing audio enclosure clears audioUrl and stale audio duration
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             entries =

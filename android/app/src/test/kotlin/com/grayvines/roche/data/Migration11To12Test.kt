@@ -76,7 +76,11 @@ class Migration11To12Test {
                         hlc = "001",
                     )
                 )
-                reconcilePeerSyncResponse(dao = dao, response = partialPageMissingParentResponse())
+                reconcilePeerSyncResponse(
+                    dao = dao,
+                    response = partialPageMissingParentResponse(),
+                    writeLock = managed.database.writeLock,
+                )
                 assertNotNull(dao.getEntryById("e-present"))
                 assertTrue(dao.getAllCollectionEntries().isEmpty())
                 assertTrue(dao.getAllConsumptionLogs().isEmpty())

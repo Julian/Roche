@@ -44,12 +44,12 @@ import kotlinx.coroutines.withContext
 internal class OfflineCacheManager(
     private val dao: RocheDao,
     private val serverApi: RocheServerApi,
-    private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
     private val settings: SettingsRepository,
+    private val writeLock: DbWriteLock,
+    private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
     private val cacheDir: File? = null,
     private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     private val maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
-    private val writeLock: DbWriteLock = DbWriteLock(),
 ) {
     private val activeCacheTokens = ConcurrentHashMap<String, Long>()
     private val tokenSequence = AtomicLong(0L)
@@ -89,12 +89,10 @@ internal class OfflineCacheManager(
         if (serverUrl.isBlank() || token.isBlank()) return
         runSuspendCatching {
             val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-            writeLock.withLock {
-                dao.executeInTransaction {
-                    val latest = dao.getItemById(itemId)
-                    if (latest != null) {
-                        dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
-                    }
+            writeLock.withWriteTx(dao) {
+                val latest = dao.getItemById(itemId)
+                if (latest != null) {
+                    dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
                 }
             }
         }
@@ -228,11 +226,9 @@ internal class OfflineCacheManager(
     private suspend fun applyHydratedDetail(
         itemId: String,
         detail: RemoteItemDto,
-    ): InboxItemRow? = writeLock.withLock {
-        var result: InboxItemRow? = null
-        dao.executeInTransaction {
-            val current = dao.getItemById(itemId)
-            if (current != null) {
+    ): InboxItemRow? =
+        writeLock.withWriteTx(dao) {
+            dao.getItemById(itemId)?.let { current ->
                 val hydrated = mergeHydratedItemDetail(current, detail)
                 dao.upsertItem(hydrated, markDirty = false)
                 val tombstones =
@@ -257,11 +253,9 @@ internal class OfflineCacheManager(
                         markDirty = false,
                     )
                 }
-                result = hydrated
+                hydrated
             }
         }
-        result
-    }
 
     @Suppress("LongParameterList")
     private suspend fun cacheItemMediaBestEffort(

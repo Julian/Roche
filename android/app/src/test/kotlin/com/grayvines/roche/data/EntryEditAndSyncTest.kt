@@ -166,6 +166,7 @@ class EntryEditAndSyncTest {
                 val hlc1 = HlcTimestamp.create(1_780_000_010_000L, 1, "server").encode()
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -206,6 +207,7 @@ class EntryEditAndSyncTest {
                 val editedMetaJson = stampEntryEditedHlc("{}", hlcEdit)
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -248,6 +250,7 @@ class EntryEditAndSyncTest {
                 val staleGenericHlc = HlcTimestamp.create(1_780_000_120_000L, 1, "other").encode()
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "other",
@@ -279,6 +282,7 @@ class EntryEditAndSyncTest {
                 val laterGenericHlc = HlcTimestamp.create(1_780_000_180_000L, 1, "peer-b").encode()
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "peer-b",
@@ -315,6 +319,7 @@ class EntryEditAndSyncTest {
                 val newerEditHlc = HlcTimestamp.create(1_780_000_240_000L, 1, "server").encode()
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",

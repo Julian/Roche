@@ -69,7 +69,6 @@ import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
-import com.grayvines.roche.data.local.BoardPromoteCommitResult
 import com.grayvines.roche.data.local.BoardPromoteParams
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.DbWriteLock
@@ -256,7 +255,14 @@ class RocheRepository(
                 ))
             .also { store -> store.setOnLocalMutation(::triggerBackgroundSync) }
 
-    private val itemMutationMutex: DbWriteLock = catalog.writeLock
+    private val itemMutationMutex: DbWriteLock = database.writeLock
+
+    init {
+        require(catalog.writeLock === database.writeLock) {
+            "CatalogStore must share database.writeLock"
+        }
+    }
+
     @Volatile
     internal var latestSnapshot: RepositorySnapshot? = null
         private set
@@ -448,13 +454,10 @@ class RocheRepository(
         itemId: String,
         archived: Boolean,
     ): ArchiveStateSnapshot? {
-        var evictAudioCache = false
-        val snapshot =
-            itemMutationMutex.withLock {
-                val (snap, shouldEvict) = archiveWithSnapshotLocked(itemId, archived)
-                evictAudioCache = shouldEvict
-                snap
-            } ?: return null
+        val nodeId = currentLocalPeerId()
+        val (snapshot, evictAudioCache) =
+            database.inWriteTx { archiveWithSnapshotInTx(itemId, archived, nodeId) }
+        if (snapshot == null) return null
         if (evictAudioCache) {
             offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
         }
@@ -462,32 +465,26 @@ class RocheRepository(
         return snapshot
     }
 
-    private suspend fun archiveWithSnapshotLocked(
+    private suspend fun archiveWithSnapshotInTx(
         itemId: String,
         archived: Boolean,
+        nodeId: String,
     ): Pair<ArchiveStateSnapshot?, Boolean> {
-        var result: Pair<ArchiveStateSnapshot?, Boolean> = null to false
-        dao.executeInTransaction {
-            val current = dao.getItemStateById(itemId)
-            if (current != null) {
-                val nowIso = nowUtcIso()
-                val nodeId = currentLocalPeerId()
-                val deletedLogs = deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
-                val wasFinished = current.isFinished || deletedLogs > 0
-                val transition = buildArchiveTransition(current, archived, wasFinished)
-                dao.setItemStatusAndReadAt(
-                    itemId,
-                    transition.newStatus.wireValue,
-                    transition.newReadAt,
-                    nodeId,
-                )
-                if (wasFinished) {
-                    dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-                }
-                result = transition.snapshot to transition.shouldEvictAudio
-            }
+        val current = dao.getItemStateById(itemId) ?: return null to false
+        val nowIso = nowUtcIso()
+        val deletedLogs = deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
+        val wasFinished = current.isFinished || deletedLogs > 0
+        val transition = buildArchiveTransition(current, archived, wasFinished)
+        dao.setItemStatusAndReadAt(
+            itemId,
+            transition.newStatus.wireValue,
+            transition.newReadAt,
+            nodeId,
+        )
+        if (wasFinished) {
+            dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
         }
-        return result
+        return transition.snapshot to transition.shouldEvictAudio
     }
 
     private data class ArchiveTransition(
@@ -536,13 +533,15 @@ class RocheRepository(
         wasFinished: Boolean = false,
         previousProgress: Double = 0.0,
     ) {
-        val updated = itemMutationMutex.withLock {
-            restoreStatusLocked(
+        val nodeId = currentLocalPeerId()
+        val updated = database.inWriteTx {
+            restoreStatusInTx(
                 itemId = itemId,
                 status = status,
                 readAt = readAt,
                 wasFinished = wasFinished,
                 previousProgress = previousProgress,
+                nodeId = nodeId,
             )
         }
         if (updated) {
@@ -551,20 +550,18 @@ class RocheRepository(
     }
 
     internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>) {
-        var anyUpdated = false
-        itemMutationMutex.withLock {
-            for (snapshot in snapshots) {
-                if (
-                    restoreStatusLocked(
-                        itemId = snapshot.itemId,
-                        status = snapshot.previousStatus,
-                        readAt = snapshot.previousReadAt,
-                        wasFinished = snapshot.wasFinished,
-                        previousProgress = snapshot.previousProgress,
-                    )
-                ) {
-                    anyUpdated = true
-                }
+        if (snapshots.isEmpty()) return
+        val nodeId = currentLocalPeerId()
+        val anyUpdated = database.inWriteTx {
+            snapshots.fold(false) { updated, snapshot ->
+                restoreStatusInTx(
+                    itemId = snapshot.itemId,
+                    status = snapshot.previousStatus,
+                    readAt = snapshot.previousReadAt,
+                    wasFinished = snapshot.wasFinished,
+                    previousProgress = snapshot.previousProgress,
+                    nodeId = nodeId,
+                ) || updated
             }
         }
         if (anyUpdated) {
@@ -572,43 +569,39 @@ class RocheRepository(
         }
     }
 
-    private suspend fun restoreStatusLocked(
+    @Suppress("LongParameterList")
+    private suspend fun restoreStatusInTx(
         itemId: String,
         status: ItemStatus,
         readAt: String?,
         wasFinished: Boolean,
         previousProgress: Double,
+        nodeId: String,
     ): Boolean {
-        var restored = false
-        dao.executeInTransaction {
-            val current = dao.getItemStateById(itemId)
-            if (current != null) {
-                val nowIso = nowUtcIso()
-                val nodeId = currentLocalPeerId()
-                val isNonFeed = current.inboxState.equals("none", ignoreCase = true)
-                val targetReadAt =
-                    if (status == ItemStatus.ARCHIVED && (wasFinished || isNonFeed)) {
-                        readAt?.takeIf { it.isNotBlank() } ?: nowIso
-                    } else {
-                        readAt?.takeIf { it.isNotBlank() }
-                    }
-                dao.setItemStatusAndReadAt(itemId, status.wireValue, targetReadAt, nodeId)
-                if (wasFinished) {
-                    logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
-                    dao.setItemReadProgress(
-                        itemId,
-                        previousProgress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS),
-                        null,
-                        nodeId,
-                    )
-                }
-                restored = true
+        val current = dao.getItemStateById(itemId) ?: return false
+        val nowIso = nowUtcIso()
+        val isNonFeed = current.inboxState.equals("none", ignoreCase = true)
+        val targetReadAt =
+            if (status == ItemStatus.ARCHIVED && (wasFinished || isNonFeed)) {
+                readAt?.takeIf { it.isNotBlank() } ?: nowIso
+            } else {
+                readAt?.takeIf { it.isNotBlank() }
             }
+        dao.setItemStatusAndReadAt(itemId, status.wireValue, targetReadAt, nodeId)
+        if (wasFinished) {
+            logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
+            dao.setItemReadProgress(
+                itemId,
+                previousProgress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS),
+                null,
+                nodeId,
+            )
         }
-        return restored
+        return true
     }
 
     suspend fun setReadState(itemId: String, isRead: Boolean) {
+        val nodeId = currentLocalPeerId()
         val updated = itemMutationMutex.withLock {
             val current = dao.getItemStateById(itemId)
             val currentlyRead = current != null && !current.readAt.isNullOrBlank()
@@ -616,7 +609,7 @@ class RocheRepository(
                 false
             } else {
                 val nextReadAt = if (isRead) nowUtcIso() else null
-                dao.setItemReadAt(itemId, nextReadAt, currentLocalPeerId())
+                dao.setItemReadAt(itemId, nextReadAt, nodeId)
                 true
             }
         }
@@ -626,39 +619,45 @@ class RocheRepository(
     }
 
     suspend fun toggleReadState(itemId: String): Boolean {
-        var updated = false
-        val nextIsRead = itemMutationMutex.withLock {
-            val current = dao.getItemStateById(itemId)
-            if (current == null) {
-                false
-            } else {
-                val targetRead = current.readAt.isNullOrBlank()
-                val nextReadAt = if (targetRead) nowUtcIso() else null
-                dao.setItemReadAt(itemId, nextReadAt, currentLocalPeerId())
-                updated = true
-                targetRead
+        val nodeId = currentLocalPeerId()
+        val (nextIsRead, updated) =
+            itemMutationMutex.withLock {
+                val current = dao.getItemStateById(itemId)
+                if (current == null) {
+                    false to false
+                } else {
+                    val targetRead = current.readAt.isNullOrBlank()
+                    val nextReadAt = if (targetRead) nowUtcIso() else null
+                    dao.setItemReadAt(itemId, nextReadAt, nodeId)
+                    targetRead to true
+                }
             }
-        }
         if (updated) {
             triggerBackgroundSync()
         }
         return nextIsRead
     }
 
-    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean =
-        itemMutationMutex.withLock {
-            val current = dao.getItemStateById(itemId)
-            if (current == null) {
-                false
-            } else {
-                val updated = targetFavorite ?: !current.isFavorite
-                if (current.isFavorite != updated) {
-                    dao.setItemFavorite(itemId, updated, currentLocalPeerId())
-                    triggerBackgroundSync()
+    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean {
+        val (updated, changed) =
+            itemMutationMutex.withLock {
+                val current = dao.getItemStateById(itemId)
+                if (current == null) {
+                    false to false
+                } else {
+                    val nextFavorite = targetFavorite ?: !current.isFavorite
+                    val didChange = current.isFavorite != nextFavorite
+                    if (didChange) {
+                        dao.setItemFavorite(itemId, nextFavorite, currentLocalPeerId())
+                    }
+                    nextFavorite to didChange
                 }
-                updated
             }
+        if (changed) {
+            triggerBackgroundSync()
         }
+        return updated
+    }
 
     suspend fun toggleOfflineCache(itemId: String): Boolean {
         val current = dao.getItemStateById(itemId) ?: return false
@@ -1026,28 +1025,26 @@ class RocheRepository(
     internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int {
         val normalized = normalizeTagName(tagName)
         if (normalized.isBlank()) return 0
-        val taggedCount = itemMutationMutex.withLock {
+        val nodeId = currentLocalPeerId()
+        val taggedCount = database.inWriteTx {
             val itemIds = dao.getUnarchivedItemIdsForFeed(feedId)
             if (itemIds.isEmpty()) {
                 0
             } else {
-                val nodeId = currentLocalPeerId()
                 val existingTag =
                     dao.getTagByName(normalized)
                         ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
                             dao.upsertTag(it, markDirty = true, nodeId = nodeId)
                         }
                 var count = 0
-                dao.executeInTransaction {
-                    for (itemId in itemIds) {
-                        if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
-                            dao.insertItemTag(
-                                ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                                markDirty = true,
-                                nodeId = nodeId,
-                            )
-                            count++
-                        }
+                for (itemId in itemIds) {
+                    if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
+                        dao.insertItemTag(
+                            ItemTagRow(itemId = itemId, tagId = existingTag.id),
+                            markDirty = true,
+                            nodeId = nodeId,
+                        )
+                        count++
                     }
                 }
                 count
@@ -1096,26 +1093,22 @@ class RocheRepository(
     suspend fun deleteFeed(feedId: String): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
+                val nodeId = currentLocalPeerId()
                 val (deletedTitle, evictedIds) =
-                    itemMutationMutex.withLock {
+                    database.inWriteTx {
                         val existing = dao.getFeedById(feedId)
                         val isLocalOnly = existing != null && !isSyncablePublicUrl(existing.url)
-                        val nodeId = currentLocalPeerId()
-                        val ids = ArrayList<String>()
-                        dao.executeInTransaction {
-                            val hlc = nextLocalHlc(dao, nodeId)
-                            if (existing != null) {
-                                recordDeletedFeedTombstones(existing, hlc, isLocalOnly)
-                            }
-                            ids.addAll(
-                                dao.deleteFeedPreservingHistory(
-                                    feedId = feedId,
-                                    recordTombstones = !isLocalOnly,
-                                    nodeId = nodeId,
-                                    hlcOverride = hlc,
-                                )
-                            )
+                        val hlc = nextLocalHlc(dao, nodeId)
+                        if (existing != null) {
+                            recordDeletedFeedTombstones(existing, hlc, isLocalOnly)
                         }
+                        val ids =
+                            dao.deleteFeedPreservingHistory(
+                                feedId = feedId,
+                                recordTombstones = !isLocalOnly,
+                                nodeId = nodeId,
+                                hlcOverride = hlc,
+                            )
                         (existing?.title ?: feedId) to ids
                     }
                 for (itemId in evictedIds) {
@@ -1216,32 +1209,30 @@ class RocheRepository(
     suspend fun deleteItem(itemId: String): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val title = itemMutationMutex.withLock {
+                val nodeId = currentLocalPeerId()
+                val title = database.inWriteTx {
                     val existing = dao.getItemById(itemId)
-                    val nodeId = currentLocalPeerId()
-                    dao.executeInTransaction {
-                        if (existing != null && existing.url.isNotBlank()) {
-                            val feedUrl =
-                                existing.feedUrl
-                                    ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
-                            val nowIso = nowUtcIso()
-                            val hlc = nextLocalHlc(dao, nodeId)
-                            dao.upsertTombstone(
-                                TombstoneEntity(
-                                    entityType = "item",
-                                    naturalKey = itemNaturalKey(feedUrl, existing.url),
-                                    deletedAt = nowIso,
-                                    hlc = hlc,
-                                    isLocalDirty = true,
-                                )
+                    if (existing != null && existing.url.isNotBlank()) {
+                        val feedUrl =
+                            existing.feedUrl
+                                ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
+                        val nowIso = nowUtcIso()
+                        val hlc = nextLocalHlc(dao, nodeId)
+                        dao.upsertTombstone(
+                            TombstoneEntity(
+                                entityType = "item",
+                                naturalKey = itemNaturalKey(feedUrl, existing.url),
+                                deletedAt = nowIso,
+                                hlc = hlc,
+                                isLocalDirty = true,
                             )
-                        }
-                        dao.deleteItemPreservingHistory(
-                            itemId = itemId,
-                            recordTombstones = true,
-                            nodeId = nodeId,
                         )
                     }
+                    dao.deleteItemPreservingHistory(
+                        itemId = itemId,
+                        recordTombstones = true,
+                        nodeId = nodeId,
+                    )
                     existing?.title ?: itemId
                 }
                 offlineCacheManager.evictCachedItemFiles(itemId)
@@ -1367,6 +1358,7 @@ class RocheRepository(
         val copied =
             copySharedPdfStreamToCache(
                 dao = dao,
+                writeLock = database.writeLock,
                 cacheDir = cacheDir,
                 itemId = persisted.row.id,
                 stream = pdfInputStream,
@@ -1381,18 +1373,15 @@ class RocheRepository(
 
     private suspend fun rollbackFailedLocalPdfSave(persisted: PersistedWantItem) {
         if (!persisted.wasNewlyInserted) return
-        itemMutationMutex.withLock {
-            catalog.withMutationLock {
-                val nodeId = currentLocalPeerId()
-                dao.executeInTransaction {
-                    dao.deleteItemPreservingHistory(
-                        itemId = persisted.row.id,
-                        recordTombstones = false,
-                        detachWantQueues = true,
-                        nodeId = nodeId,
-                    )
-                }
-            }
+        catalog.ensureSystemSeeded()
+        val nodeId = currentLocalPeerId()
+        database.inWriteTx {
+            dao.deleteItemPreservingHistory(
+                itemId = persisted.row.id,
+                recordTombstones = false,
+                detachWantQueues = true,
+                nodeId = nodeId,
+            )
         }
         offlineCacheManager.evictCachedItemFiles(persisted.row.id)
     }
@@ -1402,22 +1391,18 @@ class RocheRepository(
         normalizedUrl: String,
         cleanTitleOverride: String?,
         tags: List<String>,
-    ): PersistedWantItem = itemMutationMutex.withLock {
+    ): PersistedWantItem {
+        catalog.ensureSystemSeeded()
         val nodeId = currentLocalPeerId()
-        var result = PersistedWantItem(row = localEntity, wasNewlyInserted = true)
-        catalog.withMutationLock {
-            dao.executeInTransaction {
-                result =
-                    persistWantToReadInTx(
-                        localEntity = localEntity,
-                        normalizedUrl = normalizedUrl,
-                        cleanTitleOverride = cleanTitleOverride,
-                        tags = tags,
-                        nodeId = nodeId,
-                    )
-            }
+        return database.inWriteTx {
+            persistWantToReadInTx(
+                localEntity = localEntity,
+                normalizedUrl = normalizedUrl,
+                cleanTitleOverride = cleanTitleOverride,
+                tags = tags,
+                nodeId = nodeId,
+            )
         }
-        result
     }
 
     private suspend fun persistWantToReadInTx(
@@ -1505,7 +1490,13 @@ class RocheRepository(
         if (scope != null) {
             scope.launch {
                 if (pdfInputStream != null) {
-                    copySharedPdfStreamToCache(dao, cacheDir, itemId, pdfInputStream)
+                    copySharedPdfStreamToCache(
+                        dao = dao,
+                        writeLock = database.writeLock,
+                        cacheDir = cacheDir,
+                        itemId = itemId,
+                        stream = pdfInputStream,
+                    )
                 }
                 runSuspendCatching {
                     enrichWantToReadItemOnDevice(
@@ -1526,7 +1517,13 @@ class RocheRepository(
             }
         } else {
             if (pdfInputStream != null) {
-                copySharedPdfStreamToCache(dao, cacheDir, itemId, pdfInputStream)
+                copySharedPdfStreamToCache(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    cacheDir = cacheDir,
+                    itemId = itemId,
+                    stream = pdfInputStream,
+                )
             }
             triggerBackgroundSync()
         }
@@ -1922,9 +1919,7 @@ class RocheRepository(
     }
 
     private suspend fun pollOfflineLocalSources(peerId: String): Int {
-        database.writeLock.withLock {
-            dao.executeInTransaction { pruneExpiredBoardStatesInDao(dao) }
-        }
+        database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
         val pollOutcome =
             pollCooperativeFeedsOnDevice(
                 dao = dao,
@@ -1959,20 +1954,22 @@ class RocheRepository(
             )
         _syncStatus.value = next
         runSuspendCatching {
-            if (lastSyncedAtIso != null) {
-                dao.upsertLocalSyncFlag(
-                    LocalSyncFlagEntity(FLAG_LAST_SYNCED_AT_ISO, lastSyncedAtIso)
-                )
-            }
-            if (lastError != null) {
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_ERROR, lastError))
-            } else {
-                dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_ERROR)
-            }
-            if (isAuthError) {
-                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_AUTH_ERROR, "1"))
-            } else {
-                dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_AUTH_ERROR)
+            database.inWriteTx {
+                if (lastSyncedAtIso != null) {
+                    dao.upsertLocalSyncFlag(
+                        LocalSyncFlagEntity(FLAG_LAST_SYNCED_AT_ISO, lastSyncedAtIso)
+                    )
+                }
+                if (lastError != null) {
+                    dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_ERROR, lastError))
+                } else {
+                    dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_ERROR)
+                }
+                if (isAuthError) {
+                    dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_LAST_SYNC_AUTH_ERROR, "1"))
+                } else {
+                    dao.deleteLocalSyncFlag(FLAG_LAST_SYNC_AUTH_ERROR)
+                }
             }
         }
             .onFailure { err -> RocheLog.warn(LOG_TAG, "Failed persisting sync status", err) }
@@ -1986,9 +1983,7 @@ class RocheRepository(
                     val currentTier = networkTierProvider.currentNetworkTier()
                     check(currentTier != NetworkTier.OFFLINE) { "Device is currently offline" }
                     val currentSettings = settings.settings.first()
-                    database.writeLock.withLock {
-                        dao.executeInTransaction { pruneExpiredBoardStatesInDao(dao) }
-                    }
+                    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
                     val pollOutcome =
                         pollCooperativeFeedsOnDevice(
                             dao = dao,
@@ -2049,9 +2044,7 @@ class RocheRepository(
             syncMutex.withLock {
                 runSuspendCatching {
                     catalog.ensureSystemSeeded()
-                    database.writeLock.withLock {
-                        dao.executeInTransaction { pruneExpiredBoardStatesInDao(dao) }
-                    }
+                    database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
                     val feedsPolled =
                         pollCooperativeFeedsOnDevice(
                                 dao = dao,
@@ -2157,20 +2150,18 @@ class RocheRepository(
     }
 
     internal suspend fun unfinishFeedItem(itemId: String): Boolean {
-        val updated = itemMutationMutex.withLock {
-            var didUpdate = false
-            dao.executeInTransaction {
-                val state = dao.getItemStateById(itemId)
-                if (state != null) {
-                    val nowIso = nowUtcIso()
-                    val nodeId = currentLocalPeerId()
-                    deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
-                    dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
-                    dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-                    didUpdate = true
-                }
+        val nodeId = currentLocalPeerId()
+        val updated = database.inWriteTx {
+            val state = dao.getItemStateById(itemId)
+            if (state == null) {
+                false
+            } else {
+                val nowIso = nowUtcIso()
+                deleteConsumedLogsInDao(dao, itemId, nowIso, nodeId)
+                dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
+                dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                true
             }
-            didUpdate
         }
         if (updated) {
             triggerBackgroundSync()
@@ -2242,23 +2233,18 @@ class RocheRepository(
                     }
                 val currentSettings = settings.settings.first()
                 val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-                val created = itemMutationMutex.withLock {
-                    var entity: BoardEntity? = null
-                    dao.executeInTransaction {
-                        entity =
-                            dao.createOrReactivateBoardInTx(
-                                adapterType = adapterType,
-                                sourceKey = section.sourceKey,
-                                sourceUrl = section.sourceUrl,
-                                sourceConfigJson = section.sourceConfigJson,
-                                title = title,
-                                defaultTitle = section.defaultTitle,
-                                orderMode = section.orderMode.wireValue,
-                                pollInterval = pollInterval,
-                                nodeId = nodeId,
-                            )
-                    }
-                    checkNotNull(entity)
+                val created = database.inWriteTx {
+                    dao.createOrReactivateBoardInTx(
+                        adapterType = adapterType,
+                        sourceKey = section.sourceKey,
+                        sourceUrl = section.sourceUrl,
+                        sourceConfigJson = section.sourceConfigJson,
+                        title = title,
+                        defaultTitle = section.defaultTitle,
+                        orderMode = section.orderMode.wireValue,
+                        pollInterval = pollInterval,
+                        nodeId = nodeId,
+                    )
                 }
                 if (networkTierProvider.currentNetworkTier() != NetworkTier.OFFLINE) {
                     pollBoardBestEffort(created, currentSettings.peerId)
@@ -2293,20 +2279,15 @@ class RocheRepository(
         withContext(Dispatchers.Default) {
             runSuspendCatching {
                 val nodeId = currentLocalPeerId()
-                val updated = itemMutationMutex.withLock {
-                    var result: BoardEntity? = null
-                    dao.executeInTransaction {
-                        result =
-                            dao.updateBoardConfigInTx(
-                                boardId = boardId,
-                                title = title,
-                                pollInterval = pollInterval,
-                                isActive = isActive,
-                                orderMode = orderMode,
-                                nodeId = nodeId,
-                            )
-                    }
-                    checkNotNull(result)
+                val updated = database.inWriteTx {
+                    dao.updateBoardConfigInTx(
+                        boardId = boardId,
+                        title = title,
+                        pollInterval = pollInterval,
+                        isActive = isActive,
+                        orderMode = orderMode,
+                        nodeId = nodeId,
+                    )
                 }
                 triggerBackgroundSync()
                 loadBoardSummaryFromDao(updated.id) ?: buildBoardSummary(updated, emptyList())
@@ -2317,12 +2298,8 @@ class RocheRepository(
         withContext(Dispatchers.Default) {
             runSuspendCatching {
                 val nodeId = currentLocalPeerId()
-                val deletedTitle = itemMutationMutex.withLock {
-                    var title: String? = null
-                    dao.executeInTransaction {
-                        title = dao.deleteBoardWithTombstonesInTx(boardId, nodeId)
-                    }
-                    title
+                val deletedTitle = database.inWriteTx {
+                    dao.deleteBoardWithTombstonesInTx(boardId, nodeId)
                 }
                 boardReaderCache.clear()
                 triggerBackgroundSync()
@@ -2373,9 +2350,7 @@ class RocheRepository(
                     OFFLINE_BOARD_REFRESH_ERROR
                 }
                 val currentSettings = settings.settings.first()
-                database.writeLock.withLock {
-                    dao.executeInTransaction { pruneExpiredBoardStatesInDao(dao) }
-                }
+                database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
                 val activeBoards = dao.getActiveBoards()
                 var polledCount = 0
                 for (board in activeBoards) {
@@ -2456,17 +2431,12 @@ class RocheRepository(
 
     suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean {
         val nodeId = currentLocalPeerId()
-        val changed = itemMutationMutex.withLock {
-            var didMark = false
-            dao.executeInTransaction {
-                didMark =
-                    dao.markBoardItemSeenInTx(
-                        boardId = boardId,
-                        externalId = externalId,
-                        nodeId = nodeId,
-                    )
-            }
-            didMark
+        val changed = database.inWriteTx {
+            dao.markBoardItemSeenInTx(
+                boardId = boardId,
+                externalId = externalId,
+                nodeId = nodeId,
+            )
         }
         if (changed) {
             triggerBackgroundSync()
@@ -2476,18 +2446,13 @@ class RocheRepository(
 
     suspend fun dismissBoardItem(boardId: String, externalId: String): Boolean {
         val nodeId = currentLocalPeerId()
-        val changed = itemMutationMutex.withLock {
-            var didChange = false
-            dao.executeInTransaction {
-                didChange =
-                    dao.setBoardItemDismissedInTx(
-                        boardId = boardId,
-                        externalId = externalId,
-                        dismissed = true,
-                        nodeId = nodeId,
-                    )
-            }
-            didChange
+        val changed = database.inWriteTx {
+            dao.setBoardItemDismissedInTx(
+                boardId = boardId,
+                externalId = externalId,
+                dismissed = true,
+                nodeId = nodeId,
+            )
         }
         if (changed) {
             triggerBackgroundSync()
@@ -2497,18 +2462,13 @@ class RocheRepository(
 
     suspend fun undismissBoardItem(boardId: String, externalId: String): Boolean {
         val nodeId = currentLocalPeerId()
-        val changed = itemMutationMutex.withLock {
-            var didChange = false
-            dao.executeInTransaction {
-                didChange =
-                    dao.setBoardItemDismissedInTx(
-                        boardId = boardId,
-                        externalId = externalId,
-                        dismissed = false,
-                        nodeId = nodeId,
-                    )
-            }
-            didChange
+        val changed = database.inWriteTx {
+            dao.setBoardItemDismissedInTx(
+                boardId = boardId,
+                externalId = externalId,
+                dismissed = false,
+                nodeId = nodeId,
+            )
         }
         if (changed) {
             triggerBackgroundSync()
@@ -2548,24 +2508,22 @@ class RocheRepository(
             runSuspendCatching {
                 val resolvedId = catalog.followMergedId(entryId) ?: entryId
                 val nodeId = currentLocalPeerId()
-                val updated = itemMutationMutex.withLock {
-                    var didUpdate = false
-                    dao.executeInTransaction {
-                        if (dao.getEntryById(resolvedId) != null) {
-                            val nowIso = nowUtcIso()
-                            deleteConsumedLogsInDao(dao, resolvedId, nowIso, nodeId)
-                            dao.setItemStatusAndReadAt(
-                                itemId = resolvedId,
-                                status = ItemStatus.UNREAD.wireValue,
-                                readAt = null,
-                                nodeId = nodeId,
-                                restoreToWantToRead = false,
-                            )
-                            dao.setItemReadProgress(resolvedId, MIN_READ_PROGRESS, null, nodeId)
-                            didUpdate = true
-                        }
+                val updated = database.inWriteTx {
+                    if (dao.getEntryById(resolvedId) == null) {
+                        false
+                    } else {
+                        val nowIso = nowUtcIso()
+                        deleteConsumedLogsInDao(dao, resolvedId, nowIso, nodeId)
+                        dao.setItemStatusAndReadAt(
+                            itemId = resolvedId,
+                            status = ItemStatus.UNREAD.wireValue,
+                            readAt = null,
+                            nodeId = nodeId,
+                            restoreToWantToRead = false,
+                        )
+                        dao.setItemReadProgress(resolvedId, MIN_READ_PROGRESS, null, nodeId)
+                        true
                     }
-                    didUpdate
                 }
                 if (updated) {
                     markBoardItemSeen(boardId, externalId)
@@ -2600,30 +2558,24 @@ class RocheRepository(
                 val effectiveHtml =
                     extractedHtml?.takeIf { it.isNotBlank() } ?: cachedExtract?.contentHtml
                 val nodeId = currentLocalPeerId()
-                var commitResult: BoardPromoteCommitResult? = null
-                itemMutationMutex.withLock {
-                    catalog.withMutationLock {
-                        dao.executeInTransaction {
-                            commitResult =
-                                dao.promoteBoardItemInTx(
-                                    BoardPromoteParams(
-                                        board = board,
-                                        item = resolvedItem,
-                                        action = action,
-                                        extractedHtml = effectiveHtml,
-                                        extractedSummary = cachedExtract?.summary,
-                                        extractedAuthor = cachedExtract?.author,
-                                        extractedThumbnailUrl = cachedExtract?.thumbnailUrl,
-                                        notes = notes,
-                                        tagName = tagName,
-                                        listId = listId,
-                                        nodeId = nodeId,
-                                    )
-                                )
-                        }
-                    }
+                catalog.ensureSystemSeeded()
+                val commit = database.inWriteTx {
+                    dao.promoteBoardItemInTx(
+                        BoardPromoteParams(
+                            board = board,
+                            item = resolvedItem,
+                            action = action,
+                            extractedHtml = effectiveHtml,
+                            extractedSummary = cachedExtract?.summary,
+                            extractedAuthor = cachedExtract?.author,
+                            extractedThumbnailUrl = cachedExtract?.thumbnailUrl,
+                            notes = notes,
+                            tagName = tagName,
+                            listId = listId,
+                            nodeId = nodeId,
+                        )
+                    )
                 }
-                val commit = checkNotNull(commitResult)
                 if (commit.needsHtmlEnrichment && backgroundScope != null) {
                     launchWantToReadEnrichment(
                         itemId = commit.result.entryId,

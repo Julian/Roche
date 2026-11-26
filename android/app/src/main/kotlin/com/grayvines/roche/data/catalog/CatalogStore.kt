@@ -40,10 +40,10 @@ import kotlinx.coroutines.sync.withLock
 
 class CatalogStore(
     private val dao: RocheDao,
+    internal val writeLock: DbWriteLock,
     private val random: Random = Random.Default,
     onLocalMutation: () -> Unit = {},
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
-    internal val writeLock: DbWriteLock = DbWriteLock(),
 ) {
     private val localMutationCallback = AtomicReference(onLocalMutation)
     private val seeder =
@@ -87,20 +87,17 @@ class CatalogStore(
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
         val safeLimit = limit.coerceAtLeast(1)
         val safeOffset = offset.coerceAtLeast(0)
-        var result = DiaryPageResult(kindFilter = kindFilter)
-        dao.executeInTransaction {
-            result =
-                loadDiaryPageFromDao(
-                    dao = dao,
-                    status = status,
-                    year = year,
-                    kindFilter = kindFilter,
-                    limit = safeLimit,
-                    offset = safeOffset,
-                    tiers = tiers,
-                )
+        return dao.executeInTransaction {
+            loadDiaryPageFromDao(
+                dao = dao,
+                status = status,
+                year = year,
+                kindFilter = kindFilter,
+                limit = safeLimit,
+                offset = safeOffset,
+                tiers = tiers,
+            )
         }
-        return result
     }
 
     @Suppress("LongParameterList")
@@ -139,19 +136,16 @@ class CatalogStore(
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
         val safeLimit = limit.coerceAtLeast(1)
         val safeOffset = offset.coerceAtLeast(0)
-        var result = EntryDiaryLogsResult(entryId = resolvedId)
-        dao.executeInTransaction {
+        return dao.executeInTransaction {
             val totalCount = dao.countDiaryLogsForEntry(resolvedId)
             val rows = dao.getDiaryLogsForEntry(resolvedId, safeLimit, safeOffset)
-            result =
-                EntryDiaryLogsResult(
-                    entryId = resolvedId,
-                    logs = rows.map { toDiaryEntryItem(it, tiers) },
-                    totalCount = totalCount,
-                    hasMore = safeOffset + rows.size < totalCount,
-                )
+            EntryDiaryLogsResult(
+                entryId = resolvedId,
+                logs = rows.map { toDiaryEntryItem(it, tiers) },
+                totalCount = totalCount,
+                hasMore = safeOffset + rows.size < totalCount,
+            )
         }
-        return result
     }
 
     @Suppress("LongParameterList")
@@ -167,31 +161,24 @@ class CatalogStore(
         val spec =
             resolveCollectionSpec(collectionIdOrSlug)
                 ?: return CatalogCollectionPageResult(collectionId = collectionIdOrSlug)
-        var result = CatalogCollectionPageResult(collectionId = spec.collectionId)
-        dao.executeInTransaction {
-            result =
-                loadCollectionPageFromDao(
-                    dao = dao,
-                    spec = spec,
-                    epScoreCache = epScoreCache,
-                    tierFilter = tierFilter,
-                    kindFilter = kindFilter,
-                    kindFilters = kindFilters,
-                    limit = limit,
-                    offset = offset,
-                )
+        return dao.executeInTransaction {
+            loadCollectionPageFromDao(
+                dao = dao,
+                spec = spec,
+                epScoreCache = epScoreCache,
+                tierFilter = tierFilter,
+                kindFilter = kindFilter,
+                kindFilters = kindFilters,
+                limit = limit,
+                offset = offset,
+            )
         }
-        return result
     }
 
     suspend fun loadCollectionEntries(collectionIdOrSlug: String): List<RankedCatalogEntry> {
         ensureSystemSeeded()
         val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
-        var entries: List<RankedCatalogEntry> = emptyList()
-        dao.executeInTransaction {
-            entries = loadSmallCollectionRanked(dao, spec, epScoreCache)
-        }
-        return entries
+        return dao.executeInTransaction { loadSmallCollectionRanked(dao, spec, epScoreCache) }
     }
 
     suspend fun loadEntryDetail(
@@ -201,18 +188,15 @@ class CatalogStore(
     ): CatalogEntryDetailResult? {
         ensureSystemSeeded()
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        var result: CatalogEntryDetailResult? = null
-        dao.executeInTransaction {
-            result =
-                loadEntryDetailFromDao(
-                    dao = dao,
-                    entryId = entryId,
-                    previousEntryId = previousEntryId,
-                    globalTiers = tiers,
-                    epScoreCache = epScoreCache,
-                )
+        return dao.executeInTransaction {
+            loadEntryDetailFromDao(
+                dao = dao,
+                entryId = entryId,
+                previousEntryId = previousEntryId,
+                globalTiers = tiers,
+                epScoreCache = epScoreCache,
+            )
         }
-        return result
     }
 
     suspend fun loadCatalogEntry(entryId: String): CatalogEntryItem? {
@@ -296,11 +280,15 @@ class CatalogStore(
                 resolveEligibleGeneratorSpec(collectionIdOrSlug)
                     ?: error("Collection '$collectionIdOrSlug' cannot use a generator")
             val nowIso = nowUtcIso()
-            var drawnActiveId: String? = null
-            dao.executeInTransaction {
+            val drawnActiveId = dao.executeInTransaction {
                 val current = dao.getCollectionGenerator(spec.collectionId)
                 var activeId =
-                    current?.currentEntryId?.takeIf { it.isNotBlank() }?.let { followMergedId(it) }
+                    current
+                        ?.currentEntryId
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let {
+                            followMergedId(it)
+                        }
                 if (activeId != null && dao.countTerminalLogsForEntry(activeId) > 0) {
                     activeId = null
                 }
@@ -311,7 +299,6 @@ class CatalogStore(
                     } else {
                         current?.drawnAt
                     }
-                drawnActiveId = activeId
                 val nodeId = resolveLocalPeerId()
                 val hlc = nextLocalHlc(dao, nodeId)
                 dao.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, spec.collectionId)
@@ -326,6 +313,7 @@ class CatalogStore(
                         isLocalDirty = true,
                     )
                 )
+                activeId
             }
             drawnActiveId?.takeIf { enabled }?.let { resolveDrawSnapshot(spec.collectionId, it) }
         }
@@ -423,18 +411,15 @@ class CatalogStore(
         val entryId = mutationMutex.withLock {
             ensureSystemSeeded()
             val nodeId = resolveLocalPeerId()
-            var resolved = ""
             dao.executeInTransaction {
-                resolved =
-                    upsertEntryInDao(
-                        dao = dao,
-                        input = input,
-                        nowIso = nowUtcIso(),
-                        markDirty = markDirty,
-                        nodeId = nodeId,
-                    )
+                upsertEntryInDao(
+                    dao = dao,
+                    input = input,
+                    nowIso = nowUtcIso(),
+                    markDirty = markDirty,
+                    nodeId = nodeId,
+                )
             }
-            resolved
         }
         if (markDirty) {
             notifyLocalMutation()
@@ -449,18 +434,15 @@ class CatalogStore(
         val updated = mutationMutex.withLock {
             ensureSystemSeeded()
             val nodeId = resolveLocalPeerId()
-            var result: CatalogEntryItem? = null
             dao.executeInTransaction {
-                result =
-                    updateEntryInDao(
-                        dao = dao,
-                        entryId = entryId,
-                        input = input,
-                        nowIso = nowUtcIso(),
-                        nodeId = nodeId,
-                    )
+                updateEntryInDao(
+                    dao = dao,
+                    entryId = entryId,
+                    input = input,
+                    nowIso = nowUtcIso(),
+                    nodeId = nodeId,
+                )
             }
-            checkNotNull(result)
         }
         notifyLocalMutation()
         return updated
@@ -475,9 +457,8 @@ class CatalogStore(
             ensureSystemSeeded()
             val nowIso = nowUtcIso()
             val nodeId = resolveLocalPeerId()
-            var resolved = ""
             dao.executeInTransaction {
-                resolved =
+                val resolved =
                     upsertEntryInDao(
                         dao = dao,
                         input = input,
@@ -496,8 +477,8 @@ class CatalogStore(
                     nodeId = nodeId,
                 )
                 advanceActiveDrawsLocked(resolved, status, nowIso, nodeId)
+                resolved
             }
-            resolved
         }
         notifyLocalMutation()
         return entryId
@@ -665,9 +646,8 @@ class CatalogStore(
             ensureSystemSeeded()
             val nowIso = nowUtcIso()
             val nodeId = resolveLocalPeerId()
-            var resolved = ""
             dao.executeInTransaction {
-                resolved =
+                val resolved =
                     upsertEntryInDao(
                         dao = dao,
                         input = input,
@@ -686,8 +666,8 @@ class CatalogStore(
                     markDirty = true,
                     nodeId = nodeId,
                 )
+                resolved
             }
-            resolved
         }
         notifyLocalMutation()
         return entryId
@@ -701,7 +681,6 @@ class CatalogStore(
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
                 val kind = EntryKind.fromWireValue(existing.kind)
-                var queuePair: Pair<String, String>? = null
                 dao.executeInTransaction {
                     val queueSpec = ensureWantCollectionInDao(dao, kind, null, nowIso, nodeId)
                     addCollectionMemberInDao(
@@ -713,9 +692,8 @@ class CatalogStore(
                         markDirty = true,
                         nodeId = nodeId,
                     )
-                    queuePair = queueSpec.collectionId to lookupSpecTitle(queueSpec)
+                    queueSpec.collectionId to lookupSpecTitle(queueSpec)
                 }
-                queuePair
             }
         }
         if (result != null) {
@@ -948,8 +926,8 @@ class CatalogStore(
             val specs = resolveMutableSpecs(distinctIds)
             val nowIso = nowUtcIso()
             val nodeId = resolveLocalPeerId()
-            val removed = mutableListOf<String>()
             dao.executeInTransaction {
+                val removed = mutableListOf<String>()
                 for (spec in specs) {
                     val exists = dao.hasCollectionMembership(spec.collectionId, resolvedEntry) > 0
                     if (!exists) continue
@@ -967,8 +945,8 @@ class CatalogStore(
                     )
                     removed.add(spec.collectionId)
                 }
+                removed
             }
-            removed
         }
         if (removedIds.isNotEmpty()) {
             notifyLocalMutation()
@@ -1057,37 +1035,30 @@ class CatalogStore(
         forceRandomNext: Boolean = false,
         maxK: Int = EpRankingEngine.MAX_K_DEFAULT,
         excludedOpponentIds: Set<String> = emptySet(),
-    ): List<RankClusterCandidate> = mutationMutex.withLock {
+    ): List<RankClusterCandidate> {
         ensureSystemSeeded()
-        val spec = resolveCollectionSpec(collectionIdOrSlug)
-        if (spec == null) {
-            emptyList()
-        } else {
-            var cluster: List<RankClusterCandidate> = emptyList()
-            dao.executeInTransaction {
-                cluster =
-                    selectNextRankClusterFromDao(
-                        dao = dao,
-                        spec = spec,
-                        epScoreCache = epScoreCache,
-                        focusEntryId = focusEntryId,
-                        roundIndex = roundIndex,
-                        forceRandomNext = forceRandomNext,
-                        maxK = maxK,
-                        excludedOpponentIds = excludedOpponentIds,
-                        random = random,
-                    )
-            }
-            cluster
+        val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
+        return dao.executeInTransaction {
+            selectNextRankClusterFromDao(
+                dao = dao,
+                spec = spec,
+                epScoreCache = epScoreCache,
+                focusEntryId = focusEntryId,
+                roundIndex = roundIndex,
+                forceRandomNext = forceRandomNext,
+                maxK = maxK,
+                excludedOpponentIds = excludedOpponentIds,
+                random = random,
+            )
         }
     }
 
     suspend fun resolveCollectionRankMeta(
         collectionIdOrSlug: String,
         includeMemberCount: Boolean = true,
-    ): CollectionRankMeta? = mutationMutex.withLock {
+    ): CollectionRankMeta? {
         ensureSystemSeeded()
-        resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
+        return resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
             val role = CollectionRole.fromWireValue(spec.role)
             val isPriorityScoped =
                 role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
@@ -1102,17 +1073,17 @@ class CatalogStore(
         }
     }
 
-    suspend fun resolveEntrySystemListSlug(entryId: String): String? = mutationMutex.withLock {
+    suspend fun resolveEntrySystemListSlug(entryId: String): String? {
         ensureSystemSeeded()
         val resolved = followMergedId(entryId) ?: entryId.trim()
-        dao.getEntryById(resolved)?.let { EntryKind.fromWireValue(it.kind).systemListSlug }
+        return dao.getEntryById(resolved)?.let { EntryKind.fromWireValue(it.kind).systemListSlug }
     }
 
     suspend fun resolveEntrySettlement(
         entryId: String,
         preferredCollectionIdOrSlug: String? = null,
         includeNeighbors: Boolean = true,
-    ): RankSettlementSummary? = mutationMutex.withLock {
+    ): RankSettlementSummary? {
         ensureSystemSeeded()
         val resolved = followMergedId(entryId) ?: entryId
         val preferredSpec = preferredCollectionIdOrSlug?.let { resolveCollectionSpec(it) }
@@ -1121,21 +1092,18 @@ class CatalogStore(
             dao.getCollectionSpecBySlug(EntryKind.fromWireValue(it.kind).systemListSlug)
         }
         val targetSpec = preferredSpec ?: fallbackSpec
-        targetSpec?.let { spec ->
+        return targetSpec?.let { spec ->
             val specTitle = lookupSpecTitle(spec)
-            var summary: RankSettlementSummary? = null
             dao.executeInTransaction {
-                summary =
-                    resolveEntrySettlementFromDao(
-                        dao = dao,
-                        entryId = resolved,
-                        targetSpec = spec,
-                        specTitle = specTitle,
-                        epScoreCache = epScoreCache,
-                        includeNeighbors = includeNeighbors,
-                    )
+                resolveEntrySettlementFromDao(
+                    dao = dao,
+                    entryId = resolved,
+                    targetSpec = spec,
+                    specTitle = specTitle,
+                    epScoreCache = epScoreCache,
+                    includeNeighbors = includeNeighbors,
+                )
             }
-            summary
         }
     }
 
@@ -1144,11 +1112,7 @@ class CatalogStore(
             ensureSystemSeeded()
             val nowIso = nowUtcIso()
             val nodeId = resolveLocalPeerId()
-            var count = 0
-            dao.executeInTransaction {
-                count = deleteConsumedLogsInDao(dao, entryId, nowIso, nodeId)
-            }
-            count
+            dao.executeInTransaction { deleteConsumedLogsInDao(dao, entryId, nowIso, nodeId) }
         }
         if (deleted > 0) {
             notifyLocalMutation()
@@ -1184,9 +1148,8 @@ class CatalogStore(
     private suspend fun logFeedItemCompletionLocked(itemId: String): String {
         val nowIso = nowUtcIso()
         val nodeId = resolveLocalPeerId()
-        var id = itemId
-        dao.executeInTransaction {
-            id =
+        return dao.executeInTransaction {
+            val id =
                 logFeedItemConsumedInDao(
                     dao = dao,
                     itemId = itemId,
@@ -1194,8 +1157,8 @@ class CatalogStore(
                     nodeId = nodeId,
                 )
             advanceActiveDrawsLocked(id, ConsumptionStatus.CONSUMED, nowIso, nodeId)
+            id
         }
-        return id
     }
 
     internal fun setOnLocalMutation(callback: () -> Unit) {
@@ -1214,13 +1177,6 @@ class CatalogStore(
             ensureSystemSeeded()
             block(dao)
         }
-
-    internal suspend fun withMutationLock(block: suspend () -> Unit) {
-        mutationMutex.withLock {
-            ensureSystemSeeded()
-            block()
-        }
-    }
 
     private suspend fun lookupSpecTitle(spec: CollectionSpecEntity): String =
         dao.getEntryById(spec.collectionId)?.title?.takeIf { it.isNotBlank() }
@@ -1326,18 +1282,18 @@ class CatalogStore(
                 catalogSnapshotCacheHits += 1
                 existing.snapshot
             } else {
-                var resolvedStamp: CatalogStampRow? = null
-                var built: CatalogSnapshot? = null
-                dao.executeInTransaction {
-                    val currentStamp = dao.getCatalogStamp()
-                    resolvedStamp = currentStamp
-                    if (existing == null || existing.stamp != currentStamp) {
-                        catalogTableReloads += 1
-                        built = loadCatalogOverviewSnapshot(dao, epScoreCache)
+                val (finalStamp, fresh) =
+                    dao.executeInTransaction {
+                        val currentStamp = dao.getCatalogStamp()
+                        val built =
+                            if (existing == null || existing.stamp != currentStamp) {
+                                catalogTableReloads += 1
+                                loadCatalogOverviewSnapshot(dao, epScoreCache)
+                            } else {
+                                null
+                            }
+                        currentStamp to built
                     }
-                }
-                val finalStamp = checkNotNull(resolvedStamp)
-                val fresh = built
                 if (fresh == null && existing != null && existing.stamp == finalStamp) {
                     catalogSnapshotCacheHits += 1
                     existing.snapshot

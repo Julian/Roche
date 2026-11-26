@@ -2682,8 +2682,5 @@ interface RocheDao {
     )
     suspend fun pruneExpiredBoardItemStates(cutoffIso: String): Int
 
-    @Transaction
-    suspend fun executeInTransaction(block: suspend () -> Unit) {
-        block()
-    }
+    @Transaction suspend fun <T> executeInTransaction(block: suspend () -> T): T = block()
 }

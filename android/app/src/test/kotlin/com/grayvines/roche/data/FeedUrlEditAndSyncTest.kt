@@ -237,6 +237,7 @@ class FeedUrlEditAndSyncTest {
                 // identifier.
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -277,6 +278,7 @@ class FeedUrlEditAndSyncTest {
                 // 2. Stale incoming HLC with oldUrl cannot revert feedUrl.
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -308,6 +310,7 @@ class FeedUrlEditAndSyncTest {
                 // or delete either.
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -363,6 +366,7 @@ class FeedUrlEditAndSyncTest {
                     val deleteHlc = HlcTimestamp.create(1_780_000_180_000L, 1, "server").encode()
                     reconcilePeerSyncResponse(
                         dao = peerDao,
+                        writeLock = peerEnv.database.writeLock,
                         response =
                             PeerSyncResponseDto(
                                 serverPeerId = "server",
@@ -420,6 +424,7 @@ class FeedUrlEditAndSyncTest {
                 //    and new F2->u1 all converge without clobbering or merging!
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -487,6 +492,7 @@ class FeedUrlEditAndSyncTest {
                 // 2. Stale-URL poll telemetry on u1 cannot overwrite moved F1(u2) health.
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -527,6 +533,7 @@ class FeedUrlEditAndSyncTest {
                 //    F1(det(u1), u2).
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",
@@ -558,6 +565,7 @@ class FeedUrlEditAndSyncTest {
                 val itemUrl = "https://edge-one.example.com/posts/late-delete"
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             serverPeerId = "server",

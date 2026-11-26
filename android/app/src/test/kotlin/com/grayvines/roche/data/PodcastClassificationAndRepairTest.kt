@@ -68,6 +68,7 @@ class PodcastClassificationAndRepairTest {
                 assertTrue(
                     LocalFeedPoller.pollFeed(
                             dao = dao,
+                            writeLock = managed.database.writeLock,
                             publicWebFetcher = fetcher,
                             feed = rssFeed,
                             localPeerId = "android-test",
@@ -78,6 +79,7 @@ class PodcastClassificationAndRepairTest {
                 assertTrue(
                     LocalFeedPoller.pollFeed(
                             dao = dao,
+                            writeLock = managed.database.writeLock,
                             publicWebFetcher = fetcher,
                             feed = podcastFeed,
                             localPeerId = "android-test",
@@ -175,6 +177,7 @@ class PodcastClassificationAndRepairTest {
 
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response = buildRepairedSyncResponse(newerHlc),
                 )
                 assertEquals("rss", dao.getFeedSourceById("f-blog")?.sourceType)
@@ -186,6 +189,7 @@ class PodcastClassificationAndRepairTest {
                 // Replaying stale older HLC podcast/audio records must not re-corrupt repaired rows
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response = buildStaleCorruptedSyncResponse(oldHlc),
                 )
                 assertEquals("rss", dao.getFeedSourceById("f-blog")?.sourceType)
@@ -431,6 +435,7 @@ class PodcastClassificationAndRepairTest {
                 // cleared!
                 reconcilePeerSyncResponse(
                     dao = dao,
+                    writeLock = managed.database.writeLock,
                     response =
                         PeerSyncResponseDto(
                             entries =

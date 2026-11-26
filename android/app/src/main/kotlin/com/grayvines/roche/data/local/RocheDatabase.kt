@@ -43,6 +43,9 @@ abstract class RocheDatabase : RoomDatabase() {
 
     abstract fun dao(): RocheDao
 
+    internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
+        writeLock.withWriteTx(dao(), block)
+
     companion object {
         private const val DATABASE_NAME = "roche.db"
 

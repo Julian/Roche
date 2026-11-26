@@ -31,7 +31,7 @@ import com.grayvines.roche.data.local.nextLocalHlc
 
 internal class CatalogSeeder(
     private val dao: RocheDao,
-    private val writeLock: DbWriteLock = DbWriteLock(),
+    private val writeLock: DbWriteLock,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
 ) {
     @Volatile private var systemSeeded = false
