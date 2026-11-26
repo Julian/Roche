@@ -32,11 +32,12 @@ import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
+import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
-import com.grayvines.roche.data.local.nextLocalHlc
 
 suspend fun CatalogStore.attachEntryIdentifiers(
     entryId: String,
@@ -93,7 +94,7 @@ private suspend fun attachIdentifiersInTx(
     dao.insertEntryIdentifiersIgnore(newRows)
     val attached = dao.getIdentifiersForEntry(resolvedId).size > existingPairs.size
     if (attached) {
-        val hlc = nextLocalHlc(dao, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
     }
     return attached
@@ -108,7 +109,7 @@ internal suspend fun logFeedItemConsumedInDao(
     val resolvedId = followMergedIdInDao(dao, itemId) ?: itemId
     val itemEntry = dao.getEntryById(resolvedId)
     if (itemEntry != null && !isSyncablePublicUrl(itemEntry.url.orEmpty())) {
-        val hlc = nextLocalHlc(dao, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertEntry(itemEntry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
     }
     ensureConsumedOnceInDao(dao, resolvedId, nowIso, nodeId)
@@ -124,7 +125,7 @@ internal suspend fun logFeedItemConsumedInDao(
         if (parentKind != EntryKind.COLLECTION) {
             val feedUrl = feedSourcesById[parentId]?.feedUrl.orEmpty()
             if (!isSyncablePublicUrl(feedUrl)) {
-                val hlc = nextLocalHlc(dao, nodeId)
+                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                 dao.upsertEntry(
                     parentEntry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
                 )
@@ -170,7 +171,7 @@ internal suspend fun deleteConsumedLogsInDao(
         }
     if (consumedLogs.isEmpty()) return 0
     for (log in consumedLogs) {
-        val hlc = nextLocalHlc(dao, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.deleteConsumptionLogById(log.id)
         dao.upsertTombstone(
             TombstoneEntity(
@@ -201,7 +202,7 @@ internal suspend fun upsertEntryInDao(
     val existing = dao.getEntryById(resolvedId)
     val hlc =
         if (markDirty) {
-            nextLocalHlc(dao, nodeId)
+            PersistedHlcClock.tickInTx(dao, nodeId)
         } else {
             existing?.hlc?.takeIf { it.isNotBlank() }
                 ?: HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
@@ -297,7 +298,7 @@ internal suspend fun synthesizeArtistsInDao(
             existing?.id ?: ensureSynthesizedArtist(dao, clean, nowIso, markDirty, nodeId)
         val hlc =
             if (markDirty) {
-                nextLocalHlc(dao, nodeId)
+                PersistedHlcClock.tickInTx(dao, nodeId)
             } else {
                 HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
             }
@@ -328,7 +329,7 @@ private suspend fun ensureSynthesizedArtist(
     }
     val hlc =
         if (markDirty) {
-            nextLocalHlc(dao, nodeId)
+            PersistedHlcClock.tickInTx(dao, nodeId)
         } else {
             HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
         }
@@ -381,7 +382,7 @@ internal suspend fun appendConsumptionInDao(
     val hlc =
         if (markDirty) {
             dao.deleteTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, logId)
-            nextLocalHlc(dao, nodeId)
+            PersistedHlcClock.tickInTx(dao, nodeId)
         } else {
             HlcTimestamp.fromIsoOrEpoch(tsIso, nodeId).encode()
         }
@@ -459,7 +460,7 @@ private suspend fun engageSingleArtistInDao(
     val hlc =
         if (markDirty) {
             dao.deleteTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, logId)
-            nextLocalHlc(dao, nodeId)
+            PersistedHlcClock.tickInTx(dao, nodeId)
         } else {
             HlcTimestamp.fromIsoOrEpoch(tsIso, nodeId).encode()
         }
@@ -492,16 +493,12 @@ internal suspend fun removeFromWantQueuesInDao(
                 mem.collectionId == WANT_TO_READ_COLLECTION_ID ||
                 spec?.let { CollectionRole.fromWireValue(it.role) == CollectionRole.WANT } == true
         if (isWant) {
-            val hlc = nextLocalHlc(dao, nodeId)
-            dao.deleteCollectionEntry(mem.collectionId, entryId)
-            dao.upsertTombstone(
-                TombstoneEntity(
-                    entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                    naturalKey = collectionEntryNaturalKey(mem.collectionId, entryId),
-                    deletedAt = nowIso,
-                    hlc = hlc,
-                    isLocalDirty = true,
-                )
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.deleteMemberWithTombstoneInTx(
+                collectionId = mem.collectionId,
+                entryId = entryId,
+                nowIso = nowIso,
+                hlc = hlc,
             )
         }
     }
@@ -533,7 +530,7 @@ internal suspend fun ensureWantCollectionInDao(
             ?: dao.getCollectionSpecBySlug(wantSlug)
     if (existing != null) {
         if (dao.getEntryById(existing.collectionId) == null) {
-            val hlc = nextLocalHlc(dao, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.upsertEntry(
                 EntryEntity(
                     id = existing.collectionId,
@@ -550,7 +547,7 @@ internal suspend fun ensureWantCollectionInDao(
     }
 
     val id = systemCollectionUuid(wantSlug)
-    val hlc = nextLocalHlc(dao, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val spec =
         CollectionSpecEntity(
             collectionId = id,
@@ -598,7 +595,7 @@ internal suspend fun addCollectionMemberInDao(
     )
     val hlc =
         if (markDirty) {
-            nextLocalHlc(dao, nodeId)
+            PersistedHlcClock.tickInTx(dao, nodeId)
         } else {
             HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
         }

@@ -25,13 +25,13 @@ import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.buildSeededCollectionEntry
 import com.grayvines.roche.data.local.buildStarredCollectionSpec
 import com.grayvines.roche.data.local.buildWantToReadCollectionSpec
 import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.isDynamic
-import com.grayvines.roche.data.local.nextLocalHlc
 
 internal class CatalogSeeder(
     private val dao: RocheDao,
@@ -249,7 +249,7 @@ internal class CatalogSeeder(
         val nowIso = nowUtcIso()
         val nodeId = localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
         dao.executeInTransaction {
-            val hlc = nextLocalHlc(dao, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
                 dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
             }

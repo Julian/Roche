@@ -6,6 +6,7 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.FLAG_LOCAL_HLC
 import com.grayvines.roche.core.HlcClock
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
+import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -75,7 +76,10 @@ internal data class PeerSyncRequestConfig(
     val quarantinedEntryIds: Set<String> = emptySet(),
     val maxPayloadBytes: Int = MAX_PEER_SYNC_PAYLOAD_BYTES,
     val maxEntries: Int = MAX_PEER_SYNC_ENTRIES,
-)
+) {
+    val isInitialFullSync: Boolean
+        get() = sinceSeq <= 0L && !isResetRetry
+}
 
 internal data class SentBoardVersion(
     val hlc: String,
@@ -245,7 +249,7 @@ private fun prepareOutgoingSlices(
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
 ): PreparedOutgoingSlices {
-    val isInitial = config.sinceSeq <= 0L && !config.isResetRetry
+    val isInitial = config.isInitialFullSync
     val unsyncedFeedIds = snap.unsyncedFeedIds
     val localOnlyPdfIds = collectLocalOnlyPdfIds(snap)
     val catalogRefIds = snap.catalogRefIds - localOnlyPdfIds
@@ -399,7 +403,7 @@ private suspend fun loadOutgoingGraphSnapshot(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
 ): OutgoingGraphSnapshot =
-    if (config.sinceSeq <= 0L && !config.isResetRetry) {
+    if (config.isInitialFullSync) {
         loadFullOutgoingSnapshot(dao, config)
     } else {
         loadDeltaOutgoingSnapshot(dao, config)
@@ -1118,7 +1122,7 @@ private fun prepareOutgoingBoards(
     entriesUsedBytes: Int,
     hasEntries: Boolean,
 ): PreparedOutgoingBoards {
-    val isInitial = config.sinceSeq <= 0L
+    val isInitial = config.isInitialFullSync
     val wireBoards =
         selectOutgoingWireBoards(
             snap = snap,

@@ -43,16 +43,9 @@ internal class HlcClock(
         nowMs: Long = System.currentTimeMillis(),
     ): HlcTimestamp {
         val phys = nowMs.coerceIn(0L, MAX_HLC_WALL_MS)
-        val maxAllowedWall =
-            if (phys > MAX_HLC_WALL_MS - MAX_CLOCK_DRIFT_MS) {
-                MAX_HLC_WALL_MS
-            } else {
-                phys + MAX_CLOCK_DRIFT_MS
-            }
-        val rawRemMs = remote.wallMs.coerceIn(0L, MAX_HLC_WALL_MS)
-        val clamped = rawRemMs > maxAllowedWall
-        val remMs = if (clamped) maxAllowedWall else rawRemMs
-        val remCounter = if (clamped) 0 else remote.counter.coerceIn(0, MAX_HLC_COUNTER)
+        val clampedRemote = remote.clampForDrift(nowMs)
+        val remMs = clampedRemote.wallMs
+        val remCounter = clampedRemote.counter
         val prev = last
         val next =
             if (prev == null) {
@@ -114,6 +107,22 @@ data class HlcTimestamp(
 ) : Comparable<HlcTimestamp> {
 
     fun encode(): String = "%015d-%04x-%s".format(Locale.US, wallMs, counter, nodeId)
+
+    fun clampForDrift(nowMs: Long = System.currentTimeMillis()): HlcTimestamp {
+        val phys = nowMs.coerceIn(0L, MAX_HLC_WALL_MS)
+        val maxAllowedWall =
+            if (phys > MAX_HLC_WALL_MS - MAX_CLOCK_DRIFT_MS) {
+                MAX_HLC_WALL_MS
+            } else {
+                phys + MAX_CLOCK_DRIFT_MS
+            }
+        val clampedWall = wallMs.coerceIn(0L, MAX_HLC_WALL_MS)
+        return if (clampedWall > maxAllowedWall) {
+            create(maxAllowedWall, 0, nodeId)
+        } else {
+            create(clampedWall, counter, nodeId)
+        }
+    }
 
     override fun toString(): String = encode()
 
@@ -183,4 +192,38 @@ internal fun sanitizeHlcNodeId(raw: String): String {
         }
     }
     return filtered.ifEmpty { "peer" }
+}
+
+internal fun compareHlc(a: String?, b: String?): Int {
+    val parsedA = HlcTimestamp.parse(a)
+    val parsedB = HlcTimestamp.parse(b)
+    return when {
+        parsedA != null && parsedB != null -> parsedA.compareTo(parsedB)
+        parsedA != null -> 1
+        parsedB != null -> -1
+        else -> a.orEmpty().compareTo(b.orEmpty())
+    }
+}
+
+internal fun maxHlc(a: String?, b: String?): String =
+    if (compareHlc(a, b) >= 0) a.orEmpty() else b.orEmpty()
+
+internal fun resolveOrSynthesizeHlc(
+    rawHlc: String?,
+    fallbackIso: String?,
+    nowIso: String,
+    peerId: String,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val parsed = HlcTimestamp.parse(rawHlc)
+    val ts =
+        parsed
+            ?: run {
+                val fallbackMs =
+                    parseIsoInstant(fallbackIso)?.toEpochMilli()
+                        ?: parseIsoInstant(nowIso)?.toEpochMilli()
+                        ?: nowMs
+                HlcTimestamp.create(fallbackMs, 0, peerId)
+            }
+    return ts.clampForDrift(nowMs).encode()
 }

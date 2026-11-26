@@ -76,6 +76,7 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.ItemTagRow
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TagRow
@@ -90,7 +91,6 @@ import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.extractFtsTokenQueries
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.markBoardItemSeenInTx
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.local.promoteBoardItemInTx
 import com.grayvines.roche.data.local.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.local.removeItemTag
@@ -114,6 +114,7 @@ import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.data.settings.keepTokenOnDiscovery
@@ -819,15 +820,12 @@ class RocheRepository(
     internal suspend fun exportOpml(): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val currentSettings = settings.settings.first()
-                if (
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank()
-                ) {
+                val endpoint = resolveAuthorizedServer(settings.settings.first())
+                if (endpoint != null) {
                     runSuspendCatching {
                         serverApi.exportOpml(
-                            serverUrl = currentSettings.serverUrl,
-                            token = currentSettings.bearerToken,
+                            serverUrl = endpoint.serverUrl,
+                            token = endpoint.bearerToken,
                         )
                     }
                         .onFailure { err ->
@@ -886,11 +884,11 @@ class RocheRepository(
     internal suspend fun toggleTagOnItem(itemId: String, tagName: String) {
         val normalized = normalizeTagName(tagName)
         if (normalized.isBlank()) return
-        val updated = itemMutationMutex.withLock {
+        val nodeId = currentLocalPeerId()
+        val updated = database.inWriteTx {
             if (dao.getItemStateById(itemId) == null) {
                 false
             } else {
-                val nodeId = currentLocalPeerId()
                 val existingTag =
                     dao.getTagByName(normalized)
                         ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
@@ -1071,11 +1069,7 @@ class RocheRepository(
                         localPeerId = currentSettings.peerId,
                         writeLock = database.writeLock,
                     )
-                val hasServer =
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank() &&
-                        isServerSyncAllowedByTransport(currentSettings.serverUrl)
-                if (hasServer) {
+                if (resolveAuthorizedServer(currentSettings) != null) {
                     val syncOutcome = syncWithServer()
                     if (localPoll.isFailure && syncOutcome.isFailure) {
                         localPoll.getOrThrow()
@@ -1098,7 +1092,7 @@ class RocheRepository(
                     database.inWriteTx {
                         val existing = dao.getFeedById(feedId)
                         val isLocalOnly = existing != null && !isSyncablePublicUrl(existing.url)
-                        val hlc = nextLocalHlc(dao, nodeId)
+                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                         if (existing != null) {
                             recordDeletedFeedTombstones(existing, hlc, isLocalOnly)
                         }
@@ -1169,17 +1163,13 @@ class RocheRepository(
         val currentSettings = settings.settings.first()
         val localEntry = dao.getEntryById(cleanId)
         val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
-        val canCallServer =
-            !isLocalOnlyPdf &&
-                currentSettings.serverUrl.isNotBlank() &&
-                currentSettings.bearerToken.isNotBlank() &&
-                isServerSyncAllowedByTransport(currentSettings.serverUrl)
+        val endpoint = if (isLocalOnlyPdf) null else resolveAuthorizedServer(currentSettings)
         var enriched = false
-        if (canCallServer) {
+        if (endpoint != null) {
             val serverOk = runSuspendCatching {
                 serverApi.enrichCatalogEntry(
-                    serverUrl = currentSettings.serverUrl,
-                    token = currentSettings.bearerToken,
+                    serverUrl = endpoint.serverUrl,
+                    token = endpoint.bearerToken,
                     entryId = cleanId,
                 )
                 syncWithServer().getOrThrow()
@@ -1217,7 +1207,7 @@ class RocheRepository(
                             existing.feedUrl
                                 ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
                         val nowIso = nowUtcIso()
-                        val hlc = nextLocalHlc(dao, nodeId)
+                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                         dao.upsertTombstone(
                             TombstoneEntity(
                                 entityType = "item",
@@ -1414,7 +1404,7 @@ class RocheRepository(
     ): PersistedWantItem {
         val isSyncable = isSyncableItemUrl(normalizedUrl)
         val nowIso = nowUtcIso()
-        val hlc = nextLocalHlc(dao, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         val existingItem = findExistingItemForSavedUrl(localEntity.id, normalizedUrl)
         val targetEntity =
             if (existingItem != null) {
@@ -1608,7 +1598,7 @@ class RocheRepository(
         nodeId: String,
         hasPrefetchedBatch: Boolean,
         requestedFeedType: FeedType? = null,
-    ): Pair<FeedRow?, String> = itemMutationMutex.withLock {
+    ): Pair<FeedRow?, String> = database.inWriteTx {
         val isPublic = isSyncablePublicUrl(canonicalUrl)
         val resolvedNewType = resolveNewFeedTypeWire(rawUrl, requestedFeedType)
         val (existingLocal, newFeedId) = resolveFeedSubscriptionTarget(canonicalUrl)
@@ -1633,7 +1623,7 @@ class RocheRepository(
                     isPublic = isPublic,
                     nodeId = nodeId,
                 )
-            val hlc = nextLocalHlc(dao, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.upsertFeed(
                 feed = entity,
                 markDirty = isPublic,
@@ -2003,11 +1993,7 @@ class RocheRepository(
                         )
                     val totalPolled =
                         pollOutcome.polledFeedsCount + boardPollOutcome.polledFeedsCount
-                    if (
-                        totalPolled > 0 &&
-                            currentSettings.serverUrl.isNotBlank() &&
-                            currentSettings.bearerToken.isNotBlank()
-                    ) {
+                    if (totalPolled > 0 && resolveAuthorizedServer(currentSettings) != null) {
                         runSuspendCatching {
                             peerSyncCoordinator(currentTier)
                                 .syncAndCooperativePoll(
@@ -2032,11 +2018,7 @@ class RocheRepository(
         val currentTier = networkTierProvider.currentNetworkTier()
         if (currentTier == NetworkTier.OFFLINE) return Result.success(0)
         val currentSettings = settings.settings.first()
-        if (
-            currentSettings.serverUrl.isNotBlank() &&
-                currentSettings.bearerToken.isNotBlank() &&
-                isServerSyncAllowedByTransport(currentSettings.serverUrl)
-        ) {
+        if (resolveAuthorizedServer(currentSettings) != null) {
             val syncResult = syncWithServer()
             if (syncResult.isSuccess) return syncResult
         }
@@ -2095,12 +2077,21 @@ class RocheRepository(
         }
     }
 
+    private data class AuthorizedServerEndpoint(val serverUrl: String, val bearerToken: String)
+
+    private fun resolveAuthorizedServer(currentSettings: Settings): AuthorizedServerEndpoint? {
+        val url = currentSettings.serverUrl
+        val token = currentSettings.bearerToken
+        return if (url.isNotBlank() && token.isNotBlank() && isServerSyncAllowedByTransport(url)) {
+            AuthorizedServerEndpoint(serverUrl = url, bearerToken = token)
+        } else {
+            null
+        }
+    }
+
     private suspend fun canRunBackgroundSync(): Boolean {
         if (currentNetworkTier() == NetworkTier.OFFLINE) return false
-        val current = settings.settings.first()
-        return current.serverUrl.isNotBlank() &&
-            current.bearerToken.isNotBlank() &&
-            isServerSyncAllowedByTransport(current.serverUrl)
+        return resolveAuthorizedServer(settings.settings.first()) != null
     }
 
     private fun isServerSyncAllowedByTransport(serverUrl: String): Boolean =
@@ -2325,11 +2316,7 @@ class RocheRepository(
                         adapterRegistry = boardAdapterRegistry,
                         writeLock = database.writeLock,
                     )
-                val hasServer =
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank() &&
-                        isServerSyncAllowedByTransport(currentSettings.serverUrl)
-                if (hasServer) {
+                if (resolveAuthorizedServer(currentSettings) != null) {
                     val syncOutcome = syncWithServer()
                     if (localPoll.isFailure && syncOutcome.isFailure) {
                         localPoll.getOrThrow()
@@ -2367,11 +2354,7 @@ class RocheRepository(
                         polledCount++
                     }
                 }
-                val hasServer =
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank() &&
-                        isServerSyncAllowedByTransport(currentSettings.serverUrl)
-                if (hasServer) {
+                if (resolveAuthorizedServer(currentSettings) != null) {
                     syncWithServer()
                 }
                 polledCount

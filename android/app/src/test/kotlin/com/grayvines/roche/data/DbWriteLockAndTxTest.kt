@@ -4,8 +4,8 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
@@ -46,7 +46,7 @@ class DbWriteLockAndTxTest {
     fun `inWriteTx returns typed values rolls back on error and releases write lock`() = runTest {
         val dao = database.dao()
         val insertedId = database.inWriteTx {
-            val hlc = nextLocalHlc(dao, TX_TEST_PEER)
+            val hlc = PersistedHlcClock.tickInTx(dao, TX_TEST_PEER)
             dao.upsertEntry(testEntry("tx-ok", "Committed Entry", hlc))
             "tx-ok"
         }
@@ -54,7 +54,7 @@ class DbWriteLockAndTxTest {
 
         val failure = runCatching {
             database.inWriteTx<Unit> {
-                val hlc = nextLocalHlc(dao, TX_TEST_PEER)
+                val hlc = PersistedHlcClock.tickInTx(dao, TX_TEST_PEER)
                 dao.upsertEntry(testEntry("tx-rolled-back", "Should Rollback", hlc))
                 error("boom")
             }
@@ -64,7 +64,7 @@ class DbWriteLockAndTxTest {
 
         // Lock must be released cleanly so subsequent writers succeed.
         val recoveredTitle = database.inWriteTx {
-            val hlc = nextLocalHlc(dao, TX_TEST_PEER)
+            val hlc = PersistedHlcClock.tickInTx(dao, TX_TEST_PEER)
             dao.upsertEntry(testEntry("tx-after-error", "Recovered Entry", hlc))
             dao.getEntryById("tx-after-error")?.title
         }
@@ -79,7 +79,7 @@ class DbWriteLockAndTxTest {
 
             val nestedResult = lock.withLock {
                 lock.withWriteTx(dao) {
-                    val hlc = nextLocalHlc(dao, TX_TEST_PEER)
+                    val hlc = PersistedHlcClock.tickInTx(dao, TX_TEST_PEER)
                     dao.upsertEntry(testEntry("reentrant-entry", "Reentrant", hlc))
                     "nested-ok"
                 }

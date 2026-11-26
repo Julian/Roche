@@ -20,6 +20,7 @@ import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.itemNaturalKey
+import com.grayvines.roche.core.resolveOrSynthesizeHlc
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
@@ -41,9 +42,9 @@ import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
@@ -66,7 +67,6 @@ import com.grayvines.roche.data.sync.compute413RetryPayloadBudget
 import com.grayvines.roche.data.sync.isOversizedResponseError
 import com.grayvines.roche.data.sync.isPayloadTooLargeProblem
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.resolveOrSynthesizeHlc
 import com.grayvines.roche.isAllowedSharedContentUri
 import com.grayvines.roche.model.ContentType
 import java.io.ByteArrayInputStream
@@ -215,7 +215,7 @@ class DataSyncRound2FixesTest {
         val storedHlc = HlcTimestamp.parse(dao.getEntryById("entry-drift")!!.hlc)!!
         assertEquals(0, storedHlc.counter)
         assertTrue(storedHlc.wallMs <= System.currentTimeMillis() + MAX_CLOCK_DRIFT_MS + 1_000L)
-        val localNext = nextLocalHlc(dao, "android-peer-1")
+        val localNext = PersistedHlcClock.tick(dao, database.writeLock, "android-peer-1")
         assertTrue(localNext > storedHlc.encode())
     }
 
@@ -534,7 +534,7 @@ class DataSyncRound2FixesTest {
             val poisonId = "entry-poison"
             val okIds = listOf("entry-ok-1", "entry-ok-2", "entry-ok-3")
             for (id in listOf(poisonId) + okIds) {
-                val hlc = nextLocalHlc(dao, "android-test")
+                val hlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
                 dao.upsertEntry(
                     EntryEntity(
                         id = id,
@@ -549,7 +549,7 @@ class DataSyncRound2FixesTest {
                     )
                 )
             }
-            val edgeHlc = nextLocalHlc(dao, "android-test")
+            val edgeHlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
             dao.upsertCollectionEntry(
                 CollectionEntryEntity(
                     collectionId = listId,
@@ -1131,7 +1131,7 @@ class DataSyncRound2FixesTest {
             val nowIso = "2026-11-19T12:00:00Z"
             val entryIds = (0 until 8).map { "entry-maxbytes-$it" }
             for ((idx, id) in entryIds.withIndex()) {
-                val hlc = nextLocalHlc(dao, "android-test")
+                val hlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
                 dao.upsertEntry(
                     EntryEntity(
                         id = id,

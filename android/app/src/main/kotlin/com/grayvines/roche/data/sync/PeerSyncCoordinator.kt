@@ -6,9 +6,7 @@ import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.LocalBoardPoller
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.feeds.LocalFeedPoller
-import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.DbWriteLock
-import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.pruneExpiredBoardStatesInDao
@@ -686,99 +684,30 @@ internal suspend fun pollCooperativeFeedsOnDevice(
     writeLock: DbWriteLock,
     nowInstant: Instant? = null,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-): CooperativePollOutcome {
-    val effectiveClock: () -> Instant = nowInstant?.let { fixed -> { fixed } } ?: clock
-    val attemptedIds = mutableSetOf<String>()
-    var currentPeers = activePeers
-    var polledFeedsCount = 0
-    var ewmaWeight = loadInitialThroughputWeight(dao, localPeerId, activePeers)
-    var measuredWeight: Double? = null
-
-    var keepPolling = true
-    while (keepPolling) {
-        val sliceNow = effectiveClock()
-        val slice =
-            dao.getAllFeeds()
-                .filter {
-                    it.id !in attemptedIds &&
-                        shouldPeerPollFeed(localPeerId, currentPeers, it, sliceNow)
-                }
-                .take(COOPERATIVE_POLL_SLICE_SIZE)
-        if (slice.isEmpty()) {
-            keepPolling = false
-        } else {
-            slice.forEach { attemptedIds.add(it.id) }
-            val succeededSamples =
-                pollCooperativeSlice(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    slice = slice,
-                    localPeerId = localPeerId,
-                    clock = effectiveClock,
-                    writeLock = writeLock,
-                )
-            if (succeededSamples.isNotEmpty()) {
-                polledFeedsCount += succeededSamples.size
-                ewmaWeight = foldThroughputSamplesIntoEwma(ewmaWeight, succeededSamples)
-                measuredWeight = ewmaWeight
-                currentPeers = currentPeers.map { peer ->
-                    if (peer.peerId == localPeerId) peer.copy(weight = ewmaWeight) else peer
-                }
-            }
-        }
-    }
-    if (measuredWeight != null) {
-        writeLock.withLock {
-            dao.upsertLocalSyncFlag(
-                LocalSyncFlagEntity(
-                    flagKey = FLAG_LOCAL_THROUGHPUT_WEIGHT,
-                    flagValue = measuredWeight.toString(),
-                )
+): CooperativePollOutcome =
+    pollCooperativeEntities(
+        dao = dao,
+        localPeerId = localPeerId,
+        activePeers = activePeers,
+        writeLock = writeLock,
+        nowInstant = nowInstant,
+        clock = clock,
+        loadCandidates = { dao.getAllFeeds() },
+        entityId = { it.id },
+        isDueForPeer = { feed, peers, sliceNow ->
+            shouldPeerPollFeed(localPeerId, peers, feed, sliceNow)
+        },
+        pollOne = { feed, effectiveClock ->
+            LocalFeedPoller.pollFeed(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                feed = feed,
+                localPeerId = localPeerId,
+                clock = effectiveClock,
+                writeLock = writeLock,
             )
-        }
-    }
-    return CooperativePollOutcome(
-        polledFeedsCount = polledFeedsCount,
-        attemptedFeedsCount = attemptedIds.size,
-        measuredWeight = measuredWeight,
+        },
     )
-}
-
-@Suppress("LongParameterList")
-internal suspend fun pollCooperativeSlice(
-    dao: RocheDao,
-    publicWebFetcher: PublicWebFetcher,
-    slice: List<FeedRow>,
-    localPeerId: String,
-    writeLock: DbWriteLock,
-    clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-): List<FeedPollSample> = coroutineScope {
-    slice
-        .map { feed ->
-            async {
-                val startedNanos = System.nanoTime()
-                val outcome =
-                    LocalFeedPoller.pollFeed(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        feed = feed,
-                        localPeerId = localPeerId,
-                        clock = clock,
-                        writeLock = writeLock,
-                    )
-                val elapsedSeconds =
-                    (System.nanoTime() - startedNanos).toDouble() / NANOS_PER_SECOND
-                outcome.getOrNull()?.let { itemsProcessed ->
-                    FeedPollSample(
-                        itemsProcessed = itemsProcessed,
-                        elapsedSeconds = elapsedSeconds,
-                    )
-                }
-            }
-        }
-        .awaitAll()
-        .filterNotNull()
-}
 
 @Suppress("LongParameterList")
 internal suspend fun pollCooperativeBoardsOnDevice(
@@ -790,11 +719,49 @@ internal suspend fun pollCooperativeBoardsOnDevice(
     adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
     nowInstant: Instant? = null,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+): CooperativePollOutcome =
+    pollCooperativeEntities(
+        dao = dao,
+        localPeerId = localPeerId,
+        activePeers = activePeers,
+        writeLock = writeLock,
+        nowInstant = nowInstant,
+        clock = clock,
+        loadCandidates = { dao.getActiveBoards() },
+        entityId = { it.id },
+        isDueForPeer = { board, peers, sliceNow ->
+            shouldPeerPollBoard(localPeerId, peers, board, sliceNow.epochSecond)
+        },
+        pollOne = { board, effectiveClock ->
+            LocalBoardPoller.pollBoard(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                board = board,
+                localPeerId = localPeerId,
+                adapterRegistry = adapterRegistry,
+                clock = effectiveClock,
+                writeLock = writeLock,
+            )
+        },
+    )
+
+@Suppress("LongParameterList")
+private suspend fun <T> pollCooperativeEntities(
+    dao: RocheDao,
+    localPeerId: String,
+    activePeers: List<PeerNodeDto>,
+    writeLock: DbWriteLock,
+    nowInstant: Instant?,
+    clock: () -> Instant,
+    loadCandidates: suspend () -> List<T>,
+    entityId: (T) -> String,
+    isDueForPeer: (T, List<PeerNodeDto>, Instant) -> Boolean,
+    pollOne: suspend (T, () -> Instant) -> Result<Int>,
 ): CooperativePollOutcome {
     val effectiveClock: () -> Instant = nowInstant?.let { fixed -> { fixed } } ?: clock
     val attemptedIds = mutableSetOf<String>()
     var currentPeers = activePeers
-    var polledBoardsCount = 0
+    var polledCount = 0
     var ewmaWeight = loadInitialThroughputWeight(dao, localPeerId, activePeers)
     var measuredWeight: Double? = null
 
@@ -802,28 +769,18 @@ internal suspend fun pollCooperativeBoardsOnDevice(
     while (keepPolling) {
         val sliceNow = effectiveClock()
         val slice =
-            dao.getActiveBoards()
+            loadCandidates()
                 .filter {
-                    it.id !in attemptedIds &&
-                        shouldPeerPollBoard(localPeerId, currentPeers, it, sliceNow.epochSecond)
+                    entityId(it) !in attemptedIds && isDueForPeer(it, currentPeers, sliceNow)
                 }
                 .take(COOPERATIVE_POLL_SLICE_SIZE)
         if (slice.isEmpty()) {
             keepPolling = false
         } else {
-            slice.forEach { attemptedIds.add(it.id) }
-            val succeededSamples =
-                pollCooperativeBoardSlice(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    adapterRegistry = adapterRegistry,
-                    slice = slice,
-                    localPeerId = localPeerId,
-                    clock = effectiveClock,
-                    writeLock = writeLock,
-                )
+            slice.forEach { attemptedIds.add(entityId(it)) }
+            val succeededSamples = pollCooperativeEntitySlice(slice, effectiveClock, pollOne)
             if (succeededSamples.isNotEmpty()) {
-                polledBoardsCount += succeededSamples.size
+                polledCount += succeededSamples.size
                 ewmaWeight = foldThroughputSamplesIntoEwma(ewmaWeight, succeededSamples)
                 measuredWeight = ewmaWeight
                 currentPeers = currentPeers.map { peer ->
@@ -843,36 +800,22 @@ internal suspend fun pollCooperativeBoardsOnDevice(
         }
     }
     return CooperativePollOutcome(
-        polledFeedsCount = polledBoardsCount,
+        polledFeedsCount = polledCount,
         attemptedFeedsCount = attemptedIds.size,
         measuredWeight = measuredWeight,
     )
 }
 
-@Suppress("LongParameterList")
-internal suspend fun pollCooperativeBoardSlice(
-    dao: RocheDao,
-    publicWebFetcher: PublicWebFetcher,
-    adapterRegistry: BoardAdapterRegistry,
-    slice: List<BoardEntity>,
-    localPeerId: String,
-    writeLock: DbWriteLock,
-    clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+private suspend fun <T> pollCooperativeEntitySlice(
+    slice: List<T>,
+    clock: () -> Instant,
+    pollOne: suspend (T, () -> Instant) -> Result<Int>,
 ): List<FeedPollSample> = coroutineScope {
     slice
-        .map { board ->
+        .map { entity ->
             async {
                 val startedNanos = System.nanoTime()
-                val outcome =
-                    LocalBoardPoller.pollBoard(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        board = board,
-                        localPeerId = localPeerId,
-                        adapterRegistry = adapterRegistry,
-                        clock = clock,
-                        writeLock = writeLock,
-                    )
+                val outcome = pollOne(entity, clock)
                 val elapsedSeconds =
                     (System.nanoTime() - startedNanos).toDouble() / NANOS_PER_SECOND
                 outcome.getOrNull()?.let { itemsProcessed ->
