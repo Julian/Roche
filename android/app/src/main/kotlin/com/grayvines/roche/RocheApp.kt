@@ -3,6 +3,9 @@ package com.grayvines.roche
 import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import com.grayvines.roche.data.sync.PeerSyncHost
 import com.grayvines.roche.playback.PodcastPlaybackHost
 import com.grayvines.roche.playback.PodcastPlaybackService
@@ -37,6 +40,10 @@ class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+    @OptIn(UnstableApi::class)
+    override fun createAudioDataSourceFactory(): DataSource.Factory =
+        graph.createAudioDataSourceFactory()
 
     override fun onCreate() {
         super.onCreate()

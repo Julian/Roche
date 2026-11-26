@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -40,6 +41,8 @@ interface PodcastPlaybackHost {
     val playbackController: PodcastPlayerController
 
     fun createOpenPlayerPendingIntent(): PendingIntent
+
+    @OptIn(UnstableApi::class) fun createAudioDataSourceFactory(): DataSource.Factory
 }
 
 internal data class SessionMetadataKey(
@@ -287,7 +290,7 @@ class PodcastPlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     private fun createSessionForHost(host: PodcastPlaybackHost): MediaSession {
-        val player = buildExoPlayer()
+        val player = buildExoPlayer(host)
         exoPlayer = player
         hasNextQueuedAudio = host.playbackController.state.value.hasNextQueuedAudio
         val forwarding =
@@ -300,7 +303,7 @@ class PodcastPlaybackService : MediaSessionService() {
                 onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
                 onStopRequested = {
                     host.playbackController.flushCurrentProgressIfNeeded()
-                    host.playbackController.stopAndClear()
+                    host.playbackController.clearStateAfterExternalStop()
                     scheduleStopAndRelease()
                 },
             )
@@ -315,8 +318,8 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildExoPlayer(): ExoPlayer {
-        val audioDataSourceFactory = createAudioDataSourceFactory(context = this)
+    private fun buildExoPlayer(host: PodcastPlaybackHost): ExoPlayer {
+        val audioDataSourceFactory = host.createAudioDataSourceFactory()
         return ExoPlayer.Builder(this)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(this).setDataSourceFactory(audioDataSourceFactory)

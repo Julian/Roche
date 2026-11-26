@@ -25,9 +25,9 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
+import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.buildLocalOpmlXml
 import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
-import com.grayvines.roche.data.feeds.copySharedPdfStreamToCache
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
@@ -72,6 +72,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal data class FeedPlaybackTarget(
+    val feedId: String,
+    val customPlaybackSpeed: Float?,
+)
+
 @Suppress("LongParameterList", "TooManyFunctions")
 class FeedRepository
 internal constructor(
@@ -85,6 +90,7 @@ internal constructor(
     private val mutationNotifier: LocalMutationNotifier = syncManager,
     private val cacheDir: File? = null,
     private val backgroundScope: CoroutineScope? = null,
+    private val sharedPdfCacheStore: SharedPdfCacheStore = SharedPdfCacheStore(cacheDir),
 ) {
     private val dao = database.dao()
 
@@ -112,6 +118,11 @@ internal constructor(
             dao.updateFeedPlaybackSpeed(feedId = feedId, speed = clamped)
         }
     }
+
+    internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
+        dao.getFeedById(feedId)?.let { feed ->
+            FeedPlaybackTarget(feedId = feed.id, customPlaybackSpeed = feed.customPlaybackSpeed)
+        }
 
     internal suspend fun importOpml(opmlXml: String): Result<Int> =
         withContext(Dispatchers.Default) {
@@ -448,6 +459,7 @@ internal constructor(
                     pdfInputStream = pdfInputStream,
                     awaitPdfCacheCopy = awaitPdfCacheCopy,
                     allowOverwriteExistingPdf = allowOverwriteExistingPdf,
+                    sharedPdfCacheStore = sharedPdfCacheStore,
                 )
             launchWantToReadEnrichment(
                 itemId = persisted.row.id,
@@ -520,10 +532,9 @@ internal constructor(
         if (scope != null) {
             scope.launch {
                 if (pdfInputStream != null) {
-                    copySharedPdfStreamToCache(
+                    sharedPdfCacheStore.copyStreamToCache(
                         dao = dao,
                         writeLock = database.writeLock,
-                        cacheDir = cacheDir,
                         itemId = itemId,
                         stream = pdfInputStream,
                     )
@@ -551,10 +562,9 @@ internal constructor(
             }
         } else {
             if (pdfInputStream != null) {
-                copySharedPdfStreamToCache(
+                sharedPdfCacheStore.copyStreamToCache(
                     dao = dao,
                     writeLock = database.writeLock,
-                    cacheDir = cacheDir,
                     itemId = itemId,
                     stream = pdfInputStream,
                 )
@@ -662,6 +672,7 @@ internal suspend fun handleSharedPdfCacheAttachment(
     pdfInputStream: InputStream?,
     awaitPdfCacheCopy: Boolean,
     allowOverwriteExistingPdf: Boolean,
+    sharedPdfCacheStore: SharedPdfCacheStore,
 ): InputStream? {
     if (pdfInputStream == null) return null
     val existingCachedPdfPresent =
@@ -677,10 +688,9 @@ internal suspend fun handleSharedPdfCacheAttachment(
     }
     if (!awaitPdfCacheCopy) return pdfInputStream
     val copied =
-        copySharedPdfStreamToCache(
+        sharedPdfCacheStore.copyStreamToCache(
             dao = database.dao(),
             writeLock = database.writeLock,
-            cacheDir = cacheDir,
             itemId = persisted.row.id,
             stream = pdfInputStream,
             allowOverwriteExisting = allowOverwriteExistingPdf,

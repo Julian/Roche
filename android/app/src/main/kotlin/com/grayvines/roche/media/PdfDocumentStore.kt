@@ -10,8 +10,6 @@ import androidx.collection.LruCache
 import androidx.core.graphics.createBitmap
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.hasPdfMagicHeader
-import com.grayvines.roche.core.resolveSafeChildFile
-import com.grayvines.roche.core.sanitizeCacheFileName
 import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -24,20 +22,13 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
-internal const val ITEMS_SUBDIR = "items"
-internal const val SHARED_PDF_FILENAME = "shared_document.pdf"
 internal const val MAX_PDF_PAGES = 500
 internal const val PDF_PAGE_RENDER_TIMEOUT_MS = 10_000L
-
-internal val pdfTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 internal data class CachedPdfCandidate(
     val file: File,
@@ -70,7 +61,10 @@ class PdfDocumentStore(val cacheRoot: File?) {
         }
 
     internal fun openSession(candidate: CachedPdfCandidate): PdfRendererSession? =
-        openPdfRendererSession(candidate.file, candidate.canonicalPath)
+        openPdfRendererSession(
+            file = candidate.file,
+            canonicalPath = candidate.canonicalPath,
+        )
 }
 
 internal open class PdfDocumentSession<T : Any>(
@@ -207,7 +201,10 @@ internal open class PdfDocumentSession<T : Any>(
 
     override fun close() {
         if (!closeRequested.compareAndSet(false, true)) return
-        pdfTeardownScope.launch { closeAsync() }
+        evictCaches()
+        runCatching { renderExecutor.submit { closeBackendOnWorkerThread() } }
+            .onFailure { closeBackendOnWorkerThread() }
+        renderExecutor.shutdown()
     }
 }
 
@@ -287,39 +284,42 @@ internal suspend fun <T : AutoCloseable> openSessionCancellably(
 }
 
 internal fun findCachedPdfFileForEntry(cacheRoot: File?, entryId: String): File? {
-    val trimmedId = entryId.trim()
-    if (cacheRoot == null || trimmedId.isEmpty()) return null
-    val safeId = runCatching { sanitizeCacheFileName(trimmedId) }.getOrNull() ?: return null
-    if (safeId != trimmedId) return null
-    val itemsDir = File(cacheRoot, ITEMS_SUBDIR)
-    val itemDir = runCatching { resolveSafeChildFile(itemsDir, safeId) }.getOrNull() ?: return null
+    val itemDir = MediaStorageLayout(cacheRoot).strictItemDir(entryId) ?: return null
     if (!itemDir.isDirectory) return null
     val sharedPdf = File(itemDir, SHARED_PDF_FILENAME)
     return if (isValidPdfFile(sharedPdf)) {
         sharedPdf
     } else {
         itemDir.listFiles().orEmpty().firstOrNull { file ->
-            file.isFile && !file.name.endsWith(".tmp", ignoreCase = true) && isValidPdfFile(file)
+            file.isFile &&
+                !file.name.endsWith(MEDIA_TMP_SUFFIX, ignoreCase = true) &&
+                isValidPdfFile(file)
         }
     }
 }
 
-internal fun openPdfRendererSession(file: File, canonicalPath: String): PdfRendererSession? =
-    runCatching {
-        val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = runCatching {
-            PdfRenderer(pfd)
-        }
-            .onFailure { runCatching { pfd.close() } }
-            .getOrThrow()
-        if (renderer.pageCount <= 0) {
-            renderer.close()
-            pfd.close()
-            null
-        } else {
-            PdfRendererSession(pfd, renderer, canonicalPath)
-        }
+internal fun openPdfRendererSession(
+    file: File,
+    canonicalPath: String,
+): PdfRendererSession? = runCatching {
+    val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    val renderer = runCatching {
+        PdfRenderer(pfd)
     }
+        .onFailure { runCatching { pfd.close() } }
+        .getOrThrow()
+    if (renderer.pageCount <= 0) {
+        renderer.close()
+        pfd.close()
+        null
+    } else {
+        PdfRendererSession(
+            descriptor = pfd,
+            renderer = renderer,
+            canonicalPath = canonicalPath,
+        )
+    }
+}
     .getOrNull()
 
 private fun isValidPdfFile(file: File): Boolean {

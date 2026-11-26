@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.reader
 
+import com.grayvines.roche.core.isEmojiImageUrl
 import com.grayvines.roche.core.resolveArticleImageUrl
 import java.net.URI
 import java.util.Locale
@@ -401,12 +402,9 @@ internal fun isSmallIconDimension(width: Int?, height: Int?): Boolean =
         height != null && height <= MIN_INLINE_IMG_DIMENSION_PX
 
 internal fun isInlineEmojiSource(src: String, classAttr: String?): Boolean {
-    val lowerSrc = src.lowercase(Locale.US)
-    val lowerClass = classAttr?.lowercase(Locale.US).orEmpty()
-    return lowerSrc.contains("/images/core/emoji/") ||
-        lowerSrc.contains("/wpcom-smileys/") ||
-        lowerSrc.contains("/twemoji/") ||
-        lowerClass.contains("wp-smiley") ||
+    if (isEmojiImageUrl(src)) return true
+    val lowerClass = classAttr?.lowercase(Locale.ROOT).orEmpty()
+    return lowerClass.contains("wp-smiley") ||
         lowerClass.contains("emoji") ||
         lowerClass.contains("smiley")
 }

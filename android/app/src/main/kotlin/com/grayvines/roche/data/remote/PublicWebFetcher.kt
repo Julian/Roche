@@ -1,8 +1,12 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Dedicated client for all untrusted public-internet requests (RSS/Atom feeds, article HTML,
@@ -129,8 +133,10 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
                 )
             )
         if (response.statusCode !in HTTP_OK_START..HTTP_OK_END) return null
+        val contentType = response.headerValue(HEADER_CONTENT_TYPE_PUBLIC)
+        if (!isAllowedImageContentType(contentType)) return null
         val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
-        bytes.takeIf { it.size in 1..boundedMax }
+        bytes.takeIf { it.size in 1..boundedMax && !looksLikeMarkupPayload(it) }
     }
         .getOrNull()
 
@@ -162,9 +168,45 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
             } else {
                 null
             }
-        bytes?.takeIf { it.size in MIN_PDF_BYTES..boundedMax && hasPdfMagicHeader(it) }
+        bytes?.takeIf {
+            it.size in MIN_PDF_BYTES..boundedMax &&
+                hasPdfMagicHeader(it, maxLeadingOffset = PDF_MAGIC_SCAN_LIMIT)
+        }
     }
         .getOrNull()
+
+    internal suspend fun streamImageToFile(
+        imageUrl: String,
+        targetFile: File,
+        maxBytes: Long = MAX_MEDIA_BYTES.toLong(),
+    ): Boolean = runSuspendCatching {
+        val trimmed = imageUrl.trim()
+        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val streamed =
+            transport.streamToFile(
+                request =
+                    HttpRequest(
+                        method = METHOD_GET_PUBLIC,
+                        url = trimmed,
+                        headers =
+                            mapOf(
+                                HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
+                                HEADER_ACCEPT to PUBLIC_IMAGE_ACCEPT,
+                            ),
+                        expectBinary = true,
+                        requirePublicIp = true,
+                        requireImageContentType = true,
+                    ),
+                targetFile = targetFile,
+                maxBytes = maxBytes,
+            )
+        if (!streamed) {
+            false
+        } else {
+            validateStreamedImageFile(targetFile)
+        }
+    }
+        .getOrDefault(false)
 
     internal suspend fun streamBinaryToFile(
         fileUrl: String,
@@ -189,22 +231,51 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         .getOrDefault(false)
 }
 
-internal fun hasPdfMagicHeader(bytes: ByteArray): Boolean {
-    val limit = minOf(bytes.size - PDF_MAGIC.size, PDF_MAGIC_SCAN_LIMIT)
-    if (limit < 0) return false
-    for (offset in 0..limit) {
-        var matched = true
-        for (idx in PDF_MAGIC.indices) {
-            if (bytes[offset + idx] != PDF_MAGIC[idx]) {
-                matched = false
-                break
-            }
+internal suspend fun validateStreamedImageFile(targetFile: File): Boolean =
+    withContext(Dispatchers.IO) {
+        val head = ByteArray(MARKUP_PREFIX_SCAN_BYTES)
+        val read = runCatching { targetFile.inputStream().use { it.read(head) } }.getOrDefault(-1)
+        val isValid = read > 0 && !looksLikeMarkupPayload(head, read)
+        if (!isValid) {
+            runCatching { targetFile.delete() }
         }
-        if (matched) return true
+        isValid
     }
-    return false
+
+internal fun isAllowedImageContentType(rawHeader: String?): Boolean {
+    val mime = rawHeader?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        mime.isEmpty() -> true
+        mime == "image/svg+xml" -> false
+        mime.startsWith("image/") -> true
+        mime == "application/octet-stream" || mime == "binary/octet-stream" -> true
+        else -> false
+    }
 }
 
+internal fun looksLikeMarkupPayload(bytes: ByteArray, length: Int = bytes.size): Boolean {
+    val limit = minOf(length, bytes.size, MARKUP_PREFIX_SCAN_BYTES).coerceAtLeast(0)
+    if (limit <= 0) return false
+    val start = if (hasUtf8Bom(bytes, limit)) UTF8_BOM_BYTES.size else 0
+    if (start >= limit) return false
+    val head =
+        String(bytes, start, limit - start, Charsets.ISO_8859_1).trimStart().lowercase(Locale.ROOT)
+    return head.startsWith("<!doctype") ||
+        head.startsWith("<html") ||
+        head.startsWith("<svg") ||
+        head.startsWith("<?xml")
+}
+
+private fun hasUtf8Bom(bytes: ByteArray, limit: Int): Boolean =
+    limit >= UTF8_BOM_BYTES.size &&
+        UTF8_BOM_BYTES.indices.all { i -> bytes[i] == UTF8_BOM_BYTES[i] }
+
+internal fun HttpResponse.headerValue(name: String): String? =
+    headers.entries.firstOrNull { (k, _) -> k.equals(name, ignoreCase = true) }?.value
+
+private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+private const val HEADER_CONTENT_TYPE_PUBLIC = "Content-Type"
+private const val MARKUP_PREFIX_SCAN_BYTES = 64
 private const val METHOD_GET_PUBLIC = "GET"
 private const val METHOD_POST_PUBLIC = "POST"
 internal const val MAX_PUBLIC_FEED_BYTES = 10 * 1024 * 1024
@@ -213,7 +284,6 @@ internal const val MAX_PUBLIC_JSON_BYTES = 5 * 1024 * 1024
 internal const val MAX_PUBLIC_PDF_BYTES = 25 * 1024 * 1024
 private const val MIN_PDF_BYTES = 5
 private const val PDF_MAGIC_SCAN_LIMIT = 1024
-private val PDF_MAGIC = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D)
 private const val PUBLIC_FEED_ACCEPT =
     "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"
 private const val PUBLIC_HTML_ACCEPT =

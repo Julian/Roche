@@ -86,4 +86,13 @@ interface FeedDao {
             "ORDER BY e.title COLLATE NOCASE ASC, e.title ASC"
     )
     suspend fun getTagNamesForItem(itemId: String): List<String>
+
+    @Query(
+        "SELECT ce.entryId AS itemId, e.title AS name FROM collection_entries ce " +
+            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
+            "INNER JOIN entries e ON e.id = cs.collectionId " +
+            "WHERE ce.entryId IN (:itemIds) AND cs.role = 'tag' AND e.mergedIntoId IS NULL " +
+            "ORDER BY ce.entryId ASC, e.title COLLATE NOCASE ASC, e.title ASC"
+    )
+    suspend fun getTagNamesForItems(itemIds: List<String>): List<ItemTagNameRow>
 }

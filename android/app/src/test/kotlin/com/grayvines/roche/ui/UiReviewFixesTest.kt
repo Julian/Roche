@@ -456,7 +456,7 @@ class UiReviewFixesTest {
                         if (serveValid) {
                             "VALID_IMG".encodeToByteArray()
                         } else {
-                            "<html>502 Bad Gateway</html>".encodeToByteArray()
+                            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0)
                         }
                     HttpResponse(statusCode = 200, body = "", bodyBytes = payload)
                 }

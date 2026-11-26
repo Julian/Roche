@@ -1,6 +1,9 @@
 package com.grayvines.roche
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import com.grayvines.roche.data.BoardRepository
 import com.grayvines.roche.data.FeedRepository
 import com.grayvines.roche.data.InboxRepository
@@ -20,6 +23,7 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.ThumbnailDiskCache
@@ -27,8 +31,8 @@ import com.grayvines.roche.media.ThumbnailLoader
 import com.grayvines.roche.playback.Media3AudioBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
+import com.grayvines.roche.playback.createAudioDataSourceFactory
 import com.grayvines.roche.playback.createManagedPlayerController
-import com.grayvines.roche.playback.defaultAllowedLocalAudioDirs
 import com.grayvines.roche.reader.ArticleBlockCache
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +77,8 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     val offlineCacheDir: File by lazy { File(appContext.filesDir, "offline_media") }
+
+    val mediaStorageLayout: MediaStorageLayout by lazy { MediaStorageLayout(offlineCacheDir) }
 
     val pdfDocumentStore: PdfDocumentStore by lazy { PdfDocumentStore(cacheRoot = offlineCacheDir) }
 
@@ -189,7 +195,7 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
-    val allowedLocalAudioDirs: List<File> by lazy { defaultAllowedLocalAudioDirs(offlineCacheDir) }
+    val allowedLocalAudioDirs: List<File> by lazy { mediaStorageLayout.allowedAudioDirs() }
 
     private val audioPlayerBackendDelegate = lazy {
         Media3AudioBackend(
@@ -219,6 +225,10 @@ class AppGraph(context: Context) : AutoCloseable {
             observerScope = appScope,
         )
     }
+
+    @OptIn(UnstableApi::class)
+    fun createAudioDataSourceFactory(): DataSource.Factory =
+        createAudioDataSourceFactory(appContext)
 
     fun prewarm() {
         networkTierProvider.isVpnTransportActive()

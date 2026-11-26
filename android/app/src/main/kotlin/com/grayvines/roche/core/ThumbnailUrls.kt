@@ -6,14 +6,14 @@ import java.util.Locale
 internal fun extractCleanDomain(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     if (trimmed.isBlank()) return ""
-    val host = extractOriginUri(trimmed)?.host?.lowercase(Locale.US)?.removePrefix("www.")
+    val host = extractOriginUri(trimmed)?.host?.lowercase(Locale.ROOT)?.removePrefix("www.")
     return host?.takeIf { it.isNotBlank() } ?: trimmed
 }
 
 internal fun resolveOriginFaviconUrl(rawUrl: String): String? {
     val uri = extractOriginUri(rawUrl) ?: return null
-    val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
-    val host = uri.host?.lowercase(Locale.US) ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
     if (scheme != "https" && scheme != "http" || host.isBlank()) return null
     val portPart = if (uri.port != -1) ":${uri.port}" else ""
     return "$scheme://$host$portPart/apple-touch-icon.png"
@@ -21,7 +21,7 @@ internal fun resolveOriginFaviconUrl(rawUrl: String): String? {
 
 internal fun resolveFallbackFaviconUrl(rawUrl: String): String? {
     val host =
-        extractOriginUri(rawUrl)?.host?.lowercase(Locale.US)?.trimEnd('.')?.removePrefix("www.")
+        extractOriginUri(rawUrl)?.host?.lowercase(Locale.ROOT)?.trimEnd('.')?.removePrefix("www.")
             ?: return null
     val isPublicDomain =
         host.isNotBlank() &&
@@ -51,21 +51,36 @@ private fun extractOriginUri(rawUrl: String): URI? {
     return runCatching { URI.create(originCandidate) }.getOrNull()
 }
 
+private val EMOJI_IMAGE_URL_MARKERS =
+    listOf(
+        "/images/core/emoji/",
+        "/wp-includes/images/smilies/",
+        "/wpcom-smileys/",
+        "twemoji.maxcdn.com/",
+        "/twemoji/",
+    )
+
+private val TRACKING_IMAGE_URL_MARKERS =
+    listOf(
+        "feeds.feedburner.com/~",
+        "/spacer.gif",
+        "/1x1.gif",
+        "/pixel.gif",
+    )
+
+internal fun isEmojiImageUrl(url: String): Boolean {
+    val lower = url.lowercase(Locale.ROOT)
+    return EMOJI_IMAGE_URL_MARKERS.any { lower.contains(it) }
+}
+
 internal fun isNonThumbnailUrl(url: String): Boolean {
-    val pathPart = url.substringBefore('#').substringBefore('?').lowercase(Locale.US)
+    val pathPart = url.substringBefore('#').substringBefore('?').lowercase(Locale.ROOT)
     if (pathPart.endsWith(".svg") || pathPart.endsWith(".svgz") || pathPart.endsWith(".ico")) {
         return true
     }
-    val lower = url.lowercase(Locale.US)
-    return lower.contains("/images/core/emoji/") ||
-        lower.contains("/wp-includes/images/smilies/") ||
-        lower.contains("/wpcom-smileys/") ||
-        lower.contains("twemoji.maxcdn.com/") ||
-        lower.contains("/twemoji/") ||
-        lower.contains("feeds.feedburner.com/~") ||
-        lower.contains("/spacer.gif") ||
-        lower.contains("/1x1.gif") ||
-        lower.contains("/pixel.gif")
+    if (isEmojiImageUrl(url)) return true
+    val lower = url.lowercase(Locale.ROOT)
+    return TRACKING_IMAGE_URL_MARKERS.any { lower.contains(it) }
 }
 
 internal fun resolveArticleImageUrl(rawUrl: String, baseUrl: String? = null): String? {

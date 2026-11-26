@@ -17,7 +17,9 @@ import androidx.media3.datasource.HttpUtil
 import com.grayvines.roche.core.ROCHE_USER_AGENT
 import com.grayvines.roche.data.remote.MAX_REDIRECTS
 import com.grayvines.roche.data.remote.PublicUrlValidator
+import com.grayvines.roche.data.remote.REDIRECT_STATUS_CODES
 import com.grayvines.roche.data.remote.ResolvedPublicTarget
+import com.grayvines.roche.data.remote.connectPinnedAddressCandidates
 import com.grayvines.roche.data.remote.filterRedirectHeaders
 import com.grayvines.roche.data.remote.isSameOriginHost
 import com.grayvines.roche.data.remote.openPinnedPublicConnection
@@ -331,7 +333,6 @@ internal class SafeRedirectHttpDataSource(
         const val HTTP_SUCCESS_MAX = 299
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
         const val SKIP_BUFFER_BYTES = 4096
-        val REDIRECT_STATUS_CODES = setOf(300, 301, 302, 303, 307, 308)
     }
 }
 
@@ -392,18 +393,9 @@ internal fun openAudioHopConnection(
     request: AudioConnectionRequest,
 ): HttpURLConnection {
     if (target != null && openPinnedConnection != null) {
-        var lastError: IOException? = null
-        for (address in target.addresses.take(MAX_PINNED_AUDIO_ADDRS)) {
-            try {
-                return connectAudioConnection(
-                    conn = openPinnedConnection(target, address),
-                    request = request,
-                )
-            } catch (err: IOException) {
-                lastError = err
-            }
+        return connectPinnedAddressCandidates(target = target) { address ->
+            connectAudioConnection(conn = openPinnedConnection(target, address), request = request)
         }
-        throw lastError ?: IOException("Failed to connect to pinned audio host")
     }
     val opener =
         openConnection ?: { parsed -> parsed.openConnection(Proxy.NO_PROXY) as HttpURLConnection }
@@ -451,8 +443,6 @@ private fun connectAudioConnection(
         }
     }
 }
-
-private const val MAX_PINNED_AUDIO_ADDRS = 4
 
 internal data class ResponseMetadata(
     val responseCode: Int,

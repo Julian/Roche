@@ -44,12 +44,25 @@ internal fun sanitizeHttpUrl(raw: String?): String? {
 internal fun isLocalPdfUrl(raw: String?): Boolean =
     raw?.trim()?.startsWith(LOCAL_PDF_SCHEME, ignoreCase = true) == true
 
-internal fun hasPdfMagicHeader(bytes: ByteArray, length: Int = bytes.size): Boolean {
-    if (length < PDF_MAGIC_BYTES.size || bytes.size < PDF_MAGIC_BYTES.size) return false
-    for (i in PDF_MAGIC_BYTES.indices) {
-        if (bytes[i] != PDF_MAGIC_BYTES[i]) return false
+internal fun hasPdfMagicHeader(
+    bytes: ByteArray,
+    length: Int = bytes.size,
+    maxLeadingOffset: Int = 0,
+): Boolean {
+    val effectiveLength = minOf(length, bytes.size).coerceAtLeast(0)
+    val maxStart = minOf(effectiveLength - PDF_MAGIC_BYTES.size, maxLeadingOffset.coerceAtLeast(0))
+    if (maxStart < 0) return false
+    for (offset in 0..maxStart) {
+        var matched = true
+        for (i in PDF_MAGIC_BYTES.indices) {
+            if (bytes[offset + i] != PDF_MAGIC_BYTES[i]) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return true
     }
-    return true
+    return false
 }
 
 internal fun encodeQueryValue(raw: String): String =
