@@ -11,8 +11,6 @@ import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.boards.BOARD_STATE_GRACE_HOURS
-import com.grayvines.roche.data.boards.BoardAdapterType
-import com.grayvines.roche.data.boards.BoardOrderMode
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -23,6 +21,8 @@ import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncBoardDto
 import com.grayvines.roche.data.remote.SyncBoardItemDto
 import com.grayvines.roche.data.remote.SyncBoardItemStateDto
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale

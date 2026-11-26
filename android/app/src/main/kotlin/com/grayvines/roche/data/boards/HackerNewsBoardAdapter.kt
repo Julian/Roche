@@ -3,6 +3,7 @@ package com.grayvines.roche.data.boards
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.decodeHtmlEntities
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.isHttpOrHttpsUrl
@@ -11,7 +12,8 @@ import com.grayvines.roche.core.stripHtmlTags
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
-import com.grayvines.roche.model.extractCleanDomain
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers

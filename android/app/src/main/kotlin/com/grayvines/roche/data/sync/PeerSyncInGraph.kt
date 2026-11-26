@@ -27,12 +27,6 @@ import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.CollectionRole
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncComparisonDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.catalog.wouldIntroduceCycleInGraph
@@ -51,6 +45,12 @@ import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
+import com.grayvines.roche.data.remote.SyncCollectionEntryDto
+import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
+import com.grayvines.roche.data.remote.SyncComparisonDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.ranking.EpRankingEngine
 
 internal suspend fun mergeIncomingGraphEdgesInTx(

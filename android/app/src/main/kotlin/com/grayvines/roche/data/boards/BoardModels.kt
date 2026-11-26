@@ -4,11 +4,12 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.HACKER_NEWS_ITEM_URL_PREFIX
-import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.coreJson
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.nowUtcIso
-import com.grayvines.roche.model.extractCleanDomain
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.formatRelativeTimestamp
 import java.net.URI
 import java.util.Locale
@@ -24,33 +25,6 @@ const val DEFAULT_BOARD_POLL_INTERVAL_MINUTES = 30
 private const val HN_FIREBASE_BASE_URL = "https://hacker-news.firebaseio.com/v0"
 private const val HN_WEB_HOST = "news.ycombinator.com"
 private val HN_ALLOWED_WEB_HOSTS = setOf(HN_WEB_HOST, "www.$HN_WEB_HOST")
-
-enum class BoardAdapterType(
-    val wireValue: String,
-    val displayLabel: String,
-) {
-    HACKER_NEWS(SCHEME_HACKER_NEWS, "Hacker News");
-
-    companion object {
-        fun fromWireValue(raw: String?): BoardAdapterType? {
-            val clean = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_') ?: return null
-            return entries.firstOrNull { it.wireValue == clean }
-        }
-    }
-}
-
-enum class BoardOrderMode(
-    val wireValue: String,
-    val displayLabel: String,
-) {
-    RANKED("ranked", "Ranked"),
-    CHRONOLOGICAL("chronological", "Newest");
-
-    companion object {
-        fun fromWireValue(raw: String?): BoardOrderMode =
-            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: RANKED
-    }
-}
 
 enum class HackerNewsSection(
     val sourceKey: String,

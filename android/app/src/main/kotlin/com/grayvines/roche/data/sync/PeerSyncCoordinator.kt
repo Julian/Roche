@@ -4,12 +4,12 @@ import com.grayvines.roche.core.FLAG_LOCAL_HLC
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.LocalBoardPoller
+import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PeerSyncRequestDto

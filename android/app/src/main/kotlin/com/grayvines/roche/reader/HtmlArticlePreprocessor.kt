@@ -2,7 +2,7 @@
 
 package com.grayvines.roche.reader
 
-import com.grayvines.roche.model.resolveArticleImageUrl
+import com.grayvines.roche.core.resolveArticleImageUrl
 import java.net.URI
 import java.util.Locale
 import org.jsoup.Jsoup

@@ -30,6 +30,9 @@ import com.grayvines.roche.data.local.deleteCollectionGeneratorWithTombstone
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant

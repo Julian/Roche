@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.util.Locale
 import kotlin.math.abs

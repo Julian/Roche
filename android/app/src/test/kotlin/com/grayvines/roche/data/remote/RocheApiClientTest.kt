@@ -1,11 +1,6 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.writeBytesAtomicallyToFile
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncEntryContentDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
-import com.grayvines.roche.data.catalog.SyncEntryStateDto
-import com.grayvines.roche.data.catalog.SyncFeedSourceDto
 import com.grayvines.roche.model.ContentType
 import java.io.File
 import java.io.IOException

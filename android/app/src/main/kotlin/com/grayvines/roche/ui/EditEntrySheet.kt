@@ -43,8 +43,8 @@ import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.parsePublicationDateStr
 import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle

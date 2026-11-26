@@ -4,10 +4,10 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CollectionRankMeta
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import kotlinx.coroutines.sync.Mutex

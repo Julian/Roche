@@ -10,6 +10,7 @@ import com.grayvines.roche.core.isPublicHost
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.normalizeIdentifierValueRaw
+import com.grayvines.roche.core.resolveFallbackFaviconUrl
 import com.grayvines.roche.data.enrichment.parseOdesliLinksPayload
 import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
 import com.grayvines.roche.data.remote.PeerNodeDto
@@ -25,7 +26,6 @@ import com.grayvines.roche.data.sync.selectFeedPoller
 import com.grayvines.roche.media.ITEMS_SUBDIR
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.media.findCachedPdfFileForEntry
-import com.grayvines.roche.model.resolveFallbackFaviconUrl
 import com.grayvines.roche.playback.defaultAllowedLocalAudioDirs
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
 import com.grayvines.roche.ranking.EpGaussianMath

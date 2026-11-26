@@ -1,8 +1,8 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.data.catalog.CollectionRole
 import com.grayvines.roche.data.local.EntryEntity
+import com.grayvines.roche.model.CollectionRole
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach

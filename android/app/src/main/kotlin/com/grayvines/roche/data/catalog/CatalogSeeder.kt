@@ -32,6 +32,8 @@ import com.grayvines.roche.data.local.buildStarredCollectionSpec
 import com.grayvines.roche.data.local.buildWantToReadCollectionSpec
 import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.isDynamic
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 
 internal class CatalogSeeder(
     private val dao: RocheDao,

@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui
 
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RocheRepository
@@ -9,7 +10,6 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
-import com.grayvines.roche.model.extractCleanDomain
 import kotlinx.coroutines.flow.first
 
 @Suppress("TooManyFunctions")

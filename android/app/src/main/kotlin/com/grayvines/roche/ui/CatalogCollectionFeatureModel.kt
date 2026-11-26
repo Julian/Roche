@@ -6,10 +6,10 @@ import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow

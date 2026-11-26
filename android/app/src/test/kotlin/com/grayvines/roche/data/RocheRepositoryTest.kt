@@ -13,8 +13,6 @@ import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.sanitizeCacheFileName
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.resolveCandidateContentType
 import com.grayvines.roche.data.local.FeedRow
@@ -51,7 +49,9 @@ import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.THUMBNAILS_SUBDIR
 import com.grayvines.roche.media.ThumbnailDiskCache
 import com.grayvines.roche.media.diskCacheKey
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType

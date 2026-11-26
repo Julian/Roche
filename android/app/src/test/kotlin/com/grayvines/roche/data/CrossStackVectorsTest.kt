@@ -17,9 +17,6 @@ import com.grayvines.roche.core.normalizeIdentifierScheme
 import com.grayvines.roche.core.stripAlbumEditionSuffix
 import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryIdentifierDto
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.chooseDeterministicEntryId
 import com.grayvines.roche.data.catalog.matchesDynamicCollectionRule
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
@@ -33,6 +30,9 @@ import com.grayvines.roche.data.sync.nextScheduledPollEpochSecs
 import com.grayvines.roche.data.sync.selectFeedPoller
 import com.grayvines.roche.data.sync.targetPollIntervalSecs
 import com.grayvines.roche.data.sync.updateThroughputEwma
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

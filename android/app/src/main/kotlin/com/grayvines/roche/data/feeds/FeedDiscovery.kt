@@ -38,7 +38,6 @@ import com.grayvines.roche.core.normalizeWhitespace
 import com.grayvines.roche.core.parsePublicationDateStr
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.splitAuthorNames
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
@@ -47,6 +46,7 @@ import com.grayvines.roche.data.local.applyDocumentEnrichment
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.reader.parseStylesheetRules

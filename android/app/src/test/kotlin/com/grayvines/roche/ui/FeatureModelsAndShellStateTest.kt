@@ -5,7 +5,6 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.FeedRow
@@ -16,6 +15,7 @@ import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus

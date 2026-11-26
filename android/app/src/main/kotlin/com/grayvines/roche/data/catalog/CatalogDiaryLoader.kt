@@ -3,6 +3,8 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.data.local.DiaryDao
 import com.grayvines.roche.data.local.DiaryLogRow
 import com.grayvines.roche.data.local.DiaryMonthCountRow
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 
 @Suppress("LongParameterList")
 internal suspend fun loadDiaryLogSliceFromDao(

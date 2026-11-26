@@ -1,6 +1,8 @@
 package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 
 /**
  * Pluggable board source abstraction for ephemeral, snapshot-based external boards (Hacker News,

@@ -11,6 +11,8 @@ import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 
 private val BOARD_DEDUP_CONTAINER_KINDS =
     setOf("publication", "podcast", "channel", "collection", "artist")

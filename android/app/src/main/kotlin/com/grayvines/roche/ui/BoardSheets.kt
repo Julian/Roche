@@ -46,13 +46,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grayvines.roche.data.boards.BoardAdapterType
 import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardOrderMode
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.catalog.CatalogListSummary
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog

@@ -10,6 +10,8 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.KindCountRow
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer

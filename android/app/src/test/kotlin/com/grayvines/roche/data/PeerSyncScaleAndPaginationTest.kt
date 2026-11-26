@@ -6,8 +6,6 @@ import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ComparisonEntity
@@ -19,6 +17,8 @@ import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
+import com.grayvines.roche.data.remote.SyncCollectionEntryDto
+import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.sync.MAX_DELTA_CONTINUATION_PAGES
 import com.grayvines.roche.data.sync.PeerSyncCoordinator

@@ -1,10 +1,5 @@
 package com.grayvines.roche.data.remote
 
-import com.grayvines.roche.data.catalog.SyncCollectionEntryDto
-import com.grayvines.roche.data.catalog.SyncCollectionGeneratorDto
-import com.grayvines.roche.data.catalog.SyncComparisonDto
-import com.grayvines.roche.data.catalog.SyncConsumptionLogDto
-import com.grayvines.roche.data.catalog.SyncEntryRecordDto
 import java.io.IOException
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi

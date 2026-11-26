@@ -11,8 +11,6 @@ import com.grayvines.roche.data.boards.loadScopedBoardDedupLookup
 import com.grayvines.roche.data.boards.resolveLinkedEntryId
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
-import com.grayvines.roche.data.catalog.EntryIdentifierDto
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.computeQuantilesWithUncompared
 import com.grayvines.roche.data.catalog.splitComparedBands
@@ -22,6 +20,9 @@ import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -497,7 +498,7 @@ class CatalogScaleAndOnDemandTest {
                     releaseYear = 2007,
                     identifiers = listOf(EntryIdentifierDto("isbn", "9780000000001")),
                 ),
-                com.grayvines.roche.data.catalog.ConsumptionStatus.CONSUMED,
+                ConsumptionStatus.CONSUMED,
             )
         catalog.addCollectionEntry(STARRED_COLLECTION_ID, albumId)
         val articleId = seedHnBoardArticleScenario()

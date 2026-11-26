@@ -5,6 +5,9 @@ package com.grayvines.roche.ui
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import com.grayvines.roche.core.extractCleanDomain
+import com.grayvines.roche.core.resolveFallbackFaviconUrl
+import com.grayvines.roche.core.resolveOriginFaviconUrl
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.collectInBackground
@@ -34,12 +37,11 @@ import com.grayvines.roche.media.ThumbnailLoader
 import com.grayvines.roche.media.computeProportionalTargetSize
 import com.grayvines.roche.media.pruneThumbnailDiskCache
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
-import com.grayvines.roche.model.FeedSortOrder
-import com.grayvines.roche.model.extractCleanDomain
 import com.grayvines.roche.model.isCrossPeerRescueError
-import com.grayvines.roche.model.resolveFallbackFaviconUrl
-import com.grayvines.roche.model.resolveOriginFaviconUrl
 import com.grayvines.roche.playback.AudioBackendListener
 import com.grayvines.roche.playback.AudioLoadRequest
 import com.grayvines.roche.playback.AudioPlaybackMetadata
@@ -1796,13 +1798,13 @@ class MainViewModelTest {
             listOf(
                     com.grayvines.roche.data.catalog.UpsertCatalogEntryInput(
                         id = "11111111-1111-4111-8111-111111111111",
-                        kind = com.grayvines.roche.data.catalog.EntryKind.ALBUM,
+                        kind = EntryKind.ALBUM,
                         title = "First Canon Album",
                         creators = listOf("Artist One"),
                         releaseYear = 1971,
                         identifiers =
                             listOf(
-                                com.grayvines.roche.data.catalog.EntryIdentifierDto(
+                                EntryIdentifierDto(
                                     "spotify",
                                     "sp1",
                                 )
@@ -1810,13 +1812,13 @@ class MainViewModelTest {
                     ),
                     com.grayvines.roche.data.catalog.UpsertCatalogEntryInput(
                         id = "22222222-2222-4222-8222-222222222222",
-                        kind = com.grayvines.roche.data.catalog.EntryKind.ALBUM,
+                        kind = EntryKind.ALBUM,
                         title = "Second Canon Album",
                         creators = listOf("Artist Two"),
                         releaseYear = 1975,
                         identifiers =
                             listOf(
-                                com.grayvines.roche.data.catalog.EntryIdentifierDto(
+                                EntryIdentifierDto(
                                     "spotify",
                                     "sp2",
                                 )
@@ -1824,13 +1826,13 @@ class MainViewModelTest {
                     ),
                     com.grayvines.roche.data.catalog.UpsertCatalogEntryInput(
                         id = "33333333-3333-4333-8333-333333333333",
-                        kind = com.grayvines.roche.data.catalog.EntryKind.ALBUM,
+                        kind = EntryKind.ALBUM,
                         title = "Third Canon Album",
                         creators = listOf("Artist Three"),
                         releaseYear = 1980,
                         identifiers =
                             listOf(
-                                com.grayvines.roche.data.catalog.EntryIdentifierDto(
+                                EntryIdentifierDto(
                                     "spotify",
                                     "sp3",
                                 )
@@ -1916,11 +1918,11 @@ class MainViewModelTest {
                 // Seed one consumed movie so completing a Want movie has >= 2 items to rank
                 viewModel.dispatch(
                     MainAction.SubmitQuickLog(
-                        kind = com.grayvines.roche.data.catalog.EntryKind.MOVIE,
+                        kind = EntryKind.MOVIE,
                         title = "Arrival",
                         creatorsCsv = "Denis Villeneuve",
                         releaseYear = 2016,
-                        status = com.grayvines.roche.data.catalog.ConsumptionStatus.CONSUMED,
+                        status = ConsumptionStatus.CONSUMED,
                         notes = "Great",
                         addToWant = false,
                         rankAfterLog = false,
@@ -1929,11 +1931,11 @@ class MainViewModelTest {
                 // Add two movies to Want Queue and immediately start ranking on Want Queue
                 viewModel.dispatch(
                     MainAction.SubmitQuickLog(
-                        kind = com.grayvines.roche.data.catalog.EntryKind.MOVIE,
+                        kind = EntryKind.MOVIE,
                         title = "Stalker",
                         creatorsCsv = "Andrei Tarkovsky",
                         releaseYear = 1979,
-                        status = com.grayvines.roche.data.catalog.ConsumptionStatus.CONSUMED,
+                        status = ConsumptionStatus.CONSUMED,
                         notes = "",
                         addToWant = true,
                         rankAfterLog = false,
@@ -1941,11 +1943,11 @@ class MainViewModelTest {
                 )
                 viewModel.dispatch(
                     MainAction.SubmitQuickLog(
-                        kind = com.grayvines.roche.data.catalog.EntryKind.MOVIE,
+                        kind = EntryKind.MOVIE,
                         title = "Solaris",
                         creatorsCsv = "Andrei Tarkovsky",
                         releaseYear = 1972,
-                        status = com.grayvines.roche.data.catalog.ConsumptionStatus.CONSUMED,
+                        status = ConsumptionStatus.CONSUMED,
                         notes = "",
                         addToWant = true,
                         rankAfterLog = false,
@@ -2000,11 +2002,11 @@ class MainViewModelTest {
                         .collectionId
                 viewModel.dispatch(
                     MainAction.SubmitQuickLog(
-                        kind = com.grayvines.roche.data.catalog.EntryKind.MOVIE,
+                        kind = EntryKind.MOVIE,
                         title = "Mirror",
                         creatorsCsv = "Andrei Tarkovsky",
                         releaseYear = 1975,
-                        status = com.grayvines.roche.data.catalog.ConsumptionStatus.CONSUMED,
+                        status = ConsumptionStatus.CONSUMED,
                         notes = "Poetic",
                         addToWant = false,
                         rankAfterLog = false,

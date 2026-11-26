@@ -1,8 +1,6 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -12,6 +10,8 @@ import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.remote.PeerNodeDto
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers

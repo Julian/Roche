@@ -38,6 +38,10 @@ import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
+import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
 
 suspend fun CatalogStore.attachEntryIdentifiers(
     entryId: String,
