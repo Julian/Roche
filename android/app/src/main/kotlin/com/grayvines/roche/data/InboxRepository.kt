@@ -60,6 +60,29 @@ internal constructor(
         }
     }
 
+    internal suspend fun loadInboxEntry(entryId: String): InboxEntry? {
+        val cleanId = entryId.trim()
+        if (cleanId.isEmpty()) return null
+        val row = dao.getItemById(cleanId) ?: return null
+        return toInboxEntry(row, dao.getTagNamesForItem(row.id))
+    }
+
+    internal suspend fun loadInboxEntriesByIds(entryIds: List<String>): List<InboxEntry> {
+        val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return emptyList()
+        val rows =
+            uniqueIds.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMap { dao.getPreviewItemsByIds(it) }
+        if (rows.isEmpty()) return emptyList()
+        val tagNamesByItemId =
+            rows
+                .map { it.id }
+                .distinct()
+                .chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+                .flatMap { dao.getTagNamesForItems(it) }
+                .groupBy({ it.itemId }, { it.name })
+        return rows.map { row -> toInboxEntry(row, tagNamesByItemId[row.id].orEmpty()) }
+    }
+
     internal suspend fun searchDeepEntries(rawQuery: String): List<InboxEntry> =
         searchWorkspace(rawQuery).entries
 
@@ -547,6 +570,7 @@ internal constructor(
 }
 
 internal const val DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT = 24
+private const val INBOX_ID_LOOKUP_CHUNK_SIZE = 450
 private const val AUDIO_CONTENT_TYPE = "audio"
 internal const val MIN_READ_PROGRESS = 0.0
 private const val MAX_READ_PROGRESS = 1.0

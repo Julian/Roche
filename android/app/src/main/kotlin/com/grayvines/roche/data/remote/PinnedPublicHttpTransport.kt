@@ -342,7 +342,13 @@ internal class PinnedPublicHttpTransport(
                 return StreamHopResult.Redirect(statusCode = statusCode, location = location)
             }
             val declaredLength = conn.contentLengthLong
-            if (statusCode !in HTTP_OK_START..HTTP_OK_END || declaredLength > maxBytes) {
+            val invalidImageType =
+                request.requireImageContentType && !isAllowedImageContentType(conn.contentType)
+            if (
+                statusCode !in HTTP_OK_START..HTTP_OK_END ||
+                    declaredLength > maxBytes ||
+                    invalidImageType
+            ) {
                 return StreamHopResult.Failed
             }
             return copyStreamToTargetFile(conn.inputStream, targetFile, maxBytes)
@@ -411,11 +417,11 @@ internal class PinnedPublicHttpTransport(
         request: HttpRequest,
         effectiveReadTimeoutMs: Int,
     ): HttpURLConnection {
-        val candidates = target.addresses.take(MAX_PINNED_ADDRESS_ATTEMPTS)
         val bodyBytes = request.body?.toByteArray(Charsets.UTF_8)
-        var lastError: IOException? = null
-        for (address in candidates) {
-            currentCoroutineContext().ensureActive()
+        return connectPinnedAddressCandidates(
+            target = target,
+            onAttemptStart = { currentCoroutineContext().ensureActive() },
+        ) { address ->
             val conn = openConnection(target, address, connectTimeoutMs, effectiveReadTimeoutMs)
             var handedOff = false
             try {
@@ -426,16 +432,13 @@ internal class PinnedPublicHttpTransport(
                     conn.connect()
                 }
                 handedOff = true
-                return conn
-            } catch (err: IOException) {
-                lastError = err
+                conn
             } finally {
                 if (!handedOff) {
                     runCatching { conn.disconnect() }
                 }
             }
         }
-        throw lastError ?: IOException("Failed to connect to ${target.asciiHost}")
     }
 
     private fun configureRequestOnConnection(
@@ -613,7 +616,26 @@ private const val ENCODING_GZIP = "gzip"
 private const val ENCODING_X_GZIP = "x-gzip"
 private const val ENCODING_IDENTITY = "identity"
 private const val HASH_MULTIPLIER = 31
-private const val MAX_PINNED_ADDRESS_ATTEMPTS = 4
+
+internal inline fun connectPinnedAddressCandidates(
+    target: ResolvedPublicTarget,
+    maxAttempts: Int = MAX_PINNED_ADDRESS_ATTEMPTS,
+    onAttemptStart: () -> Unit = {},
+    openAndConnect: (InetAddress) -> HttpURLConnection,
+): HttpURLConnection {
+    var lastError: IOException? = null
+    for (address in target.addresses.take(maxAttempts)) {
+        onAttemptStart()
+        try {
+            return openAndConnect(address)
+        } catch (err: IOException) {
+            lastError = err
+        }
+    }
+    throw lastError ?: IOException("Failed to connect to ${target.asciiHost}")
+}
+
+internal const val MAX_PINNED_ADDRESS_ATTEMPTS = 4
 private const val STREAM_COPY_BUFFER_BYTES = 16_384
 private const val PUBLIC_CONNECT_TIMEOUT_MS = 10_000
 private const val PUBLIC_READ_TIMEOUT_MS = 15_000

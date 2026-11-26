@@ -410,8 +410,8 @@ internal suspend fun streamRemoteSourceToFile(
 ): Pair<Boolean, Boolean> =
     when {
         isHttpsUrl(mediaId) -> {
-            publicWebFetcher.streamBinaryToFile(
-                fileUrl = mediaId,
+            publicWebFetcher.streamImageToFile(
+                imageUrl = mediaId,
                 targetFile = stagingFile,
                 maxBytes = ThumbnailLoader.MAX_THUMBNAIL_BYTES,
             ) to true

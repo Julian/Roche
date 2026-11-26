@@ -20,6 +20,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.isCanonicalFileWithinDirs
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.data.remote.PublicUrlValidator
+import com.grayvines.roche.data.settings.clampPlaybackSpeed
+import com.grayvines.roche.media.MediaStorageLayout
 import java.io.File
 import java.net.URI
 import java.util.concurrent.Executor
@@ -423,8 +425,7 @@ internal constructor(
         client.sendSkipSilence(lastSkipSilenceEnabled)
         client.sendHasNextQueued(lastHasNextQueuedAudio)
         val player = client.player
-        player.playbackParameters =
-            PlaybackParameters(effective.speed.coerceIn(MIN_SPEED, MAX_SPEED))
+        player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
         player.setMediaItem(mediaItem, effective.initialPositionMs)
         player.playWhenReady = desiredPlayWhenReady
         player.prepare()
@@ -496,7 +497,7 @@ internal constructor(
     }
 
     override fun setSpeed(speed: Float) {
-        val safeSpeed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        val safeSpeed = clampPlaybackSpeed(speed)
         activeBackendScope().launch {
             lastLoadRequest = lastLoadRequest?.copy(speed = safeSpeed)
             connectedClient?.player?.playbackParameters = PlaybackParameters(safeSpeed)
@@ -533,17 +534,25 @@ internal constructor(
     override fun isPlaying(): Boolean = cachedIsPlaying
 
     override fun release() {
+        releaseInternal(stopService = true)
+    }
+
+    override fun detachAfterExternalStop() {
+        releaseInternal(stopService = false)
+    }
+
+    private fun releaseInternal(stopService: Boolean) {
         val generationAtRelease: Long
         val scopeToCancel: CoroutineScope
         synchronized(scopeLock) {
-            generationAtRelease = loadGeneration.get()
+            generationAtRelease = loadGeneration.incrementAndGet()
             cachedIsPlaying = false
             scopeToCancel = rotateBackendScopeLocked()
         }
         if (scopeToCancel.coroutineContext[Job]?.isActive != true) return
         scopeToCancel.launch {
             if (loadGeneration.get() == generationAtRelease) {
-                clearAndDisconnectOnMain(stopService = true)
+                clearAndDisconnectOnMain(stopService = stopService)
             }
             scopeToCancel.coroutineContext[Job]?.cancel()
         }
@@ -782,11 +791,6 @@ internal constructor(
             player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
             player.playbackState != Player.STATE_IDLE &&
             player.playbackState != Player.STATE_ENDED
-
-    internal companion object {
-        internal const val MIN_SPEED = 0.50f
-        internal const val MAX_SPEED = 3.50f
-    }
 }
 
 private class AdaptingControllerFuture(private val delegate: ListenableFuture<MediaController>) :
@@ -840,7 +844,7 @@ internal suspend fun <T> awaitListenableFuture(
 }
 
 internal fun defaultAllowedLocalAudioDirs(offlineMediaRoot: File): List<File> =
-    listOf(File(offlineMediaRoot, "items"))
+    MediaStorageLayout(offlineMediaRoot).allowedAudioDirs()
 
 internal fun defaultPlaybackUri(source: String): Uri =
     if (source.startsWith("/")) {

@@ -3,12 +3,11 @@ package com.grayvines.roche.data.feeds
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.moveFileAtomically
-import com.grayvines.roche.core.resolveSafeChildFile
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.core.sanitizeCacheFileName
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.media.ITEMS_SUBDIR
+import com.grayvines.roche.media.MEDIA_TMP_SUFFIX
+import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import java.io.File
 import java.io.InputStream
@@ -20,35 +19,66 @@ import kotlinx.coroutines.withContext
 private const val PDF_COPY_BUFFER_BYTES = 16 * 1024
 private const val MAX_SHARED_PDF_BYTES = 50L * 1024L * 1024L
 internal const val MAX_TOTAL_SHARED_PDF_BYTES = 250L * 1024L * 1024L
-private val sharedPdfWriteMutex = Mutex()
 
-@Suppress("LongParameterList")
-internal suspend fun copySharedPdfStreamToCache(
-    dao: RocheDao,
-    writeLock: DbWriteLock,
-    cacheDir: File?,
-    itemId: String,
-    stream: InputStream,
-    allowOverwriteExisting: Boolean = false,
-): Boolean =
-    withContext(Dispatchers.IO) {
-        val copied =
-            if (cacheDir == null) {
-                runCatching { stream.close() }
-                false
-            } else {
-                writeSharedPdfToItemDir(
-                    rootDir = cacheDir,
-                    itemId = itemId,
-                    stream = stream,
-                    allowOverwriteExisting = allowOverwriteExisting,
-                )
+/**
+ * Serializes shared-PDF staging, validation, and disk-quota enforcement under an instance-owned
+ * [Mutex] so concurrent share intents share one write barrier without silent per-call locks.
+ */
+internal class SharedPdfCacheStore(
+    private val cacheDir: File?,
+    private val writeMutex: Mutex = Mutex(),
+) {
+    internal suspend fun copyStreamToCache(
+        dao: RocheDao,
+        writeLock: DbWriteLock,
+        itemId: String,
+        stream: InputStream,
+        allowOverwriteExisting: Boolean = false,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            val copied =
+                if (cacheDir == null) {
+                    runCatching { stream.close() }
+                    false
+                } else {
+                    writeToItemDir(
+                        itemId = itemId,
+                        stream = stream,
+                        allowOverwriteExisting = allowOverwriteExisting,
+                    )
+                }
+            if (copied) {
+                writeLock.withLock { dao.updateItemCachedOffline(itemId, true) }
             }
-        if (copied) {
-            writeLock.withLock { dao.updateItemCachedOffline(itemId, true) }
+            copied
         }
-        copied
+
+    internal suspend fun writeToItemDir(
+        itemId: String,
+        stream: InputStream,
+        allowOverwriteExisting: Boolean = false,
+        maxTotalPdfBytes: Long = MAX_TOTAL_SHARED_PDF_BYTES,
+    ): Boolean = runSuspendCatching {
+        val rootDir = cacheDir
+        if (rootDir == null) {
+            runCatching { stream.close() }
+            false
+        } else {
+            stream.use { input ->
+                writeMutex.withLock {
+                    writeSharedPdfStreamLocked(
+                        rootDir = rootDir,
+                        itemId = itemId,
+                        input = input,
+                        allowOverwriteExisting = allowOverwriteExisting,
+                        maxTotalPdfBytes = maxTotalPdfBytes,
+                    )
+                }
+            }
+        }
     }
+        .getOrDefault(false)
+}
 
 internal suspend fun writeSharedPdfToItemDir(
     rootDir: File,
@@ -56,36 +86,26 @@ internal suspend fun writeSharedPdfToItemDir(
     stream: InputStream,
     allowOverwriteExisting: Boolean = false,
     maxTotalPdfBytes: Long = MAX_TOTAL_SHARED_PDF_BYTES,
-): Boolean = runSuspendCatching {
-    stream.use { input ->
-        sharedPdfWriteMutex.withLock {
-            writeSharedPdfStreamLocked(
-                rootDir = rootDir,
-                itemId = itemId,
-                input = input,
-                allowOverwriteExisting = allowOverwriteExisting,
-                maxTotalPdfBytes = maxTotalPdfBytes,
-            )
-        }
-    }
-}
-    .getOrDefault(false)
+): Boolean =
+    SharedPdfCacheStore(cacheDir = rootDir)
+        .writeToItemDir(
+            itemId = itemId,
+            stream = stream,
+            allowOverwriteExisting = allowOverwriteExisting,
+            maxTotalPdfBytes = maxTotalPdfBytes,
+        )
 
-private fun writeSharedPdfStreamLocked(
+internal fun writeSharedPdfStreamLocked(
     rootDir: File,
     itemId: String,
     input: InputStream,
     allowOverwriteExisting: Boolean,
     maxTotalPdfBytes: Long,
 ): Boolean {
-    val safeItemId = sanitizeCacheFileName(itemId)
-    if (safeItemId != itemId.trim()) return false
-    val itemsRoot = File(rootDir, ITEMS_SUBDIR).apply { mkdirs() }
-    val itemDir = resolveSafeChildFile(itemsRoot, safeItemId).apply { mkdirs() }
-    val targetFile = File(itemDir, SHARED_PDF_FILENAME).canonicalFile
-    check(targetFile.parentFile == itemDir.canonicalFile) {
-        "Resolved PDF path escapes item directory"
-    }
+    val layout = MediaStorageLayout(rootDir)
+    val targetFile = layout.sharedPdfFile(itemId, createParent = true) ?: return false
+    val itemDir = targetFile.parentFile ?: return false
+    val itemsRoot = layout.itemsDir ?: return false
     if (!allowOverwriteExisting && targetFile.exists()) return false
     val existingBytes = totalCachedPdfBytes(itemsRoot, excludeFile = targetFile)
     val remainingQuota = (maxTotalPdfBytes - existingBytes).coerceAtLeast(0L)
@@ -100,7 +120,7 @@ private fun writeBoundedTempPdfAndMove(
     targetFile: File,
     maxBytes: Long,
 ): Boolean {
-    val tempFile = File(itemDir, "$SHARED_PDF_FILENAME.${System.nanoTime()}.tmp")
+    val tempFile = File(itemDir, "$SHARED_PDF_FILENAME.${System.nanoTime()}$MEDIA_TMP_SUFFIX")
     return try {
         val totalBytes = copyBoundedStreamToFile(input, tempFile, maxBytes)
         if (totalBytes <= 0L) {

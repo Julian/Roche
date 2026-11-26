@@ -47,6 +47,7 @@ data class HttpRequest(
     val expectBinary: Boolean = false,
     val requirePublicIp: Boolean = false,
     val maxResponseBytes: Int? = null,
+    val requireImageContentType: Boolean = false,
 )
 
 @Suppress("ArrayInDataClass")
@@ -66,12 +67,10 @@ fun interface HttpTransport {
         maxBytes: Long,
     ): Boolean =
         streamTransportResponseToFile(
-            this,
-            request.url,
-            targetFile,
-            maxBytes,
-            request.headers,
-            request.requirePublicIp,
+            transport = this,
+            request = request,
+            targetFile = targetFile,
+            maxBytes = maxBytes,
         )
 }
 
@@ -94,9 +93,6 @@ class HttpEngineTransport(
         Executors.newScheduledThreadPool(HTTP_ENGINE_CALLBACK_THREADS) { runnable ->
             Thread(runnable, "roche-http-engine").apply { isDaemon = true }
         }
-
-    internal val sharedHttpEngine: HttpEngine
-        get() = httpEngine
 
     override suspend fun execute(request: HttpRequest): HttpResponse =
         withContext(Dispatchers.IO) { executeFollowingRedirects(request) }
@@ -224,7 +220,7 @@ class HttpEngineTransport(
         var currentRequest: HttpRequest? = initialRequest
         var hop = 0
         var succeeded = false
-        while (currentRequest != null && hop <= AUDIO_MAX_REDIRECTS && !succeeded) {
+        while (currentRequest != null && hop <= STREAM_MAX_REDIRECTS && !succeeded) {
             currentCoroutineContext().ensureActive()
             val activeRequest = currentRequest
             val sanitizedUrl = runCatching {
@@ -249,7 +245,7 @@ class HttpEngineTransport(
                             statusCode = hopResult.statusCode,
                             location = hopResult.location,
                             hop = hop,
-                            maxRedirects = AUDIO_MAX_REDIRECTS,
+                            maxRedirects = STREAM_MAX_REDIRECTS,
                         )
                     }
                 }
@@ -284,6 +280,7 @@ class HttpEngineTransport(
                     sink = sink,
                     watchdog = watchdog,
                     continuation = continuation,
+                    requireImageContentType = request.requireImageContentType,
                 )
             callbackRef.set(callback)
             continuation.invokeOnCancellation { callback.cancelFromCoroutine() }
@@ -295,7 +292,7 @@ class HttpEngineTransport(
                         if (!continuation.isActive) {
                             callback.closeAndDeletePartFile()
                         } else {
-                            watchdog.arm(AUDIO_CONNECT_TIMEOUT_MS)
+                            watchdog.arm(STREAM_CONNECT_TIMEOUT_MS)
                             runCatching { urlRequest.start() }
                                 .onSuccess { callback.markRequestStarted(urlRequest) }
                                 .onFailure {
@@ -617,6 +614,7 @@ internal class StreamingUrlRequestCallback(
     private val sink: StreamFileSink,
     watchdog: HopWatchdog,
     continuation: CancellableContinuation<StreamHopResult>,
+    private val requireImageContentType: Boolean = false,
 ) : BaseUrlRequestCallback<StreamHopResult>(watchdog, continuation) {
     @Volatile private var aborted: Boolean = false
     @Volatile private var bytesWritten: Long = 0L
@@ -668,15 +666,20 @@ internal class StreamingUrlRequestCallback(
     override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
         val status = info.httpStatusCode
         val declaredLength = parseResponseContentLength(info)
+        val contentType =
+            info.headers.asList
+                .firstOrNull { (name, _) -> name.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
+                ?.value
         val invalidResponse =
             status !in HTTP_OK_START..HTTP_OK_END ||
-                declaredLength != null && declaredLength > sink.maxBytes
+                declaredLength != null && declaredLength > sink.maxBytes ||
+                requireImageContentType && !isAllowedImageContentType(contentType)
         if (invalidResponse) {
             aborted = true
             watchdog.cancel()
             request.cancel()
         } else {
-            armReadAndContinue(request, readBuffer, AUDIO_READ_TIMEOUT_MS)
+            armReadAndContinue(request, readBuffer, STREAM_READ_TIMEOUT_MS)
         }
     }
 
@@ -690,7 +693,7 @@ internal class StreamingUrlRequestCallback(
             watchdog.cancel()
             request.cancel()
         } else {
-            armReadAndContinue(request, byteBuffer, AUDIO_READ_TIMEOUT_MS)
+            armReadAndContinue(request, byteBuffer, STREAM_READ_TIMEOUT_MS)
         }
     }
 
@@ -906,11 +909,11 @@ internal const val MAX_RESPONSE_CHARS = 64 * 1024 * 1024
 internal const val MAX_MEDIA_BYTES = 50 * 1024 * 1024
 internal const val MAX_AUDIO_ENCLOSURE_BYTES = 500L * 1024L * 1024L
 internal const val MAX_REDIRECTS = 5
-private const val AUDIO_MAX_REDIRECTS = 5
+private const val STREAM_MAX_REDIRECTS = 5
 private const val CONNECT_TIMEOUT_MS = 10_000L
 internal const val READ_TIMEOUT_MS = 15_000L
-private const val AUDIO_CONNECT_TIMEOUT_MS = 15_000L
-internal const val AUDIO_READ_TIMEOUT_MS = 60_000L
+private const val STREAM_CONNECT_TIMEOUT_MS = 15_000L
+internal const val STREAM_READ_TIMEOUT_MS = 60_000L
 
 internal fun shouldRewriteRedirectToGet(method: String, statusCode: Int): Boolean =
     when (statusCode) {
@@ -985,25 +988,28 @@ internal fun isSameOriginHost(firstUrl: String, secondUrl: String): Boolean = ru
 
 internal suspend fun streamTransportResponseToFile(
     transport: HttpTransport,
-    trimmedUrl: String,
+    request: HttpRequest,
     targetFile: File,
     maxBytes: Long,
-    headers: Map<String, String>,
-    requirePublicIp: Boolean = false,
 ): Boolean {
     val response =
         transport.execute(
             HttpRequest(
                 method = "GET",
-                url = trimmedUrl,
-                headers = headers,
+                url = request.url,
+                headers = request.headers,
                 expectBinary = true,
-                requirePublicIp = requirePublicIp,
+                requirePublicIp = request.requirePublicIp,
+                requireImageContentType = request.requireImageContentType,
             )
         )
+    val contentTypeAllowed =
+        !request.requireImageContentType ||
+            isAllowedImageContentType(response.headerValue(HEADER_CONTENT_TYPE))
     val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
     val valid =
         response.statusCode in HTTP_OK_START..HTTP_OK_END &&
+            contentTypeAllowed &&
             bytes.isNotEmpty() &&
             bytes.size <= maxBytes
     return if (!valid) {

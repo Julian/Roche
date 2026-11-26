@@ -148,6 +148,12 @@ interface AudioPlayerBackend {
     fun isPlaying(): Boolean
 
     fun release()
+
+    /**
+     * Detaches local backend state/connection after an external MediaSession/service stop without
+     * sending a redundant stop-and-release command back to the service.
+     */
+    fun detachAfterExternalStop() = Unit
 }
 
 @Suppress("LongParameterList")
@@ -296,6 +302,7 @@ class PodcastPlayerController(
     }
 
     internal fun handleBackendSpeedChanged(speed: Float) {
+        if (!_state.value.hasActiveEpisode) return
         val clamped = clampPlaybackSpeed(speed)
         if (abs(clamped - _state.value.playbackSpeed) <= SPEED_CHANGE_EPSILON) return
         _state.update { it.copy(playbackSpeed = clamped) }
@@ -621,6 +628,19 @@ class PodcastPlayerController(
     }
 
     fun stopAndClear() {
+        resetControllerState(releaseBackend = true)
+    }
+
+    /**
+     * Resets controller state after an external MediaSession/service stop and detaches the backend
+     * locally without calling [AudioPlayerBackend.release], preventing a redundant STOP_AND_RELEASE
+     * loop back to the service.
+     */
+    internal fun clearStateAfterExternalStop() {
+        resetControllerState(releaseBackend = false)
+    }
+
+    private fun resetControllerState(releaseBackend: Boolean) {
         tickerJob?.cancel()
         pausedAtEpochMs = null
         pendingResumeProgress = null
@@ -628,7 +648,11 @@ class PodcastPlayerController(
         backendFailed = false
         lastPersistedEntryId = null
         lastPersistedProgress = -1.0
-        backend.release()
+        if (releaseBackend) {
+            backend.release()
+        } else {
+            backend.detachAfterExternalStop()
+        }
         _state.value = PodcastPlayerState()
     }
 

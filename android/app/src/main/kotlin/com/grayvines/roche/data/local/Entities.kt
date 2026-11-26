@@ -522,6 +522,11 @@ data class ItemTagRow(
     val tagId: String,
 )
 
+data class ItemTagNameRow(
+    val itemId: String,
+    val name: String,
+)
+
 data class SearchSnippetRow(
     val entryId: String,
     val excerpt: String,

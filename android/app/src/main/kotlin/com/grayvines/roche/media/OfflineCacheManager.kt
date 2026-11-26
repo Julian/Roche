@@ -12,7 +12,6 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.normalizeTagName
-import com.grayvines.roche.core.resolveSafeChildFile
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.InboxItemRow
@@ -30,12 +29,17 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,33 +55,97 @@ internal class OfflineCacheManager(
     private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     private val maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
 ) {
-    private val activeCacheTokens = ConcurrentHashMap<String, Long>()
-    private val tokenSequence = AtomicLong(0L)
+    private val layout = MediaStorageLayout(cacheDir)
+    private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
+    private val itemLocks = KeyedMutexMap()
     private val quotaMutex = Mutex()
     private val _inFlightEntryIds = MutableStateFlow<Set<String>>(emptySet())
     internal val inFlightEntryIds: StateFlow<Set<String>> = _inFlightEntryIds.asStateFlow()
 
+    private class DownloadFlight(val cancelJob: CompletableJob) {
+        val result = CompletableDeferred<Boolean>()
+    }
+
     private fun publishInFlightIds() {
-        _inFlightEntryIds.value = activeCacheTokens.keys.toSet()
+        _inFlightEntryIds.value = activeFlights.keys.toSet()
     }
 
     internal suspend fun setOfflineCacheState(itemId: String, enabled: Boolean): Boolean {
         if (!enabled) {
-            activeCacheTokens.remove(itemId)
-            publishInFlightIds()
-            writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
-            evictCachedItemFiles(itemId)
-            return false
+            return disableOfflineCache(itemId)
         }
-        val attemptToken = tokenSequence.incrementAndGet()
-        activeCacheTokens[itemId] = attemptToken
+        val cancelJob = Job(currentCoroutineContext()[Job])
+        val candidate = DownloadFlight(cancelJob)
+        val existing = activeFlights.putIfAbsent(itemId, candidate)
+        if (existing != null) {
+            cancelJob.cancel()
+            return existing.result.await()
+        }
         publishInFlightIds()
-        return try {
-            populateOfflineCache(itemId = itemId, attemptToken = attemptToken)
-        } finally {
-            activeCacheTokens.remove(itemId, attemptToken)
-            publishInFlightIds()
+        return executeDownloadFlight(itemId, candidate)
+    }
+
+    private suspend fun disableOfflineCache(itemId: String): Boolean {
+        val removed = activeFlights.remove(itemId)
+        removed?.cancelJob?.cancel()
+        publishInFlightIds()
+        itemLocks.withKeyLock(itemId) {
+            if (activeFlights[itemId] == null) {
+                writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
+                evictCachedItemFilesLocked(itemId)
+            }
         }
+        return false
+    }
+
+    private suspend fun executeDownloadFlight(itemId: String, flight: DownloadFlight): Boolean {
+        var outcome = false
+        var failure: Throwable? = null
+        try {
+            val result =
+                try {
+                    runSuspendCatching {
+                        withContext(flight.cancelJob) {
+                            itemLocks.withKeyLock(itemId) {
+                                if (isFlightActive(itemId, flight)) {
+                                    populateOfflineCache(itemId = itemId, flight = flight)
+                                } else {
+                                    false
+                                }
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    if (currentCoroutineContext().isActive && flight.cancelJob.isCancelled) {
+                        Result.success(false)
+                    } else {
+                        throw ce
+                    }
+                }
+            outcome = result.getOrDefault(false)
+            failure = result.exceptionOrNull()
+            if (outcome) {
+                // Run quota eviction strictly after releasing itemLocks[itemId] and outside
+                // flight.cancelJob so global lock order stays acyclic:
+                // quotaMutex -> itemLocks[*] -> writeLock.
+                runSuspendCatching { enforceOfflineDiskQuota(protectedItemId = itemId) }
+                    .onFailure { err ->
+                        RocheLog.warn(LOG_TAG, "Failed to enforce offline cache quota", err)
+                    }
+            }
+        } finally {
+            flight.cancelJob.complete()
+            activeFlights.remove(itemId, flight)
+            publishInFlightIds()
+            val err = failure
+            if (err != null) {
+                flight.result.completeExceptionally(err)
+            } else {
+                flight.result.complete(outcome)
+            }
+        }
+        failure?.let { throw it }
+        return outcome
     }
 
     internal suspend fun hydrateItemForReader(itemId: String) {
@@ -101,27 +169,27 @@ internal class OfflineCacheManager(
             }
     }
 
-    private fun isCacheAttemptActive(itemId: String, attemptToken: Long): Boolean =
-        activeCacheTokens[itemId] == attemptToken
+    private fun isFlightActive(itemId: String, flight: DownloadFlight): Boolean =
+        activeFlights[itemId] === flight
 
-    private suspend fun populateOfflineCache(itemId: String, attemptToken: Long): Boolean {
+    private suspend fun populateOfflineCache(itemId: String, flight: DownloadFlight): Boolean {
         if (dao.getItemById(itemId) == null) return false
         val currentSettings = settings.settings.first()
         val serverUrl = currentSettings.serverUrl
         val token = currentSettings.bearerToken
         val hydrated =
             if (serverUrl.isNotBlank() && token.isNotBlank()) {
-                hydrateItemDetailBestEffort(serverUrl, token, itemId, attemptToken)
+                hydrateItemDetailBestEffort(serverUrl, token, itemId, flight)
             } else {
                 null
             }
         val latest = dao.getItemById(itemId)
-        if (!isCacheAttemptActive(itemId, attemptToken) || latest == null) {
-            return abortOfflineCacheAttempt(itemId)
+        if (!isFlightActive(itemId, flight) || latest == null) {
+            return abortOfflineCacheAttempt(itemId, flight)
         }
         val audioUrl = resolveOfflineAudioUrl(hydrated, latest)
         val audioEnclosureCached =
-            !audioUrl.isNullOrBlank() && cacheAudioEnclosure(itemId, audioUrl, attemptToken)
+            !audioUrl.isNullOrBlank() && cacheAudioEnclosure(itemId, audioUrl, flight)
         val cachedPrimaryMediaCount =
             cacheItemMediaBestEffort(
                 serverUrl = serverUrl,
@@ -129,7 +197,7 @@ internal class OfflineCacheManager(
                 itemId = itemId,
                 thumbnailMediaId = hydrated?.thumbnailMediaId ?: latest.thumbnailMediaId,
                 externalImageUrls = collectExternalImageUrls(hydrated, latest),
-                attemptToken = attemptToken,
+                flight = flight,
             )
         val mediaReady =
             isRequiredMediaCached(
@@ -138,21 +206,18 @@ internal class OfflineCacheManager(
                 audioEnclosureCached = audioEnclosureCached,
                 cachedPrimaryMediaCount = cachedPrimaryMediaCount,
             )
-        return finalizeOfflineCacheAttempt(itemId, attemptToken, mediaReady)
+        return finalizeOfflineCacheAttempt(itemId, flight, mediaReady)
     }
 
     private suspend fun finalizeOfflineCacheAttempt(
         itemId: String,
-        attemptToken: Long,
+        flight: DownloadFlight,
         mediaReady: Boolean,
     ): Boolean {
         val committed =
-            if (mediaReady && isCacheAttemptActive(itemId, attemptToken)) {
+            if (mediaReady && isFlightActive(itemId, flight)) {
                 writeLock.withLock {
-                    if (
-                        isCacheAttemptActive(itemId, attemptToken) &&
-                            dao.getItemById(itemId) != null
-                    ) {
+                    if (isFlightActive(itemId, flight) && dao.getItemById(itemId) != null) {
                         dao.updateItemCachedOffline(itemId, true)
                         true
                     } else {
@@ -163,16 +228,18 @@ internal class OfflineCacheManager(
                 false
             }
         return if (committed) {
-            enforceOfflineDiskQuota(protectedItemId = itemId)
             true
         } else {
-            abortOfflineCacheAttempt(itemId)
+            abortOfflineCacheAttempt(itemId, flight)
         }
     }
 
-    private suspend fun abortOfflineCacheAttempt(itemId: String): Boolean {
-        writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
-        evictCachedItemFiles(itemId)
+    private suspend fun abortOfflineCacheAttempt(itemId: String, flight: DownloadFlight): Boolean {
+        val current = activeFlights[itemId]
+        if (current == null || current === flight) {
+            writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
+            evictCachedItemFilesLocked(itemId)
+        }
         return false
     }
 
@@ -192,20 +259,24 @@ internal class OfflineCacheManager(
     private suspend fun cacheAudioEnclosure(
         itemId: String,
         audioUrl: String,
-        attemptToken: Long,
+        flight: DownloadFlight,
     ): Boolean {
         val targetFile =
-            cacheDir
-                ?.takeIf { isCacheAttemptActive(itemId, attemptToken) }
-                ?.let { resolveTargetItemMediaFile(it, itemId, AUDIO_ENCLOSURE_FILE_NAME) }
-                ?: return false
+            if (isFlightActive(itemId, flight)) {
+                withContext(Dispatchers.IO) {
+                    layout.audioEnclosureFile(itemId, createParent = true)
+                }
+            } else {
+                null
+            } ?: return false
         val streamed = publicWebFetcher.streamBinaryToFile(audioUrl, targetFile)
         val valid =
             streamed &&
-                isCacheAttemptActive(itemId, attemptToken) &&
+                isFlightActive(itemId, flight) &&
                 withContext(Dispatchers.IO) { targetFile.isFile && targetFile.length() > 0L }
-        if (!valid && !isCacheAttemptActive(itemId, attemptToken)) {
-            evictCachedItemFiles(itemId)
+        val current = activeFlights[itemId]
+        if (!valid && (current == null || current === flight)) {
+            evictCachedItemFilesLocked(itemId)
         }
         return valid
     }
@@ -214,11 +285,11 @@ internal class OfflineCacheManager(
         serverUrl: String,
         token: String,
         itemId: String,
-        attemptToken: Long,
+        flight: DownloadFlight,
     ): InboxItemRow? = runSuspendCatching {
-        if (!isCacheAttemptActive(itemId, attemptToken)) return null
+        if (!isFlightActive(itemId, flight)) return null
         val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-        if (!isCacheAttemptActive(itemId, attemptToken)) return null
+        if (!isFlightActive(itemId, flight)) return null
         applyHydratedDetail(itemId, detail)
     }
         .getOrNull()
@@ -264,9 +335,9 @@ internal class OfflineCacheManager(
         itemId: String,
         thumbnailMediaId: String?,
         externalImageUrls: List<String> = emptyList(),
-        attemptToken: Long,
+        flight: DownloadFlight,
     ): Int {
-        val rootDir = cacheDir ?: return 0
+        if (cacheDir == null) return 0
         val hasServerAuth = serverUrl.isNotBlank() && token.isNotBlank()
         val remoteMedia =
             if (hasServerAuth) {
@@ -290,17 +361,16 @@ internal class OfflineCacheManager(
 
         var cachedPrimaryCount = 0
         for (mediaId in eligibleIds) {
-            if (!isCacheAttemptActive(itemId, attemptToken)) break
+            if (!isFlightActive(itemId, flight)) break
             val isThumbnail = mediaId in thumbnailIds
             val cached =
                 downloadAndCacheSingleMedia(
-                    rootDir = rootDir,
                     serverUrl = serverUrl,
                     token = token,
                     itemId = itemId,
                     mediaId = mediaId,
                     isThumbnail = isThumbnail,
-                    attemptToken = attemptToken,
+                    flight = flight,
                 )
             if (cached && !isThumbnail) {
                 cachedPrimaryCount++
@@ -310,18 +380,18 @@ internal class OfflineCacheManager(
             cacheExternalThumbBestEffort(
                 itemId = itemId,
                 thumbnailUrl = imageUrl,
-                attemptToken = attemptToken,
+                flight = flight,
             )
         }
-        return if (isCacheAttemptActive(itemId, attemptToken)) cachedPrimaryCount else 0
+        return if (isFlightActive(itemId, flight)) cachedPrimaryCount else 0
     }
 
     private suspend fun cacheExternalThumbBestEffort(
         itemId: String,
         thumbnailUrl: String,
-        attemptToken: Long,
+        flight: DownloadFlight,
     ) {
-        if (!isCacheAttemptActive(itemId, attemptToken)) return
+        if (!isFlightActive(itemId, flight)) return
         val fetched =
             publicWebFetcher.fetchImageBytes(
                 imageUrl = thumbnailUrl,
@@ -329,26 +399,26 @@ internal class OfflineCacheManager(
             )
         val bytes = fetched?.takeIf { it.isNotEmpty() && it.size <= MAX_OFFLINE_THUMBNAIL_BYTES }
         if (bytes == null) return
-        if (isCacheAttemptActive(itemId, attemptToken)) {
+        if (isFlightActive(itemId, flight)) {
             runSuspendCatching { thumbnailDiskCache.writeBytes(thumbnailUrl, bytes) }
         }
     }
 
     @Suppress("LongParameterList")
     private suspend fun downloadAndCacheSingleMedia(
-        rootDir: File,
         serverUrl: String,
         token: String,
         itemId: String,
         mediaId: String,
         isThumbnail: Boolean,
-        attemptToken: Long,
+        flight: DownloadFlight,
     ): Boolean {
         val targetFile =
-            if (isCacheAttemptActive(itemId, attemptToken)) {
-                resolveTargetItemMediaFile(rootDir, itemId, mediaId)
+            if (isFlightActive(itemId, flight)) {
+                withContext(Dispatchers.IO) {
+                    layout.itemMediaFile(itemId = itemId, fileName = mediaId, createParent = true)
+                }
             } else {
-                evictCachedItemFiles(itemId)
                 null
             } ?: return false
         val streamed =
@@ -359,24 +429,30 @@ internal class OfflineCacheManager(
                 targetFile = targetFile,
                 maxBytes = MAX_OFFLINE_MEDIA_BYTES,
             )
-        val stillActive = isCacheAttemptActive(itemId, attemptToken)
-        if (!stillActive) {
-            evictCachedItemFiles(itemId)
-        } else if (streamed && isThumbnail) {
+        val stillActive = isFlightActive(itemId, flight)
+        val current = activeFlights[itemId]
+        if (!stillActive && (current == null || current === flight)) {
+            evictCachedItemFilesLocked(itemId)
+        } else if (stillActive && streamed && isThumbnail) {
             runSuspendCatching { thumbnailDiskCache.copyFromFile(mediaId, targetFile) }
         }
         return streamed && stillActive
     }
 
     internal suspend fun evictCachedItemFiles(itemId: String) {
-        val rootDir = cacheDir ?: return
-        withContext(Dispatchers.IO) {
-            runSuspendCatching {
-                val itemsRoot = File(rootDir, ITEMS_SUBDIR)
-                if (itemsRoot.exists()) {
-                    resolveSafeChildFile(itemsRoot, itemId).deleteRecursively()
-                }
+        val removed = activeFlights.remove(itemId)
+        removed?.cancelJob?.cancel()
+        publishInFlightIds()
+        itemLocks.withKeyLock(itemId) {
+            if (activeFlights[itemId] == null) {
+                evictCachedItemFilesLocked(itemId)
             }
+        }
+    }
+
+    private suspend fun evictCachedItemFilesLocked(itemId: String) {
+        withContext(Dispatchers.IO) {
+            runSuspendCatching { layout.itemDir(itemId)?.deleteRecursively() }
                 .onFailure { err ->
                     RocheLog.warn(LOG_TAG, "Failed to evict offline files for $itemId", err)
                 }
@@ -384,28 +460,24 @@ internal class OfflineCacheManager(
     }
 
     internal suspend fun cachedBytesByEntryId(): Map<String, Long> {
-        val rootDir = cacheDir ?: return emptyMap()
+        val itemsRoot = layout.itemsDir ?: return emptyMap()
         return withContext(Dispatchers.IO) {
-            scanCachedItemDirectories(File(rootDir, ITEMS_SUBDIR)).associate {
-                it.itemId to it.sizeBytes
-            }
+            scanCachedItemDirectories(itemsRoot).associate { it.itemId to it.sizeBytes }
         }
     }
 
     internal suspend fun totalOfflineCacheBytes(): Long = cachedBytesByEntryId().values.sum()
 
     internal suspend fun enforceOfflineDiskQuota(protectedItemId: String? = null) {
-        val rootDir = cacheDir ?: return
+        val itemsRoot = layout.itemsDir ?: return
         if (maxOfflineCacheBytes <= 0L) return
         quotaMutex.withLock {
-            val itemsRoot = File(rootDir, ITEMS_SUBDIR)
             val entries = withContext(Dispatchers.IO) { scanCachedItemDirectories(itemsRoot) }
             val totalBytes = entries.sumOf { it.sizeBytes }
             if (totalBytes > maxOfflineCacheBytes) {
                 val archivedIds = loadArchivedEntryIds()
                 val localPdfIds = loadLocalPdfEntryIds(entries.map { it.itemId })
-                val protectedIds =
-                    activeCacheTokens.keys + localPdfIds + listOfNotNull(protectedItemId)
+                val protectedIds = activeFlights.keys + localPdfIds + listOfNotNull(protectedItemId)
                 val candidates = sortQuotaEvictionCandidates(entries, protectedIds, archivedIds)
                 evictCandidatesUntilUnderQuota(candidates, totalBytes)
             }
@@ -446,8 +518,7 @@ internal class OfflineCacheManager(
         for (candidate in candidates) {
             if (remainingBytes <= maxOfflineCacheBytes) break
             if (
-                !activeCacheTokens.containsKey(candidate.itemId) &&
-                    evictSingleQuotaCandidate(candidate)
+                !activeFlights.containsKey(candidate.itemId) && evictSingleQuotaCandidate(candidate)
             ) {
                 remainingBytes = (remainingBytes - candidate.sizeBytes).coerceAtLeast(0L)
             }
@@ -455,18 +526,20 @@ internal class OfflineCacheManager(
     }
 
     private suspend fun evictSingleQuotaCandidate(candidate: CachedItemDirInfo): Boolean =
-        writeLock.withLock {
-            if (activeCacheTokens.containsKey(candidate.itemId)) {
-                false
-            } else {
-                val deleted =
-                    withContext(Dispatchers.IO) {
-                        runCatching { candidate.dir.deleteRecursively() }.getOrDefault(false)
+        itemLocks.withKeyLock(candidate.itemId) {
+            writeLock.withLock {
+                if (activeFlights.containsKey(candidate.itemId)) {
+                    false
+                } else {
+                    val deleted =
+                        withContext(Dispatchers.IO) {
+                            runCatching { candidate.dir.deleteRecursively() }.getOrDefault(false)
+                        }
+                    if (deleted) {
+                        dao.updateItemCachedOffline(candidate.itemId, false)
                     }
-                if (deleted) {
-                    dao.updateItemCachedOffline(candidate.itemId, false)
+                    deleted
                 }
-                deleted
             }
         }
 }
@@ -558,22 +631,6 @@ internal fun isRequiredMediaCached(
     }
 }
 
-internal suspend fun resolveTargetItemMediaFile(
-    rootDir: File,
-    itemId: String,
-    fileName: String,
-): File? =
-    withContext(Dispatchers.IO) {
-        runSuspendCatching {
-            val itemsRoot = File(rootDir, ITEMS_SUBDIR)
-            itemsRoot.mkdirs()
-            val itemDir = resolveSafeChildFile(itemsRoot, itemId)
-            itemDir.mkdirs()
-            resolveSafeChildFile(itemDir, fileName)
-        }
-            .getOrNull()
-    }
-
 private fun String?.nonBlankOr(fallback: String?): String? =
     this?.takeIf { it.isNotBlank() } ?: fallback
 
@@ -639,20 +696,11 @@ internal fun diskCacheKey(mediaOrUrl: String): String =
         mediaOrUrl
     }
 
-internal fun resolveCachedAudioFile(cacheDir: File?, itemId: String): File? {
-    val rootDir = cacheDir ?: return null
-    return runCatching {
-        val itemsRoot = File(rootDir, ITEMS_SUBDIR)
-        if (!itemsRoot.exists()) return null
-        val itemDir = resolveSafeChildFile(itemsRoot, itemId)
-        val audioFile = resolveSafeChildFile(itemDir, AUDIO_ENCLOSURE_FILE_NAME)
-        audioFile.takeIf { it.isFile && it.length() > 0L }
+internal fun resolveCachedAudioFile(cacheDir: File?, itemId: String): File? =
+    MediaStorageLayout(cacheDir).audioEnclosureFile(itemId)?.takeIf {
+        it.isFile && it.length() > 0L
     }
-        .getOrNull()
-}
 
-internal const val THUMBNAILS_SUBDIR = "thumbnails"
-internal const val AUDIO_ENCLOSURE_FILE_NAME = "audio_enclosure"
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_PODCAST = "podcast"
 private const val AUTO_DOWNLOAD_FEED_CHUNK_SIZE = 500

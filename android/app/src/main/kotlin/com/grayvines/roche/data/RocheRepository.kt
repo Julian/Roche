@@ -215,6 +215,15 @@ internal constructor(
         resolveCollectionDrawStreaming(draw, includeWikipedia = draw.wikipediaUrl.isNullOrBlank())
     }
 
+    internal suspend fun loadInboxEntry(entryId: String): InboxEntry? =
+        inbox.loadInboxEntry(entryId)
+
+    internal suspend fun loadInboxEntriesByIds(entryIds: List<String>): List<InboxEntry> =
+        inbox.loadInboxEntriesByIds(entryIds)
+
+    internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
+        feeds.loadFeedPlaybackTarget(feedId)
+
     internal suspend fun searchDeepEntries(rawQuery: String): List<InboxEntry> =
         inbox.searchDeepEntries(rawQuery)
 
