@@ -49,19 +49,16 @@ internal suspend fun witnessRemoteHlcInDao(
     nodeId: String,
     remoteHlcValues: Iterable<String?>,
     nowMs: Long = System.currentTimeMillis(),
-): String {
-    var next = ""
-    dao.executeInTransaction {
-        val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
-        val clock = HlcClock(nodeId, dbPrev)
-        var witnessedAny = false
-        for (raw in remoteHlcValues) {
-            val parsed = HlcTimestamp.parse(raw) ?: continue
-            clock.witness(parsed, nowMs)
-            witnessedAny = true
-        }
-        next = (if (witnessedAny) clock.current() else null)?.encode() ?: clock.tick(nowMs).encode()
-        dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
+): String = dao.executeInTransaction {
+    val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
+    val clock = HlcClock(nodeId, dbPrev)
+    var witnessedAny = false
+    for (raw in remoteHlcValues) {
+        val parsed = HlcTimestamp.parse(raw) ?: continue
+        clock.witness(parsed, nowMs)
+        witnessedAny = true
     }
-    return next
+    val next = (if (witnessedAny) clock.current() else null)?.encode() ?: clock.tick(nowMs).encode()
+    dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
+    next
 }

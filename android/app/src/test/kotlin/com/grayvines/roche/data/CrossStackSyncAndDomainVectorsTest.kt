@@ -27,6 +27,7 @@ import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
@@ -400,7 +401,7 @@ class CrossStackSyncAndDomainVectorsTest {
         assertTrue(scenarios.size >= MIN_PEER_SYNC_SCENARIOS)
         for (scenario in scenarios) {
             ManagedTestDatabase().use { managed ->
-                runPeerSyncScenario(managed.database.dao(), scenario)
+                runPeerSyncScenario(managed.database, scenario)
             }
         }
     }
@@ -444,8 +445,17 @@ internal fun applyRankBoardVectorOp(
         else -> error("Unknown RankBoard op: ${step.op}")
     }
 
-internal suspend fun runPeerSyncScenario(dao: RocheDao, scenario: PeerSyncScenarioVector) {
-    val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "local-peer" })
+internal suspend fun runPeerSyncScenario(
+    database: RocheDatabase,
+    scenario: PeerSyncScenarioVector,
+) {
+    val dao = database.dao()
+    val catalog =
+        CatalogStore(
+            dao = dao,
+            writeLock = database.writeLock,
+            localPeerIdProvider = { "local-peer" },
+        )
     catalog.ensureSystemSeeded()
     seedInitialSyncStateInDao(dao, scenario.initial, scenario.incoming.syncTimestamp)
 
@@ -464,6 +474,7 @@ internal suspend fun runPeerSyncScenario(dao: RocheDao, scenario: PeerSyncScenar
     reconcilePeerSyncResponse(
         dao = dao,
         response = response,
+        writeLock = database.writeLock,
         localPeerId = "local-peer",
         catalogStore = catalog,
     )

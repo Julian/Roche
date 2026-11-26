@@ -60,14 +60,11 @@ internal suspend fun nextLocalHlc(
     dao: RocheDao,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     nowMs: Long = System.currentTimeMillis(),
-): String {
-    var next = ""
-    dao.executeInTransaction {
-        val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
-        next = HlcClock(nodeId, dbPrev).tick(nowMs).encode()
-        dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
-    }
-    return next
+): String = dao.executeInTransaction {
+    val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
+    val next = HlcClock(nodeId, dbPrev).tick(nowMs).encode()
+    dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
+    next
 }
 
 internal fun truncateInboxItemForStorage(item: InboxItemRow): InboxItemRow {
@@ -792,8 +789,7 @@ internal suspend fun RocheDao.enrichEntryMetadataIfPresent(
     )
 }
 
-internal suspend fun RocheDao.applyDocumentEnrichment(patch: DocumentEnrichmentPatch): Boolean {
-    var changed = false
+internal suspend fun RocheDao.applyDocumentEnrichment(patch: DocumentEnrichmentPatch): Boolean =
     executeInTransaction {
         val existingEntry = getEntryById(patch.entryId)
         val isEditableKind =
@@ -801,11 +797,11 @@ internal suspend fun RocheDao.applyDocumentEnrichment(patch: DocumentEnrichmentP
                 !existingEntry.kind.equals(ENTRY_KIND_COLLECTION, ignoreCase = true)
         val userEdited = existingEntry != null && isEntryUserEdited(existingEntry.metadataJson)
         if (isEditableKind && (!userEdited || patch.forceRefresh)) {
-            changed = applyDocumentEnrichmentInTx(existingEntry, patch, userEdited)
+            applyDocumentEnrichmentInTx(existingEntry, patch, userEdited)
+        } else {
+            false
         }
     }
-    return changed
-}
 
 private suspend fun RocheDao.applyDocumentEnrichmentInTx(
     existingEntry: EntryEntity,
@@ -1210,13 +1206,7 @@ internal suspend fun RocheDao.updateFeedUrlGraph(
     newFeedUrl: String,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean {
-    var updated = false
-    executeInTransaction {
-        updated = applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId)
-    }
-    return updated
-}
+): Boolean = executeInTransaction { applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId) }
 
 private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     feedId: String,

@@ -23,6 +23,7 @@ import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
+import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.remote.HttpResponse
@@ -37,6 +38,7 @@ import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.remote.buildPeerSyncRequestPayload
 import com.grayvines.roche.data.remote.parsePeerSyncResponseJson
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
+import com.grayvines.roche.data.sync.TrackedOutgoingSyncBatch
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.data.sync.shouldPeerPollBoard
@@ -358,14 +360,13 @@ class BoardSyncAndStorageTest {
                         stripEntriesFor413Retry(batchA.request).boards.single().snapshotItems
                     )
 
-                    val boardsJson = coreJson.encodeToString(batchA.request.boards)
-                    val statesJson = coreJson.encodeToString(batchA.request.boardItemStates)
-                    val simJson =
-                        """{"server_peer_id":"server","sync_seq":6,""" +
-                            """"server_hlc":"001795460800000-0000-server",""" +
-                            """"sync_timestamp":"2026-11-23T19:06:00Z",""" +
-                            """"boards":$boardsJson,"board_item_states":$statesJson}"""
-                    reconcilePeerSyncResponse(daoB, parsePeerSyncResponseJson(simJson), "peer-b")
+                    val simJson = buildSimulatedBoardSyncJson(batchA)
+                    reconcilePeerSyncResponse(
+                        dao = daoB,
+                        response = parsePeerSyncResponseJson(simJson),
+                        writeLock = peerBDb.database.writeLock,
+                        localPeerId = "peer-b",
+                    )
 
                     val boardOnB = daoB.getBoardById(boardId)!!
                     assertEquals("HN Front Page", boardOnB.title)
@@ -376,20 +377,44 @@ class BoardSyncAndStorageTest {
                         daoB.getBoardItemState(boardId, "42123456")?.seenAt,
                     )
 
-                    val ackResp =
-                        PeerSyncResponseDto(
-                            serverPeerId = "server",
-                            syncSeq = 6L,
-                            serverHlc = "001795460800000-0000-server",
-                            syncTimestamp = "2026-11-23T19:06:00Z",
-                        )
-                    reconcilePeerSyncResponse(daoA, ackResp, "peer-a", sentBatch = batchA)
-                    val ackedA = daoA.getBoardById(boardId)!!
-                    assertFalse(ackedA.isLocalDirty || ackedA.isSnapshotDirty)
-                    assertFalse(daoA.getBoardItemState(boardId, "42123456")!!.isLocalDirty)
+                    ackAndVerifyBoardSyncClean(daoA, peerADb.database.writeLock, boardId, batchA)
                 }
             }
         }
+
+    private fun buildSimulatedBoardSyncJson(batch: TrackedOutgoingSyncBatch): String {
+        val boardsJson = coreJson.encodeToString(batch.request.boards)
+        val statesJson = coreJson.encodeToString(batch.request.boardItemStates)
+        return """{"server_peer_id":"server","sync_seq":6,""" +
+            """"server_hlc":"001795460800000-0000-server",""" +
+            """"sync_timestamp":"2026-11-23T19:06:00Z",""" +
+            """"boards":$boardsJson,"board_item_states":$statesJson}"""
+    }
+
+    private suspend fun ackAndVerifyBoardSyncClean(
+        daoA: RocheDao,
+        writeLock: DbWriteLock,
+        boardId: String,
+        batchA: TrackedOutgoingSyncBatch,
+    ) {
+        val ackResp =
+            PeerSyncResponseDto(
+                serverPeerId = "server",
+                syncSeq = 6L,
+                serverHlc = "001795460800000-0000-server",
+                syncTimestamp = "2026-11-23T19:06:00Z",
+            )
+        reconcilePeerSyncResponse(
+            dao = daoA,
+            response = ackResp,
+            writeLock = writeLock,
+            localPeerId = "peer-a",
+            sentBatch = batchA,
+        )
+        val ackedA = daoA.getBoardById(boardId)!!
+        assertFalse(ackedA.isLocalDirty || ackedA.isSnapshotDirty)
+        assertFalse(daoA.getBoardItemState(boardId, "42123456")!!.isLocalDirty)
+    }
 
     @Test
     fun `PeerSyncIn handles equal-HLC state join expired state filtering and board tombstones`() =
@@ -428,6 +453,7 @@ class BoardSyncAndStorageTest {
                                     ),
                                 ),
                         ),
+                    writeLock = peerBDb.database.writeLock,
                     localPeerId = "peer-b",
                 )
                 val joined = daoB.getBoardItemState(boardId, "42123456")!!
@@ -435,16 +461,24 @@ class BoardSyncAndStorageTest {
                 assertEquals("2026-11-23T19:08:00Z", joined.dismissedAt)
                 assertNull(daoB.getBoardItemState(boardId, "ancient-999"))
 
-                verifyBoardTombstoneAndResurrection(daoB, boardId)
+                verifyBoardTombstoneAndResurrection(daoB, peerBDb.database.writeLock, boardId)
             }
         }
 
-    private suspend fun verifyBoardTombstoneAndResurrection(daoB: RocheDao, boardId: String) {
-        verifyBoardTombstoneSuppressesStale(daoB, boardId)
-        verifyBoardResurrectionClearsTombstone(daoB, boardId)
+    private suspend fun verifyBoardTombstoneAndResurrection(
+        daoB: RocheDao,
+        writeLock: DbWriteLock,
+        boardId: String,
+    ) {
+        verifyBoardTombstoneSuppressesStale(daoB, writeLock, boardId)
+        verifyBoardResurrectionClearsTombstone(daoB, writeLock, boardId)
     }
 
-    private suspend fun verifyBoardTombstoneSuppressesStale(daoB: RocheDao, boardId: String) {
+    private suspend fun verifyBoardTombstoneSuppressesStale(
+        daoB: RocheDao,
+        writeLock: DbWriteLock,
+        boardId: String,
+    ) {
         val tombHlc = "001795461000000-0000-server"
         reconcilePeerSyncResponse(
             dao = daoB,
@@ -475,6 +509,7 @@ class BoardSyncAndStorageTest {
                             )
                         ),
                 ),
+            writeLock = writeLock,
             localPeerId = "peer-b",
         )
         assertNull(daoB.getBoardById(boardId))
@@ -482,10 +517,15 @@ class BoardSyncAndStorageTest {
         assertTrue(daoB.getBoardItemStatesForBoard(boardId).isEmpty())
     }
 
-    private suspend fun verifyBoardResurrectionClearsTombstone(daoB: RocheDao, boardId: String) {
+    private suspend fun verifyBoardResurrectionClearsTombstone(
+        daoB: RocheDao,
+        writeLock: DbWriteLock,
+        boardId: String,
+    ) {
         val recreateHlc = "001795462000000-0000-server"
         reconcilePeerSyncResponse(
             dao = daoB,
+            writeLock = writeLock,
             response =
                 PeerSyncResponseDto(
                     serverPeerId = "server",

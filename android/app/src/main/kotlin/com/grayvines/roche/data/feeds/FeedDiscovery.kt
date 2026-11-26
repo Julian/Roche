@@ -295,8 +295,8 @@ internal suspend fun enrichWantToReadItemOnDevice(
     itemId: String,
     url: String,
     hasUserTitleOverride: Boolean,
+    writeLock: DbWriteLock,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-    writeLock: DbWriteLock = DbWriteLock(),
     cacheDir: File? = null,
     forceRefresh: Boolean = false,
 ): Boolean {
@@ -348,10 +348,10 @@ internal suspend fun enrichDocumentEntryOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
     entryId: String,
+    writeLock: DbWriteLock,
     cacheDir: File? = null,
     forceRefresh: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-    writeLock: DbWriteLock = DbWriteLock(),
 ): Boolean {
     val entry = dao.getEntryById(entryId) ?: return false
     val kind = EntryKind.fromWireValue(entry.kind)

@@ -61,6 +61,7 @@ import com.grayvines.roche.data.catalog.followMergedIdInDao
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
 import com.grayvines.roche.data.feeds.pickRicherString
 import com.grayvines.roche.data.local.CollectionSpecEntity
+import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
@@ -91,56 +92,53 @@ import com.grayvines.roche.model.ContentType
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
 
+@Suppress("LongParameterList")
 internal suspend fun reconcilePeerSyncResponse(
     dao: RocheDao,
     response: PeerSyncResponseDto,
+    writeLock: DbWriteLock,
     localPeerId: String = DEFAULT_LOCAL_HLC_NODE,
     sentBatch: TrackedOutgoingSyncBatch = TrackedOutgoingSyncBatch(PeerSyncRequestDto(peerId = "")),
     catalogStore: CatalogStore? = null,
 ) {
+    require(catalogStore == null || catalogStore.writeLock === writeLock) {
+        "CatalogStore must share writeLock"
+    }
     catalogStore?.ensureSystemSeeded()
     val serverNode = response.serverPeerId.ifBlank { SERVER_PEER_ID }
     val nowIso = response.syncTimestamp.ifBlank { nowUtcIso() }
     val syncNowMs = System.currentTimeMillis()
     val allRemoteHlcs = collectResponseHlcs(response)
 
-    val runTx: suspend () -> Unit = {
-        dao.executeInTransaction {
-            dao.ensureStarredSpecExists()
-            witnessRemoteHlcInDao(
-                dao = dao,
-                nodeId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE },
-                remoteHlcValues = allRemoteHlcs,
-                nowMs = syncNowMs,
-            )
-            acknowledgeSentDirtyRows(dao, sentBatch)
-            applyIncomingTombstonesInTx(dao, response.tombstones, serverNode, nowIso, syncNowMs)
-            val mergedEntries =
-                mergeIncomingEntriesInTx(dao, response, serverNode, nowIso, syncNowMs)
-            mergeIncomingGraphEdgesInTx(
-                dao = dao,
-                catalogStore = catalogStore,
-                response = response,
-                redirects = mergedEntries.redirects,
-                suppressedEntryIds = mergedEntries.suppressedEntryIds,
-                serverNode = serverNode,
-                localPeerId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE },
-                nowIso = nowIso,
-                nowMs = syncNowMs,
-            )
-            mergeIncomingBoardsInTx(
-                dao = dao,
-                response = response,
-                serverNode = serverNode,
-                nowIso = nowIso,
-                nowMs = syncNowMs,
-            )
-        }
-    }
-    if (catalogStore != null) {
-        catalogStore.withMutationLock { runTx() }
-    } else {
-        runTx()
+    writeLock.withWriteTx(dao) {
+        dao.ensureStarredSpecExists()
+        witnessRemoteHlcInDao(
+            dao = dao,
+            nodeId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE },
+            remoteHlcValues = allRemoteHlcs,
+            nowMs = syncNowMs,
+        )
+        acknowledgeSentDirtyRows(dao, sentBatch)
+        applyIncomingTombstonesInTx(dao, response.tombstones, serverNode, nowIso, syncNowMs)
+        val mergedEntries = mergeIncomingEntriesInTx(dao, response, serverNode, nowIso, syncNowMs)
+        mergeIncomingGraphEdgesInTx(
+            dao = dao,
+            catalogStore = catalogStore,
+            response = response,
+            redirects = mergedEntries.redirects,
+            suppressedEntryIds = mergedEntries.suppressedEntryIds,
+            serverNode = serverNode,
+            localPeerId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE },
+            nowIso = nowIso,
+            nowMs = syncNowMs,
+        )
+        mergeIncomingBoardsInTx(
+            dao = dao,
+            response = response,
+            serverNode = serverNode,
+            nowIso = nowIso,
+            nowMs = syncNowMs,
+        )
     }
 }
 

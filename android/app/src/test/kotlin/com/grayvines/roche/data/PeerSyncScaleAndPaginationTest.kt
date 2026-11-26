@@ -63,6 +63,7 @@ class PeerSyncScaleAndPaginationTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = env.database.dao(),
+                    writeLock = env.database.writeLock,
                     serverApi =
                         tailnetServerApi { req ->
                             val sinceSeq = extractSinceSeq(req.body)
@@ -103,6 +104,7 @@ class PeerSyncScaleAndPaginationTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = env.database.dao(),
+                    writeLock = env.database.writeLock,
                     serverApi =
                         tailnetServerApi { req ->
                             requestCount += 1
@@ -140,6 +142,7 @@ class PeerSyncScaleAndPaginationTest {
         val coordinator =
             PeerSyncCoordinator(
                 dao = dao,
+                writeLock = env.database.writeLock,
                 serverApi =
                     tailnetServerApi { req ->
                         val body = req.body.orEmpty()
@@ -179,6 +182,7 @@ class PeerSyncScaleAndPaginationTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = env.database.writeLock,
                     serverApi =
                         tailnetServerApi {
                             callCount += 1
@@ -206,13 +210,19 @@ class PeerSyncScaleAndPaginationTest {
     @Test
     fun `scoped sync graph rejects multi-hop cycles and enforces item tombstones`() = runTest {
         val dao = env.database.dao()
-        val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer" })
+        val catalog =
+            CatalogStore(
+                dao = dao,
+                writeLock = env.database.writeLock,
+                localPeerIdProvider = { "android-peer" },
+            )
         catalog.ensureSystemSeeded()
         seedCycleAndTombstoneFixture()
         val hlc = HlcTimestamp.create(1_795_200_000_000L, 0, "server").encode()
 
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = env.database.writeLock,
             response = buildGraphReconcileResponse(hlc),
             localPeerId = "android-peer",
             catalogStore = catalog,
@@ -231,7 +241,12 @@ class PeerSyncScaleAndPaginationTest {
     fun `duplicate fold preserves prefix and case colliding comparisons and identifiers`() =
         runTest {
             val dao = env.database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = env.database.writeLock,
+                    localPeerIdProvider = { "android-peer" },
+                )
             catalog.ensureSystemSeeded()
             seedCycleAndTombstoneFixture()
             seedCollidingComparisonFixture(dao)

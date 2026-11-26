@@ -193,6 +193,7 @@ class DataSyncRound2FixesTest {
         val rogueHlc = HlcTimestamp.create(beforeMs + 100L * 86_400_000L, 0x002a, "rogue").encode()
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 PeerSyncResponseDto(
                     serverPeerId = "rogue",
@@ -222,7 +223,12 @@ class DataSyncRound2FixesTest {
     fun `consumption_log tombstones delete LWW suppress stale resurrection and clear on newer`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-peer-1" },
+                )
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
             val baseMs = System.currentTimeMillis() - 60_000L
@@ -256,6 +262,7 @@ class DataSyncRound2FixesTest {
 
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -288,6 +295,7 @@ class DataSyncRound2FixesTest {
             // Stale incoming log-old does not resurrect
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -312,6 +320,7 @@ class DataSyncRound2FixesTest {
             // Newer incoming log-old resurrects and clears tombstone
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -338,7 +347,12 @@ class DataSyncRound2FixesTest {
     fun `stale manual Want-to-Read items cannot resurrect across pure and catalog-history entries`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-peer-1" },
+                )
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
             val baseMs = System.currentTimeMillis() - 60_000L
@@ -395,6 +409,7 @@ class DataSyncRound2FixesTest {
             // Apply remote item tombstone to histId, then send stale resurrection for both
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -417,6 +432,7 @@ class DataSyncRound2FixesTest {
 
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -472,6 +488,7 @@ class DataSyncRound2FixesTest {
             // Newer re-save clears tombstone and resurrects cleanly
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -509,7 +526,7 @@ class DataSyncRound2FixesTest {
     fun `PeerSyncCoordinator quarantines 1-entry 413 poison pill and drains remaining entries`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao)
+            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
             catalog.ensureSystemSeeded()
             val listId = catalog.createCustomList("Poison Pill List")
             val nowIso = "2026-11-18T12:00:00Z"
@@ -586,6 +603,7 @@ class DataSyncRound2FixesTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi = apiClient,
                     networkTier = NetworkTier.WIFI,
                     catalogStore = catalog,
@@ -656,6 +674,7 @@ class DataSyncRound2FixesTest {
         val coordinator =
             PeerSyncCoordinator(
                 dao = dao,
+                writeLock = database.writeLock,
                 serverApi = tailnetServerApi(transport),
                 publicWebFetcher = PublicWebFetcher(transport),
                 networkTier = NetworkTier.WIFI,
@@ -746,7 +765,12 @@ class DataSyncRound2FixesTest {
     @Test
     fun `exhausted enabled generator does not bump HLC or mark dirty on sync`() = runTest {
         val dao = database.dao()
-        val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+        val catalog =
+            CatalogStore(
+                dao = dao,
+                writeLock = database.writeLock,
+                localPeerIdProvider = { "android-peer-1" },
+            )
         catalog.ensureSystemSeeded()
         val listId = catalog.createCustomList("Empty Pool")
         val initialHlc =
@@ -766,6 +790,7 @@ class DataSyncRound2FixesTest {
 
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 PeerSyncResponseDto(
                     serverPeerId = "server",
@@ -899,6 +924,7 @@ class DataSyncRound2FixesTest {
 
         LocalFeedPoller.pollFeed(
                 dao = dao,
+                writeLock = database.writeLock,
                 publicWebFetcher = PublicWebFetcher { HttpResponse(statusCode = 200, body = "") },
                 feed = storedBefore,
                 localPeerId = "android-peer-88",
@@ -1017,6 +1043,7 @@ class DataSyncRound2FixesTest {
             )
             LocalFeedPoller.pollFeed(
                     dao = dao,
+                    writeLock = database.writeLock,
                     publicWebFetcher = htmlFetcher,
                     feed = dao.getFeedById(feedId)!!,
                     localPeerId = "android-peer-42",
@@ -1052,6 +1079,7 @@ class DataSyncRound2FixesTest {
 
             enrichWantToReadItemOnDevice(
                 dao = dao,
+                writeLock = database.writeLock,
                 publicWebFetcher = htmlFetcher,
                 itemId = itemId,
                 url = "https://example.com/tagged-article",
@@ -1149,6 +1177,7 @@ class DataSyncRound2FixesTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi = cappedClient,
                     networkTier = NetworkTier.WIFI,
                 )
@@ -1170,6 +1199,7 @@ class DataSyncRound2FixesTest {
             val oversizedCoordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi =
                         tailnetServerApi { throw ResponseTooLargeException(maxBytes = 1024L) },
                     networkTier = NetworkTier.WIFI,
@@ -1183,6 +1213,7 @@ class DataSyncRound2FixesTest {
             val genericIoCoordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi =
                         tailnetServerApi {
                             throw IOException("Response exceeds maximum allowed size")
@@ -1234,6 +1265,7 @@ class DataSyncRound2FixesTest {
         // but later readAt. Join must keep 'dismissed', progress 0.8, later readAt, and stay dirty.
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 PeerSyncResponseDto(
                     serverPeerId = "server",
@@ -1270,6 +1302,7 @@ class DataSyncRound2FixesTest {
         val newerHlc = "001780000002000-0000-server"
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 PeerSyncResponseDto(
                     serverPeerId = "server",
@@ -1388,6 +1421,7 @@ class DataSyncRound2FixesTest {
             val mergeHlc = "001780000003000-0000-server"
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -1455,7 +1489,12 @@ class DataSyncRound2FixesTest {
     fun `entry tombstones protect dynamic system feed tag collections and catalog history`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-peer-1" },
+                )
             catalog.ensureSystemSeeded()
             val nowMs = System.currentTimeMillis()
             val nowIso = formatUtcMillisIso(java.time.Instant.ofEpochMilli(nowMs))
@@ -1477,6 +1516,7 @@ class DataSyncRound2FixesTest {
 
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",

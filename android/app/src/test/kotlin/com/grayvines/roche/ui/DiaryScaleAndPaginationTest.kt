@@ -324,6 +324,7 @@ class DiaryScaleAndPaginationTest {
                         entries = incomingEntries,
                         consumptionLog = incomingLogs,
                     ),
+                writeLock = env.database.writeLock,
                 catalogStore = env.repository.catalog,
             )
 

@@ -6,6 +6,7 @@ import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.resolveSafeChildFile
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.sanitizeCacheFileName
+import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.media.ITEMS_SUBDIR
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
@@ -21,8 +22,10 @@ private const val MAX_SHARED_PDF_BYTES = 50L * 1024L * 1024L
 internal const val MAX_TOTAL_SHARED_PDF_BYTES = 250L * 1024L * 1024L
 private val sharedPdfWriteMutex = Mutex()
 
+@Suppress("LongParameterList")
 internal suspend fun copySharedPdfStreamToCache(
     dao: RocheDao,
+    writeLock: DbWriteLock,
     cacheDir: File?,
     itemId: String,
     stream: InputStream,
@@ -42,7 +45,7 @@ internal suspend fun copySharedPdfStreamToCache(
                 )
             }
         if (copied) {
-            dao.updateItemCachedOffline(itemId, true)
+            writeLock.withLock { dao.updateItemCachedOffline(itemId, true) }
         }
         copied
     }

@@ -174,7 +174,7 @@ class DataSyncRemediationTest {
     fun `PeerSyncCoordinator halves payload on HTTP 413 and preserves dropped child edges`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao)
+            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
             catalog.ensureSystemSeeded()
             val listId = catalog.createCustomList("413 Test List")
             val nowIso = "2026-11-18T12:00:00Z"
@@ -187,6 +187,7 @@ class DataSyncRemediationTest {
             val coordinator =
                 PeerSyncCoordinator(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi = apiClient,
                     networkTier = NetworkTier.WIFI,
                     catalogStore = catalog,
@@ -288,7 +289,12 @@ class DataSyncRemediationTest {
             assertTrue(emitted.all { it.endsWith("-android-device-99") })
 
             // CatalogStore threads localPeerIdProvider into HLCs
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-device-99" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-device-99" },
+                )
             val listId = catalog.createCustomList("My Custom List")
             val entry = dao.getEntryById(listId)!!
             assertTrue(
@@ -301,7 +307,12 @@ class DataSyncRemediationTest {
     fun `manual Want-to-Read tombstone deletes inboxState none item and generator tombstones sync`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-peer-1" },
+                )
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-18T12:00:00Z"
 
@@ -340,13 +351,13 @@ class DataSyncRemediationTest {
             val olderGenHlc = HlcTimestamp.create(1_600_000_000_000L, 0, "server").encode()
             val itemTombstone =
                 SyncTombstoneDto("item", itemNaturalKey(null, itemUrl), nowIso, newerHlc)
-            reconcileGeneratorSync(dao, listId, nowIso, olderGenHlc, listOf(itemTombstone))
+            reconcileGeneratorSync(database, listId, nowIso, olderGenHlc, listOf(itemTombstone))
             assertNull(dao.getEntryById(itemId))
             assertNull(dao.getCollectionGenerator(listId))
 
             // A newer incoming generator clears the tombstone and resurrects cleanly
             val resurrectHlc = HlcTimestamp.create(1_900_000_000_000L, 0, "server").encode()
-            reconcileGeneratorSync(dao, listId, nowIso, resurrectHlc)
+            reconcileGeneratorSync(database, listId, nowIso, resurrectHlc)
             assertNotNull(dao.getCollectionGenerator(listId))
             assertNull(dao.getTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, listId))
         }
@@ -421,7 +432,8 @@ class DataSyncRemediationTest {
     @Test
     fun `paginated sync defers generator auto-advance until final page`() = runTest {
         val dao = database.dao()
-        val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+        val catalog =
+            CatalogStore(dao, database.writeLock, localPeerIdProvider = { "android-peer-1" })
         catalog.ensureSystemSeeded()
         val nowIso = "2026-11-18T19:46:10Z"
         val initialHlc = HlcTimestamp.create(1_795_031_000_000L, 0, "server").encode()
@@ -429,57 +441,72 @@ class DataSyncRemediationTest {
         val serverLogHlc = HlcTimestamp.create(1_795_031_100_000L, 0, "server").encode()
         val serverGenHlc = HlcTimestamp.create(1_795_031_100_001L, 0, "server").encode()
 
-        val page1 =
-            com.grayvines.roche.data.remote.PeerSyncResponseDto(
-                serverPeerId = "server",
-                serverHlc = serverGenHlc,
-                syncTimestamp = nowIso,
-                hasMore = true,
-                consumptionLog =
-                    listOf(
-                        SyncConsumptionLogDto(
-                            "log-a-done",
-                            albumA,
-                            nowIso,
-                            "consumed",
-                            hlc = serverLogHlc,
-                        )
-                    ),
-            )
-        reconcilePeerSyncResponse(dao, page1, "android-peer-1", catalogStore = catalog)
+        val logDto =
+            SyncConsumptionLogDto("log-a-done", albumA, nowIso, "consumed", hlc = serverLogHlc)
+        reconcilePaginatedPage(
+            dao,
+            catalog,
+            nowIso,
+            serverGenHlc,
+            hasMore = true,
+            logs = listOf(logDto),
+        )
         val afterPage1 = dao.getCollectionGenerator(listId)!!
         assertEquals(albumA, afterPage1.currentEntryId)
         assertFalse(afterPage1.isLocalDirty)
 
-        val page2 =
-            com.grayvines.roche.data.remote.PeerSyncResponseDto(
-                serverPeerId = "server",
-                serverHlc = serverGenHlc,
-                syncTimestamp = nowIso,
-                hasMore = false,
-                collectionGenerators =
-                    listOf(
-                        SyncCollectionGeneratorDto(
-                            listId,
-                            true,
-                            albumB,
-                            nowIso,
-                            nowIso,
-                            serverGenHlc,
-                        )
-                    ),
-            )
-        reconcilePeerSyncResponse(dao, page2, "android-peer-1", catalogStore = catalog)
+        val genDto = SyncCollectionGeneratorDto(listId, true, albumB, nowIso, nowIso, serverGenHlc)
+        reconcilePaginatedPage(
+            dao,
+            catalog,
+            nowIso,
+            serverGenHlc,
+            hasMore = false,
+            gens = listOf(genDto),
+        )
         val afterPage2 = dao.getCollectionGenerator(listId)!!
         assertEquals(albumB, afterPage2.currentEntryId)
         assertEquals(serverGenHlc, afterPage2.hlc)
         assertFalse(afterPage2.isLocalDirty)
     }
 
+    @Suppress("LongParameterList")
+    private suspend fun reconcilePaginatedPage(
+        dao: RocheDao,
+        catalog: CatalogStore,
+        nowIso: String,
+        serverHlc: String,
+        hasMore: Boolean,
+        logs: List<SyncConsumptionLogDto> = emptyList(),
+        gens: List<SyncCollectionGeneratorDto> = emptyList(),
+    ) {
+        val page =
+            PeerSyncResponseDto(
+                serverPeerId = "server",
+                serverHlc = serverHlc,
+                syncTimestamp = nowIso,
+                hasMore = hasMore,
+                consumptionLog = logs,
+                collectionGenerators = gens,
+            )
+        reconcilePeerSyncResponse(
+            dao = dao,
+            response = page,
+            writeLock = database.writeLock,
+            localPeerId = "android-peer-1",
+            catalogStore = catalog,
+        )
+    }
+
     @Test
     fun `stale differing remote generator marks newer local generator dirty`() = runTest {
         val dao = database.dao()
-        val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+        val catalog =
+            CatalogStore(
+                dao = dao,
+                writeLock = database.writeLock,
+                localPeerIdProvider = { "android-peer-1" },
+            )
         catalog.ensureSystemSeeded()
         val nowIso = "2026-11-18T19:46:10Z"
         val newerLocalHlc = HlcTimestamp.create(1_795_031_100_001L, 0, "android-peer-1").encode()
@@ -488,6 +515,7 @@ class DataSyncRemediationTest {
 
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 com.grayvines.roche.data.remote.PeerSyncResponseDto(
                     serverPeerId = "server",
@@ -519,7 +547,12 @@ class DataSyncRemediationTest {
     fun `remote generator draw is preserved when drawn entry or membership is absent locally without tombstone`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao = dao, localPeerIdProvider = { "android-peer-1" })
+            val catalog =
+                CatalogStore(
+                    dao = dao,
+                    writeLock = database.writeLock,
+                    localPeerIdProvider = { "android-peer-1" },
+                )
             catalog.ensureSystemSeeded()
             val nowIso = "2026-11-21T10:00:07.479Z"
             val initialHlc = HlcTimestamp.create(1_795_100_023_564L, 0, "android-peer-1").encode()
@@ -570,6 +603,7 @@ class DataSyncRemediationTest {
     ) {
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 com.grayvines.roche.data.remote.PeerSyncResponseDto(
                     serverPeerId = "server",
@@ -624,7 +658,7 @@ class DataSyncRemediationTest {
     fun `incoming comparison tombstone deletes local comparison and blocks stale resurrection`() =
         runTest {
             val dao = database.dao()
-            val catalog = CatalogStore(dao)
+            val catalog = CatalogStore(dao = dao, writeLock = database.writeLock)
             val nowIso = "2026-11-20T12:00:00Z"
             val olderHlc = HlcTimestamp.create(1_700_000_000_000L, 0, "server").encode()
             val newerTombHlc = HlcTimestamp.create(1_800_000_000_000L, 0, "server").encode()
@@ -639,45 +673,39 @@ class DataSyncRemediationTest {
             val compId = "comp-test-1"
             dao.insertComparisonIgnore(
                 ComparisonEntity(
-                    id = compId,
-                    ts = nowIso,
-                    scopeCollectionId = null,
-                    orderingJson = """[["$aId"],["$bId"]]""",
-                    createdAt = nowIso,
-                    hlc = olderHlc,
-                    isLocalDirty = false,
+                    compId,
+                    nowIso,
+                    null,
+                    """[["$aId"],["$bId"]]""",
+                    nowIso,
+                    olderHlc,
+                    false,
                 )
             )
             assertNotNull(dao.getComparisonById(compId))
 
+            val tomb = SyncTombstoneDto(TOMBSTONE_ENTITY_COMPARISON, compId, nowIso, newerTombHlc)
+            val comp =
+                SyncComparisonDto(
+                    compId,
+                    nowIso,
+                    null,
+                    listOf(listOf(aId), listOf(bId)),
+                    nowIso,
+                    olderHlc,
+                )
+            val response =
+                PeerSyncResponseDto(
+                    serverPeerId = "server",
+                    syncTimestamp = nowIso,
+                    tombstones = listOf(tomb),
+                    comparisons = listOf(comp),
+                )
             reconcilePeerSyncResponse(
-                dao = dao,
-                response =
-                    PeerSyncResponseDto(
-                        serverPeerId = "server",
-                        syncTimestamp = nowIso,
-                        tombstones =
-                            listOf(
-                                SyncTombstoneDto(
-                                    TOMBSTONE_ENTITY_COMPARISON,
-                                    compId,
-                                    nowIso,
-                                    newerTombHlc,
-                                )
-                            ),
-                        comparisons =
-                            listOf(
-                                SyncComparisonDto(
-                                    id = compId,
-                                    ts = nowIso,
-                                    scopeCollectionId = null,
-                                    ordering = listOf(listOf(aId), listOf(bId)),
-                                    createdAt = nowIso,
-                                    hlc = olderHlc,
-                                )
-                            ),
-                    ),
-                localPeerId = "android-peer-1",
+                dao,
+                response,
+                database.writeLock,
+                "android-peer-1",
                 catalogStore = catalog,
             )
 
@@ -794,14 +822,16 @@ private suspend fun seedManualWantToReadItem(
 }
 
 private suspend fun reconcileGeneratorSync(
-    dao: RocheDao,
+    database: RocheDatabase,
     listId: String,
     nowIso: String,
     generatorHlc: String,
     tombstones: List<SyncTombstoneDto> = emptyList(),
 ) {
+    val dao = database.dao()
     reconcilePeerSyncResponse(
         dao = dao,
+        writeLock = database.writeLock,
         response =
             PeerSyncResponseDto(
                 serverPeerId = "server",
@@ -820,6 +850,6 @@ private suspend fun reconcileGeneratorSync(
                     ),
             ),
         localPeerId = "android-peer-1",
-        catalogStore = CatalogStore(dao),
+        catalogStore = CatalogStore(dao = dao, writeLock = database.writeLock),
     )
 }

@@ -8,9 +8,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Single reentrant coroutine write lock shared across all local database write entrypoints
- * (`RocheRepository`, `CatalogStore`, `PeerSyncIn`, `LocalFeedPoller`, `FeedDiscovery`, and
- * `OfflineCacheManager`). Cross-coroutine writers serialize strictly; same-coroutine nested calls
+ * Single reentrant coroutine write lock shared across every local database writer for a
+ * [RocheDatabase] instance. Cross-coroutine writers serialize strictly; same-coroutine nested calls
  * re-enter without deadlocking.
  */
 class DbWriteLock {
@@ -27,4 +26,9 @@ class DbWriteLock {
         }
         return mutex.withLock { withContext(HeldElement(this)) { block() } }
     }
+
+    internal suspend fun <T> withWriteTx(
+        dao: RocheDao,
+        block: suspend () -> T,
+    ): T = withLock { dao.executeInTransaction(block) }
 }

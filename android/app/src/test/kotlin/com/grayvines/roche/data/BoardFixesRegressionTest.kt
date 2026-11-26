@@ -20,6 +20,7 @@ import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.BoardPromoteParams
+import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.promoteBoardItemInTx
@@ -364,17 +365,22 @@ class BoardFixesRegressionTest {
                             boards = listOf(incomingBoard),
                             boardItemStates = listOf(incomingState),
                         ),
+                    writeLock = managed.database.writeLock,
                     localPeerId = "peer-b",
                 )
                 assertEquals(1, dao.getAllBoards().size)
                 assertEquals("Synced Top", dao.getBoardById(legacyId)?.title)
                 assertNotNull(dao.getBoardItemState(legacyId, "777"))
 
-                verifyDirtyAckRaceGuard(dao, legacyId)
+                verifyDirtyAckRaceGuard(dao, managed.database.writeLock, legacyId)
             }
         }
 
-    private suspend fun verifyDirtyAckRaceGuard(dao: RocheDao, boardId: String) {
+    private suspend fun verifyDirtyAckRaceGuard(
+        dao: RocheDao,
+        writeLock: DbWriteLock,
+        boardId: String,
+    ) {
         val base = dao.getBoardById(boardId)!!
         dao.upsertBoard(
             base.copy(
@@ -413,6 +419,7 @@ class BoardFixesRegressionTest {
                     serverHlc = "001795460600001-0000-server",
                     syncTimestamp = "2026-11-23T19:01:00Z",
                 ),
+            writeLock = writeLock,
             localPeerId = "peer-b",
             sentBatch = outgoing,
         )

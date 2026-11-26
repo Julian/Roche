@@ -73,13 +73,19 @@ internal fun shouldAdvanceSyncSeq(previousCursor: String?, candidateSeq: Long): 
 internal class PeerSyncCoordinator(
     private val dao: RocheDao,
     private val serverApi: RocheServerApi,
+    private val writeLock: DbWriteLock,
     private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
     private val networkTier: NetworkTier = NetworkTier.WIFI,
     private val catalogStore: CatalogStore? = null,
-    private val writeLock: DbWriteLock = catalogStore?.writeLock ?: DbWriteLock(),
     private val onPeersUpdated: (List<PeerNodeDto>) -> Unit = {},
     private val onSyncCursorUpdated: suspend (String) -> Unit = {},
 ) {
+    init {
+        require(catalogStore == null || catalogStore.writeLock === writeLock) {
+            "CatalogStore must share writeLock"
+        }
+    }
+
     internal suspend fun syncAndCooperativePoll(
         currentSettings: Settings,
         initialWeightOverride: Double? = null,
@@ -113,9 +119,7 @@ internal class PeerSyncCoordinator(
                 sinceSeqOverride = sinceSeqOverride,
             ) ?: return null
 
-        writeLock.withLock {
-            dao.executeInTransaction { pruneExpiredBoardStatesInDao(dao) }
-        }
+        writeLock.withWriteTx(dao) { pruneExpiredBoardStatesInDao(dao) }
 
         val feedPollOutcome =
             if (networkTier != NetworkTier.OFFLINE) {
@@ -328,6 +332,7 @@ internal class PeerSyncCoordinator(
             reconcilePeerSyncResponse(
                 dao = dao,
                 response = response,
+                writeLock = writeLock,
                 localPeerId = currentSettings.peerId,
                 sentBatch = TrackedOutgoingSyncBatch(request = request),
                 catalogStore = catalogStore,
@@ -530,6 +535,7 @@ internal class PeerSyncCoordinator(
         reconcilePeerSyncResponse(
             dao = dao,
             response = response,
+            writeLock = writeLock,
             localPeerId = currentSettings.peerId,
             sentBatch = effectiveTracked,
             catalogStore = catalogStore,
@@ -677,9 +683,9 @@ internal suspend fun pollCooperativeFeedsOnDevice(
     publicWebFetcher: PublicWebFetcher,
     localPeerId: String,
     activePeers: List<PeerNodeDto>,
+    writeLock: DbWriteLock,
     nowInstant: Instant? = null,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-    writeLock: DbWriteLock = DbWriteLock(),
 ): CooperativePollOutcome {
     val effectiveClock: () -> Instant = nowInstant?.let { fixed -> { fixed } } ?: clock
     val attemptedIds = mutableSetOf<String>()
@@ -744,8 +750,8 @@ internal suspend fun pollCooperativeSlice(
     publicWebFetcher: PublicWebFetcher,
     slice: List<FeedRow>,
     localPeerId: String,
+    writeLock: DbWriteLock,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-    writeLock: DbWriteLock = DbWriteLock(),
 ): List<FeedPollSample> = coroutineScope {
     slice
         .map { feed ->
@@ -780,10 +786,10 @@ internal suspend fun pollCooperativeBoardsOnDevice(
     publicWebFetcher: PublicWebFetcher,
     localPeerId: String,
     activePeers: List<PeerNodeDto>,
+    writeLock: DbWriteLock,
     adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
     nowInstant: Instant? = null,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-    writeLock: DbWriteLock = DbWriteLock(),
 ): CooperativePollOutcome {
     val effectiveClock: () -> Instant = nowInstant?.let { fixed -> { fixed } } ?: clock
     val attemptedIds = mutableSetOf<String>()
@@ -850,8 +856,8 @@ internal suspend fun pollCooperativeBoardSlice(
     adapterRegistry: BoardAdapterRegistry,
     slice: List<BoardEntity>,
     localPeerId: String,
+    writeLock: DbWriteLock,
     clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-    writeLock: DbWriteLock = DbWriteLock(),
 ): List<FeedPollSample> = coroutineScope {
     slice
         .map { board ->

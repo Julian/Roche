@@ -108,6 +108,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             // Stale remote HLC must NOT overwrite our newer local diary edit
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -133,6 +134,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             val newerRemoteHlc = "999999999999900-0000-server"
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -180,6 +182,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             val secondLog = dao.getAllConsumptionLogs().single { it.entryId == secondEntryId }
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -256,6 +259,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             val manager =
                 OfflineCacheManager(
                     dao = dao,
+                    writeLock = database.writeLock,
                     serverApi = tailnetServerApi(slowTransport),
                     publicWebFetcher = PublicWebFetcher(slowTransport),
                     settings = settings,
@@ -466,6 +470,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             // Page 1 delivers merged duplicate before canonical entry exists: MUST NOT crash on FK
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -501,6 +506,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             // Page 2 delivers canonical entry: deferred fold repoints log-on-dup-1 to canon-album-1
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
@@ -524,6 +530,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             // spec
             reconcilePeerSyncResponse(
                 dao = dao,
+                writeLock = database.writeLock,
                 response =
                     PeerSyncResponseDto(
                         serverPeerId = "server",
