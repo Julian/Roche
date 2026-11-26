@@ -5,14 +5,12 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
-import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COMPARISON
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalOrderingJson
-import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deriveCollectionIdentity
 import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.formatUtcMillisIso
@@ -25,12 +23,13 @@ import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteCollectionGeneratorWithTombstone
+import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant
@@ -301,7 +300,7 @@ class CatalogStore(
                         current?.drawnAt
                     }
                 val nodeId = resolveLocalPeerId()
-                val hlc = nextLocalHlc(dao, nodeId)
+                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                 dao.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, spec.collectionId)
                 dao.upsertCollectionGenerator(
                     CollectionGeneratorEntity(
@@ -563,7 +562,7 @@ class CatalogStore(
         val nowIso = nowUtcIso()
         val nodeId = resolveLocalPeerId()
         dao.executeInTransaction {
-            val hlc = nextLocalHlc(dao, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.deleteTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, existing.id)
             dao.upsertConsumptionLog(
                 existing.copy(
@@ -618,7 +617,7 @@ class CatalogStore(
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
                 dao.executeInTransaction {
-                    val hlc = nextLocalHlc(dao, nodeId)
+                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                     dao.deleteConsumptionLogById(cleanId)
                     dao.upsertTombstone(
                         TombstoneEntity(
@@ -735,18 +734,21 @@ class CatalogStore(
     private suspend fun ensureCollectionEntryRow(collectionId: String, cleanTitle: String) {
         if (dao.getEntryById(collectionId) != null) return
         val nowIso = nowUtcIso()
-        val hlc = nextLocalHlc(dao, resolveLocalPeerId())
-        dao.upsertEntry(
-            EntryEntity(
-                id = collectionId,
-                kind = EntryKind.COLLECTION.wireValue,
-                title = cleanTitle,
-                createdAt = nowIso,
-                updatedAt = nowIso,
-                hlc = hlc,
-                isLocalDirty = true,
+        val nodeId = resolveLocalPeerId()
+        dao.executeInTransaction {
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.upsertEntry(
+                EntryEntity(
+                    id = collectionId,
+                    kind = EntryKind.COLLECTION.wireValue,
+                    title = cleanTitle,
+                    createdAt = nowIso,
+                    updatedAt = nowIso,
+                    hlc = hlc,
+                    isLocalDirty = true,
+                )
             )
-        )
+        }
     }
 
     private suspend fun insertNewCustomCollectionInTx(
@@ -764,7 +766,7 @@ class CatalogStore(
                 role = role.wireValue,
             )
         dao.executeInTransaction {
-            val hlc = nextLocalHlc(dao, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.upsertEntry(
                 EntryEntity(
                     id = newId,
@@ -881,17 +883,12 @@ class CatalogStore(
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
                 dao.executeInTransaction {
-                    val hlc = nextLocalHlc(dao, nodeId)
-                    dao.deleteCollectionEntry(spec.collectionId, resolvedEntry)
-                    dao.upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                            naturalKey =
-                                collectionEntryNaturalKey(spec.collectionId, resolvedEntry),
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
+                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                    dao.deleteMemberWithTombstoneInTx(
+                        collectionId = spec.collectionId,
+                        entryId = resolvedEntry,
+                        nowIso = nowIso,
+                        hlc = hlc,
                     )
                 }
             }
@@ -932,17 +929,12 @@ class CatalogStore(
                 for (spec in specs) {
                     val exists = dao.hasCollectionMembership(spec.collectionId, resolvedEntry) > 0
                     if (!exists) continue
-                    val hlc = nextLocalHlc(dao, nodeId)
-                    dao.deleteCollectionEntry(spec.collectionId, resolvedEntry)
-                    dao.upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                            naturalKey =
-                                collectionEntryNaturalKey(spec.collectionId, resolvedEntry),
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
+                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                    dao.deleteMemberWithTombstoneInTx(
+                        collectionId = spec.collectionId,
+                        entryId = resolvedEntry,
+                        nowIso = nowIso,
+                        hlc = hlc,
                     )
                     removed.add(spec.collectionId)
                 }
@@ -977,7 +969,7 @@ class CatalogStore(
                     ordering = resolvedGroups,
                 )
             dao.executeInTransaction {
-                val hlc = nextLocalHlc(dao, nodeId)
+                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                 dao.insertComparisonIgnore(
                     ComparisonEntity(
                         id = id,
@@ -1007,7 +999,7 @@ class CatalogStore(
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
                 dao.executeInTransaction {
-                    val hlc = nextLocalHlc(dao, nodeId)
+                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
                     dao.deleteComparisonById(cleanId)
                     dao.upsertTombstone(
                         TombstoneEntity(
@@ -1221,7 +1213,7 @@ class CatalogStore(
         val nextId = if (enabled) drawRandomRemainingId(collectionId) else null
         val hlc =
             if (markDirty) {
-                nextLocalHlc(dao, nodeId)
+                PersistedHlcClock.tickInTx(dao, nodeId)
             } else {
                 HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
             }

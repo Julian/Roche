@@ -32,8 +32,8 @@ import com.grayvines.roche.data.feeds.resolveRelativeUrl
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.local.updateFeedActiveGraph
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertFeeds
@@ -913,7 +913,7 @@ class RocheCatalogAndSyncTest {
                     config = PeerSyncRequestConfig(peerId = "peer-android", deviceName = "Pixel"),
                 )
             // Simulate concurrent user edit while sync request is in flight (newer HLC)
-            val newerHlc = nextLocalHlc(dao, "peer-android")
+            val newerHlc = PersistedHlcClock.tick(dao, database.writeLock, "peer-android")
             dao.upsertEntry(
                 dao.getEntryById(entryId)!!.copy(
                     title = "Concurrent Newer Title",

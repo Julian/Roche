@@ -5,8 +5,6 @@ package com.grayvines.roche.data.local
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.ENTRY_KIND_COLLECTION
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
-import com.grayvines.roche.core.FLAG_LOCAL_HLC
-import com.grayvines.roche.core.HlcClock
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
@@ -25,6 +23,7 @@ import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
+import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -44,7 +43,6 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.stampEntryEditedHlc
-import com.grayvines.roche.data.sync.compareHlc
 import com.grayvines.roche.model.ContentType
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
@@ -56,15 +54,25 @@ internal const val LIST_PREVIEW_TEXT_CHARS = 2_048
 internal const val LIST_PREVIEW_HTML_CHARS = 2_048
 internal const val MAX_FTS_QUERY_TOKENS = 16
 
-internal suspend fun nextLocalHlc(
-    dao: RocheDao,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-    nowMs: Long = System.currentTimeMillis(),
-): String = dao.executeInTransaction {
-    val dbPrev = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
-    val next = HlcClock(nodeId, dbPrev).tick(nowMs).encode()
-    dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
-    next
+internal suspend fun RocheDao.deleteMemberWithTombstoneInTx(
+    collectionId: String,
+    entryId: String,
+    nowIso: String,
+    hlc: String,
+    recordTombstone: Boolean = true,
+) {
+    deleteCollectionEntry(collectionId, entryId)
+    if (recordTombstone) {
+        upsertTombstone(
+            TombstoneEntity(
+                entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
+                naturalKey = collectionEntryNaturalKey(collectionId, entryId),
+                deletedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = true,
+            )
+        )
+    }
 }
 
 internal fun truncateInboxItemForStorage(item: InboxItemRow): InboxItemRow {
@@ -262,7 +270,7 @@ internal suspend fun RocheDao.ensureWantToReadSpecExists(
     val nowIso = nowUtcIso()
     val hlc =
         if (markDirty) {
-            nextLocalHlc(this, nodeId)
+            PersistedHlcClock.tickInTx(this, nodeId)
         } else {
             HlcTimestamp.fromIsoOrEpoch(SEED_EPOCH_ISO, DEFAULT_LOCAL_HLC_NODE).encode()
         }
@@ -330,7 +338,7 @@ private suspend fun RocheDao.resolveFeedEffectiveHlc(
 ): String =
     hlcOverride
         ?: if (markDirty) {
-            nextLocalHlc(this, nodeId)
+            PersistedHlcClock.tickInTx(this, nodeId)
         } else {
             feed.hlc.takeIf { it.isNotBlank() }
                 ?: existingSource?.hlc?.takeIf { it.isNotBlank() }
@@ -510,7 +518,7 @@ private suspend fun RocheDao.resolveInboxItemEffectiveHlc(
 ): String =
     hlcOverride
         ?: if (markDirty) {
-            nextLocalHlc(this, nodeId)
+            PersistedHlcClock.tickInTx(this, nodeId)
         } else {
             existingState?.hlc?.takeIf { it.isNotBlank() }
                 ?: existingEntry?.hlc?.takeIf { it.isNotBlank() }
@@ -634,7 +642,7 @@ internal suspend fun RocheDao.upsertTag(
         val hlc =
             hlcOverride
                 ?: if (markDirty) {
-                    nextLocalHlc(this, nodeId)
+                    PersistedHlcClock.tickInTx(this, nodeId)
                 } else {
                     existingEntry?.hlc?.takeIf { it.isNotBlank() }
                         ?: HlcTimestamp.fromIsoOrEpoch(SEED_EPOCH_ISO, nodeId).encode()
@@ -686,7 +694,7 @@ internal suspend fun RocheDao.insertItemTag(
     val hlc =
         hlcOverride
             ?: if (markDirty) {
-                nextLocalHlc(this, nodeId)
+                PersistedHlcClock.tickInTx(this, nodeId)
             } else {
                 HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
             }
@@ -729,19 +737,14 @@ internal suspend fun RocheDao.removeItemTag(
 ) {
     executeInTransaction {
         val nowIso = nowUtcIso()
-        val hlc = nextLocalHlc(this, nodeId)
-        deleteCollectionEntry(tagId, itemId)
-        if (markDirty) {
-            upsertTombstone(
-                TombstoneEntity(
-                    entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                    naturalKey = collectionEntryNaturalKey(tagId, itemId),
-                    deletedAt = nowIso,
-                    hlc = hlc,
-                    isLocalDirty = true,
-                )
-            )
-        }
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+        deleteMemberWithTombstoneInTx(
+            collectionId = tagId,
+            entryId = itemId,
+            nowIso = nowIso,
+            hlc = hlc,
+            recordTombstone = markDirty,
+        )
     }
 }
 
@@ -816,7 +819,7 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
     val contentChanged = applyEnrichedContentInTx(existingEntry.id, patch, candidate.summary)
     if (!entryChanged && !attachedIdents) return contentChanged
 
-    val hlc = if (markDirty) nextLocalHlc(this, patch.nodeId) else existingEntry.hlc
+    val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, patch.nodeId) else existingEntry.hlc
     val nextMeta =
         if (userEdited && patch.forceRefresh && markDirty) {
             stampEntryEditedHlc(existingEntry.metadataJson, hlc)
@@ -986,7 +989,7 @@ private suspend fun RocheDao.applyItemStatusAndReadAtInTx(
     nodeId: String,
     restoreToWantToRead: Boolean,
 ) {
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val isNonFeed = existing.inboxState.equals("none", ignoreCase = true)
     val isArchived = status.equals("archived", ignoreCase = true)
     val inboxState =
@@ -1024,18 +1027,13 @@ private suspend fun RocheDao.syncNonFeedWantArchive(
     val natKey = collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, itemId)
     if (isArchived) {
         if (hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, itemId) > 0) {
-            deleteCollectionEntry(WANT_TO_READ_COLLECTION_ID, itemId)
-            if (isSyncable) {
-                upsertTombstone(
-                    TombstoneEntity(
-                        entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                        naturalKey = natKey,
-                        deletedAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
-                )
-            }
+            deleteMemberWithTombstoneInTx(
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                entryId = itemId,
+                nowIso = nowIso,
+                hlc = hlc,
+                recordTombstone = isSyncable,
+            )
         }
     } else {
         ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
@@ -1062,7 +1060,7 @@ internal suspend fun RocheDao.setItemReadAt(
         val nowIso = nowUtcIso()
         val existing = resolveOrInitEntryState(itemId, nowIso)
         if (existing != null) {
-            val hlc = nextLocalHlc(this, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
             upsertEntryState(
                 existing.copy(
                     readAt = readAt,
@@ -1086,7 +1084,7 @@ internal suspend fun RocheDao.setItemReadProgress(
         val nowIso = nowUtcIso()
         val existing = resolveOrInitEntryState(itemId, nowIso)
         if (existing != null) {
-            val hlc = nextLocalHlc(this, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
             upsertEntryState(
                 existing.copy(
                     progress = progress,
@@ -1112,7 +1110,7 @@ internal suspend fun RocheDao.setItemFavorite(
         if (entry != null) {
             val isSyncable = !isLocalPdfUrl(entry.url)
             val nowIso = nowUtcIso()
-            val hlc = nextLocalHlc(this, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
             val natKey = collectionEntryNaturalKey(STARRED_COLLECTION_ID, itemId)
             if (isFavorite) {
                 deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, natKey)
@@ -1127,18 +1125,13 @@ internal suspend fun RocheDao.setItemFavorite(
                     )
                 )
             } else {
-                deleteCollectionEntry(STARRED_COLLECTION_ID, itemId)
-                if (isSyncable) {
-                    upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                            naturalKey = natKey,
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
-                    )
-                }
+                deleteMemberWithTombstoneInTx(
+                    collectionId = STARRED_COLLECTION_ID,
+                    entryId = itemId,
+                    nowIso = nowIso,
+                    hlc = hlc,
+                    recordTombstone = isSyncable,
+                )
             }
             getEntryStateById(itemId)?.let { existingState ->
                 upsertEntryState(
@@ -1219,7 +1212,7 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     checkNoFeedUrlConflict(feedId, newFeedUrl)
 
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     deleteTombstone(TOMBSTONE_ENTITY_FEED, feedNaturalKey(newFeedUrl))
     deleteTombstone(TOMBSTONE_ENTITY_FEED, feedId)
 
@@ -1296,7 +1289,7 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
 ) {
     executeInTransaction {
         val nowIso = nowUtcIso()
-        val hlc = nextLocalHlc(this, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
         getEntryById(feedId)?.let { entry ->
             upsertEntry(
                 entry.copy(
@@ -1327,7 +1320,7 @@ internal suspend fun RocheDao.updateFeedActiveGraph(
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 ) {
     executeInTransaction {
-        val hlc = nextLocalHlc(this, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
         getFeedSourceById(feedId)?.let { source ->
             val updated =
                 if (isActive) {
@@ -1371,7 +1364,7 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
             val nowIso = nowUtcIso()
             val expectedFeedKind = entryKindForFeedTypeWire(normalizedTarget)
             if (currentType != normalizedTarget) {
-                val fsHlc = nextLocalHlc(this, nodeId)
+                val fsHlc = PersistedHlcClock.tickInTx(this, nodeId)
                 upsertFeedSource(
                     source.copy(
                         sourceType = normalizedTarget,
@@ -1381,7 +1374,7 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
                 )
             }
             if (feedEntry.kind != expectedFeedKind) {
-                val entryHlc = nextLocalHlc(this, nodeId)
+                val entryHlc = PersistedHlcClock.tickInTx(this, nodeId)
                 upsertEntry(
                     feedEntry.copy(
                         kind = expectedFeedKind,
@@ -1473,7 +1466,7 @@ private suspend fun RocheDao.reclassifyItemForFeedType(
         upsertEntryContent(content.copy(contentType = targetCt))
     }
     if (entry.kind != targetKind || content.contentType != targetCt) {
-        val itemHlc = nextLocalHlc(this, nodeId)
+        val itemHlc = PersistedHlcClock.tickInTx(this, nodeId)
         upsertEntry(
             entry.copy(
                 kind = targetKind,
@@ -1539,7 +1532,7 @@ internal suspend fun RocheDao.deleteCollectionGeneratorWithTombstone(
         deleteCollectionGenerator(cleanId)
         if (recordTombstone) {
             val nowIso = nowUtcIso()
-            val hlc = nextLocalHlc(this, nodeId)
+            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
             upsertTombstone(
                 TombstoneEntity(
                     entityType = TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
@@ -1577,7 +1570,7 @@ internal suspend fun RocheDao.deleteItemPreservingHistory(
     val isSyncable = !isLocalPdfUrl(entry.url)
     val emitTombstones = recordTombstones && isSyncable
     val nowIso = nowUtcIso()
-    val hlc = hlcOverride ?: nextLocalHlc(this, nodeId)
+    val hlc = hlcOverride ?: PersistedHlcClock.tickInTx(this, nodeId)
     val specsById = preloadedSpecsById ?: getAllCollectionSpecs().associateBy { it.collectionId }
     if (detachWantQueues) {
         detachWantMembershipsForItem(itemId, nowIso, hlc, emitTombstones, specsById)
@@ -1637,18 +1630,13 @@ private suspend fun RocheDao.detachWantMembershipsForItem(
         val shouldDetach =
             mem.collectionId == STARRED_COLLECTION_ID || specsById[mem.collectionId]?.role == "want"
         if (shouldDetach) {
-            deleteCollectionEntry(mem.collectionId, itemId)
-            if (recordTombstones) {
-                upsertTombstone(
-                    TombstoneEntity(
-                        entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                        naturalKey = collectionEntryNaturalKey(mem.collectionId, itemId),
-                        deletedAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
-                )
-            }
+            deleteMemberWithTombstoneInTx(
+                collectionId = mem.collectionId,
+                entryId = itemId,
+                nowIso = nowIso,
+                hlc = hlc,
+                recordTombstone = recordTombstones,
+            )
         }
     }
 }
@@ -1675,18 +1663,13 @@ private suspend fun RocheDao.detachInboxOnlyMemberships(
         val role = specsById[mem.collectionId]?.role
         val isInboxScoped = mem.collectionId == UP_NEXT_COLLECTION_ID || detachTags && role == "tag"
         if (isInboxScoped) {
-            deleteCollectionEntry(mem.collectionId, itemId)
-            if (recordTombstones) {
-                upsertTombstone(
-                    TombstoneEntity(
-                        entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                        naturalKey = collectionEntryNaturalKey(mem.collectionId, itemId),
-                        deletedAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
-                )
-            }
+            deleteMemberWithTombstoneInTx(
+                collectionId = mem.collectionId,
+                entryId = itemId,
+                nowIso = nowIso,
+                hlc = hlc,
+                recordTombstone = recordTombstones,
+            )
         }
     }
 }
@@ -1725,7 +1708,7 @@ internal suspend fun RocheDao.deleteFeedPreservingHistory(
         deleteCollectionSpec(feedId)
         getEntryById(feedId)?.let { entry ->
             val nowIso = nowUtcIso()
-            val hlc = hlcOverride ?: nextLocalHlc(this, nodeId)
+            val hlc = hlcOverride ?: PersistedHlcClock.tickInTx(this, nodeId)
             upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc))
         }
     } else {

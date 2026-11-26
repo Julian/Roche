@@ -7,9 +7,9 @@ import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
@@ -40,7 +40,7 @@ class DataSyncUrlLessTest {
     @Test
     fun `url-less catalog reader entry syncs state without infinite dirty loop`() = runTest {
         val dao = database.dao()
-        val hlc = nextLocalHlc(dao, URLLESS_SYNC_PEER)
+        val hlc = PersistedHlcClock.tick(dao, database.writeLock, URLLESS_SYNC_PEER)
         val docId = "doc-urlless-1"
         seedDirtyEntry(
             dao = dao,
@@ -82,7 +82,7 @@ class DataSyncUrlLessTest {
     fun `unsyncable localpdf credentialed urls and blank-url unread inbox entries stay excluded or stripped`() =
         runTest {
             val dao = database.dao()
-            val hlc = nextLocalHlc(dao, URLLESS_SYNC_PEER)
+            val hlc = PersistedHlcClock.tick(dao, database.writeLock, URLLESS_SYNC_PEER)
             val localPdfId = "doc-local-pdf-scheme"
             val credentialedUrlId = "doc-credentialed-url"
             val blankUnreadId = "doc-blank-unread"

@@ -9,8 +9,8 @@ import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.PeerNodeDto
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -183,7 +183,7 @@ private class FailOnceOnBoardsDao(private val delegate: RocheDao) : RocheDao by 
 
 private suspend fun seedConsumedInboxArticleInTx(dao: RocheDao, index: Int) {
     val id = "atomic-art-$index"
-    val hlc = nextLocalHlc(dao, SNAP_TEST_PEER)
+    val hlc = PersistedHlcClock.tickInTx(dao, SNAP_TEST_PEER)
     dao.upsertEntry(
         EntryEntity(
             id = id,

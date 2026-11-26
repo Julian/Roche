@@ -18,11 +18,11 @@ import com.grayvines.roche.data.local.FeedSourceEntity
 import com.grayvines.roche.data.local.LIST_PREVIEW_HTML_CHARS
 import com.grayvines.roche.data.local.LIST_PREVIEW_SUMMARY_CHARS
 import com.grayvines.roche.data.local.LIST_PREVIEW_TEXT_CHARS
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.SyncDao
 import com.grayvines.roche.data.local.entryKindForFeedTypeWire
 import com.grayvines.roche.data.local.entryKindForItemWire
-import com.grayvines.roche.data.local.nextLocalHlc
 
 internal const val FLAG_REPAIRED_IMPLICIT_PODCASTS = "repaired_implicit_podcasts_v1"
 internal const val FLAG_DECOUPLED_RSS_AUDIO_ENTRIES = "decoupled_rss_audio_entries_v1"
@@ -114,7 +114,7 @@ private suspend fun repairSingleAudioContent(
     }
     if (audioCleared) {
         dao.upsertEntryContent(content.copy(audioUrl = null))
-        val hlc = nextLocalHlc(dao, nodeId)
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
     }
     return false
@@ -153,7 +153,7 @@ private suspend fun applyEntryReclassification(
             duration = recomputedDuration,
         )
     )
-    val hlc = nextLocalHlc(dao, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertEntry(
         entry.copy(kind = targetKind, updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
     )
@@ -234,13 +234,13 @@ private suspend fun alignFeedTypeAndKindInTx(
     nodeId: String,
 ) {
     if (!fs.sourceType.equals(targetSourceType, ignoreCase = true)) {
-        val fsHlc = nextLocalHlc(dao, nodeId)
+        val fsHlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertFeedSource(
             fs.copy(sourceType = targetSourceType, hlc = fsHlc, isLocalDirty = true)
         )
     }
     if (feedEntry.kind != expectedKind) {
-        val entryHlc = nextLocalHlc(dao, nodeId)
+        val entryHlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertEntry(
             feedEntry.copy(
                 kind = expectedKind,
@@ -336,7 +336,7 @@ private suspend fun decoupleSingleRssAudioItem(
     if (contentChanged) {
         dao.upsertEntryContent(content.copy(contentType = inferredType))
     }
-    val hlc = nextLocalHlc(dao, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertEntry(
         entry.copy(kind = targetKind, updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
     )

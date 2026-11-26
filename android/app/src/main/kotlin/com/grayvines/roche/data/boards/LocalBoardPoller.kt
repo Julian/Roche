@@ -10,8 +10,8 @@ import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -113,7 +113,7 @@ internal object LocalBoardPoller {
             if (fresh == null) {
                 0
             } else {
-                val snapshotHlc = nextLocalHlc(dao, nodeId)
+                val snapshotHlc = PersistedHlcClock.tickInTx(dao, nodeId)
                 val items =
                     batch.items.mapIndexed { index, candidate ->
                         BoardItemEntity(

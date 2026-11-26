@@ -23,9 +23,9 @@ import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
-import com.grayvines.roche.data.local.nextLocalHlc
 
 internal suspend fun updateEntryInDao(
     dao: RocheDao,
@@ -47,7 +47,7 @@ internal suspend fun updateEntryInDao(
     val identPatches = buildIdentPatches(nextKind, existing.url, nextUrl, input)
     ensureNoIdentifierConflicts(dao, resolvedId, nextKind, identPatches)
 
-    val hlc = nextLocalHlc(dao, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val nextMetadataJson = stampEntryEditedHlc(existing.metadataJson, hlc)
     val isSyncable = nextUrl?.let(::isSyncableItemUrl) != false
     val updatedEntity =

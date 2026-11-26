@@ -96,7 +96,7 @@ internal suspend fun RocheDao.createOrReactivateBoardInTx(
     val natKey = boardNaturalKey(normAdapter, normSourceKey)
     val detId = deterministicBoardId(normAdapter, normSourceKey)
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val existing = getBoardBySourceKey(normAdapter, normSourceKey) ?: getBoardById(detId)
     val resolvedTitle =
         explicitTitle ?: existing?.title?.takeIf { it.isNotBlank() } ?: defaultTitle.trim()
@@ -185,7 +185,7 @@ internal suspend fun RocheDao.updateBoardConfigInTx(
     val nextActive = isActive ?: existing.isActive
     val reactivating = !existing.isActive && nextActive
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val updated =
         existing.copy(
             title = nextTitle,
@@ -209,7 +209,7 @@ internal suspend fun RocheDao.deleteBoardWithTombstonesInTx(
 ): String? {
     val existing = getBoardById(boardId) ?: return null
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val natKey = boardNaturalKey(existing.adapterType, existing.sourceKey)
     upsertTombstone(
         TombstoneEntity(
@@ -243,7 +243,7 @@ internal suspend fun RocheDao.markBoardItemSeenInTx(
     val existing = getBoardItemState(boardId, externalId)
     if (!existing?.seenAt.isNullOrBlank()) return false
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val dbItemFetchedAt = itemFetchedAt ?: getBoardItem(boardId, externalId)?.fetchedAt
     val lastSeen =
         newerIsoTimestamp(existing?.lastSeenInSnapshotAt, dbItemFetchedAt)
@@ -276,7 +276,7 @@ internal suspend fun RocheDao.setBoardItemDismissedInTx(
     val currentlyDismissed = !existing?.dismissedAt.isNullOrBlank()
     if (currentlyDismissed == dismissed) return false
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
     val dbItemFetchedAt = itemFetchedAt ?: getBoardItem(boardId, externalId)?.fetchedAt
     val lastSeen =
         newerIsoTimestamp(existing?.lastSeenInSnapshotAt, dbItemFetchedAt)
@@ -349,7 +349,7 @@ internal suspend fun RocheDao.promoteBoardItemInTx(
     val item = params.item
     val board = params.board
     val nowIso = nowUtcIso()
-    val hlc = nextLocalHlc(this, params.nodeId)
+    val hlc = PersistedHlcClock.tickInTx(this, params.nodeId)
     val isSyncable = isSyncableItemUrl(item.url)
     val hnDigits =
         if (board.adapterType == SCHEME_HACKER_NEWS) {
@@ -744,18 +744,13 @@ private suspend fun RocheDao.removeWantMembershipInTx(
     isSyncable: Boolean,
 ) {
     if (hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, entryId) <= 0) return
-    deleteCollectionEntry(WANT_TO_READ_COLLECTION_ID, entryId)
-    if (isSyncable) {
-        upsertTombstone(
-            TombstoneEntity(
-                entityType = TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-                naturalKey = collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, entryId),
-                deletedAt = nowIso,
-                hlc = hlc,
-                isLocalDirty = true,
-            )
-        )
-    }
+    deleteMemberWithTombstoneInTx(
+        collectionId = WANT_TO_READ_COLLECTION_ID,
+        entryId = entryId,
+        nowIso = nowIso,
+        hlc = hlc,
+        recordTombstone = isSyncable,
+    )
 }
 
 private suspend fun RocheDao.addBoardPromotedToListInTx(

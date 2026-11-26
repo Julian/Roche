@@ -26,9 +26,9 @@ import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -274,13 +274,19 @@ class DataSyncRemediationTest {
             assertEquals(MAX_HLC_WALL_MS, ticked.wallMs)
             assertEquals(MAX_HLC_COUNTER, ticked.counter)
 
-            // Concurrent nextLocalHlc calls emit strictly unique values with device peerId
+            // Concurrent PersistedHlcClock.tick calls emit strictly unique values with device
+            // peerId
             val dao = database.dao()
             val emitted = coroutineScope {
                 (1..20)
                     .map {
                         async(Dispatchers.Default) {
-                            nextLocalHlc(dao, nodeId = "android-device-99", nowMs = nowMs)
+                            PersistedHlcClock.tick(
+                                dao = dao,
+                                writeLock = database.writeLock,
+                                nodeId = "android-device-99",
+                                nowMs = nowMs,
+                            )
                         }
                     }
                     .awaitAll()
@@ -633,12 +639,19 @@ class DataSyncRemediationTest {
             val dao = database.dao()
             val baseMs = 1_700_000_000_000L
             val futureMs = baseMs + 60_000L
-            val beforeHlc = nextLocalHlc(dao, nodeId = "android-tx-1", nowMs = baseMs)
+            val beforeHlc =
+                PersistedHlcClock.tick(
+                    dao,
+                    database.writeLock,
+                    nodeId = "android-tx-1",
+                    nowMs = baseMs,
+                )
             assertEquals(beforeHlc, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
 
             val failure = runCatching {
-                dao.executeInTransaction {
-                    val transient = nextLocalHlc(dao, nodeId = "android-tx-1", nowMs = futureMs)
+                database.inWriteTx {
+                    val transient =
+                        PersistedHlcClock.tickInTx(dao, nodeId = "android-tx-1", nowMs = futureMs)
                     assertTrue(transient > beforeHlc)
                     error("Simulated transaction rollback")
                 }
@@ -647,7 +660,13 @@ class DataSyncRemediationTest {
             assertTrue(failure is IllegalStateException)
             assertEquals(beforeHlc, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
 
-            val nextAfterRollback = nextLocalHlc(dao, nodeId = "android-tx-1", nowMs = baseMs)
+            val nextAfterRollback =
+                PersistedHlcClock.tick(
+                    dao,
+                    database.writeLock,
+                    nodeId = "android-tx-1",
+                    nowMs = baseMs,
+                )
             val parsedNext = HlcTimestamp.parse(nextAfterRollback)!!
             assertEquals(baseMs, parsedNext.wallMs)
             assertEquals(1, parsedNext.counter)
@@ -718,11 +737,11 @@ private suspend fun seedPayloadTooLargeFixture(
     dao: RocheDao,
     listId: String,
     nowIso: String,
-): List<String> {
+): List<String> = dao.executeInTransaction {
     val entryIds = (0 until 4).map { "entry-413-$it" }
     val body = "x".repeat(400_000)
     for ((idx, id) in entryIds.withIndex()) {
-        val hlc = nextLocalHlc(dao, "android-test")
+        val hlc = PersistedHlcClock.tickInTx(dao, "android-test")
         dao.upsertEntry(
             EntryEntity(
                 id = id,
@@ -740,7 +759,7 @@ private suspend fun seedPayloadTooLargeFixture(
             EntryStateEntity(id, "unread", updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
         )
     }
-    val edgeHlc = nextLocalHlc(dao, "android-test")
+    val edgeHlc = PersistedHlcClock.tickInTx(dao, "android-test")
     dao.upsertCollectionEntry(
         CollectionEntryEntity(listId, entryIds[0], null, nowIso, edgeHlc, isLocalDirty = true)
     )
@@ -766,7 +785,7 @@ private suspend fun seedPayloadTooLargeFixture(
             isLocalDirty = true,
         )
     )
-    return entryIds
+    entryIds
 }
 
 private fun buildHalving413ApiClient(
