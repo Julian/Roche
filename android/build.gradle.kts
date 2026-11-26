@@ -42,11 +42,12 @@ detekt {
     parallel = true
 }
 
-// `./gradlew preflight`: formats, then runs detekt, lint, the unit tests and the test build.
+// `./gradlew preflight`: what CI's checks job runs, formatted first rather than checked, for a
+// pass before committing. The git hooks stay fast and run none of this.
 tasks.register("preflight") {
     group = "verification"
     description =
-        "Formats, then runs detekt, lint, the unit tests and the test build, as before a commit."
+        "Formats, then runs detekt, lint, unit tests, and test/release builds, as before a commit."
     dependsOn(
         "spotlessApply",
         "detekt",
@@ -55,6 +56,7 @@ tasks.register("preflight") {
         ":app:compileDebugAndroidTestKotlin",
         ":baselineprofile:compileNonMinifiedReleaseKotlin",
         ":releasesmoke:compileReleaseKotlin",
+        ":app:assembleRelease",
     )
 }
 
