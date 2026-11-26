@@ -4,11 +4,13 @@ package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.data.local.CatalogEntryDao
 import com.grayvines.roche.data.local.CollectionAggregateRow
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryThumbnailRow
+import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.ranking.EpRankingEngine
@@ -24,7 +26,7 @@ private data class OverviewLoadContext(
     val specs: List<CollectionSpecEntity>,
     val titlesByEntryId: Map<String, String>,
     val generatorsByCollection: Map<String, CollectionGeneratorEntity>,
-    val mergeRedirects: Map<String, String>,
+    val mergeRedirects: MergeRedirectIndex,
     val globalEp: CachedEpScores,
     val consumedCountByKind: Map<EntryKind, Int>,
     val comparedConsumedByKind: Map<EntryKind, List<String>>,
@@ -105,11 +107,7 @@ private suspend fun loadOverviewContext(
 ): OverviewLoadContext {
     val specs = dao.getAllCollectionSpecs()
     val generators = dao.getAllCollectionGenerators()
-    val mergeRedirects =
-        dao.getMergedEntryRedirects()
-            .asSequence()
-            .filter { it.mergedIntoId.isNotBlank() && it.mergedIntoId != it.id }
-            .associate { it.id to it.mergedIntoId }
+    val mergeRedirects = MergeRedirectIndex.load(dao)
     val specIds = specs.map { it.collectionId }.distinct()
     val titlesByEntryId = loadTitlesByIdsChunked(dao, specIds)
     val globalComparisons = dao.getGlobalComparisons()
@@ -467,19 +465,19 @@ private suspend fun loadActiveDrawSnapshot(
     spec: CollectionSpecEntity,
     specTitle: String,
     gen: CollectionGeneratorEntity,
-    mergeRedirects: Map<String, String>,
+    mergeRedirects: MergeRedirectIndex,
     drawNumber: Int,
     totalCount: Int,
     remainingCount: Int,
 ): CollectionDrawSnapshot? {
     if (!gen.enabled) return null
     val rawEntryId = gen.currentEntryId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val entryId = followCatalogMergeRedirect(rawEntryId, mergeRedirects)
+    val entryId = mergeRedirects.resolve(rawEntryId)
     if (dao.countTerminalLogsForEntry(entryId) > 0) return null
     val raw: EntryEntity =
         dao.getEntryById(entryId)?.takeIf { it.mergedIntoId.isNullOrBlank() } ?: return null
     val idents = dao.getIdentifiersForEntry(raw.id).map { EntryIdentifierDto(it.scheme, it.value) }
-    val domain = toDomainCatalogEntry(raw, idents)
+    val domain = raw.toCatalogEntryItem(idents)
     return toCollectionDrawSnapshot(
         spec = spec,
         specTitle = specTitle,
@@ -505,7 +503,7 @@ internal fun parseSimpleConsumedKindRule(rawJson: String?): EntryKind? {
 }
 
 internal suspend fun hydrateDomainEntriesFromDao(
-    dao: RocheDao,
+    dao: CatalogEntryDao,
     rawEntries: List<EntryEntity>,
 ): List<CatalogEntryItem> {
     if (rawEntries.isEmpty()) return emptyList()
@@ -518,19 +516,19 @@ internal suspend fun hydrateDomainEntriesFromDao(
                 .add(EntryIdentifierDto(ident.scheme, ident.value))
         }
     }
-    return rawEntries.map { raw -> toDomainCatalogEntry(raw, identsByEntryId[raw.id].orEmpty()) }
+    return rawEntries.map { raw -> raw.toCatalogEntryItem(identsByEntryId[raw.id].orEmpty()) }
 }
 
 internal suspend fun resolveScopedEpScores(
     dao: RocheDao,
     collectionId: String,
-    mergeRedirects: Map<String, String>,
+    mergeRedirects: MergeRedirectIndex,
     epScoreCache: EpScoreCache?,
 ): CachedEpScores {
     val aliasIds = buildList {
         add(collectionId)
-        for ((src, dst) in mergeRedirects) {
-            if (followCatalogMergeRedirect(dst, mergeRedirects) == collectionId) {
+        for ((src, dst) in mergeRedirects.redirects) {
+            if (mergeRedirects.resolve(dst) == collectionId) {
                 add(src)
             }
         }

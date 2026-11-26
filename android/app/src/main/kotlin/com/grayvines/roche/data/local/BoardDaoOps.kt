@@ -44,7 +44,6 @@ import com.grayvines.roche.data.catalog.ConsumptionStatus
 import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.catalog.addCollectionMemberInDao
 import com.grayvines.roche.data.catalog.appendConsumptionInDao
-import com.grayvines.roche.data.catalog.followMergedIdInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.model.ContentType
 import java.time.Instant

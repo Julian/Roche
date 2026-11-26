@@ -1,6 +1,6 @@
 @file:Suppress("TooManyFunctions")
 
-package com.grayvines.roche.data.catalog
+package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
@@ -19,6 +19,7 @@ import com.grayvines.roche.data.local.LIST_PREVIEW_HTML_CHARS
 import com.grayvines.roche.data.local.LIST_PREVIEW_SUMMARY_CHARS
 import com.grayvines.roche.data.local.LIST_PREVIEW_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.SyncDao
 import com.grayvines.roche.data.local.entryKindForFeedTypeWire
 import com.grayvines.roche.data.local.entryKindForItemWire
 import com.grayvines.roche.data.local.nextLocalHlc
@@ -32,13 +33,21 @@ private const val FEED_TYPE_RSS = "rss"
 private const val PODCAST_MAJORITY_DENOMINATOR = 2
 private const val SQLITE_IN_CHUNK_SIZE = 450
 
-internal suspend fun repairPodcastDataInTx(
-    dao: RocheDao,
-    nowIso: String,
-    nodeId: String,
-) {
+internal suspend fun repairPodcastDataInTx(dao: RocheDao, nowIso: String, nodeId: String) {
     val entries = dao.getAllEntries()
     val feedSources = dao.getAllFeedSources()
+    advanceLocalHlcWatermarkInTx(dao, entries, feedSources)
+    val entriesById = entries.associateBy { it.id }
+    val previews = dao.getAllEntryContentPreviews()
+    val revertedIds = repairAudioEntriesInTx(dao, entriesById, previews, nowIso, nodeId)
+    repairPodcastFeedsInTx(dao, feedSources, entriesById, previews, revertedIds, nowIso, nodeId)
+}
+
+private suspend fun advanceLocalHlcWatermarkInTx(
+    dao: SyncDao,
+    entries: List<EntryEntity>,
+    feedSources: List<FeedSourceEntity>,
+) {
     val maxExistingHlc =
         (entries.asSequence().map { it.hlc } + feedSources.asSequence().map { it.hlc })
             .mapNotNull { HlcTimestamp.parse(it) }
@@ -47,10 +56,6 @@ internal suspend fun repairPodcastDataInTx(
     if (maxExistingHlc != null) {
         dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, maxExistingHlc)
     }
-    val entriesById = entries.associateBy { it.id }
-    val previews = dao.getAllEntryContentPreviews()
-    val revertedIds = repairAudioEntriesInTx(dao, entriesById, previews, nowIso, nodeId)
-    repairPodcastFeedsInTx(dao, feedSources, entriesById, previews, revertedIds, nowIso, nodeId)
 }
 
 private suspend fun repairAudioEntriesInTx(
@@ -150,12 +155,7 @@ private suspend fun applyEntryReclassification(
     )
     val hlc = nextLocalHlc(dao, nodeId)
     dao.upsertEntry(
-        entry.copy(
-            kind = targetKind,
-            updatedAt = nowIso,
-            hlc = hlc,
-            isLocalDirty = true,
-        )
+        entry.copy(kind = targetKind, updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
     )
 }
 
@@ -280,21 +280,10 @@ private fun hasRealAudioContent(
     return hasAudioUrl || isAudioContentType(preview.contentType)
 }
 
-internal suspend fun decoupleRssAudioEntriesInTx(
-    dao: RocheDao,
-    nowIso: String,
-    nodeId: String,
-) {
+internal suspend fun decoupleRssAudioEntriesInTx(dao: RocheDao, nowIso: String, nodeId: String) {
     val entries = dao.getAllEntries()
     val feedSources = dao.getAllFeedSources()
-    val maxExistingHlc =
-        (entries.asSequence().map { it.hlc } + feedSources.asSequence().map { it.hlc })
-            .mapNotNull { HlcTimestamp.parse(it) }
-            .maxOrNull()
-            ?.encode()
-    if (maxExistingHlc != null) {
-        dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, maxExistingHlc)
-    }
+    advanceLocalHlcWatermarkInTx(dao, entries, feedSources)
     val knownFeedIds = feedSources.mapTo(HashSet()) { it.collectionId }
     val podcastFeedIds =
         feedSources
@@ -349,11 +338,6 @@ private suspend fun decoupleSingleRssAudioItem(
     }
     val hlc = nextLocalHlc(dao, nodeId)
     dao.upsertEntry(
-        entry.copy(
-            kind = targetKind,
-            updatedAt = nowIso,
-            hlc = hlc,
-            isLocalDirty = true,
-        )
+        entry.copy(kind = targetKind, updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
     )
 }
