@@ -958,18 +958,7 @@ fn format_arxiv_abstract_html(raw_abstract: &str) -> Option<String> {
         if collapsed.is_empty() {
             continue;
         }
-        let mut escaped = String::with_capacity(collapsed.len());
-        for ch in collapsed.chars() {
-            match ch {
-                '&' => escaped.push_str("&amp;"),
-                '<' => escaped.push_str("&lt;"),
-                '>' => escaped.push_str("&gt;"),
-                '"' => escaped.push_str("&quot;"),
-                '\'' => escaped.push_str("&#39;"),
-                other => escaped.push(other),
-            }
-        }
-        paragraphs.push(format!("<p>{escaped}</p>"));
+        paragraphs.push(format!("<p>{}</p>", roche_core::html_escape::HtmlEscape(&collapsed)));
     }
     if paragraphs.is_empty() {
         return None;

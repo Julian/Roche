@@ -1,19 +1,19 @@
 use std::fmt::Write as _;
 
+use crate::html_escape::{escape_html, push_escaped_html};
+
 const MAX_INLINE_MATH_LEN: usize = 240;
 const MAX_DISPLAY_MATH_LEN: usize = 2048;
 const MAX_MATH_DEPTH: usize = 16;
 
-/// Renders text containing optional `$...$` inline math or `$$...$$` display math into
-/// HTML-escaped prose with native HTML5 `MathML` (`<math>`).
-///
-/// Ordinary currency values like `$5` or `$5 and $10` are left untouched as escaped text.
-#[must_use]
-pub fn render_inline_math_html(text: &str) -> String {
-    if !text.contains('$') {
-        return escape_html(text);
-    }
-    let mut out = String::with_capacity(text.len() + 32);
+enum MathSegment<'a> {
+    Plain(&'a str),
+    Math { expr: &'a str, display: bool },
+}
+
+/// Scans `text` for balanced `$...$` inline math and `$$...$$` display math segments while
+/// preserving escaped `\$` and ordinary currency values like `$5 and $10` as plain text.
+fn for_each_math_segment(text: &str, mut on_segment: impl FnMut(MathSegment<'_>)) {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut plain_start = 0usize;
@@ -34,16 +34,37 @@ pub fn render_inline_math_html(text: &str) -> String {
             find_inline_math_end(text, i + 1).map(|end| (i + 1, end, end + 1, false))
         };
         if let Some((expr_start, expr_end, next_i, display)) = found {
-            push_escaped_html(&mut out, &text[plain_start..i]);
-            let expr = text[expr_start..expr_end].trim();
-            out.push_str(&render_latex_expr_to_mathml(expr, display));
+            if plain_start < i {
+                on_segment(MathSegment::Plain(&text[plain_start..i]));
+            }
+            on_segment(MathSegment::Math { expr: &text[expr_start..expr_end], display });
             i = next_i;
             plain_start = next_i;
         } else {
             i += if is_display { 2 } else { 1 };
         }
     }
-    push_escaped_html(&mut out, &text[plain_start..]);
+    if plain_start < text.len() {
+        on_segment(MathSegment::Plain(&text[plain_start..]));
+    }
+}
+
+/// Renders text containing optional `$...$` inline math or `$$...$$` display math into
+/// HTML-escaped prose with native HTML5 `MathML` (`<math>`).
+///
+/// Ordinary currency values like `$5` or `$5 and $10` are left untouched as escaped text.
+#[must_use]
+pub fn render_inline_math_html(text: &str) -> String {
+    if !text.contains('$') {
+        return escape_html(text);
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    for_each_math_segment(text, |segment| match segment {
+        MathSegment::Plain(raw) => push_escaped_html(&mut out, raw),
+        MathSegment::Math { expr, display } => {
+            out.push_str(&render_latex_expr_to_mathml(expr, display));
+        }
+    });
     out
 }
 
@@ -55,45 +76,17 @@ pub fn strip_inline_math_delimiters(text: &str) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut plain_start = 0usize;
-
-    while i < bytes.len() {
-        if bytes[i] != b'$' {
-            i += 1;
-            continue;
-        }
-        if i > 0 && bytes[i - 1] == b'\\' {
-            i += 1;
-            continue;
-        }
-        let is_display = bytes.get(i + 1) == Some(&b'$');
-        let found = if is_display {
-            find_display_math_end(text, i + 2).map(|end| (i + 2, end, end + 2))
-        } else {
-            find_inline_math_end(text, i + 1).map(|end| (i + 1, end, end + 1))
-        };
-        if let Some((expr_start, expr_end, next_i)) = found {
-            out.push_str(&text[plain_start..i]);
-            out.push_str(&latex_expr_to_plain_text(&text[expr_start..expr_end]));
-            i = next_i;
-            plain_start = next_i;
-        } else {
-            i += if is_display { 2 } else { 1 };
-        }
-    }
-    out.push_str(&text[plain_start..]);
+    for_each_math_segment(text, |segment| match segment {
+        MathSegment::Plain(raw) => out.push_str(raw),
+        MathSegment::Math { expr, .. } => out.push_str(&latex_expr_to_plain_text(expr)),
+    });
     out
 }
 
-/// Converts a single LaTeX math expression (without surrounding `$` delimiters) into native HTML5
-/// presentation `MathML` (`<math>...</math>`).
-#[must_use]
-pub fn render_latex_expr_to_mathml(expr: &str, display_block: bool) -> String {
+fn parse_latex_nodes(expr: &str) -> Option<Vec<MathNode>> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
-        return String::new();
+        return None;
     }
     let bounded = if trimmed.len() > MAX_DISPLAY_MATH_LEN {
         &trimmed[..trimmed.floor_char_boundary(MAX_DISPLAY_MATH_LEN)]
@@ -102,8 +95,17 @@ pub fn render_latex_expr_to_mathml(expr: &str, display_block: bool) -> String {
     };
     let tokens = tokenize_latex(bounded);
     let mut parser = MathParser::new(&tokens);
-    let nodes = parser.parse_sequence(0, false);
-    let mut out = String::with_capacity(bounded.len() * 3 + 32);
+    Some(parser.parse_sequence(0, false))
+}
+
+/// Converts a single LaTeX math expression (without surrounding `$` delimiters) into native HTML5
+/// presentation `MathML` (`<math>...</math>`).
+#[must_use]
+pub fn render_latex_expr_to_mathml(expr: &str, display_block: bool) -> String {
+    let Some(nodes) = parse_latex_nodes(expr) else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(expr.len().min(MAX_DISPLAY_MATH_LEN) * 3 + 32);
     if display_block {
         out.push_str("<math display=\"block\">");
     } else {
@@ -118,157 +120,184 @@ pub fn render_latex_expr_to_mathml(expr: &str, display_block: bool) -> String {
 /// `o(n \log n)` -> `o(n log n)`, `\frac{a}{b}` -> `a/b`).
 #[must_use]
 pub fn latex_expr_to_plain_text(expr: &str) -> String {
-    let tokens = tokenize_latex(expr.trim());
-    let mut out = String::with_capacity(expr.len());
-    render_plain_tok_slice(&tokens, &mut out, 0);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let Some(nodes) = parse_latex_nodes(expr) else {
+        return String::new();
+    };
+    let mut writer = PlainMathWriter::with_capacity(expr.len().min(MAX_DISPLAY_MATH_LEN));
+    writer.write_nodes(&nodes);
+    writer.finish()
 }
 
-fn render_plain_tok_slice(tokens: &[MathTok], out: &mut String, depth: usize) {
-    if depth >= MAX_MATH_DEPTH {
-        return;
+struct PlainMathWriter {
+    out: String,
+    pending_space: bool,
+}
+
+impl PlainMathWriter {
+    fn with_capacity(cap: usize) -> Self {
+        Self { out: String::with_capacity(cap), pending_space: false }
     }
-    let mut prev_wordlike = false;
-    let mut idx = 0usize;
-    while idx < tokens.len() {
-        match &tokens[idx] {
-            MathTok::Command(cmd) => {
-                if render_plain_command(cmd, tokens, &mut idx, out, depth, &mut prev_wordlike) {
-                    continue;
-                }
+
+    fn finish(self) -> String {
+        self.out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn ends_with_tight_open(&self) -> bool {
+        self.out.is_empty() || self.out.ends_with([' ', '(', '[', '{', '^', '_', '/', '√'])
+    }
+
+    fn flush_space_if_allowed(&mut self, next_first: char) {
+        if self.pending_space {
+            self.pending_space = false;
+            if !self.ends_with_tight_open() && !is_plain_tight_following_char(next_first) {
+                self.out.push(' ');
             }
-            MathTok::Ident(s) => {
-                if prev_wordlike && !out.ends_with(' ') {
-                    out.push(' ');
-                }
-                out.push_str(s);
-                prev_wordlike = true;
-            }
-            MathTok::Number(n) => {
-                out.push_str(n);
-                prev_wordlike = true;
-            }
-            MathTok::Op(ch) => {
-                out.push(*ch);
-                prev_wordlike = false;
-            }
-            MathTok::Caret => {
-                out.push('^');
-                prev_wordlike = false;
-            }
-            MathTok::Underscore => {
-                out.push('_');
-                prev_wordlike = false;
-            }
-            MathTok::Space => {
-                if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('(') {
-                    out.push(' ');
-                }
-                prev_wordlike = false;
-            }
-            MathTok::LBrace | MathTok::RBrace => {}
         }
-        idx += 1;
+    }
+
+    fn push_tight_separator(&mut self, ch: char) {
+        self.pending_space = false;
+        self.out.push(ch);
+    }
+
+    fn write_nodes(&mut self, nodes: &[MathNode]) {
+        for node in nodes {
+            self.write_node(node);
+        }
+    }
+
+    fn write_node(&mut self, node: &MathNode) {
+        match node {
+            MathNode::Mi(s, _) | MathNode::Mn(s) => {
+                if let Some(first) = s.chars().next() {
+                    self.flush_space_if_allowed(first);
+                    self.out.push_str(s);
+                }
+            }
+            MathNode::Mtext(t) => {
+                let trimmed = t.trim();
+                if let Some(first) = trimmed.chars().next() {
+                    if !self.ends_with_tight_open()
+                        && self.out.chars().last().is_some_and(|c| {
+                            c.is_alphanumeric() || matches!(c, ')' | ']' | '}' | '⟩' | '⌋' | '⌉')
+                        })
+                    {
+                        self.pending_space = true;
+                    }
+                    self.flush_space_if_allowed(first);
+                    self.out.push_str(trimmed);
+                    self.pending_space = true;
+                }
+            }
+            MathNode::Mo(op, _) => {
+                let plain = normalize_plain_op(op);
+                if is_plain_spaced_operator(plain) {
+                    if !self.ends_with_tight_open() {
+                        self.out.push(' ');
+                    }
+                    self.pending_space = false;
+                    self.out.push_str(plain);
+                    self.pending_space = true;
+                } else if let Some(first) = plain.chars().next() {
+                    self.flush_space_if_allowed(first);
+                    self.out.push_str(plain);
+                }
+            }
+            MathNode::Mspace(_) => {
+                if !self.ends_with_tight_open() {
+                    self.pending_space = true;
+                }
+            }
+            MathNode::Mrow(children) => self.write_nodes(children),
+            MathNode::Msup(base, sup) => {
+                self.write_node(base);
+                self.push_tight_separator('^');
+                self.write_node(sup);
+            }
+            MathNode::Msub(base, sub) => {
+                self.write_node(base);
+                self.push_tight_separator('_');
+                self.write_node(sub);
+            }
+            MathNode::Msubsup(base, sub, sup) => {
+                self.write_node(base);
+                self.push_tight_separator('_');
+                self.write_node(sub);
+                self.push_tight_separator('^');
+                self.write_node(sup);
+            }
+            MathNode::Mfrac(num, den) => {
+                self.write_node(num);
+                self.push_tight_separator('/');
+                self.write_node(den);
+            }
+            MathNode::Msqrt(inner) => {
+                self.flush_space_if_allowed('√');
+                self.out.push('√');
+                self.pending_space = false;
+                self.write_node(inner);
+            }
+            MathNode::Mover(inner, _) => self.write_node(inner),
+        }
     }
 }
 
-fn render_plain_command(
-    cmd: &str,
-    tokens: &[MathTok],
-    idx: &mut usize,
-    out: &mut String,
-    depth: usize,
-    prev_wordlike: &mut bool,
-) -> bool {
-    if let Some(op) = named_operator_text(cmd) {
-        if *prev_wordlike && !out.ends_with(' ') && !out.ends_with('(') {
-            out.push(' ');
-        }
-        out.push_str(op);
-        *prev_wordlike = true;
-    } else if let Some(sym) = latex_symbol_text(cmd) {
-        out.push_str(sym);
-        *prev_wordlike = false;
-    } else if matches!(cmd, "frac" | "dfrac" | "tfrac") {
-        *idx += 1;
-        let num = take_plain_group_slice(tokens, idx);
-        let den = take_plain_group_slice(tokens, idx);
-        render_plain_tok_slice(num, out, depth + 1);
-        out.push('/');
-        render_plain_tok_slice(den, out, depth + 1);
-        *prev_wordlike = false;
-        return true;
-    } else if cmd == "mathbb" {
-        *idx += 1;
-        let arg = take_plain_group_slice(tokens, idx);
-        for t in arg {
-            if let MathTok::Ident(s) = t {
-                for ch in s.chars() {
-                    out.push(to_blackboard_bold(ch));
-                }
-            }
-        }
-        *prev_wordlike = true;
-        return true;
-    } else if matches!(
-        cmd,
-        "mathrm"
-            | "mathbf"
-            | "mathit"
-            | "mathsf"
-            | "mathtt"
-            | "mathcal"
-            | "operatorname"
-            | "text"
-            | "textbf"
-            | "textit"
-            | "textrm"
-            | "tilde"
-            | "hat"
-            | "bar"
-            | "overline"
-            | "vec"
-            | "sqrt"
-    ) {
-        if cmd == "sqrt" {
-            out.push('√');
-        }
-        *prev_wordlike = false;
-    } else if matches!(cmd, "left" | "right" | "," | ";" | "!") {
-        if cmd == ";" && !out.ends_with(' ') {
-            out.push(' ');
-        }
-        *prev_wordlike = false;
+fn normalize_plain_op(op: &str) -> &str {
+    match op {
+        "−" => "-",
+        "∗" => "*",
+        "′" => "'",
+        _ => op,
     }
-    false
 }
 
-fn take_plain_group_slice<'a>(tokens: &'a [MathTok], idx: &mut usize) -> &'a [MathTok] {
-    while *idx < tokens.len() && matches!(tokens[*idx], MathTok::Space) {
-        *idx += 1;
-    }
-    if *idx >= tokens.len() {
-        return &[];
-    }
-    if matches!(tokens[*idx], MathTok::LBrace) {
-        let start = *idx + 1;
-        let mut depth = 1usize;
-        *idx += 1;
-        while *idx < tokens.len() && depth > 0 {
-            match tokens[*idx] {
-                MathTok::LBrace => depth += 1,
-                MathTok::RBrace => depth -= 1,
-                _ => {}
-            }
-            *idx += 1;
-        }
-        let end = if depth == 0 { *idx - 1 } else { *idx };
-        &tokens[start..end.max(start)]
-    } else {
-        let start = *idx;
-        *idx += 1;
-        &tokens[start..*idx]
-    }
+const fn is_plain_tight_following_char(ch: char) -> bool {
+    matches!(
+        ch,
+        ')' | ']'
+            | '}'
+            | ','
+            | ';'
+            | ':'
+            | '^'
+            | '_'
+            | '/'
+            | '+'
+            | '-'
+            | '*'
+            | '\''
+            | '='
+            | '<'
+            | '>'
+    )
+}
+
+fn is_plain_spaced_operator(op: &str) -> bool {
+    matches!(
+        op,
+        "∈" | "∉"
+            | "≤"
+            | "≥"
+            | "≠"
+            | "≈"
+            | "≡"
+            | "∼"
+            | "≅"
+            | "⊆"
+            | "⊂"
+            | "⊇"
+            | "⊃"
+            | "∪"
+            | "∩"
+            | "→"
+            | "←"
+            | "↦"
+            | "⇒"
+            | "⇐"
+            | "⇔"
+            | "⊗"
+            | "⊕"
+    )
 }
 
 fn find_display_math_end(text: &str, start: usize) -> Option<usize> {
@@ -463,6 +492,16 @@ impl<'a> MathParser<'a> {
         }
     }
 
+    fn skip_spaces_and_limit_modifiers(&mut self) {
+        while match self.peek() {
+            Some(MathTok::Space) => true,
+            Some(MathTok::Command(c)) => matches!(c.as_str(), "limits" | "nolimits"),
+            _ => false,
+        } {
+            self.pos += 1;
+        }
+    }
+
     fn parse_sequence(&mut self, depth: usize, stop_at_rbrace: bool) -> Vec<MathNode> {
         if depth >= MAX_MATH_DEPTH {
             return Vec::new();
@@ -492,7 +531,7 @@ impl<'a> MathParser<'a> {
         let mut sub: Option<MathNode> = None;
         let mut sup: Option<MathNode> = None;
         for _ in 0..2 {
-            self.skip_spaces();
+            self.skip_spaces_and_limit_modifiers();
             match self.peek() {
                 Some(MathTok::Caret) if sup.is_none() => {
                     self.pos += 1;
@@ -586,7 +625,7 @@ impl<'a> MathParser<'a> {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mi(raw, Some("italic")))
             }
-            "text" | "textrm" | "textbf" | "textit" | "mathsf" | "mathtt" => {
+            "text" | "textrm" | "textbf" | "textit" | "texttt" | "mathsf" | "mathtt" => {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mtext(raw))
             }
@@ -604,7 +643,8 @@ impl<'a> MathParser<'a> {
             ";" | ":" | " " => Some(MathNode::Mspace("0.222em")),
             "quad" => Some(MathNode::Mspace("1em")),
             "qquad" => Some(MathNode::Mspace("2em")),
-            "!" => None,
+            "!" | "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "limits"
+            | "nolimits" => None,
             "{" | "}" | "|" => Some(MathNode::Mo(cmd.to_owned(), true)),
             _ => named_operator_text(cmd).map_or_else(
                 || {
@@ -685,21 +725,22 @@ fn op_char_node(ch: char) -> MathNode {
 }
 
 /// Inserts thin `MathML` spacing around upright named operators (`log`, `sin`, `mod`, `diag`, …)
-/// when directly adjacent to variables or numbers so `$o(n \log n)$` reads cleanly.
+/// when directly adjacent to variables, numbers, roots, fractions, or closing fences so
+/// `$o(n \log n)$` and `$O(n \log^2 n)$` read cleanly.
 fn insert_operator_spacing(nodes: &[MathNode]) -> Vec<MathNode> {
     let mut out = Vec::with_capacity(nodes.len() + 4);
     for (idx, node) in nodes.iter().enumerate() {
         let is_named_op = is_named_op_node(node);
         if is_named_op
             && let Some(prev) = out.last()
-            && needs_thin_space_beside_op(prev)
+            && needs_thin_space_before_op(prev)
         {
             out.push(MathNode::Mspace("0.167em"));
         }
         out.push(node.clone());
         if is_named_op
             && let Some(next) = nodes.get(idx + 1)
-            && needs_thin_space_beside_op(next)
+            && needs_thin_space_after_op(next)
         {
             out.push(MathNode::Mspace("0.167em"));
         }
@@ -708,10 +749,21 @@ fn insert_operator_spacing(nodes: &[MathNode]) -> Vec<MathNode> {
 }
 
 fn is_named_op_node(node: &MathNode) -> bool {
-    matches!(node, MathNode::Mi(s, Some("normal")) if s.len() >= 2 && is_bare_named_operator(s))
+    match node {
+        MathNode::Mi(s, Some("normal")) => is_named_operator_output(s),
+        MathNode::Msup(base, _) | MathNode::Msub(base, _) | MathNode::Msubsup(base, _, _) => {
+            is_named_op_node(base)
+        }
+        _ => false,
+    }
 }
 
-const fn needs_thin_space_beside_op(node: &MathNode) -> bool {
+fn needs_thin_space_before_op(node: &MathNode) -> bool {
+    needs_thin_space_after_op(node)
+        || matches!(node, MathNode::Mo(op, _) if matches!(op.as_str(), ")" | "]" | "}" | "⟩" | "⌋" | "⌉"))
+}
+
+const fn needs_thin_space_after_op(node: &MathNode) -> bool {
     matches!(
         node,
         MathNode::Mi(_, _)
@@ -719,6 +771,8 @@ const fn needs_thin_space_beside_op(node: &MathNode) -> bool {
             | MathNode::Msup(_, _)
             | MathNode::Msub(_, _)
             | MathNode::Msubsup(_, _, _)
+            | MathNode::Msqrt(_)
+            | MathNode::Mfrac(_, _)
             | MathNode::Mover(_, _)
     )
 }
@@ -839,10 +893,15 @@ fn is_bare_named_operator(s: &str) -> bool {
     )
 }
 
+fn is_named_operator_output(s: &str) -> bool {
+    matches!(s, "lim sup" | "lim inf") || named_operator_text(s).is_some()
+}
+
 fn named_operator_text(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "log" => "log",
         "ln" => "ln",
+        "lg" => "lg",
         "exp" => "exp",
         "sin" => "sin",
         "cos" => "cos",
@@ -857,6 +916,7 @@ fn named_operator_text(cmd: &str) -> Option<&'static str> {
         "det" => "det",
         "deg" => "deg",
         "gcd" => "gcd",
+        "lcm" => "lcm",
         "sup" => "sup",
         "inf" => "inf",
         "arg" => "arg",
@@ -864,6 +924,10 @@ fn named_operator_text(cmd: &str) -> Option<&'static str> {
         "hom" => "hom",
         "diag" => "diag",
         "wt" => "wt",
+        "sgn" => "sgn",
+        "supp" => "supp",
+        "rank" => "rank",
+        "tr" => "tr",
         "poly" => "poly",
         "polylog" => "polylog",
         "Pr" => "Pr",
@@ -974,25 +1038,6 @@ const fn to_blackboard_bold(c: char) -> char {
     }
 }
 
-fn escape_html(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    push_escaped_html(&mut out, raw);
-    out
-}
-
-fn push_escaped_html(out: &mut String, raw: &str) {
-    for ch in raw.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,9 +1087,46 @@ mod tests {
     fn test_latex_expr_to_plain_text_formats_frac_and_blackboard() {
         assert_eq!(latex_expr_to_plain_text(r"\frac{a+1}{b}"), "a+1/b");
         assert_eq!(latex_expr_to_plain_text(r"x \in \mathbb{R}^2"), "x ∈ ℝ^2");
+        assert_eq!(latex_expr_to_plain_text(r"\sqrt{n} + \alpha_i"), "√n+α_i");
         assert_eq!(
             strip_inline_math_delimiters(r"Ratio $\frac{a+1}{b}$ over $\mathbb{R}$"),
             "Ratio a+1/b over ℝ"
         );
+    }
+
+    #[test]
+    fn test_plain_text_and_mathml_operator_spacing_text_commands_and_style_directives() {
+        // Scripted, multi-word, and PDF-emitted operators keep spacing in plain text and MathML.
+        assert_eq!(latex_expr_to_plain_text(r"O(n \log^2 n)"), "O(n log^2 n)");
+        assert_eq!(latex_expr_to_plain_text(r"O(n \log_2 n)"), "O(n log_2 n)");
+        assert_eq!(latex_expr_to_plain_text(r"\lim_{n \to \infty} a_n"), "lim_n → ∞ a_n");
+        assert_eq!(latex_expr_to_plain_text(r"x \limsup n"), "x lim sup n");
+        assert_eq!(latex_expr_to_plain_text(r"n \lg n"), "n lg n");
+        assert_eq!(latex_expr_to_plain_text(r"\rank A + \tr B"), "rank A+tr B");
+        assert_eq!(latex_expr_to_plain_text(r"\sqrt{n} \log n"), "√n log n");
+        assert_eq!(latex_expr_to_plain_text(r"\log \frac{n}{k}"), "log n/k");
+        assert_eq!(latex_expr_to_plain_text(r"\frac{1}{n} \log n"), "1/n log n");
+        assert_eq!(latex_expr_to_plain_text(r"f(x) \log n"), "f(x) log n");
+
+        // Tight boundaries around \text{}, scripts, slashes, closers, roots, and arrows.
+        assert_eq!(latex_expr_to_plain_text(r"(\text{foo})"), "(foo)");
+        assert_eq!(latex_expr_to_plain_text(r"\text{max}^2"), "max^2");
+        assert_eq!(latex_expr_to_plain_text(r"\frac{\text{a}}{\text{b}}"), "a/b");
+        assert_eq!(latex_expr_to_plain_text(r"x_{\text{max}}, y"), "x_max,y");
+        assert_eq!(latex_expr_to_plain_text(r"x_{\text{max}} + 1"), "x_max+1");
+        assert_eq!(latex_expr_to_plain_text(r"\sqrt{\text{foo}}"), "√foo");
+        assert_eq!(latex_expr_to_plain_text(r"(\to)"), "(→)");
+        assert_eq!(latex_expr_to_plain_text(r"1 - \varepsilon"), "1-ε");
+        assert_eq!(latex_expr_to_plain_text(r"f'(x)"), "f'(x)");
+
+        // \texttt and style directives (\displaystyle, \limits) behave cleanly.
+        assert_eq!(
+            render_latex_expr_to_mathml(
+                r"\displaystyle \texttt{foo} + \sum\limits_{i=1}^n i",
+                false
+            ),
+            "<math><mtext>foo</mtext><mo>+</mo><msubsup><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></msubsup><mi>i</mi></math>"
+        );
+        assert_eq!(latex_expr_to_plain_text(r"\displaystyle \frac{a}{b}"), "a/b");
     }
 }

@@ -12,6 +12,10 @@ use super::{
     },
     parse_pdf_date, parse_publication_date_str,
 };
+use crate::{
+    math_runs::{MathRunConfig, MathRunSpan, consume_math_run},
+    pdf_fonts::{PdfFontKind, classify_pdf_font_name},
+};
 
 const MAX_PDF_SCAN_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DECOMPRESSED_STREAM_BYTES: u64 = 2 * 1024 * 1024;
@@ -20,24 +24,6 @@ const MAX_MULTI_PAGE_STREAMS: usize = 512;
 const MAX_LAYOUT_LINES: usize = 160;
 const MAX_OBJSTM_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PdfFontKind {
-    #[default]
-    Roman,
-    MathItalic,
-    MathSymbol,
-    BlackboardBold,
-    Bold,
-    TextItalic,
-    Mono,
-}
-
-impl PdfFontKind {
-    const fn is_math(self) -> bool {
-        matches!(self, Self::MathItalic | Self::MathSymbol | Self::BlackboardBold)
-    }
-}
-
 #[derive(Debug, Clone)]
 struct LineSpan {
     text: String,
@@ -45,6 +31,24 @@ struct LineSpan {
     font_size: f32,
     y: f32,
     space_before: bool,
+}
+
+impl MathRunSpan for LineSpan {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn font_kind(&self) -> PdfFontKind {
+        self.font_kind
+    }
+
+    fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
+    fn vertical_pos(&self) -> f32 {
+        self.y
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -550,7 +554,7 @@ fn scan_top_level_objects_for_fonts(bytes: &[u8], obj_kinds: &mut HashMap<u32, P
         let Some(font_name) = parse_pdf_name_after(bytes, pos) else {
             continue;
         };
-        let kind = classify_pdf_base_font(&font_name);
+        let kind = classify_pdf_font_name(&font_name);
         let lookback_start = bf_pos.saturating_sub(512);
         if let Some(obj_num) = find_preceding_obj_number(&bytes[lookback_start..bf_pos]) {
             obj_kinds.entry(obj_num).or_insert(kind);
@@ -644,7 +648,7 @@ fn scan_objstm_streams_for_fonts(
             if let Some(bf_rel) = find_subslice(body, b"/BaseFont")
                 && let Some(font_name) = parse_pdf_name_after(body, bf_rel + b"/BaseFont".len())
             {
-                obj_kinds.entry(obj_num).or_insert_with(|| classify_pdf_base_font(&font_name));
+                obj_kinds.entry(obj_num).or_insert_with(|| classify_pdf_font_name(&font_name));
             }
             if find_subslice(body, b"/Font").is_some() {
                 scan_font_resource_dicts(body, res_to_obj);
@@ -746,78 +750,6 @@ fn find_preceding_obj_number(slice: &[u8]) -> Option<u32> {
         }
     }
     None
-}
-
-fn classify_pdf_base_font(base_font: &str) -> PdfFontKind {
-    // Strip 6-letter subset tag (e.g. `ENDZGJ+CMMI12` -> `CMMI12`)
-    let stripped = match base_font.split_once('+') {
-        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
-        _ => base_font,
-    };
-    let lower = stripped.to_ascii_lowercase();
-    if lower.contains("msbm")
-        || lower.contains("bbold")
-        || lower.contains("dsrom")
-        || lower.contains("mathbb")
-    {
-        return PdfFontKind::BlackboardBold;
-    }
-    if lower.contains("cmmi")
-        || lower.contains("lmmi")
-        || lower.contains("mathitalic")
-        || lower.contains("math-italic")
-        || lower.contains("mathit")
-        || lower.contains("mtmi")
-        || lower.contains("txmi")
-        || lower.contains("pxmi")
-        || lower.contains("newtxmi")
-        || lower.contains("zplmmi")
-        || lower.contains("eurm")
-    {
-        return PdfFontKind::MathItalic;
-    }
-    if lower.contains("cmsy")
-        || lower.contains("cmex")
-        || lower.contains("lmsy")
-        || lower.contains("lmex")
-        || lower.contains("msam")
-        || lower.contains("mtsy")
-        || lower.contains("txsy")
-        || lower.contains("pxsy")
-        || lower.contains("mathsym")
-        || lower.contains("eusm")
-        || lower.contains("wasy")
-        || lower == "symbol"
-    {
-        return PdfFontKind::MathSymbol;
-    }
-    if lower.contains("cmti")
-        || lower.contains("cmsl")
-        || lower.contains("lmti")
-        || lower.contains("italic")
-        || lower.contains("oblique")
-        || lower.contains("slant")
-    {
-        return PdfFontKind::TextItalic;
-    }
-    if lower.contains("cmbx")
-        || lower.contains("lmbx")
-        || lower.contains("bold")
-        || lower.contains("black")
-        || lower.contains("heavy")
-        || lower.contains("demi")
-    {
-        return PdfFontKind::Bold;
-    }
-    if lower.contains("cmtt")
-        || lower.contains("lmtt")
-        || lower.contains("mono")
-        || lower.contains("courier")
-        || lower.contains("consolas")
-    {
-        return PdfFontKind::Mono;
-    }
-    PdfFontKind::Roman
 }
 
 fn inflate_bounded(raw: &[u8], max_bytes: u64) -> Option<Vec<u8>> {
@@ -1225,111 +1157,28 @@ fn finalize_raw_line(raw: &RawLayoutLine) -> LayoutLine {
     let spans = &raw.spans;
     let mut out = String::new();
     let mut i = 0usize;
-    let mut partial_plain_prefix: Option<&str> = None;
 
     while i < spans.len() {
-        if let Some(rem) = partial_plain_prefix.take() {
-            append_plain_span(&mut out, rem, false);
-            i += 1;
-            continue;
-        }
         if !spans[i].font_kind.is_math() {
             append_plain_span(&mut out, &spans[i].text, spans[i].space_before);
             i += 1;
             continue;
         }
 
-        // Start a coalesced math run anchored on a real math font span.
         let space_before_run = spans[i].space_before;
-        let mut expr = String::new();
-        let mut open_parens = 0usize;
-        let mut open_brackets = 0usize;
-        let mut j = i;
-
-        while j < spans.len() {
-            let sp = &spans[j];
-            let trimmed = sp.text.trim();
-            if trimmed.is_empty() {
-                j += 1;
-                continue;
-            }
-            let is_script = is_baseline_script_span(sp, base_y, base_fs);
-            if sp.font_kind.is_math() {
-                append_math_span(&mut expr, sp, base_y, base_fs, is_script);
-                update_math_delimiters(trimmed, &mut open_parens, &mut open_brackets);
-                j += 1;
-                continue;
-            }
-            if is_script && is_math_script_text(trimmed) {
-                append_math_span(&mut expr, sp, base_y, base_fs, true);
-                j += 1;
-                continue;
-            }
-            if sp.font_kind == PdfFontKind::Roman {
-                let next_is_math = has_upcoming_math_span(spans, j + 1, base_y, base_fs);
-                if next_is_math && is_roman_math_glue(trimmed) {
-                    append_roman_math_glue(&mut expr, trimmed);
-                    update_math_delimiters(trimmed, &mut open_parens, &mut open_brackets);
-                    j += 1;
-                    continue;
-                }
-                if is_closing_math_delimiter(trimmed, open_parens, open_brackets) {
-                    append_roman_math_glue(&mut expr, trimmed);
-                    update_math_delimiters(trimmed, &mut open_parens, &mut open_brackets);
-                    j += 1;
-                    continue;
-                }
-                if (open_parens > 0 || open_brackets > 0)
-                    && let Some((closers, rest)) =
-                        split_leading_closing_delims(&sp.text, open_parens, open_brackets)
-                {
-                    append_roman_math_glue(&mut expr, closers);
-                    update_math_delimiters(closers, &mut open_parens, &mut open_brackets);
-                    partial_plain_prefix = Some(rest);
-                    break;
-                }
-                if is_trailing_math_number_after_op(&expr, trimmed) {
-                    append_roman_math_glue(&mut expr, trimmed);
-                    j += 1;
-                    continue;
-                }
-            }
-            break;
-        }
-
-        let clean_expr = expr.trim();
+        let run = consume_math_run(spans, i, base_y, base_fs, MathRunConfig::PDF_LAYOUT);
+        let clean_expr = run.expr.trim();
         if !clean_expr.is_empty() {
             let wrapped = format!("${clean_expr}$");
             append_plain_span(&mut out, &wrapped, space_before_run);
         }
-        i = j.max(i + 1);
+        if let Some(rem) = run.trailing_plain {
+            append_plain_span(&mut out, rem, false);
+        }
+        i = run.next_index;
     }
 
     LayoutLine { text: out, font_size: raw.font_size, y: raw.y }
-}
-
-fn split_leading_closing_delims(
-    raw: &str,
-    mut open_parens: usize,
-    mut open_brackets: usize,
-) -> Option<(&str, &str)> {
-    let trimmed = raw.trim_start();
-    let mut split_idx = 0usize;
-    for (idx, ch) in trimmed.char_indices() {
-        match ch {
-            ')' if open_parens > 0 => {
-                open_parens -= 1;
-                split_idx = idx + ch.len_utf8();
-            }
-            ']' if open_brackets > 0 => {
-                open_brackets -= 1;
-                split_idx = idx + ch.len_utf8();
-            }
-            _ => break,
-        }
-    }
-    (split_idx > 0 && split_idx < trimmed.len())
-        .then(|| (&trimmed[..split_idx], &trimmed[split_idx..]))
 }
 
 fn append_plain_span(out: &mut String, piece: &str, space_before: bool) {
@@ -1349,223 +1198,6 @@ fn append_plain_span(out: &mut String, piece: &str, space_before: bool) {
         out.push(' ');
     }
     out.push_str(piece);
-}
-
-fn is_baseline_script_span(span: &LineSpan, base_y: f32, base_fs: f32) -> bool {
-    span.font_size <= base_fs * 0.82 && (span.y - base_y).abs() >= base_fs * 0.14
-}
-
-fn is_math_script_text(trimmed: &str) -> bool {
-    !trimmed.is_empty()
-        && trimmed.len() <= 16
-        && trimmed
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '+' | '-' | '=' | '(' | ')' | ',' | '*'))
-}
-
-fn has_upcoming_math_span(spans: &[LineSpan], start: usize, base_y: f32, base_fs: f32) -> bool {
-    let mut checked = 0usize;
-    for sp in spans.iter().skip(start) {
-        let trimmed = sp.text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if sp.font_kind.is_math()
-            || (is_baseline_script_span(sp, base_y, base_fs) && is_math_script_text(trimmed))
-        {
-            return true;
-        }
-        if sp.font_kind == PdfFontKind::Roman && is_roman_math_glue(trimmed) && checked < 3 {
-            checked += 1;
-            continue;
-        }
-        return false;
-    }
-    false
-}
-
-fn is_roman_math_glue(trimmed: &str) -> bool {
-    if is_latex_operator_word(trimmed) {
-        return true;
-    }
-    if trimmed.len() > 12 {
-        return false;
-    }
-    trimmed.chars().all(|c| {
-        c.is_ascii_digit()
-            || matches!(
-                c,
-                '(' | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '+'
-                    | '-'
-                    | '='
-                    | '<'
-                    | '>'
-                    | '/'
-                    | ','
-                    | ':'
-                    | ';'
-                    | '|'
-                    | '!'
-                    | '.'
-                    | ' '
-            )
-    })
-}
-
-fn is_latex_operator_word(word: &str) -> bool {
-    matches!(
-        word,
-        "log"
-            | "ln"
-            | "lg"
-            | "exp"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "min"
-            | "max"
-            | "inf"
-            | "sup"
-            | "lim"
-            | "gcd"
-            | "lcm"
-            | "det"
-            | "dim"
-            | "deg"
-            | "ker"
-            | "arg"
-            | "mod"
-            | "Pr"
-            | "poly"
-            | "polylog"
-            | "diag"
-            | "wt"
-            | "sgn"
-            | "supp"
-            | "rank"
-            | "tr"
-    )
-}
-
-fn is_closing_math_delimiter(trimmed: &str, open_parens: usize, open_brackets: usize) -> bool {
-    if trimmed.is_empty() || trimmed.len() > 3 {
-        return false;
-    }
-    let mut need_p = 0usize;
-    let mut need_b = 0usize;
-    for ch in trimmed.chars() {
-        match ch {
-            ')' => need_p += 1,
-            ']' => need_b += 1,
-            _ => return false,
-        }
-    }
-    (need_p > 0 || need_b > 0) && need_p <= open_parens && need_b <= open_brackets
-}
-
-fn is_trailing_math_number_after_op(expr: &str, trimmed: &str) -> bool {
-    if trimmed.is_empty() || trimmed.len() > 8 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let tail = expr.trim_end();
-    tail.ends_with(['=', '<', '>', '+', '-', '≤', '≥', '≠', '≈', '≡'])
-        || tail.ends_with("\\leq")
-        || tail.ends_with("\\geq")
-        || tail.ends_with("\\neq")
-        || tail.ends_with("\\sim")
-        || tail.ends_with("\\approx")
-        || tail.ends_with("\\cdot")
-        || tail.ends_with("\\times")
-}
-
-fn update_math_delimiters(trimmed: &str, open_parens: &mut usize, open_brackets: &mut usize) {
-    for ch in trimmed.chars() {
-        match ch {
-            '(' => *open_parens = open_parens.saturating_add(1),
-            ')' => *open_parens = open_parens.saturating_sub(1),
-            '[' => *open_brackets = open_brackets.saturating_add(1),
-            ']' => *open_brackets = open_brackets.saturating_sub(1),
-            _ => {}
-        }
-    }
-}
-
-fn append_math_span(
-    expr: &mut String,
-    span: &LineSpan,
-    base_y: f32,
-    _base_fs: f32,
-    is_script: bool,
-) {
-    let trimmed = span.text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let formatted = if span.font_kind == PdfFontKind::BlackboardBold
-        && trimmed.chars().all(|c| c.is_ascii_uppercase())
-    {
-        format!("\\mathbb{{{trimmed}}}")
-    } else {
-        trimmed.to_owned()
-    };
-
-    if is_script && !expr.is_empty() {
-        let marker = if span.y >= base_y { '^' } else { '_' };
-        expr.push(marker);
-        expr.push('{');
-        expr.push_str(&formatted);
-        expr.push('}');
-        return;
-    }
-
-    if !expr.is_empty() && needs_space_between_math_tokens(expr, &formatted) {
-        expr.push(' ');
-    }
-    expr.push_str(&formatted);
-}
-
-fn append_roman_math_glue(expr: &mut String, trimmed: &str) {
-    if is_latex_operator_word(trimmed) {
-        if !expr.is_empty() && !expr.ends_with([' ', '(', '[', '{']) {
-            expr.push(' ');
-        }
-        expr.push('\\');
-        expr.push_str(trimmed);
-        return;
-    }
-    if !expr.is_empty()
-        && !expr.ends_with([' ', '(', '[', '{'])
-        && !trimmed.starts_with([')', ']', '}', ',', ';', ':', '(', '[', '!'])
-        && (expr.ends_with(|c: char| c.is_ascii_alphabetic())
-            && trimmed.starts_with(|c: char| c.is_ascii_alphanumeric()))
-    {
-        expr.push(' ');
-    }
-    expr.push_str(trimmed);
-}
-
-fn needs_space_between_math_tokens(expr: &str, next: &str) -> bool {
-    if expr.ends_with([' ', '(', '[', '{', '^', '_'])
-        || next.starts_with([')', ']', '}', ',', ';', ':'])
-    {
-        return false;
-    }
-    // Separate LaTeX command like `\log` from following identifier `n` (`\log n`)
-    if let Some(last_slash) = expr.rfind('\\') {
-        let after = &expr[last_slash + 1..];
-        if !after.is_empty()
-            && after.chars().all(|c| c.is_ascii_alphabetic())
-            && next.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn estimate_text_width(text: &str, font_size: f32) -> f32 {

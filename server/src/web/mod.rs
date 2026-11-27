@@ -20,6 +20,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use roche_core::html_escape::HtmlEscape;
 use serde::Deserialize;
 
 use self::auth::{
@@ -29,7 +30,6 @@ use self::auth::{
     verified_tailscale_login,
 };
 use crate::{
-    content::reader_html::Esc,
     service::RocheService,
     util::{hash::sha256_bytes_hex, http_security::is_forwarded_https},
 };
@@ -363,8 +363,8 @@ pub fn render_status_html(
            </main>\
          </body>\
          </html>",
-        heading = Esc(heading),
-        detail = Esc(detail),
+        heading = HtmlEscape(heading),
+        detail = HtmlEscape(detail),
     );
     let mut resp = (status, Html(body)).into_response();
     apply_web_security_headers(&mut resp, false);

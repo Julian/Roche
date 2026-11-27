@@ -1,8 +1,15 @@
 use std::{collections::HashMap, path::Path, time::Duration};
 
 use quick_xml::{Reader, events::Event};
-use roche_core::document_meta::{
-    LayoutLine, extract_pdf_pages_lines, render_inline_math_html, render_latex_expr_to_mathml,
+use roche_core::{
+    document_meta::{LayoutLine, extract_pdf_pages_lines},
+    html_escape::{escape_html, push_escaped_html},
+    math::{render_inline_math_html, render_latex_expr_to_mathml},
+    math_runs::{
+        MathRunConfig, MathRunSpan, VerticalAxis, consume_math_run, is_latex_operator_word,
+        is_script_span, is_superscript, render_spans_as_latex,
+    },
+    pdf_fonts::{PdfFontKind, classify_pdf_font_name},
 };
 use tokio::io::AsyncReadExt as _;
 
@@ -13,28 +20,10 @@ const MAX_PDFTOHTML_XML_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REFLOW_HTML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FALLBACK_PAGES: usize = 48;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum XmlFontKind {
-    #[default]
-    Roman,
-    MathItalic,
-    MathSymbol,
-    BlackboardBold,
-    Bold,
-    TextItalic,
-    Mono,
-}
-
-impl XmlFontKind {
-    const fn is_math(self) -> bool {
-        matches!(self, Self::MathItalic | Self::MathSymbol | Self::BlackboardBold)
-    }
-}
-
 #[derive(Debug, Clone)]
 struct XmlFontSpec {
     size: f32,
-    kind: XmlFontKind,
+    kind: PdfFontKind,
 }
 
 #[derive(Debug, Clone)]
@@ -44,8 +33,26 @@ struct XmlTextSpan {
     width: f32,
     height: f32,
     size: f32,
-    kind: XmlFontKind,
+    kind: PdfFontKind,
     text: String,
+}
+
+impl MathRunSpan for XmlTextSpan {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn font_kind(&self) -> PdfFontKind {
+        self.kind
+    }
+
+    fn font_size(&self) -> f32 {
+        self.size
+    }
+
+    fn vertical_pos(&self) -> f32 {
+        self.height.mul_add(0.5, self.top)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -219,7 +226,7 @@ pub fn reflow_pdftohtml_xml(xml: &str, strip_title: Option<&str>) -> Option<Stri
                 html.push_str(&mathml);
                 if let Some(ref eqno) = line.eqno {
                     html.push_str("<span class=\"paper-eqno\">");
-                    push_html_escaped(&mut html, eqno);
+                    push_escaped_html(&mut html, eqno);
                     html.push_str("</span>");
                 }
                 html.push_str("</figure>\n");
@@ -466,12 +473,12 @@ fn parse_pdftohtml_pages(xml: &str) -> Vec<XmlPage> {
                         {
                             let spec = fonts.get(&cur_font);
                             let size = spec.map_or_else(|| cur_height.max(6.0), |s| s.size);
-                            let mut kind = spec.map_or(XmlFontKind::Roman, |s| s.kind);
-                            if kind == XmlFontKind::Roman {
+                            let mut kind = spec.map_or(PdfFontKind::Roman, |s| s.kind);
+                            if kind == PdfFontKind::Roman {
                                 if cur_bold_tag {
-                                    kind = XmlFontKind::Bold;
+                                    kind = PdfFontKind::Bold;
                                 } else if cur_italic_tag {
-                                    kind = XmlFontKind::TextItalic;
+                                    kind = PdfFontKind::TextItalic;
                                 }
                             }
                             page.spans.push(XmlTextSpan {
@@ -513,83 +520,12 @@ fn record_fontspec(
     };
     let size = parse_attr_f32(tag, "size").unwrap_or(12.0).max(4.0);
     let family = xml_util::find_non_empty_attr(tag, "family").unwrap_or_default();
-    let kind = classify_xml_font_family(&family);
+    let kind = classify_pdf_font_name(&family);
     fonts.insert(id, XmlFontSpec { size, kind });
 }
 
 fn parse_attr_f32(tag: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<f32> {
     xml_util::find_non_empty_attr(tag, name)?.trim().parse::<f32>().ok()
-}
-
-fn classify_xml_font_family(family: &str) -> XmlFontKind {
-    let stripped = match family.split_once('+') {
-        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
-        _ => family,
-    };
-    let lower = stripped.to_ascii_lowercase();
-    if lower.contains("msbm")
-        || lower.contains("bbold")
-        || lower.contains("dsrom")
-        || lower.contains("mathbb")
-    {
-        return XmlFontKind::BlackboardBold;
-    }
-    if lower.contains("cmmi")
-        || lower.contains("lmmi")
-        || lower.contains("mathitalic")
-        || lower.contains("math-italic")
-        || lower.contains("mathit")
-        || lower.contains("mtmi")
-        || lower.contains("txmi")
-        || lower.contains("pxmi")
-        || lower.contains("newtxmi")
-        || lower.contains("zplmmi")
-        || lower.contains("eurm")
-    {
-        return XmlFontKind::MathItalic;
-    }
-    if lower.contains("cmsy")
-        || lower.contains("cmex")
-        || lower.contains("lmsy")
-        || lower.contains("lmex")
-        || lower.contains("msam")
-        || lower.contains("mtsy")
-        || lower.contains("txsy")
-        || lower.contains("pxsy")
-        || lower.contains("mathsym")
-        || lower.contains("eusm")
-        || lower.contains("wasy")
-        || lower == "symbol"
-    {
-        return XmlFontKind::MathSymbol;
-    }
-    if lower.contains("cmti")
-        || lower.contains("cmsl")
-        || lower.contains("lmti")
-        || lower.contains("italic")
-        || lower.contains("oblique")
-        || lower.contains("slant")
-    {
-        return XmlFontKind::TextItalic;
-    }
-    if lower.contains("cmbx")
-        || lower.contains("lmbx")
-        || lower.contains("bold")
-        || lower.contains("black")
-        || lower.contains("heavy")
-        || lower.contains("demi")
-    {
-        return XmlFontKind::Bold;
-    }
-    if lower.contains("cmtt")
-        || lower.contains("lmtt")
-        || lower.contains("mono")
-        || lower.contains("courier")
-        || lower.contains("consolas")
-    {
-        return XmlFontKind::Mono;
-    }
-    XmlFontKind::Roman
 }
 
 fn normalize_pdf_glyphs(raw: &str) -> String {
@@ -1023,7 +959,7 @@ fn classify_heading(
             .spans
             .iter()
             .filter(|s| s.text.chars().any(char::is_alphabetic))
-            .all(|s| s.kind == XmlFontKind::Bold);
+            .all(|s| s.kind == PdfFontKind::Bold);
 
     if !is_bold_or_large {
         return None;
@@ -1124,7 +1060,9 @@ fn is_display_equation_line(
     // Ensure it isn't a centered short English sentence (like a theorem/caption)
     let prose_words = plain
         .split_whitespace()
-        .filter(|w| w.len() >= 4 && w.chars().all(char::is_alphabetic) && !is_math_op_word(w))
+        .filter(|w| {
+            w.len() >= 4 && w.chars().all(char::is_alphabetic) && !is_latex_operator_word(w)
+        })
         .count();
     prose_words <= 2
         && (plain.contains('=')
@@ -1195,9 +1133,7 @@ fn starts_new_structural_block(plain: &str) -> bool {
 }
 
 fn render_visual_line_heading_html(_line: &VisualLine, label: &str, _body_size: f32) -> String {
-    let mut out = String::new();
-    push_html_escaped(&mut out, label);
-    out
+    escape_html(label)
 }
 
 fn render_visual_line_inline_html_no_strong(line: &VisualLine, body_size: f32) -> String {
@@ -1214,14 +1150,8 @@ fn render_visual_line_spans(line: &VisualLine, body_size: f32, allow_strong: boo
     let base_size = line.dominant_size.max(body_size);
     let mut out = String::new();
     let mut i = 0usize;
-    let mut partial_plain_rest: Option<&str> = None;
 
     while i < spans.len() {
-        if let Some(rest) = partial_plain_rest.take() {
-            push_html_escaped(&mut out, rest);
-            i += 1;
-            continue;
-        }
         let sp = &spans[i];
         let need_space = i > 0
             && needs_horizontal_space(&spans[i - 1], sp)
@@ -1233,10 +1163,12 @@ fn render_visual_line_spans(line: &VisualLine, body_size: f32, allow_strong: boo
             if need_space {
                 out.push(' ');
             }
-            let (expr, next_i, rest) = consume_xml_math_run(spans, i, base_mid, base_size);
-            out.push_str(&render_latex_expr_to_mathml(&expr, false));
-            partial_plain_rest = rest;
-            i = next_i;
+            let run = consume_math_run(spans, i, base_mid, base_size, MathRunConfig::XML_REFLOW);
+            out.push_str(&render_latex_expr_to_mathml(&run.expr, false));
+            if let Some(rest) = run.trailing_plain {
+                push_escaped_html(&mut out, rest);
+            }
+            i = run.next_index;
             continue;
         }
 
@@ -1244,13 +1176,12 @@ fn render_visual_line_spans(line: &VisualLine, body_size: f32, allow_strong: boo
             out.push(' ');
         }
 
-        let is_script = is_xml_script_span(sp, base_mid, base_size);
-        if is_script {
-            let tag = if sp.height.mul_add(0.5, sp.top) < base_mid { "sup" } else { "sub" };
+        if is_script_span(sp, base_mid, base_size, MathRunConfig::XML_REFLOW) {
+            let tag = if is_superscript(sp, base_mid, VerticalAxis::Down) { "sup" } else { "sub" };
             out.push('<');
             out.push_str(tag);
             out.push('>');
-            push_html_escaped(&mut out, sp.text.trim());
+            push_escaped_html(&mut out, sp.text.trim());
             out.push_str("</");
             out.push_str(tag);
             out.push('>');
@@ -1259,23 +1190,23 @@ fn render_visual_line_spans(line: &VisualLine, body_size: f32, allow_strong: boo
         }
 
         match sp.kind {
-            XmlFontKind::Bold if allow_strong => {
+            PdfFontKind::Bold if allow_strong => {
                 out.push_str("<strong>");
-                push_html_escaped(&mut out, &sp.text);
+                push_escaped_html(&mut out, &sp.text);
                 out.push_str("</strong>");
             }
-            XmlFontKind::TextItalic => {
+            PdfFontKind::TextItalic => {
                 out.push_str("<em>");
-                push_html_escaped(&mut out, &sp.text);
+                push_escaped_html(&mut out, &sp.text);
                 out.push_str("</em>");
             }
-            XmlFontKind::Mono => {
+            PdfFontKind::Mono => {
                 out.push_str("<code>");
-                push_html_escaped(&mut out, &sp.text);
+                push_escaped_html(&mut out, &sp.text);
                 out.push_str("</code>");
             }
             _ => {
-                push_html_escaped(&mut out, &sp.text);
+                push_escaped_html(&mut out, &sp.text);
             }
         }
         i += 1;
@@ -1290,316 +1221,7 @@ fn render_visual_line_spans(line: &VisualLine, body_size: f32, allow_strong: boo
 fn render_line_as_latex_expr(line: &VisualLine, body_size: f32) -> String {
     let base_mid = line.height.mul_add(0.5, line.top);
     let base_size = line.dominant_size.max(body_size);
-    let mut expr = String::new();
-    for sp in &line.spans {
-        let trimmed = sp.text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let is_script = is_xml_script_span(sp, base_mid, base_size);
-        append_xml_math_token(&mut expr, sp, base_mid, is_script);
-    }
-    expr
-}
-
-fn consume_xml_math_run(
-    spans: &[XmlTextSpan],
-    start: usize,
-    base_mid: f32,
-    base_size: f32,
-) -> (String, usize, Option<&str>) {
-    let mut expr = String::new();
-    let mut open_parens = 0usize;
-    let mut open_brackets = 0usize;
-    let mut j = start;
-    let mut trailing_plain: Option<&str> = None;
-
-    while j < spans.len() {
-        let sp = &spans[j];
-        let trimmed = sp.text.trim();
-        if trimmed.is_empty() {
-            j += 1;
-            continue;
-        }
-        let is_script = is_xml_script_span(sp, base_mid, base_size);
-        if sp.kind.is_math() {
-            append_xml_math_token(&mut expr, sp, base_mid, is_script);
-            update_delims(trimmed, &mut open_parens, &mut open_brackets);
-            j += 1;
-            continue;
-        }
-        if is_script && is_simple_script_text(trimmed) {
-            append_xml_math_token(&mut expr, sp, base_mid, true);
-            j += 1;
-            continue;
-        }
-        if sp.kind == XmlFontKind::Roman {
-            let next_math = has_next_xml_math(spans, j + 1, base_mid, base_size);
-            if next_math && is_xml_math_glue(trimmed) {
-                append_xml_roman_glue(&mut expr, trimmed);
-                update_delims(trimmed, &mut open_parens, &mut open_brackets);
-                j += 1;
-                continue;
-            }
-            if is_closing_delim(trimmed, open_parens, open_brackets) {
-                append_xml_roman_glue(&mut expr, trimmed);
-                update_delims(trimmed, &mut open_parens, &mut open_brackets);
-                j += 1;
-                continue;
-            }
-            if (open_parens > 0 || open_brackets > 0)
-                && let Some((closers, rest)) =
-                    split_leading_xml_closers(&sp.text, open_parens, open_brackets)
-            {
-                append_xml_roman_glue(&mut expr, closers);
-                update_delims(closers, &mut open_parens, &mut open_brackets);
-                trailing_plain = Some(rest);
-                break;
-            }
-            if is_trailing_number_after_op(&expr, trimmed) {
-                append_xml_roman_glue(&mut expr, trimmed);
-                j += 1;
-                continue;
-            }
-        }
-        break;
-    }
-
-    (expr, j.max(start + 1), trailing_plain)
-}
-
-fn split_leading_xml_closers(
-    raw: &str,
-    mut open_parens: usize,
-    mut open_brackets: usize,
-) -> Option<(&str, &str)> {
-    let trimmed = raw.trim_start();
-    let mut split_idx = 0usize;
-    for (idx, ch) in trimmed.char_indices() {
-        match ch {
-            ')' if open_parens > 0 => {
-                open_parens -= 1;
-                split_idx = idx + ch.len_utf8();
-            }
-            ']' if open_brackets > 0 => {
-                open_brackets -= 1;
-                split_idx = idx + ch.len_utf8();
-            }
-            _ => break,
-        }
-    }
-    (split_idx > 0 && split_idx < trimmed.len())
-        .then(|| (&trimmed[..split_idx], &trimmed[split_idx..]))
-}
-
-fn is_xml_script_span(sp: &XmlTextSpan, base_mid: f32, base_size: f32) -> bool {
-    sp.size <= base_size * 0.80
-        && (sp.height.mul_add(0.5, sp.top) - base_mid).abs() >= base_size * 0.14
-}
-
-fn is_simple_script_text(trimmed: &str) -> bool {
-    !trimmed.is_empty()
-        && trimmed.len() <= 16
-        && trimmed
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '+' | '-' | '=' | '(' | ')' | ',' | '*'))
-}
-
-fn has_next_xml_math(spans: &[XmlTextSpan], start: usize, base_mid: f32, base_size: f32) -> bool {
-    let mut glue_seen = 0usize;
-    for sp in spans.iter().skip(start) {
-        let t = sp.text.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if sp.kind.is_math()
-            || (is_xml_script_span(sp, base_mid, base_size) && is_simple_script_text(t))
-        {
-            return true;
-        }
-        if sp.kind == XmlFontKind::Roman && is_xml_math_glue(t) && glue_seen < 3 {
-            glue_seen += 1;
-            continue;
-        }
-        return false;
-    }
-    false
-}
-
-fn is_xml_math_glue(trimmed: &str) -> bool {
-    if is_math_op_word(trimmed) {
-        return true;
-    }
-    if trimmed.len() > 14 {
-        return false;
-    }
-    trimmed.chars().all(|c| {
-        c.is_ascii_digit()
-            || matches!(
-                c,
-                '(' | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '+'
-                    | '-'
-                    | '−'
-                    | '='
-                    | '<'
-                    | '>'
-                    | '≤'
-                    | '≥'
-                    | '≠'
-                    | '/'
-                    | ','
-                    | ':'
-                    | ';'
-                    | '|'
-                    | '!'
-                    | '.'
-                    | ' '
-            )
-    })
-}
-
-fn is_math_op_word(word: &str) -> bool {
-    matches!(
-        word,
-        "log"
-            | "ln"
-            | "lg"
-            | "exp"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "min"
-            | "max"
-            | "inf"
-            | "sup"
-            | "lim"
-            | "gcd"
-            | "lcm"
-            | "det"
-            | "dim"
-            | "deg"
-            | "ker"
-            | "arg"
-            | "mod"
-            | "Pr"
-            | "poly"
-            | "polylog"
-            | "diag"
-            | "wt"
-            | "sgn"
-            | "supp"
-            | "rank"
-            | "tr"
-    )
-}
-
-fn is_closing_delim(trimmed: &str, open_parens: usize, open_brackets: usize) -> bool {
-    if trimmed.is_empty() || trimmed.len() > 3 {
-        return false;
-    }
-    let mut need_p = 0usize;
-    let mut need_b = 0usize;
-    for ch in trimmed.chars() {
-        match ch {
-            ')' => need_p += 1,
-            ']' => need_b += 1,
-            _ => return false,
-        }
-    }
-    (need_p > 0 || need_b > 0) && need_p <= open_parens && need_b <= open_brackets
-}
-
-fn is_trailing_number_after_op(expr: &str, trimmed: &str) -> bool {
-    if trimmed.is_empty() || trimmed.len() > 8 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let tail = expr.trim_end();
-    tail.ends_with(['=', '<', '>', '+', '-', '−', '≤', '≥', '≠', '≈', '≡'])
-        || tail.ends_with("\\leq")
-        || tail.ends_with("\\geq")
-        || tail.ends_with("\\neq")
-        || tail.ends_with("\\cdot")
-        || tail.ends_with("\\times")
-}
-
-fn update_delims(trimmed: &str, open_parens: &mut usize, open_brackets: &mut usize) {
-    for ch in trimmed.chars() {
-        match ch {
-            '(' => *open_parens = open_parens.saturating_add(1),
-            ')' => *open_parens = open_parens.saturating_sub(1),
-            '[' => *open_brackets = open_brackets.saturating_add(1),
-            ']' => *open_brackets = open_brackets.saturating_sub(1),
-            _ => {}
-        }
-    }
-}
-
-fn append_xml_math_token(expr: &mut String, sp: &XmlTextSpan, base_mid: f32, is_script: bool) {
-    let trimmed = sp.text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let tok = if sp.kind == XmlFontKind::BlackboardBold
-        && trimmed.chars().all(|c| c.is_ascii_uppercase())
-    {
-        format!("\\mathbb{{{trimmed}}}")
-    } else if sp.kind == XmlFontKind::Roman && is_math_op_word(trimmed) {
-        format!("\\{trimmed}")
-    } else {
-        trimmed.to_owned()
-    };
-
-    if is_script && !expr.is_empty() {
-        let marker = if sp.height.mul_add(0.5, sp.top) < base_mid { '^' } else { '_' };
-        expr.push(marker);
-        expr.push('{');
-        expr.push_str(&tok);
-        expr.push('}');
-        return;
-    }
-
-    if !expr.is_empty() && needs_latex_space(expr, &tok) {
-        expr.push(' ');
-    }
-    expr.push_str(&tok);
-}
-
-fn append_xml_roman_glue(expr: &mut String, trimmed: &str) {
-    if is_math_op_word(trimmed) {
-        if !expr.is_empty() && !expr.ends_with([' ', '(', '[', '{']) {
-            expr.push(' ');
-        }
-        expr.push('\\');
-        expr.push_str(trimmed);
-        return;
-    }
-    if !expr.is_empty() && needs_latex_space(expr, trimmed) {
-        expr.push(' ');
-    }
-    expr.push_str(trimmed);
-}
-
-fn needs_latex_space(expr: &str, next: &str) -> bool {
-    if expr.ends_with([' ', '(', '[', '{', '^', '_'])
-        || next.starts_with([')', ']', '}', ',', ';', ':'])
-    {
-        return false;
-    }
-    if let Some(last_slash) = expr.rfind('\\') {
-        let after = &expr[last_slash + 1..];
-        if !after.is_empty()
-            && after.chars().all(|c| c.is_ascii_alphabetic())
-            && next.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        {
-            return true;
-        }
-    }
-    false
+    render_spans_as_latex(&line.spans, base_mid, base_size, MathRunConfig::XML_REFLOW)
 }
 
 fn needs_horizontal_space(prev: &XmlTextSpan, cur: &XmlTextSpan) -> bool {
@@ -1609,18 +1231,6 @@ fn needs_horizontal_space(prev: &XmlTextSpan, cur: &XmlTextSpan) -> bool {
 
 fn starts_with_tight_punct(s: &str) -> bool {
     s.starts_with([',', '.', ';', ':', ')', ']', '?', '!'])
-}
-
-fn push_html_escaped(out: &mut String, s: &str) {
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            other => out.push(other),
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,4 @@
 mod heuristics;
-mod math;
 mod pdf;
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
@@ -11,14 +10,14 @@ pub use self::{
         extract_metadata_from_layout_lines, extract_metadata_from_plain_text, is_junk_pdf_author,
         is_junk_pdf_title, split_author_names,
     },
-    math::{
-        latex_expr_to_plain_text, render_inline_math_html, render_latex_expr_to_mathml,
-        strip_inline_math_delimiters,
-    },
     pdf::{
         LayoutLine, PdfMetadataExtraction, extract_pdf_metadata,
         extract_pdf_metadata_with_front_text, extract_pdf_pages_lines,
     },
+};
+pub use crate::math::{
+    latex_expr_to_plain_text, render_inline_math_html, render_latex_expr_to_mathml,
+    strip_inline_math_delimiters,
 };
 use crate::{media_urls::extract_arxiv_id, url_guard::decode_percent_utf8};
 

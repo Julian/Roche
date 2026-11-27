@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roche_core::document_meta::render_inline_math_html;
+use roche_core::math::render_inline_math_html;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
