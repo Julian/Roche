@@ -448,12 +448,7 @@ internal class MainCatalogActionsDelegate(
     private suspend fun performCreateCustomList(rawTitle: String) {
         runSuspendCatching { host.repository.catalog.createCustomList(rawTitle) }
             .onSuccess { specId ->
-                host.updateTransient {
-                    it.copy(
-                        companionSubTab = CompanionSubTab.LISTS,
-                        selectedCatalogCollectionId = specId,
-                    )
-                }
+                host.updateTransient { it.copy(selectedCatalogCollectionId = specId) }
                 host.showStatusMessage("Created list \"${rawTitle.trim()}\"")
             }
             .onFailure { err ->

@@ -5,8 +5,6 @@ package com.grayvines.roche.ui
 import android.os.Bundle
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -18,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,20 +54,15 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
-import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.ui.components.PlusIcon
 import com.grayvines.roche.ui.components.RocheBottomBar
-import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.UndoOrStatusSnackbar
-import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -96,12 +88,12 @@ fun MainScreen(
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     playerStateFlow: StateFlow<PodcastPlayerState> = IdlePlayerStateFlow,
+    onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = { draw ->
         onAction(MainAction.LaunchCollectionDraw(draw))
     },
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit = {},
     onRevealSavedBearerToken: suspend () -> String = { "" },
 ) {
     val colors = LocalRocheColors.current
@@ -122,6 +114,7 @@ fun MainScreen(
     val currentReaderEntry by rememberUpdatedState(activeReaderEntry)
     val currentOnAction by rememberUpdatedState(onAction)
     val currentOnShareEntry by rememberUpdatedState(onShareEntry)
+    val currentOnShareLink by rememberUpdatedState(onShareLink)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnImportOpml by rememberUpdatedState(onImportOpml)
     val currentOnExportOpml by rememberUpdatedState(onExportOpml)
@@ -162,8 +155,6 @@ fun MainScreen(
                 activePlayerEntry = activePlayerEntry,
                 playerStateFlow = playerStateFlow,
                 showBottomBar = chromeFlags.showChrome,
-                hasFab = chromeFlags.hasFab,
-                showSearchFab = chromeFlags.showSearchFab,
                 showAddFab = chromeFlags.showAddFab,
                 activeTabForBar = activeTabForBar,
                 onChromeBottomHeightChange = { chromeBottomPx = it },
@@ -248,7 +239,7 @@ fun MainScreen(
                                     boardKey = boardKey,
                                     state = currentState,
                                     onAction = currentOnAction,
-                                    onShareEntry = currentOnShareEntry,
+                                    onShareLink = currentOnShareLink,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
                                 )
                             }
@@ -291,9 +282,9 @@ fun MainScreen(
         state = state,
         onAction = onAction,
         onShareEntry = onShareEntry,
+        onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
         onOpenCollectionDraw = onOpenCollectionDraw,
-        onPlayMusicTrack = onPlayMusicTrack,
     )
 }
 
@@ -322,23 +313,11 @@ private fun handleBottomBarTabSelect(
 
 internal data class MainChromeFlags(
     val showChrome: Boolean,
-    val hasFab: Boolean,
-    val showSearchFab: Boolean,
     val showAddFab: Boolean,
-)
-
-private val HEADER_SEARCH_TABS =
-    setOf(
-        AppTab.HOME,
-        AppTab.INBOX,
-        AppTab.BOARDS,
-        AppTab.FEEDS,
-        AppTab.LISTS,
-        AppTab.DIARY,
-        AppTab.QUEUE,
-        AppTab.STARRED,
-        AppTab.OFFLINE,
-    )
+) {
+    val hasFab: Boolean
+        get() = showAddFab
+}
 
 internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
     val showChrome =
@@ -347,16 +326,13 @@ internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
             topKey !is RocheNavKey.FullscreenPlayer
     val topTab = (topKey as? RocheNavKey.Tab)?.tab
     val isInboxTop = topKey is RocheNavKey.ScopedInbox || topTab == AppTab.INBOX
-    val hasHeaderSearch = isInboxTop || topTab in HEADER_SEARCH_TABS
-    val hasFab = showChrome && topKey !is RocheNavKey.Search && topTab != AppTab.SETTINGS
-    val showSearchFab = hasFab && !hasHeaderSearch
-    val showAddFab = hasFab && !isInboxTop && topTab != AppTab.BOARDS
-    return MainChromeFlags(
-        showChrome = showChrome,
-        hasFab = showSearchFab || showAddFab,
-        showSearchFab = showSearchFab,
-        showAddFab = showAddFab,
-    )
+    val showAddFab =
+        showChrome &&
+            topKey !is RocheNavKey.Search &&
+            topTab != AppTab.SETTINGS &&
+            !isInboxTop &&
+            topTab != AppTab.BOARDS
+    return MainChromeFlags(showChrome = showChrome, showAddFab = showAddFab)
 }
 
 private fun resolveBarTab(topKey: RocheNavKey, state: MainUiState): AppTab =
@@ -377,9 +353,7 @@ internal fun MainDestinationScaffold(
     activePlayerEntry: InboxEntry?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     showBottomBar: Boolean,
-    hasFab: Boolean,
-    showSearchFab: Boolean = hasFab,
-    showAddFab: Boolean = hasFab,
+    showAddFab: Boolean,
     activeTabForBar: AppTab,
     onChromeBottomHeightChange: (Int) -> Unit,
     onSelectTab: (AppTab) -> Unit,
@@ -391,7 +365,7 @@ internal fun MainDestinationScaffold(
         modifier = Modifier.fillMaxSize().background(colors.background),
         containerColor = colors.background,
         floatingActionButton = {
-            if (hasFab && (showSearchFab || showAddFab)) {
+            if (showAddFab) {
                 val addAction = resolveAddFabAction(state)
                 val addLabel =
                     when (addAction) {
@@ -399,12 +373,9 @@ internal fun MainDestinationScaffold(
                         MainAction.OpenAddBoardSheet -> "Add Board"
                         else -> SAVE_FAB_DEFAULT_LABEL
                     }
-                FloatingOverlayButtonStack(
-                    showSearchFab = showSearchFab,
-                    showAddFab = showAddFab,
-                    addFabContentDescription = addLabel,
-                    onOpenSearch = { onAction(MainAction.OpenSearch) },
-                    onOpenAddSheet = { onAction(addAction) },
+                SaveFloatingActionButton(
+                    onClick = { onAction(addAction) },
+                    contentDescription = addLabel,
                 )
             }
         },
@@ -493,30 +464,6 @@ private fun DockedMiniPlayerSlot(
 }
 
 @Composable
-internal fun FloatingOverlayButtonStack(
-    onOpenSearch: () -> Unit,
-    onOpenAddSheet: () -> Unit,
-    showSearchFab: Boolean = true,
-    showAddFab: Boolean = true,
-    addFabContentDescription: String = SAVE_FAB_DEFAULT_LABEL,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (showSearchFab) {
-            SearchFloatingActionButton(onClick = onOpenSearch)
-        }
-        if (showAddFab) {
-            SaveFloatingActionButton(
-                onClick = onOpenAddSheet,
-                contentDescription = addFabContentDescription,
-            )
-        }
-    }
-}
-
-@Composable
 internal fun MainSnackbarOverlay(
     state: MainUiState,
     chromeFlags: MainChromeFlags,
@@ -544,12 +491,7 @@ internal fun MainSnackbarOverlay(
     }
 
     if (undo != null || banner != null) {
-        val bottomPadding =
-            when {
-                chromeFlags.showSearchFab && chromeFlags.showAddFab -> 134.dp
-                chromeFlags.hasFab -> 76.dp
-                else -> 14.dp
-            }
+        val bottomPadding = if (chromeFlags.hasFab) 76.dp else 14.dp
         UndoOrStatusSnackbar(
             message = undo?.message ?: banner.orEmpty(),
             showUndo = undo != null,
@@ -557,24 +499,6 @@ internal fun MainSnackbarOverlay(
             onDismiss = { onAction(MainAction.DismissMessages) },
             modifier = modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomPadding),
         )
-    }
-}
-
-@Composable
-internal fun SearchFloatingActionButton(onClick: () -> Unit) {
-    val colors = LocalRocheColors.current
-    FloatingActionButton(
-        onClick = onClick,
-        shape = CircleShape,
-        containerColor = colors.surfaceElevated,
-        contentColor = colors.textPrimary,
-        modifier =
-            Modifier.size(48.dp)
-                .border(width = 1.dp, color = colors.controlOutline, shape = CircleShape)
-                .semantics { contentDescription = "Search" }
-                .testTag("search_fab"),
-    ) {
-        SearchIcon(tint = colors.textPrimary, size = 18.dp)
     }
 }
 
@@ -604,8 +528,8 @@ internal fun MainOverlaySheets(
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit = {},
 ) {
     val contextEntry = state.contextSheetEntry
     if (contextEntry != null) {
@@ -661,14 +585,13 @@ internal fun MainOverlaySheets(
         state = state,
         onAction = onAction,
         onOpenCollectionDraw = onOpenCollectionDraw,
-        onPlayMusicTrack = onPlayMusicTrack,
         onOpenExternalUrl = onOpenExternalUrl,
     )
 
     MainBoardOverlaySheets(
         state = state,
         onAction = onAction,
-        onShareEntry = onShareEntry,
+        onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
     )
 }
@@ -678,7 +601,6 @@ private fun MainCatalogOverlaySheets(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val drawDialog = state.drawNoteDialog
@@ -705,7 +627,6 @@ private fun MainCatalogOverlaySheets(
             state = state,
             onAction = onAction,
             onOpenCollectionDraw = onOpenCollectionDraw,
-            onPlayMusicTrack = onPlayMusicTrack,
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
@@ -738,7 +659,7 @@ private fun MainCatalogOverlaySheets(
 private fun MainBoardOverlaySheets(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
-    onShareEntry: (InboxEntry) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     if (state.isAddBoardSheetOpen) {
@@ -784,11 +705,7 @@ private fun MainBoardOverlaySheets(
             item = liveContextItem,
             userLists = editableLists,
             onAction = onAction,
-            onShareLink = { title, url ->
-                onShareEntry(
-                    buildShareableBoardStubEntry(boardContextTarget.externalId, title, url)
-                )
-            },
+            onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
@@ -834,20 +751,18 @@ private fun MainReaderDestination(
         activeReaderEntry?.takeIf { it.id == readerKey.entryId }
             ?: state.entryById[readerKey.entryId]
     if (targetEntry != null) {
-        CompositionLocalProvider(LocalReaderFontScale provides state.settings.readerFontScale) {
-            ReaderView(
-                entry = targetEntry,
-                settings = state.settings,
-                isHydrating = state.isReaderHydrating,
-                isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
-                catalogReleaseYear = targetEntry.releaseYear,
-                playerStateFlow = playerStateFlow,
-                onAction = onAction,
-                onShareEntry = onShareEntry,
-                onOpenExternalUrl = onOpenExternalUrl,
-                backLabel = readerBackLabel(state),
-            )
-        }
+        ReaderView(
+            entry = targetEntry,
+            settings = state.settings,
+            isHydrating = state.isReaderHydrating,
+            isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
+            catalogReleaseYear = targetEntry.releaseYear,
+            playerStateFlow = playerStateFlow,
+            onAction = onAction,
+            onShareEntry = onShareEntry,
+            onOpenExternalUrl = onOpenExternalUrl,
+            backLabel = readerBackLabel(state),
+        )
     }
 }
 
@@ -862,7 +777,7 @@ private fun MainBoardReaderDestination(
     boardKey: RocheNavKey.BoardReader,
     state: MainUiState,
     onAction: (MainAction) -> Unit,
-    onShareEntry: (InboxEntry) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val exitCache = remember(boardKey) { BoardReaderExitCache() }
@@ -892,48 +807,16 @@ private fun MainBoardReaderDestination(
                 initialItem = effectiveItem,
                 isLoading = false,
             )
-    CompositionLocalProvider(LocalReaderFontScale provides state.settings.readerFontScale) {
-        BoardReaderScreen(
-            board = effectiveBoard,
-            item = effectiveItem,
-            readerState = effectiveReaderState,
-            settings = state.settings,
-            onAction = onAction,
-            onShareLink = { title, url ->
-                onShareEntry(buildShareableBoardStubEntry(boardKey.externalId, title, url))
-            },
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
-    }
-}
-
-private fun buildShareableBoardStubEntry(
-    externalId: String,
-    title: String,
-    url: String,
-): InboxEntry =
-    InboxEntry(
-        id = "board_share_$externalId",
-        feedId = null,
-        feedTitle = "Boards",
-        title = title,
-        url = url,
-        author = null,
-        summary = null,
-        contentText = null,
-        contentHtml = null,
-        contentType = ContentType.ARTICLE,
-        status = ItemStatus.UNREAD,
-        isFavorite = false,
-        isCachedOffline = false,
-        publishedAt = null,
-        createdAt = "",
-        readProgress = 0.0,
-        thumbnailMediaId = null,
-        duration = null,
-        tags = emptyList(),
-        inFeedInbox = false,
+    BoardReaderScreen(
+        board = effectiveBoard,
+        item = effectiveItem,
+        readerState = effectiveReaderState,
+        settings = state.settings,
+        onAction = onAction,
+        onShareLink = onShareLink,
+        onOpenExternalUrl = onOpenExternalUrl,
     )
+}
 
 @Composable
 private fun MainPlayerDestination(
@@ -1050,7 +933,7 @@ internal fun MainTabDestinationContent(
             MediaCompanionScreen(
                 state = state,
                 onAction = onAction,
-                listState = scrollStates.lazyListState(companionScrollKey(state)),
+                listState = scrollStates.lazyListState(listsDetailScrollKey(state)),
                 overviewScrollState = scrollStates.scrollState("lists:overview"),
                 onOpenCollectionDraw = onOpenCollectionDraw,
                 onOpenExternalUrl = onOpenExternalUrl,
@@ -1125,34 +1008,8 @@ internal fun scopedInboxScrollKey(key: RocheNavKey.ScopedInbox): String =
         else -> "inbox:scoped"
     }
 
-internal fun companionScrollKey(state: MainUiState): String =
-    when (state.companionSubTab) {
-        CompanionSubTab.LISTS -> {
-            val lists = state.catalog.lists
-            val activeId =
-                lists
-                    .firstOrNull { it.collectionId == state.selectedCatalogCollectionId }
-                    ?.collectionId
-                    ?: lists.firstOrNull { it.entryCount > 0 || it.generatorEnabled }?.collectionId
-                    ?: lists.firstOrNull()?.collectionId
-                    ?: "default"
-            "lists:LISTS:$activeId"
-        }
-        CompanionSubTab.WANT -> {
-            val queues = state.catalog.wantQueues
-            val activeId =
-                queues
-                    .firstOrNull { it.collectionId == state.selectedWantCollectionId }
-                    ?.collectionId
-                    ?: queues.firstOrNull { it.entryCount > 0 }?.collectionId
-                    ?: queues.firstOrNull()?.collectionId
-                    ?: "default"
-            "lists:WANT:$activeId"
-        }
-        CompanionSubTab.DIARY -> {
-            "lists:DIARY"
-        }
-    }
+internal fun listsDetailScrollKey(state: MainUiState): String =
+    "lists:${state.selectedCatalogCollectionId ?: "default"}"
 
 internal fun boardScrollKey(state: MainUiState): String =
     "boards:${state.activeBoardId ?: "none"}:${state.boardStreamFilter.name}"
@@ -1223,7 +1080,7 @@ internal class MainScrollStateHolder(
         if (state.selectedCatalogCollectionId == null) {
             scrollState("lists:overview").animateScrollTo(0)
         } else {
-            lazyListState(companionScrollKey(state)).animateScrollToItem(0)
+            lazyListState(listsDetailScrollKey(state)).animateScrollToItem(0)
         }
     }
 

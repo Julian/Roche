@@ -93,7 +93,6 @@ class BoardsUiAndNavigationTest {
         val boardTabChrome = computeChromeFlags(RocheNavKey.Tab(AppTab.BOARDS))
         assertTrue(boardTabChrome.showChrome)
         assertFalse(boardTabChrome.showAddFab)
-        assertFalse(boardTabChrome.showSearchFab)
         assertFalse(boardTabChrome.hasFab)
 
         val readerState =
@@ -616,7 +615,7 @@ class BoardsViewModelIntegrationTest {
             assertNull(vm.boardsFeature.state.value.readerState)
 
             vm.dispatch(MainAction.OpenBoardReader("b-2", "101", item))
-            vm.dispatch(MainAction.OpenCompanionSection(CompanionSubTab.DIARY))
+            vm.dispatch(MainAction.OpenCatalogCollection("col-1"))
             assertNull(vm.boardsFeature.state.value.selectedReaderBoardId)
             assertNull(vm.boardsFeature.state.value.readerState)
         }

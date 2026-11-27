@@ -17,6 +17,7 @@ import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
+import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
@@ -45,13 +46,6 @@ import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.util.Locale
 import kotlinx.serialization.Serializable
-
-@Serializable
-enum class CompanionSubTab(val label: String) {
-    LISTS("Lists"),
-    DIARY("Diary"),
-    WANT("Want"),
-}
 
 sealed interface InProgressItem {
     val entryId: String
@@ -247,7 +241,6 @@ data class MainUiState(
     val editingCatalogEntry: CatalogEntryItem? = null,
     val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
     val resolvingMusicEntryId: String? = null,
-    val companionSubTab: CompanionSubTab = CompanionSubTab.LISTS,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
     val catalogDetailEntryId: String? = activeModal.catalogDetailEntryId,
@@ -634,12 +627,9 @@ sealed interface MainAction {
 
     data object ResetBottomNavTabs : SettingsServerAction
 
-    data class OpenCompanionSection(
-        val subTab: CompanionSubTab,
-        val collectionId: String? = null,
-    ) : CatalogUi
+    data class OpenCatalogCollection(val collectionId: String? = null) : CatalogUi
 
-    data class SelectCompanionSubTab(val subTab: CompanionSubTab) : CatalogUi
+    data class OpenWantQueue(val collectionId: String? = null) : CatalogUi
 
     data class SelectCatalogCollection(val collectionId: String?) : CatalogUi
 
@@ -690,6 +680,8 @@ sealed interface MainAction {
     data class LaunchCollectionDraw(val draw: CollectionDrawSnapshot) : CatalogUi
 
     data class EnrichAndLaunchMusicDraw(val draw: CollectionDrawSnapshot) : CatalogUi
+
+    data class PlayMusicTrack(val track: MusicTrackLaunchRequest) : CatalogUi
 
     data class OpenQuickLogSheet(
         val defaultToWant: Boolean = false,
@@ -957,7 +949,6 @@ internal data class TransientUiState(
     val refreshingFeedIds: Set<String> = emptySet(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
-    val companionSubTab: CompanionSubTab = CompanionSubTab.LISTS,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
     val isPlayerFullscreenOpen: Boolean = false,
@@ -1001,7 +992,6 @@ internal data class SavedNavigationUiState(
     val selectedFeedId: String? = null,
     val scopeOriginTab: AppTab? = null,
     val selectedReaderEntryId: String? = null,
-    val companionSubTab: CompanionSubTab = CompanionSubTab.LISTS,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
     val selectedBoardId: String? = null,
@@ -1025,7 +1015,6 @@ internal fun toSavedNavigationUiState(
         selectedFeedId = local.selectedFeedId,
         scopeOriginTab = local.scopeOriginTab,
         selectedReaderEntryId = reader.selectedReaderEntryId,
-        companionSubTab = local.companionSubTab,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
         selectedBoardId = boards.selectedBoardId,
@@ -1043,7 +1032,6 @@ internal fun SavedNavigationUiState.toInitialTransientUiState(
         selectedTag = selectedTag,
         selectedFeedId = selectedFeedId,
         scopeOriginTab = scopeOriginTab,
-        companionSubTab = companionSubTab,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         localNetworkTier = localNetworkTier,
@@ -1241,7 +1229,6 @@ internal fun assembleMainUiState(
         editingCatalogEntry = onDemandCatalog.editingCatalogEntry,
         catalogBrowseSearch = onDemandCatalog.catalogBrowseSearch,
         resolvingMusicEntryId = resolvingMusicEntryId,
-        companionSubTab = local.companionSubTab,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
         activeModal = modal,

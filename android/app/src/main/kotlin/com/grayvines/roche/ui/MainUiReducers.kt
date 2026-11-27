@@ -155,14 +155,15 @@ private fun reduceCatalogUiAction(
     action: MainAction.CatalogUi,
 ): TransientUiState =
     when (action) {
-        is MainAction.OpenCompanionSection -> reduceOpenCompanionSection(state, action)
-        is MainAction.SelectCompanionSubTab -> state.copy(companionSubTab = action.subTab)
+        is MainAction.OpenCatalogCollection -> reduceOpenCatalogCollection(state, action)
+        is MainAction.OpenWantQueue -> reduceOpenWantQueue(state, action)
         is MainAction.SelectCatalogCollection ->
             state.copy(selectedCatalogCollectionId = action.collectionId)
         is MainAction.SelectWantCollection ->
             state.copy(selectedWantCollectionId = action.collectionId)
         is MainAction.LaunchCollectionDraw,
         is MainAction.EnrichAndLaunchMusicDraw,
+        is MainAction.PlayMusicTrack,
         is MainAction.SetDiaryStatusFilter,
         is MainAction.SetDiaryYearFilter,
         is MainAction.SetDiaryKindFilter,
@@ -257,36 +258,30 @@ internal fun pushCatalogDetailEntry(stack: List<String>, entryId: String): List<
     return next
 }
 
-private fun reduceOpenCompanionSection(
+private fun reduceOpenCatalogCollection(
     state: TransientUiState,
-    action: MainAction.OpenCompanionSection,
-): TransientUiState {
-    val targetTab =
-        when (action.subTab) {
-            CompanionSubTab.LISTS -> AppTab.LISTS
-            CompanionSubTab.DIARY -> AppTab.DIARY
-            CompanionSubTab.WANT -> AppTab.QUEUE
-        }
-    return state.copy(
-        activeTab = targetTab,
-        companionSubTab = action.subTab,
-        selectedCatalogCollectionId =
-            if (action.subTab == CompanionSubTab.LISTS) {
-                action.collectionId
-            } else {
-                state.selectedCatalogCollectionId
-            },
-        selectedWantCollectionId =
-            if (action.subTab == CompanionSubTab.WANT && action.collectionId != null) {
-                action.collectionId
-            } else {
-                state.selectedWantCollectionId
-            },
+    action: MainAction.OpenCatalogCollection,
+): TransientUiState =
+    state.copy(
+        activeTab = AppTab.LISTS,
+        selectedCatalogCollectionId = action.collectionId,
         activeModal = state.activeModal.keepOnlyPlayerSheet(),
         selectedFeedId = null,
         selectedTag = null,
         scopeOriginTab = null,
     )
-}
+
+private fun reduceOpenWantQueue(
+    state: TransientUiState,
+    action: MainAction.OpenWantQueue,
+): TransientUiState =
+    state.copy(
+        activeTab = AppTab.QUEUE,
+        selectedWantCollectionId = action.collectionId ?: state.selectedWantCollectionId,
+        activeModal = state.activeModal.keepOnlyPlayerSheet(),
+        selectedFeedId = null,
+        selectedTag = null,
+        scopeOriginTab = null,
+    )
 
 private const val MAX_CATALOG_DETAIL_STACK_DEPTH = 12

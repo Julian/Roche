@@ -288,9 +288,7 @@ internal fun HomeCollectionDrawWidget(
     isCompactColumn: Boolean = false,
 ) {
     val draw = generator.currentDraw
-    val openCollectionList = {
-        onAction(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, generator.collectionId))
-    }
+    val openCollectionList = { onAction(MainAction.OpenCatalogCollection(generator.collectionId)) }
     Column(
         modifier = modifier.fillMaxWidth().testTag("home_widget_collection_draw"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1490,7 +1488,7 @@ private fun resolveHomeWantItemClick(
         onOpenExternalUrl = onOpenExternalUrl,
         entryKind = want.entry.kind,
         onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
-    ) ?: { onAction(MainAction.OpenCompanionSection(CompanionSubTab.WANT)) }
+    ) ?: { onAction(MainAction.OpenWantQueue()) }
 
 @Composable
 private fun HomeWantCatalogPreviewRow(

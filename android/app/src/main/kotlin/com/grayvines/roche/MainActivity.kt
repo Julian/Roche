@@ -15,37 +15,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PodcastPlaybackService
-import com.grayvines.roche.ui.CollectionDrawLaunchEffect
 import com.grayvines.roche.ui.LocalArticleBlockCache
 import com.grayvines.roche.ui.LocalOfflineCacheDir
 import com.grayvines.roche.ui.LocalPdfDocumentStore
 import com.grayvines.roche.ui.MainAction
 import com.grayvines.roche.ui.MainScreen
 import com.grayvines.roche.ui.MainViewModel
+import com.grayvines.roche.ui.MusicLaunchEffect
 import com.grayvines.roche.ui.ShellUiState
 import com.grayvines.roche.ui.components.LocalThumbnailLoader
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private var albumLaunchJob: Job? = null
-
     private val viewModel: MainViewModel by viewModels {
         val graph = (application as RocheApp).graph
         MainViewModel.Factory(
@@ -85,6 +84,7 @@ class MainActivity : ComponentActivity() {
         val articleBlockCache = appGraph.articleBlockCache
 
         setContent {
+            val lifecycleOwner = LocalLifecycleOwner.current
             val initialRootConfig =
                 remember(viewModel) { viewModel.shellState.value.toRootShellConfig() }
             val rootConfigFlow =
@@ -93,8 +93,10 @@ class MainActivity : ComponentActivity() {
                 }
             val rootConfig by
                 rootConfigFlow.collectAsStateWithLifecycle(initialValue = initialRootConfig)
-            LaunchedEffect(viewModel) {
-                viewModel.drawLaunchEffects.collect(::handleDrawLaunchEffect)
+            LaunchedEffect(viewModel, lifecycleOwner) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    viewModel.musicLaunchEffects.collectLatest(::handleMusicLaunchEffect)
+                }
             }
             LaunchedEffect(rootConfig.isInitialLoading, rootConfig.serverUrl) {
                 if (!rootConfig.isInitialLoading) {
@@ -117,15 +119,11 @@ class MainActivity : ComponentActivity() {
                 ) {
                     MainScreenContentHost(
                         viewModel = viewModel,
-                        onShareEntry = ::shareEntryViaSystemSheet,
+                        onShareEntry = { entry -> shareTextLink(entry.title, entry.url) },
+                        onShareLink = ::shareTextLink,
                         onOpenExternalUrl = ::openUrlInBrowser,
                         onImportOpml = { importOpmlLauncher.launch(OPML_MIME_TYPES) },
                         onExportOpml = { exportOpmlLauncher.launch("roche-feeds.opml") },
-                        onPlayMusicTrack = { track ->
-                            lifecycleScope.launch {
-                                launchMusicTrack(this@MainActivity, track, ::openUrlInBrowser)
-                            }
-                        },
                     )
                 }
             }
@@ -134,8 +132,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        albumLaunchJob?.cancel()
-        albumLaunchJob = null
+        if (!isChangingConfigurations) {
+            viewModel.cancelPendingMusicLaunch()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -144,46 +143,31 @@ class MainActivity : ComponentActivity() {
         handleIncomingShareIntent(intent)
     }
 
-    private fun handleDrawLaunchEffect(effect: CollectionDrawLaunchEffect) {
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+    private suspend fun handleMusicLaunchEffect(effect: MusicLaunchEffect) {
         when (effect) {
-            is CollectionDrawLaunchEffect.ProbeOrLaunchMusicAlbum ->
-                probeOrLaunchMusicAlbum(effect.draw)
-            is CollectionDrawLaunchEffect.LaunchEnrichedMusicAlbum ->
-                launchResolvedAlbumDraw(effect.draw)
-            is CollectionDrawLaunchEffect.OpenExternalUrl -> openUrlInBrowser(effect.url)
+            is MusicLaunchEffect.ProbeOrLaunchMusicAlbum -> probeOrLaunchMusicAlbum(effect.draw)
+            is MusicLaunchEffect.LaunchEnrichedMusicAlbum -> launchResolvedAlbumDraw(effect.draw)
+            is MusicLaunchEffect.LaunchMusicTrack ->
+                launchMusicTrack(this@MainActivity, effect.track, ::openUrlInBrowser)
+            is MusicLaunchEffect.OpenExternalUrl -> openUrlInBrowser(effect.url)
         }
     }
 
-    private fun probeOrLaunchMusicAlbum(draw: CollectionDrawSnapshot) {
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-        albumLaunchJob?.cancel()
-        albumLaunchJob = lifecycleScope.launch {
-            val plan = resolveInitialAlbumLaunchPlan(this@MainActivity, draw)
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                when (plan) {
-                    is InitialAlbumLaunchPlan.LaunchDirect ->
-                        launchStreamingResolution(this@MainActivity, draw, plan.resolution)
-                    InitialAlbumLaunchPlan.FallbackSearchOrBrowser ->
-                        launchAlbumSearchOrFallback(this@MainActivity, draw, ::openUrlInBrowser)
-                    InitialAlbumLaunchPlan.NeedsEnrichment ->
-                        viewModel.dispatch(MainAction.EnrichAndLaunchMusicDraw(draw))
-                }
-            }
-        }
-    }
-
-    private fun launchResolvedAlbumDraw(draw: CollectionDrawSnapshot) {
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-        albumLaunchJob?.cancel()
-        albumLaunchJob = lifecycleScope.launch {
-            val resolution = resolveEnrichedAlbumLaunch(this@MainActivity, draw)
-            if (
-                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                    !launchStreamingResolution(this@MainActivity, draw, resolution)
-            ) {
+    private suspend fun probeOrLaunchMusicAlbum(draw: CollectionDrawSnapshot) {
+        when (val plan = resolveInitialAlbumLaunchPlan(this@MainActivity, draw)) {
+            is InitialAlbumLaunchPlan.LaunchDirect ->
+                launchStreamingResolution(this@MainActivity, draw, plan.resolution)
+            InitialAlbumLaunchPlan.FallbackSearchOrBrowser ->
                 launchAlbumSearchOrFallback(this@MainActivity, draw, ::openUrlInBrowser)
-            }
+            InitialAlbumLaunchPlan.NeedsEnrichment ->
+                viewModel.dispatch(MainAction.EnrichAndLaunchMusicDraw(draw))
+        }
+    }
+
+    private suspend fun launchResolvedAlbumDraw(draw: CollectionDrawSnapshot) {
+        val resolution = resolveEnrichedAlbumLaunch(this@MainActivity, draw)
+        if (!launchStreamingResolution(this@MainActivity, draw, resolution)) {
+            launchAlbumSearchOrFallback(this@MainActivity, draw, ::openUrlInBrowser)
         }
     }
 
@@ -223,8 +207,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun shareEntryViaSystemSheet(entry: InboxEntry) {
-        if (isLocalPdfUrl(entry.url)) {
+    private fun shareTextLink(title: String, url: String) {
+        if (isLocalPdfUrl(url)) {
             viewModel.showStatusMessage("Local PDF has no public web URL to share")
             return
         }
@@ -232,10 +216,10 @@ class MainActivity : ComponentActivity() {
             val sendIntent =
                 Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, entry.title)
-                    putExtra(Intent.EXTRA_TEXT, entry.url)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, url)
                 }
-            startActivity(Intent.createChooser(sendIntent, entry.title))
+            startActivity(Intent.createChooser(sendIntent, title))
         }
     }
 
@@ -325,10 +309,10 @@ internal fun ShellUiState.toRootShellConfig(): RootShellConfig =
 internal fun MainScreenContentHost(
     viewModel: MainViewModel,
     onShareEntry: (InboxEntry) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     MainScreen(
@@ -336,10 +320,10 @@ internal fun MainScreenContentHost(
         playerStateFlow = viewModel.playerState,
         onAction = viewModel::dispatch,
         onShareEntry = onShareEntry,
+        onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
         onImportOpml = onImportOpml,
         onExportOpml = onExportOpml,
-        onPlayMusicTrack = onPlayMusicTrack,
         onRevealSavedBearerToken = viewModel::readSavedBearerToken,
     )
 }

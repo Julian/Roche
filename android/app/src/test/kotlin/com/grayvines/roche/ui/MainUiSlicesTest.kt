@@ -9,6 +9,7 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.data.local.BoardEntity
+import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
@@ -266,6 +267,38 @@ class MainUiSlicesTest {
             assertFalse(latest.isInitialLoading)
             assertTrue(observed.items.none { it.isInitialLoading })
             observed.job.cancel()
+        }
+
+    @Test
+    fun `prewarmed snapshot populates initial BoardsUiState and keeps InboxUiState loading`() =
+        runTest {
+            seedFeedAndEntries("feed-prewarm", listOf("pre-1" to "unread"))
+            seedBoard("board-prewarm", "HN Front")
+            env.database
+                .boardDao()
+                .insertBoardItems(
+                    listOf(
+                        BoardItemEntity(
+                            boardId = "board-prewarm",
+                            externalId = "story-prewarm-1",
+                            rank = 1,
+                            title = "Prewarmed Story",
+                            url = "https://example.com/prewarm",
+                            fetchedAt = "2026-11-20T00:00:00Z",
+                        )
+                    )
+                )
+            val snap =
+                env.repository.snapshot.first {
+                    it.entries.size == 1 &&
+                        it.boards.size == 1 &&
+                        it.boardItems["board-prewarm"]?.size == 1
+                }
+            val store = buildCustomSliceStore(MutableSharedFlow(replay = 1)) { snap }
+            assertFalse(store.boardsState.value.isInitialLoading)
+            assertEquals(listOf("board-prewarm"), store.boardsState.value.boards.map { it.id })
+            assertEquals(1, store.boardsState.value.boardItemsByBoardId["board-prewarm"]?.size)
+            assertTrue(store.inboxState.value.isInitialLoading)
         }
 
     @Test

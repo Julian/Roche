@@ -495,7 +495,7 @@ class RankBoardAndGate5UiLogicTest {
     }
 
     @Test
-    fun `OpenCompanionSection clears scoped inbox state and destination helpers preserve back lists`() =
+    fun `OpenCatalogCollection and OpenWantQueue clear scoped inbox state and preserve back lists`() =
         runTest {
             seedTwoScopedFeeds()
             val collectJob = collectInBackground(viewModel.uiState)
@@ -515,39 +515,40 @@ class RankBoardAndGate5UiLogicTest {
                 scopedState.unscopedInboxEntries.map(InboxEntry::id).toSet(),
             )
 
-            viewModel.dispatch(MainAction.OpenCompanionSection(CompanionSubTab.DIARY))
-            val companionState = viewModel.uiState.first { it.activeTab == AppTab.DIARY }
-            assertEquals(CompanionSubTab.DIARY, companionState.companionSubTab)
-            assertNull(companionState.selectedFeedId)
-            assertNull(companionState.selectedTag)
-            assertNull(companionState.scopeOriginTab)
-            assertEquals(
-                listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.DIARY)),
-                deriveRocheBackStack(companionState),
-            )
-
-            viewModel.dispatch(
-                MainAction.OpenCompanionSection(
-                    CompanionSubTab.LISTS,
-                    "col-essential-cinema",
-                )
-            )
+            val realListId = scopedState.catalog.lists.first().collectionId
+            viewModel.dispatch(MainAction.OpenCatalogCollection(realListId))
             val customListState =
                 viewModel.uiState.first {
-                    it.activeTab == AppTab.LISTS &&
-                        it.selectedCatalogCollectionId == "col-essential-cinema"
+                    it.activeTab == AppTab.LISTS && it.selectedCatalogCollectionId == realListId
                 }
+            assertNull(customListState.selectedFeedId)
+            assertNull(customListState.selectedTag)
+            assertNull(customListState.scopeOriginTab)
+            assertEquals(realListId, customListState.selectedCatalogCollectionId)
+            assertEquals("lists:$realListId", listsDetailScrollKey(customListState))
             assertEquals(
-                "col-essential-cinema",
-                customListState.selectedCatalogCollectionId,
+                listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.LISTS)),
+                deriveRocheBackStack(customListState),
             )
 
+            viewModel.dispatch(MainAction.FilterByTag("systems"))
+            viewModel.uiState.first { it.selectedTag == "systems" }
+            viewModel.dispatch(MainAction.OpenWantQueue("want-films"))
+            val wantQueueState =
+                viewModel.uiState.first {
+                    it.activeTab == AppTab.QUEUE && it.selectedWantCollectionId == "want-films"
+                }
+            assertNull(wantQueueState.selectedFeedId)
+            assertNull(wantQueueState.selectedTag)
+            assertNull(wantQueueState.scopeOriginTab)
+            assertEquals("want-films", wantQueueState.selectedWantCollectionId)
+
             val scopedKey = RocheNavKey.ScopedInbox(feedId = "f-1", tag = null)
-            val precomputedScoped = companionState.entriesForScope(scopedKey.feedId, scopedKey.tag)
+            val precomputedScoped = wantQueueState.entriesForScope(scopedKey.feedId, scopedKey.tag)
             assertEquals(listOf("i-f1"), precomputedScoped.map(InboxEntry::id))
             assertEquals(
                 setOf("i-f1", "i-f2"),
-                companionState.entriesForScope(null, null).map(InboxEntry::id).toSet(),
+                wantQueueState.entriesForScope(null, null).map(InboxEntry::id).toSet(),
             )
             collectJob.cancel()
         }

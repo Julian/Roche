@@ -115,7 +115,7 @@ class CatalogScaleAndOnDemandTest {
 
             // Open Songs list via ViewModel and paginate all the way past 500 to 620
             val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-            viewModel.dispatch(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, songsId))
+            viewModel.dispatch(MainAction.OpenCatalogCollection(songsId))
             val page1 =
                 viewModel.uiState.first {
                     it.activeCollection.collectionId == songsId &&
@@ -174,7 +174,7 @@ class CatalogScaleAndOnDemandTest {
         seedLargeSongsCatalog(songCount = 520)
         val songsId = env.database.dao().getCollectionSpecBySlug("songs")!!.collectionId
         val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-        viewModel.dispatch(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, songsId))
+        viewModel.dispatch(MainAction.OpenCatalogCollection(songsId))
         viewModel.uiState.first {
             it.activeCollection.collectionId == songsId && it.activeCollection.isLoaded
         }
