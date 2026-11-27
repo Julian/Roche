@@ -1,15 +1,20 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
-    fmt::Write as _,
 };
 
 use roche_core::{
-    html_escape::HtmlEscape,
+    html_escape::escape_html,
     math::{render_inline_math_html, render_latex_expr_to_mathml},
 };
 use url::Url;
 
-use super::{HtmlSanitizer, semantic_html};
+use super::{
+    HtmlSanitizer,
+    semantic_html::{
+        DomElement, DomNode, has_non_ws_raw_text, parse_normalized_html_tree, serialize_nodes,
+    },
+};
 
 /// Estimates reading time in minutes (at ~230 WPM) from HTML or plain text.
 #[must_use]
@@ -54,74 +59,6 @@ pub fn render_summary_paragraphs_html(summary: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Finds the byte index of the closing `>` of an HTML tag starting immediately after `<`,
-/// ignoring any `>` characters inside single- or double-quoted attribute values.
-fn find_html_tag_end(after_lt: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (idx, b) in after_lt.bytes().enumerate() {
-        match quote {
-            Some(q) if b == q => quote = None,
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(idx),
-            Some(_) | None => {}
-        }
-    }
-    None
-}
-
-/// Checks whether an HTML tag's attribute string defines an attribute named `target`
-/// (ASCII case-insensitive), skipping quoted attribute values so text inside another
-/// attribute value (e.g. `title="alt=foo"`) is never mistaken for an attribute name.
-fn has_html_attr(attrs: &str, target: &str) -> bool {
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-        {
-            i += 1;
-        }
-        let matched = attrs[name_start..i].eq_ignore_ascii_case(target);
-
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
-                if i < bytes.len() {
-                    i += 1;
-                }
-            } else {
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-            }
-        }
-        if matched {
-            return true;
-        }
-    }
-    false
-}
-
 fn parse_heading_level(tag_name: &str) -> Option<u8> {
     let bytes = tag_name.as_bytes();
     if bytes.len() == 2 && bytes[0].eq_ignore_ascii_case(&b'h') && (b'1'..=b'6').contains(&bytes[1])
@@ -141,94 +78,6 @@ const fn heading_tag_for_level(level: u8) -> &'static str {
         5 => "h5",
         _ => "h6",
     }
-}
-
-fn find_min_heading_level(clean_html: &str) -> Option<u8> {
-    let mut min_lvl: Option<u8> = None;
-    let mut rest = clean_html;
-    while let Some(lt) = rest.find('<') {
-        let after_lt = &rest[lt + 1..];
-        let Some(gt) = find_html_tag_end(after_lt) else {
-            break;
-        };
-        let raw_tag = &after_lt[..gt];
-        rest = &after_lt[gt + 1..];
-        let tag_body = raw_tag.strip_prefix('/').unwrap_or(raw_tag);
-        let name_end =
-            tag_body.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(tag_body.len());
-        if let Some(lvl) = parse_heading_level(&tag_body[..name_end]) {
-            min_lvl = Some(min_lvl.map_or(lvl, |cur| cur.min(lvl)));
-            if lvl == 1 {
-                break;
-            }
-        }
-    }
-    min_lvl
-}
-
-fn parse_html_attrs(attrs: &str) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-        {
-            i += 1;
-        }
-        let name = attrs[name_start..i].to_owned();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let value = if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
-                let quote = bytes[i];
-                i += 1;
-                let val_start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
-                let raw = &attrs[val_start..i];
-                if i < bytes.len() {
-                    i += 1;
-                }
-                Some(decode_attr_entities(raw))
-            } else {
-                let val_start = i;
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
-                    i += 1;
-                }
-                Some(decode_attr_entities(&attrs[val_start..i]))
-            }
-        } else {
-            None
-        };
-        if !name.is_empty() {
-            out.push((name, value));
-        }
-    }
-    out
-}
-
-fn decode_attr_entities(raw: &str) -> String {
-    quick_xml::escape::unescape(raw).map_or_else(|_| raw.to_owned(), std::borrow::Cow::into_owned)
-}
-
-fn get_parsed_attr<'a>(attrs: &'a [(String, Option<String>)], target: &str) -> Option<&'a str> {
-    attrs.iter().find_map(|(k, v)| k.eq_ignore_ascii_case(target).then_some(v.as_deref()).flatten())
 }
 
 fn is_inline_emoji_img(src: &str, alt: &str) -> bool {
@@ -275,70 +124,40 @@ fn is_tracking_pixel_img(src: &str, width: Option<&str>, height: Option<&str>) -
         || lower.contains("/spacer.gif")
 }
 
-fn is_empty_html_text(raw: &str) -> bool {
-    let mut rest = raw;
-    while !rest.is_empty() {
-        let trimmed = rest.trim_start();
-        if trimmed.is_empty() {
-            return true;
-        }
-        if let Some(after) = trimmed
-            .strip_prefix("&nbsp;")
-            .or_else(|| trimmed.strip_prefix("&#160;"))
-            .or_else(|| trimmed.strip_prefix("&#xA0;"))
-            .or_else(|| trimmed.strip_prefix("&#xa0;"))
-            .or_else(|| trimmed.strip_prefix('\u{00a0}'))
-        {
-            rest = after;
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
 fn normalize_title_for_compare(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn strip_duplicate_leading_h1<'a>(clean_html: &'a str, article_title: Option<&str>) -> &'a str {
+fn strip_duplicate_leading_h1(nodes: &mut Vec<DomNode>, article_title: Option<&str>) {
     let Some(title) = article_title.map(str::trim).filter(|t| !t.is_empty()) else {
-        return clean_html;
+        return;
     };
-    let trimmed = clean_html.trim_start();
-    let Some(after_lt) = trimmed.strip_prefix('<') else {
-        return clean_html;
+    let Some(first_idx) =
+        nodes.iter().position(|n| !matches!(n, DomNode::RawText(t) if !has_non_ws_raw_text(t)))
+    else {
+        return;
     };
-    let Some(gt) = find_html_tag_end(after_lt) else {
-        return clean_html;
+    let DomNode::Element(el) = &nodes[first_idx] else {
+        return;
     };
-    let open_tag = &after_lt[..gt];
-    let name_end =
-        open_tag.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(open_tag.len());
-    if !open_tag[..name_end].eq_ignore_ascii_case("h1") {
-        return clean_html;
+    if el.tag != "h1" {
+        return;
     }
-    let body_start = &after_lt[gt + 1..];
-    let lower_rest = body_start.to_ascii_lowercase();
-    let Some(close_pos) = lower_rest.find("</h1>") else {
-        return clean_html;
-    };
-    let inner_html = &body_start[..close_pos];
-    let heading_text = HtmlSanitizer::plain_text_excerpt_from_clean(inner_html, 512);
+    let mut inner_html = String::new();
+    serialize_nodes(&el.children, &mut inner_html);
+    let heading_text = HtmlSanitizer::plain_text_excerpt_from_clean(&inner_html, 512);
     if normalize_title_for_compare(&heading_text) == normalize_title_for_compare(title) {
-        &body_start[close_pos + "</h1>".len()..]
-    } else {
-        clean_html
+        nodes.drain(..=first_idx);
     }
 }
 
 fn extract_same_page_fragment<'a>(
     href: &'a str,
     article_url: Option<&Url>,
-) -> Option<std::borrow::Cow<'a, str>> {
+) -> Option<Cow<'a, str>> {
     let trimmed = href.trim();
-    let raw_frag: std::borrow::Cow<'_, str> = if let Some(frag) = trimmed.strip_prefix('#') {
-        std::borrow::Cow::Borrowed(frag)
+    let raw_frag: Cow<'_, str> = if let Some(frag) = trimmed.strip_prefix('#') {
+        Cow::Borrowed(frag)
     } else {
         let base = article_url?;
         let parsed = Url::parse(trimmed).ok()?;
@@ -349,7 +168,7 @@ fn extract_same_page_fragment<'a>(
         if !same_host || !same_path || parsed.query() != base.query() {
             return None;
         }
-        std::borrow::Cow::Owned(frag.to_owned())
+        Cow::Owned(frag.to_owned())
     };
     (!raw_frag.is_empty()).then_some(raw_frag)
 }
@@ -398,42 +217,44 @@ fn reciprocal_footnote_candidates(raw_frag: &str) -> Vec<String> {
     vec![format!("{frag}-link")]
 }
 
-fn synthesize_paired_footnote_ids(
-    html: &str,
-    article_url: Option<&Url>,
-    known_ids: &mut HashSet<String>,
-) -> HashMap<String, String> {
-    let mut referenced_frags = HashSet::new();
-    let mut rest = html;
-    while let Some(lt) = rest.find('<') {
-        let after_lt = &rest[lt + 1..];
-        let Some(gt) = find_html_tag_end(after_lt) else {
-            break;
+#[derive(Default)]
+struct ReaderDomAnalysis {
+    min_heading_level: Option<u8>,
+    known_ids: HashSet<String>,
+    referenced_frags: HashSet<String>,
+}
+
+fn analyze_reader_dom(nodes: &[DomNode], article_url: Option<&Url>, out: &mut ReaderDomAnalysis) {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
         };
-        let raw_tag = &after_lt[..gt];
-        rest = &after_lt[gt + 1..];
-        if raw_tag.starts_with('/') {
-            continue;
+        if let Some(lvl) = parse_heading_level(&el.tag) {
+            out.min_heading_level = Some(out.min_heading_level.map_or(lvl, |cur| cur.min(lvl)));
         }
-        let name_end =
-            raw_tag.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(raw_tag.len());
-        if !raw_tag[..name_end].eq_ignore_ascii_case("a") {
-            continue;
+        if let Some(id) = el.attr("id").map(str::trim).filter(|s| !s.is_empty()) {
+            out.known_ids.insert(id.to_owned());
         }
-        let parsed = parse_html_attrs(&raw_tag[name_end..]);
-        if let Some(href) = get_parsed_attr(&parsed, "href")
+        if el.tag == "a"
+            && let Some(href) = el.attr("href")
             && let Some(frag) = extract_same_page_fragment(href, article_url)
         {
             let frag_str = frag.as_ref();
             let norm = frag_str.strip_prefix("prose-").unwrap_or(frag_str);
             if !norm.is_empty() {
-                referenced_frags.insert(norm.to_owned());
+                out.referenced_frags.insert(norm.to_owned());
             }
         }
+        analyze_reader_dom(&el.children, article_url, out);
     }
+}
 
+fn synthesize_paired_footnote_ids(
+    referenced_frags: &HashSet<String>,
+    known_ids: &mut HashSet<String>,
+) -> HashMap<String, String> {
     let mut synthetic_by_href_frag = HashMap::new();
-    for frag in &referenced_frags {
+    for frag in referenced_frags {
         for recip in reciprocal_footnote_candidates(frag) {
             let prose_recip = format!("prose-{recip}");
             if referenced_frags.contains(&recip)
@@ -467,48 +288,165 @@ fn resolve_local_prose_fragment<'a>(
     known_ids.get(&prefixed).map(String::as_str)
 }
 
-fn strip_duplicate_id_attr(attrs: &str, seen_ids: &mut HashSet<String>) -> Option<String> {
-    let parsed = parse_html_attrs(attrs);
-    let id_val = get_parsed_attr(&parsed, "id")?;
-    if seen_ids.insert(id_val.to_owned()) {
-        return None;
-    }
-    let mut rebuilt = String::new();
-    for (k, v) in parsed {
-        if k.eq_ignore_ascii_case("id") {
-            continue;
-        }
-        rebuilt.push(' ');
-        rebuilt.push_str(&k);
-        if let Some(val) = v {
-            let _ = write!(rebuilt, "=\"{}\"", HtmlEscape(&val));
-        }
-    }
-    Some(rebuilt)
+struct ReaderHardenState<'a> {
+    article_url: Option<&'a Url>,
+    heading_shift: u8,
+    known_ids: HashSet<String>,
+    synthetic_ids: HashMap<String, String>,
+    seen_ids: HashSet<String>,
+    trim_next_variation_selectors: bool,
 }
 
-fn rewrite_anchor_attrs_for_local_fragment(
-    attrs: &str,
-    local_id: &str,
-    inject_id: Option<&str>,
-) -> String {
-    let parsed = parse_html_attrs(attrs);
-    let mut rebuilt = String::new();
-    if let Some(id_val) = inject_id {
-        let _ = write!(rebuilt, " id=\"{}\"", HtmlEscape(id_val));
+fn strip_leading_variation_selectors(raw: &mut String) {
+    loop {
+        if let Some(rest) = raw.strip_prefix('\u{FE0E}').or_else(|| raw.strip_prefix('\u{FE0F}')) {
+            let prefix_len = raw.len() - rest.len();
+            raw.drain(..prefix_len);
+            continue;
+        }
+        let entity_len = ["&#xfe0e;", "&#xfe0f;", "&#65038;", "&#65039;"].iter().find_map(|pat| {
+            raw.get(..pat.len()).filter(|head| head.eq_ignore_ascii_case(pat)).map(|_| pat.len())
+        });
+        if let Some(len) = entity_len {
+            raw.drain(..len);
+            continue;
+        }
+        break;
     }
-    for (k, v) in parsed {
-        if k.eq_ignore_ascii_case("href") {
-            let _ = write!(rebuilt, " href=\"#{}\"", HtmlEscape(local_id));
-        } else if !k.eq_ignore_ascii_case("target") && !k.eq_ignore_ascii_case("rel") {
-            rebuilt.push(' ');
-            rebuilt.push_str(&k);
-            if let Some(val) = v {
-                let _ = write!(rebuilt, "=\"{}\"", HtmlEscape(&val));
+}
+
+fn harden_dom_nodes(nodes: Vec<DomNode>, state: &mut ReaderHardenState<'_>) -> Vec<DomNode> {
+    let mut out = Vec::with_capacity(nodes.len());
+
+    for node in nodes {
+        match node {
+            DomNode::RawText(mut raw) => {
+                if state.trim_next_variation_selectors {
+                    strip_leading_variation_selectors(&mut raw);
+                    if !raw.is_empty() {
+                        state.trim_next_variation_selectors = false;
+                    }
+                }
+                if !raw.is_empty() {
+                    out.push(DomNode::RawText(raw));
+                }
+            }
+            DomNode::TrustedRawHtml(raw) => {
+                state.trim_next_variation_selectors = false;
+                out.push(DomNode::TrustedRawHtml(raw));
+            }
+            DomNode::Element(el) => {
+                state.trim_next_variation_selectors = false;
+                if el.tag == "img" {
+                    harden_img_element(el, state, &mut out);
+                } else if let Some(hardened) = harden_non_img_element(el, state) {
+                    out.push(DomNode::Element(hardened));
+                }
             }
         }
     }
-    rebuilt
+    out
+}
+
+fn harden_img_element(
+    mut el: DomElement,
+    state: &mut ReaderHardenState<'_>,
+    out: &mut Vec<DomNode>,
+) {
+    let src = el.attr("src").unwrap_or("");
+    let alt = el.attr("alt").unwrap_or("");
+    let width = el.attr("width");
+    let height = el.attr("height");
+
+    if is_latex_img_src(src) && !alt.trim().is_empty() {
+        let expr = alt.trim().trim_matches('$').trim();
+        let mathml = render_latex_expr_to_mathml(expr, false);
+        if !mathml.is_empty() {
+            out.push(DomNode::TrustedRawHtml(mathml));
+        }
+        return;
+    }
+    if is_inline_emoji_img(src, alt) {
+        if is_footnote_backarrow_emoji(src, alt) {
+            out.push(DomNode::RawText("↩\u{FE0E}".to_owned()));
+            state.trim_next_variation_selectors = true;
+        } else {
+            let escaped = escape_html(alt.trim());
+            if !escaped.is_empty() {
+                out.push(DomNode::RawText(escaped));
+            }
+        }
+        return;
+    }
+    if is_tracking_pixel_img(src, width, height) {
+        return;
+    }
+    if let Some(id_val) = el.attr("id").map(str::to_owned)
+        && !state.seen_ids.insert(id_val)
+    {
+        el.remove_attrs(&["id"]);
+    }
+    if !el.has_attr("alt") {
+        el.attrs.push(("alt".to_owned(), String::new()));
+    }
+    out.push(DomNode::Element(el));
+}
+
+fn harden_non_img_element(
+    mut el: DomElement,
+    state: &mut ReaderHardenState<'_>,
+) -> Option<DomElement> {
+    let mut inserted_id: Option<String> = None;
+    if let Some(id_val) = el.attr("id").map(str::to_owned) {
+        if state.seen_ids.insert(id_val.clone()) {
+            inserted_id = Some(id_val);
+        } else {
+            el.remove_attrs(&["id"]);
+        }
+    }
+
+    el.children = harden_dom_nodes(el.children, state);
+
+    if el.tag == "p"
+        && el.children.iter().all(|c| matches!(c, DomNode::RawText(t) if !has_non_ws_raw_text(t)))
+    {
+        if let Some(id) = inserted_id {
+            state.seen_ids.remove(&id);
+        }
+        return None;
+    }
+
+    if let Some(lvl) = parse_heading_level(&el.tag) {
+        heading_tag_for_level((lvl + state.heading_shift).min(6)).clone_into(&mut el.tag);
+    } else if el.tag == "a"
+        && !state.known_ids.is_empty()
+        && let Some(href) = el.attr("href").map(str::to_owned)
+        && let Some(local_id) =
+            resolve_local_prose_fragment(&href, state.article_url, &state.known_ids)
+                .map(str::to_owned)
+    {
+        let inject_id = if el.has_attr("id") {
+            None
+        } else {
+            extract_same_page_fragment(&href, state.article_url).and_then(|frag| {
+                let frag_str = frag.as_ref();
+                let norm = frag_str.strip_prefix("prose-").unwrap_or(frag_str);
+                state
+                    .synthetic_ids
+                    .get(norm)
+                    .and_then(|synth| state.seen_ids.insert(synth.clone()).then(|| synth.clone()))
+            })
+        };
+        el.remove_attrs(&["target", "rel"]);
+        el.set_attr("href", format!("#{local_id}"));
+        if let Some(synth) = inject_id {
+            el.attrs.insert(0, ("id".to_owned(), synth));
+        }
+    } else if el.tag == "pre" && !el.has_attr("tabindex") {
+        el.attrs.push(("tabindex".to_owned(), "0".to_owned()));
+    }
+
+    Some(el)
 }
 
 /// Sanitizes untrusted article/board HTML with `ammonia` and applies Roche's reader prose
@@ -536,147 +474,31 @@ pub fn sanitize_and_harden_reader_html(
 }
 
 #[must_use]
-#[allow(clippy::too_many_lines)]
 fn harden_reader_prose_html_with_context(
     clean_html: &str,
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    let without_dup_h1 = strip_duplicate_leading_h1(clean_html, article_title);
-    let heading_shift =
-        find_min_heading_level(without_dup_h1).map_or(0, |min_lvl| 3u8.saturating_sub(min_lvl));
-    let mut known_ids = semantic_html::collect_html_ids(without_dup_h1);
-    let synthetic_ids = synthesize_paired_footnote_ids(without_dup_h1, article_url, &mut known_ids);
-    let mut seen_ids = HashSet::new();
-    let mut out = String::with_capacity(without_dup_h1.len() + 64);
-    let mut rest = without_dup_h1;
+    let mut nodes = parse_normalized_html_tree(clean_html);
+    strip_duplicate_leading_h1(&mut nodes, article_title);
 
-    while let Some(lt) = rest.find('<') {
-        out.push_str(&rest[..lt]);
-        let after_lt = &rest[lt + 1..];
-        let Some(gt) = find_html_tag_end(after_lt) else {
-            out.push('<');
-            out.push_str(after_lt);
-            return out;
-        };
-        let raw_tag = &after_lt[..gt];
-        rest = &after_lt[gt + 1..];
+    let mut analysis = ReaderDomAnalysis::default();
+    analyze_reader_dom(&nodes, article_url, &mut analysis);
+    let heading_shift = analysis.min_heading_level.map_or(0, |min_lvl| 3u8.saturating_sub(min_lvl));
+    let synthetic_ids =
+        synthesize_paired_footnote_ids(&analysis.referenced_frags, &mut analysis.known_ids);
 
-        let (is_closing, tag_body) =
-            raw_tag.strip_prefix('/').map_or((false, raw_tag), |stripped| (true, stripped));
-        let name_end =
-            tag_body.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(tag_body.len());
-        let tag_name = &tag_body[..name_end];
-        let attrs = &tag_body[name_end..];
-
-        if !is_closing
-            && tag_name.eq_ignore_ascii_case("p")
-            && !attrs.ends_with('/')
-            && let Some(next_lt) = rest.find('<')
-            && is_empty_html_text(&rest[..next_lt])
-            && let Some(next_gt) = find_html_tag_end(&rest[next_lt + 1..])
-            && rest[next_lt + 1..next_lt + 1 + next_gt].trim().eq_ignore_ascii_case("/p")
-        {
-            rest = &rest[next_lt + 1 + next_gt + 1..];
-            continue;
-        }
-
-        if !is_closing && tag_name.eq_ignore_ascii_case("img") {
-            let parsed_attrs = parse_html_attrs(attrs);
-            let src = get_parsed_attr(&parsed_attrs, "src").unwrap_or("");
-            let alt = get_parsed_attr(&parsed_attrs, "alt").unwrap_or("");
-            let width = get_parsed_attr(&parsed_attrs, "width");
-            let height = get_parsed_attr(&parsed_attrs, "height");
-            if is_latex_img_src(src) && !alt.trim().is_empty() {
-                let expr = alt.trim().trim_matches('$').trim();
-                let mathml = render_latex_expr_to_mathml(expr, false);
-                if !mathml.is_empty() {
-                    out.push_str(&mathml);
-                }
-                continue;
-            }
-            if is_inline_emoji_img(src, alt) {
-                if is_footnote_backarrow_emoji(src, alt) {
-                    out.push_str("↩\u{FE0E}");
-                    rest = rest.trim_start_matches(['\u{FE0E}', '\u{FE0F}']);
-                } else {
-                    let _ = write!(out, "{}", HtmlEscape(alt.trim()));
-                }
-                continue;
-            }
-            if is_tracking_pixel_img(src, width, height) {
-                continue;
-            }
-        }
-
-        let demoted_heading = parse_heading_level(tag_name)
-            .map(|lvl| heading_tag_for_level((lvl + heading_shift).min(6)));
-
-        let deduped_attrs_owned = if !is_closing && has_html_attr(attrs, "id") {
-            strip_duplicate_id_attr(attrs, &mut seen_ids)
-        } else {
-            None
-        };
-        let effective_attrs = deduped_attrs_owned.as_deref().unwrap_or(attrs);
-
-        out.push('<');
-        if is_closing {
-            out.push('/');
-            out.push_str(demoted_heading.unwrap_or(tag_name));
-            out.push_str(attrs);
-        } else if let Some(new_tag) = demoted_heading {
-            out.push_str(new_tag);
-            out.push_str(effective_attrs);
-        } else if tag_name.eq_ignore_ascii_case("a")
-            && !known_ids.is_empty()
-            && let Some(href) = get_parsed_attr(&parse_html_attrs(attrs), "href")
-            && let Some(local_id) = resolve_local_prose_fragment(href, article_url, &known_ids)
-        {
-            let inject_id = if has_html_attr(effective_attrs, "id") {
-                None
-            } else {
-                extract_same_page_fragment(href, article_url).and_then(|frag| {
-                    let frag_str = frag.as_ref();
-                    let norm = frag_str.strip_prefix("prose-").unwrap_or(frag_str);
-                    synthetic_ids
-                        .get(norm)
-                        .and_then(|synth| seen_ids.insert(synth.clone()).then_some(synth.as_str()))
-                })
-            };
-            out.push_str(tag_name);
-            out.push_str(&rewrite_anchor_attrs_for_local_fragment(
-                effective_attrs,
-                local_id,
-                inject_id,
-            ));
-        } else if tag_name.eq_ignore_ascii_case("pre") {
-            out.push_str(tag_name);
-            out.push_str(effective_attrs);
-            if !has_html_attr(effective_attrs, "tabindex") {
-                out.push_str(" tabindex=\"0\"");
-            }
-        } else if tag_name.eq_ignore_ascii_case("img") {
-            out.push_str(tag_name);
-            let has_alt = has_html_attr(effective_attrs, "alt");
-            if let Some(before_slash) = effective_attrs.strip_suffix('/') {
-                out.push_str(before_slash);
-                if !has_alt {
-                    out.push_str(" alt=\"\"");
-                }
-                out.push('/');
-            } else {
-                out.push_str(effective_attrs);
-                if !has_alt {
-                    out.push_str(" alt=\"\"");
-                }
-            }
-        } else {
-            out.push_str(tag_name);
-            out.push_str(effective_attrs);
-        }
-        out.push('>');
-    }
-    out.push_str(rest);
+    let mut state = ReaderHardenState {
+        article_url,
+        heading_shift,
+        known_ids: analysis.known_ids,
+        synthetic_ids,
+        seen_ids: HashSet::new(),
+        trim_next_variation_selectors: false,
+    };
+    let hardened = harden_dom_nodes(nodes, &mut state);
+    let mut out = String::with_capacity(clean_html.len() + 64);
+    serialize_nodes(&hardened, &mut out);
     out
 }
 
@@ -698,12 +520,15 @@ mod tests {
 
     #[test]
     fn harden_reader_prose_strips_duplicate_h1_and_tracking_pixels() {
-        let html = "<h1>Same Title</h1><p></p><p>Body</p><img src=\"https://feeds.feedburner.com/~r/x\" width=\"1\" height=\"1\">";
-        let out = harden_reader_prose_html_with_context(html, None, Some("Same Title"));
-        assert!(!out.contains("Same Title"));
-        assert!(!out.contains("<p></p>"));
-        assert!(!out.contains("feedburner"));
-        assert!(out.contains("<p>Body</p>"));
+        let html = "<h1>Same &amp;&nbsp;Title<br>Subtitle</h1><p id=\"sec1\"></p><p>&nbsp;</p><h2 id=\"sec1\">Body</h2><img src=\"https://feeds.feedburner.com/~r/x\" width=\"1\" height=\"1\">";
+        let out = harden_reader_prose_html_with_context(html, None, Some("Same & Title Subtitle"));
+        assert!(!out.contains("Same"), "duplicate h1 with <br>/&nbsp; was not stripped: {out}");
+        assert!(!out.contains("<p"), "empty paragraphs remained: {out}");
+        assert!(!out.contains("feedburner"), "tracking pixel remained: {out}");
+        assert!(
+            out.contains("<h3 id=\"sec1\">Body</h3>"),
+            "dropped empty <p id> poisoned subsequent element id: {out}"
+        );
     }
 
     #[test]
@@ -718,5 +543,42 @@ mod tests {
         );
         assert!(out.contains("<mi mathvariant=\"normal\">ℝ</mi>"), "got: {out}");
         assert!(!out.contains("<script>"), "got: {out}");
+    }
+
+    #[test]
+    fn harden_reader_prose_rewrites_footnotes_dedups_ids_and_escapes_emoji_alt() {
+        let article_url = Url::parse("https://blog.example.org/post").unwrap();
+        let html = r##"
+            <p id="sec-1">See note <a href="https://blog.example.org/post#fn1" target="_blank" rel="noopener noreferrer">1</a> and <img src="https://s.w.org/images/core/emoji/17.0.2/72x72/1f600.png" alt="<evil>">.</p>
+            <p id="sec-1">Second para.</p>
+            <figure><img id="fig-1" src="https://blog.example.org/a.png" alt="A"><p id="fig-1">Caption</p><img id="fig-1" src="https://blog.example.org/b.png" alt="B"></figure>
+            <ol><li id="fn1">Footnote body <a href="#fnref1"><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/21a9.png" alt="↩"></a>&#xFE0F;</li></ol>
+        "##;
+        let out = sanitize_and_harden_reader_html(html, Some(&article_url), None);
+        assert_eq!(out.matches("id=\"prose-sec-1\"").count(), 1, "duplicate id leaked: {out}");
+        assert_eq!(out.matches("id=\"prose-fig-1\"").count(), 1, "duplicate img id leaked: {out}");
+        assert!(out.contains("id=\"prose-fnref1\""), "synthetic footnote id missing: {out}");
+        assert!(out.contains("href=\"#prose-fn1\""), "footnote ref not rewritten: {out}");
+        assert!(out.contains("href=\"#prose-fnref1\""), "footnote backlink not rewritten: {out}");
+        assert!(!out.contains("target=\"_blank\""), "local anchor kept target: {out}");
+        assert!(!out.contains("<evil>"), "unescaped emoji alt injected HTML: {out}");
+        assert!(out.contains("&lt;evil&gt;"), "escaped emoji alt missing: {out}");
+        assert!(out.contains("↩\u{FE0E}"), "footnote backarrow missing: {out}");
+        assert!(
+            !out.contains('\u{FE0F}') && !out.contains("&#xFE0F;"),
+            "trailing emoji variation selector leaked after </a>: {out}"
+        );
+
+        // Direct entity-encoded and inside-<a> variation selectors are also stripped.
+        let direct = r##"<p><a href="#top"><img src="https://s.w.org/images/core/emoji/21a9.png" alt="↩">&#xFE0F;&#65039;</a>&#xfe0f; tail</p>"##;
+        let direct_out = harden_reader_prose_html_with_context(direct, None, None);
+        assert!(direct_out.contains("↩\u{FE0E}</a> tail"), "got: {direct_out}");
+        assert!(
+            !direct_out.contains('\u{FE0F}')
+                && !direct_out.contains("&#xFE0F;")
+                && !direct_out.contains("&#xfe0f;")
+                && !direct_out.contains("&#65039;"),
+            "entity variation selector leaked: {direct_out}"
+        );
     }
 }

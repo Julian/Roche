@@ -11,7 +11,14 @@ use roche_core::document_meta::{
 };
 use url::Url;
 
-use super::{semantic_html, xml_util};
+use super::{
+    html_policy::{
+        MathMlAttrFilter, PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml,
+        filter_mathml_layout_attr, is_block_tag, meta_scan_ammonia_builder, normalize_prose_id,
+        resolve_public_canonical_url, resolve_thumbnail_from_img_attrs,
+    },
+    semantic_html, xml_util,
+};
 use crate::util::{
     media_urls::{extract_youtube_channel_id, is_youtube_host, youtube_feed_url_for_channel_id},
     url_guard::{sanitize_public_http_href, validate_public_url},
@@ -33,6 +40,7 @@ pub struct ExtractedSnapshot {
     pub summary: Option<String>,
     pub content_html: String,
     pub thumbnail_url: Option<String>,
+    pub canonical_url: Option<Url>,
 }
 
 #[derive(Default)]
@@ -43,7 +51,9 @@ struct HtmlMetaAccumulator {
     citation_authors: Vec<String>,
     meta_authors: Vec<String>,
     meta_desc: Option<String>,
-    meta_image: Option<String>,
+    raw_meta_images: Vec<String>,
+    canonical_link: Option<Url>,
+    og_url: Option<Url>,
     citation_date: Option<ParsedPublicationDate>,
     meta_date: Option<ParsedPublicationDate>,
     time_date: Option<ParsedPublicationDate>,
@@ -69,22 +79,8 @@ impl HtmlSanitizer {
 
         let mut builder = ammonia::Builder::default();
         builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
-        builder.add_clean_content_tags([
-            "head",
-            "title",
-            "noscript",
-            "template",
-            "svg",
-            "iframe",
-            "object",
-            "embed",
-            "noembed",
-            "noframes",
-            "xmp",
-            "textarea",
-            "plaintext",
-        ]);
-        semantic_html::configure_safe_mathml(&mut builder);
+        builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
+        configure_safe_mathml(&mut builder);
         builder.add_allowed_classes("figure", ["paper-equation"]);
         builder.add_allowed_classes("span", ["paper-eqno"]);
         builder.add_generic_attributes(["id"]);
@@ -96,9 +92,9 @@ impl HtmlSanitizer {
         }
         builder.attribute_filter(move |element, attribute, value| {
             if attribute.eq_ignore_ascii_case("id") {
-                return semantic_html::normalize_prose_id(value);
+                return normalize_prose_id(value);
             }
-            match Self::filter_mathml_layout_attr(element, attribute, value) {
+            match filter_mathml_layout_attr(element, attribute, value) {
                 MathMlAttrFilter::Keep(v) => return Some(v),
                 MathMlAttrFilter::Drop => return None,
                 MathMlAttrFilter::NotHandled => {}
@@ -106,61 +102,6 @@ impl HtmlSanitizer {
             Self::filter_sanitized_url_attr(element, attribute, value, filter_base.as_ref())
         });
         builder.clean(html).to_string()
-    }
-
-    fn filter_mathml_layout_attr<'a>(
-        element: &str,
-        attribute: &str,
-        value: &'a str,
-    ) -> MathMlAttrFilter<'a> {
-        let attr = attribute.to_ascii_lowercase();
-        let trimmed = value.trim();
-        let filtered: Option<Cow<'a, str>> = match attr.as_str() {
-            "display" if element.eq_ignore_ascii_case("math") => {
-                matches!(trimmed.to_ascii_lowercase().as_str(), "block" | "inline")
-                    .then(|| Cow::Owned(trimmed.to_ascii_lowercase()))
-            }
-            "mathvariant" => matches!(
-                trimmed.to_ascii_lowercase().as_str(),
-                "normal"
-                    | "bold"
-                    | "italic"
-                    | "bold-italic"
-                    | "double-struck"
-                    | "script"
-                    | "fraktur"
-                    | "sans-serif"
-                    | "monospace"
-            )
-            .then(|| Cow::Owned(trimmed.to_ascii_lowercase())),
-            "stretchy" | "fence" | "separator" | "accent" | "accentunder" | "largeop"
-            | "movablelimits" | "symmetric" => {
-                matches!(trimmed.to_ascii_lowercase().as_str(), "true" | "false")
-                    .then(|| Cow::Owned(trimmed.to_ascii_lowercase()))
-            }
-            "columnalign" => trimmed
-                .split_whitespace()
-                .all(|tok| matches!(tok, "left" | "center" | "right"))
-                .then_some(Cow::Borrowed(trimmed))
-                .filter(|s| !s.is_empty() && s.len() <= 64),
-            "rowalign" => trimmed
-                .split_whitespace()
-                .all(|tok| matches!(tok, "top" | "bottom" | "center" | "baseline" | "axis"))
-                .then_some(Cow::Borrowed(trimmed))
-                .filter(|s| !s.is_empty() && s.len() <= 64),
-            "columnspan" | "rowspan" => trimmed
-                .parse::<u32>()
-                .ok()
-                .filter(|&n| (1..=32).contains(&n))
-                .map(|n| Cow::Owned(n.to_string())),
-            "width" | "lspace" | "rspace" | "linethickness"
-                if matches!(element.to_ascii_lowercase().as_str(), "mspace" | "mo" | "mfrac") =>
-            {
-                is_safe_mathml_length(trimmed).then_some(Cow::Borrowed(trimmed))
-            }
-            _ => return MathMlAttrFilter::NotHandled,
-        };
-        filtered.map_or(MathMlAttrFilter::Drop, MathMlAttrFilter::Keep)
     }
 
     fn filter_sanitized_url_attr<'a>(
@@ -259,7 +200,10 @@ impl HtmlSanitizer {
                     ));
                 }
                 Ok(Event::GeneralRef(entity)) => {
-                    let decoded = xml_util::decode_entity(&entity);
+                    let decoded = match entity.as_ref() {
+                        "nbsp" | "ensp" | "emsp" | "thinsp" => " ".to_owned(),
+                        _ => xml_util::decode_entity(&entity),
+                    };
                     collected_chars = collected_chars.saturating_add(Self::push_collapsed_segment(
                         &mut collapsed,
                         &mut pending_space,
@@ -302,32 +246,8 @@ impl HtmlSanitizer {
     }
 
     fn is_block_or_break_tag(name: &str) -> bool {
-        matches!(
-            name.as_bytes().to_ascii_lowercase().as_slice(),
-            b"p" | b"br"
-                | b"div"
-                | b"li"
-                | b"ul"
-                | b"ol"
-                | b"h1"
-                | b"h2"
-                | b"h3"
-                | b"h4"
-                | b"h5"
-                | b"h6"
-                | b"blockquote"
-                | b"pre"
-                | b"tr"
-                | b"td"
-                | b"th"
-                | b"hr"
-                | b"figure"
-                | b"figcaption"
-                | b"section"
-                | b"article"
-                | b"header"
-                | b"footer"
-        )
+        let lower = name.to_ascii_lowercase();
+        lower == "br" || is_block_tag(&lower)
     }
 
     fn truncate_excerpt(collapsed: &str, max_chars: usize) -> String {
@@ -359,21 +279,23 @@ impl HtmlSanitizer {
 
     #[must_use]
     pub fn extract_snapshot_with_base(raw_html: &str, base_url: Option<&Url>) -> ExtractedSnapshot {
-        // Normalize <title>, <meta>, and <time> tags through html5ever (via ammonia) so inline
-        // <script>if (a < b)</script>, <svg><title>, unquoted attributes, and bare ampersands are
-        // parsed per HTML5 spec.
-        let mut meta_builder = ammonia::Builder::new();
+        // Normalize <title>, <meta>, <time>, and <link> tags through html5ever (via ammonia) so
+        // inline <script>if (a < b)</script>, <svg><title>, unquoted attributes, and bare
+        // ampersands are parsed per HTML5 spec in a single head-metadata pass.
+        let mut meta_builder = meta_scan_ammonia_builder(["title", "meta", "time", "link"]);
         meta_builder
-            .tags(HashSet::from(["title", "meta", "time"]))
-            .clean_content_tags(HashSet::from([
-                "script", "style", "svg", "noscript", "template", "math",
-            ]))
             .add_tag_attributes("meta", &["name", "property", "content"])
-            .add_tag_attributes("time", &["datetime"]);
+            .add_tag_attributes("time", &["datetime"])
+            .add_tag_attributes("link", &["rel", "href"])
+            .url_schemes(HashSet::from(["http", "https"]))
+            .url_relative(ammonia::UrlRelative::PassThrough);
         let normalized_meta_html = meta_builder.clean(raw_html).to_string();
 
         let mut acc = Self::parse_title_and_meta(&normalized_meta_html, base_url);
         let jsonld = Self::extract_jsonld_metadata(raw_html);
+
+        let canonical_url = acc.canonical_link.take().or_else(|| acc.og_url.take());
+        let effective_base = base_url.or(canonical_url.as_ref());
 
         let title = acc.citation_title.or(acc.title).or(acc.og_title).or(jsonld.title);
         let authors = if !acc.citation_authors.is_empty() {
@@ -391,12 +313,22 @@ impl HtmlSanitizer {
             best_date.and_then(|d| d.release_year).or_else(|| published_at.map(|dt| dt.year()));
         let doi = acc.doi.take().or(jsonld.doi);
         let isbn = acc.isbn.take().or(jsonld.isbn);
+        let meta_image = acc
+            .raw_meta_images
+            .iter()
+            .find_map(|raw| Self::resolve_and_validate_thumbnail_url(raw, effective_base));
 
         let css_rules = semantic_html::parse_stylesheet_typographic_rules(raw_html);
-        let prepared_body = semantic_html::preprocess_semantic_html(raw_html, &css_rules, true);
-        let content_html = Self::sanitize_prepared_html(&prepared_body, base_url);
-        let thumbnail_url =
-            acc.meta_image.or_else(|| Self::extract_first_image_url_with_base(raw_html, base_url));
+        let (prepared_body, fallback_thumb) =
+            semantic_html::preprocess_semantic_html_with_thumbnail(
+                raw_html,
+                &css_rules,
+                true,
+                effective_base,
+                meta_image.is_none(),
+            );
+        let content_html = Self::sanitize_prepared_html(&prepared_body, effective_base);
+        let thumbnail_url = meta_image.or(fallback_thumb);
         let summary = acc
             .meta_desc
             .map(|desc| Self::plain_text_truncate(&desc, MAX_SUMMARY_CHARS))
@@ -423,7 +355,54 @@ impl HtmlSanitizer {
             summary,
             content_html,
             thumbnail_url,
+            canonical_url,
         }
+    }
+
+    /// Extracts a public canonical URL from `<link rel="canonical" href="...">` or
+    /// `<meta property="og:url" content="...">`, resolving relative `href`s against
+    /// `fallback_base`.
+    #[must_use]
+    pub fn extract_canonical_url_with_base(
+        raw_html: &str,
+        fallback_base: Option<&Url>,
+    ) -> Option<Url> {
+        let head_slice = &raw_html[..raw_html.floor_char_boundary(256 * 1024)];
+        let mut builder = meta_scan_ammonia_builder(["link", "meta"]);
+        builder
+            .add_tag_attributes("link", &["rel", "href"])
+            .add_tag_attributes("meta", &["property", "name", "content"])
+            .url_schemes(HashSet::from(["http", "https"]))
+            .url_relative(ammonia::UrlRelative::PassThrough);
+        let normalized = builder.clean(head_slice).to_string();
+
+        let mut reader = Reader::from_str(&normalized);
+        reader.config_mut().check_end_names = false;
+
+        let mut og_url: Option<Url> = None;
+        let mut events = 0usize;
+        while events < 1024 {
+            events += 1;
+            match reader.read_event() {
+                Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                    let name = tag.name();
+                    let raw_name = name.as_ref();
+                    if raw_name.eq_ignore_ascii_case("link") {
+                        if let Some(canonical) = Self::inspect_canonical_link(&tag, fallback_base) {
+                            return Some(canonical);
+                        }
+                    } else if raw_name.eq_ignore_ascii_case("meta")
+                        && og_url.is_none()
+                        && let Some(found) = Self::inspect_og_url_meta(&tag, fallback_base)
+                    {
+                        og_url = Some(found);
+                    }
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+        og_url
     }
 
     /// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against `base_url`),
@@ -437,13 +416,8 @@ impl HtmlSanitizer {
         if !html.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
             return None;
         }
-        let mut img_builder = ammonia::Builder::new();
-        img_builder
-            .tags(HashSet::from(["img"]))
-            .clean_content_tags(HashSet::from([
-                "script", "style", "svg", "noscript", "template", "math",
-            ]))
-            .add_tag_attributes("img", &["src", "width", "height", "class", "alt"]);
+        let mut img_builder = meta_scan_ammonia_builder(["img"]);
+        img_builder.add_tag_attributes("img", &["src", "width", "height", "class", "alt"]);
         let normalized_html = img_builder.clean(html).to_string();
 
         let mut reader = Reader::from_str(&normalized_html);
@@ -470,11 +444,6 @@ impl HtmlSanitizer {
         roche_core::url_guard::resolve_and_validate_thumbnail_url(raw, base_url)
     }
 
-    fn parse_small_dimension(raw: &str) -> bool {
-        let trimmed = raw.trim().trim_end_matches("px").trim();
-        trimmed.parse::<u32>().is_ok_and(|dim| dim <= 32)
-    }
-
     fn inspect_img_tag(
         tag: &quick_xml::events::BytesStart<'_>,
         base_url: Option<&Url>,
@@ -499,24 +468,58 @@ impl HtmlSanitizer {
             }
         }
 
-        if width.as_deref().is_some_and(Self::parse_small_dimension)
-            || height.as_deref().is_some_and(Self::parse_small_dimension)
-        {
-            return None;
-        }
+        resolve_thumbnail_from_img_attrs(
+            src.as_deref(),
+            width.as_deref(),
+            height.as_deref(),
+            class_attr.as_deref(),
+            alt_attr.as_deref(),
+            base_url,
+        )
+    }
 
-        if let Some(cls) = class_attr {
-            let lower = cls.to_ascii_lowercase();
-            if lower.contains("wp-smiley") || lower.contains("emoji") || lower.contains("smiley") {
-                return None;
+    fn inspect_canonical_link(
+        tag: &quick_xml::events::BytesStart<'_>,
+        fallback_base: Option<&Url>,
+    ) -> Option<Url> {
+        let mut is_canonical = false;
+        let mut href = None;
+        for (k, v) in xml_util::iter_attrs(tag) {
+            if k.eq_ignore_ascii_case("rel")
+                && v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical"))
+            {
+                is_canonical = true;
+            } else if k.eq_ignore_ascii_case("href") {
+                href = Some(v);
             }
         }
-
-        if alt_attr.as_deref().is_some_and(|a| matches!(a.trim(), "↩" | "↩︎")) {
-            return None;
+        if is_canonical {
+            href.as_deref().and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
+        } else {
+            None
         }
+    }
 
-        Self::resolve_and_validate_thumbnail_url(src.as_deref()?, base_url)
+    fn inspect_og_url_meta(
+        tag: &quick_xml::events::BytesStart<'_>,
+        fallback_base: Option<&Url>,
+    ) -> Option<Url> {
+        let mut is_og_url = false;
+        let mut content = None;
+        for (k, v) in xml_util::iter_attrs(tag) {
+            if (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name"))
+                && v.trim().eq_ignore_ascii_case("og:url")
+            {
+                is_og_url = true;
+            } else if k.eq_ignore_ascii_case("content") {
+                content = Some(v);
+            }
+        }
+        if is_og_url {
+            content.as_deref().and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
+        } else {
+            None
+        }
     }
 
     fn parse_title_and_meta(normalized_html: &str, base_url: Option<&Url>) -> HtmlMetaAccumulator {
@@ -537,6 +540,10 @@ impl HtmlSanitizer {
                         current_buf.clear();
                     } else if name_bytes.eq_ignore_ascii_case("meta") {
                         Self::inspect_meta_tag(&tag, base_url, &mut acc);
+                    } else if name_bytes.eq_ignore_ascii_case("link")
+                        && acc.canonical_link.is_none()
+                    {
+                        acc.canonical_link = Self::inspect_canonical_link(&tag, base_url);
                     } else if name_bytes.eq_ignore_ascii_case("time") && acc.time_date.is_none() {
                         Self::inspect_time_tag(&tag, &mut acc);
                     }
@@ -546,6 +553,10 @@ impl HtmlSanitizer {
                     let name_bytes = name.as_ref();
                     if name_bytes.eq_ignore_ascii_case("meta") {
                         Self::inspect_meta_tag(&tag, base_url, &mut acc);
+                    } else if name_bytes.eq_ignore_ascii_case("link")
+                        && acc.canonical_link.is_none()
+                    {
+                        acc.canonical_link = Self::inspect_canonical_link(&tag, base_url);
                     } else if name_bytes.eq_ignore_ascii_case("time") && acc.time_date.is_none() {
                         Self::inspect_time_tag(&tag, &mut acc);
                     }
@@ -725,89 +736,94 @@ impl HtmlSanitizer {
         base_url: Option<&Url>,
         acc: &mut HtmlMetaAccumulator,
     ) {
-        let mut attr_name: Option<String> = None;
+        let mut attr_names: Vec<String> = Vec::new();
         let mut attr_content: Option<String> = None;
 
         for (key, val) in xml_util::iter_attrs(tag) {
             if key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("property") {
-                attr_name = Some(val);
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    attr_names.push(trimmed.to_ascii_lowercase());
+                }
             } else if key.eq_ignore_ascii_case("content") {
                 attr_content = Some(val);
             }
         }
 
-        let Some(name) = attr_name else { return };
+        if attr_names.is_empty() {
+            return;
+        }
         let Some(content) = attr_content.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty())
         else {
             return;
         };
 
-        let lower = name.to_ascii_lowercase();
-        match lower.as_str() {
-            "citation_title" if acc.citation_title.is_none() => {
-                acc.citation_title = Some(content);
-            }
-            "og:title" if acc.og_title.is_none() => {
-                acc.og_title = Some(content);
-            }
-            "citation_abstract" | "description" | "og:description" | "twitter:description"
-                if acc.meta_desc.is_none() =>
-            {
-                acc.meta_desc = Some(content);
-            }
-            "citation_author" => {
-                if !content.starts_with("http://") && !content.starts_with("https://") {
-                    acc.citation_authors.push(content);
+        for lower in attr_names {
+            match lower.as_str() {
+                "citation_title" if acc.citation_title.is_none() => {
+                    acc.citation_title = Some(content.clone());
                 }
-            }
-            "author" | "article:author" | "dc.creator" | "dcterms.creator" | "byl" => {
-                if !content.starts_with("http://") && !content.starts_with("https://") {
-                    let parsed = split_author_names(&content);
-                    if parsed.is_empty() {
-                        acc.meta_authors.push(content);
-                    } else {
-                        acc.meta_authors.extend(parsed);
+                "og:title" if acc.og_title.is_none() => {
+                    acc.og_title = Some(content.clone());
+                }
+                "citation_abstract" | "description" | "og:description" | "twitter:description"
+                    if acc.meta_desc.is_none() =>
+                {
+                    acc.meta_desc = Some(content.clone());
+                }
+                "citation_author" => {
+                    if !content.starts_with("http://") && !content.starts_with("https://") {
+                        acc.citation_authors.push(content.clone());
                     }
                 }
-            }
-            "citation_publication_date" | "citation_date" | "citation_online_date"
-                if acc.citation_date.is_none() =>
-            {
-                acc.citation_date = parse_publication_date_str(&content);
-            }
-            "article:published_time"
-            | "og:article:published_time"
-            | "pubdate"
-            | "publishdate"
-            | "publish_date"
-            | "datepublished"
-            | "dc.date"
-            | "dc.date.issued"
-            | "dcterms.issued"
-            | "dcterms.created"
-            | "sailthru.date"
-            | "date"
-                if acc.meta_date.is_none() =>
-            {
-                acc.meta_date = parse_publication_date_str(&content);
-            }
-            "citation_doi" | "prism.doi" | "doi" if acc.doi.is_none() => {
-                acc.doi = normalize_doi(&content);
-            }
-            "dc.identifier" | "dcterms.identifier" if acc.doi.is_none() => {
-                acc.doi = normalize_doi(&content).or_else(|| extract_doi_from_text(&content));
-            }
-            "citation_isbn" | "book:isbn" | "isbn" if acc.isbn.is_none() => {
-                acc.isbn = normalize_isbn(&content);
-            }
-            "og:image" | "twitter:image" if acc.meta_image.is_none() => {
-                if let Some(valid_url) =
-                    Self::resolve_and_validate_thumbnail_url(&content, base_url)
-                {
-                    acc.meta_image = Some(valid_url);
+                "author" | "article:author" | "dc.creator" | "dcterms.creator" | "byl" => {
+                    if !content.starts_with("http://") && !content.starts_with("https://") {
+                        let parsed = split_author_names(&content);
+                        if parsed.is_empty() {
+                            acc.meta_authors.push(content.clone());
+                        } else {
+                            acc.meta_authors.extend(parsed);
+                        }
+                    }
                 }
+                "citation_publication_date" | "citation_date" | "citation_online_date"
+                    if acc.citation_date.is_none() =>
+                {
+                    acc.citation_date = parse_publication_date_str(&content);
+                }
+                "article:published_time"
+                | "og:article:published_time"
+                | "pubdate"
+                | "publishdate"
+                | "publish_date"
+                | "datepublished"
+                | "dc.date"
+                | "dc.date.issued"
+                | "dcterms.issued"
+                | "dcterms.created"
+                | "sailthru.date"
+                | "date"
+                    if acc.meta_date.is_none() =>
+                {
+                    acc.meta_date = parse_publication_date_str(&content);
+                }
+                "citation_doi" | "prism.doi" | "doi" if acc.doi.is_none() => {
+                    acc.doi = normalize_doi(&content);
+                }
+                "dc.identifier" | "dcterms.identifier" if acc.doi.is_none() => {
+                    acc.doi = normalize_doi(&content).or_else(|| extract_doi_from_text(&content));
+                }
+                "citation_isbn" | "book:isbn" | "isbn" if acc.isbn.is_none() => {
+                    acc.isbn = normalize_isbn(&content);
+                }
+                "og:image" | "twitter:image" if acc.raw_meta_images.len() < 16 => {
+                    acc.raw_meta_images.push(content.clone());
+                }
+                "og:url" if acc.og_url.is_none() => {
+                    acc.og_url = resolve_public_canonical_url(&content, base_url);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -820,12 +836,8 @@ impl HtmlSanitizer {
     /// Every candidate is validated through [`validate_public_url`] to prevent SSRF.
     #[must_use]
     pub fn discover_feed_candidates(raw_html: &str, base_url: &Url) -> Vec<Url> {
-        let mut disc_builder = ammonia::Builder::new();
+        let mut disc_builder = meta_scan_ammonia_builder(["link", "meta", "a"]);
         disc_builder
-            .tags(HashSet::from(["link", "meta", "a"]))
-            .clean_content_tags(HashSet::from([
-                "script", "style", "svg", "noscript", "template", "math",
-            ]))
             .add_tag_attributes("link", &["rel", "type", "href"])
             .add_tag_attributes("meta", &["itemprop", "property", "name", "content"])
             .add_tag_attributes("a", &["href"]);
@@ -996,12 +1008,6 @@ impl HtmlSanitizer {
     }
 }
 
-enum MathMlAttrFilter<'a> {
-    Keep(Cow<'a, str>),
-    Drop,
-    NotHandled,
-}
-
 #[derive(Default)]
 struct JsonLdMetadata {
     title: Option<String>,
@@ -1009,43 +1015,6 @@ struct JsonLdMetadata {
     authors: Vec<String>,
     doi: Option<String>,
     isbn: Option<String>,
-}
-
-fn is_safe_mathml_length(raw: &str) -> bool {
-    if matches!(
-        raw,
-        "thin"
-            | "medium"
-            | "thick"
-            | "verythinmathspace"
-            | "thinmathspace"
-            | "mediummathspace"
-            | "thickmathspace"
-            | "verythickmathspace"
-            | "0"
-    ) {
-        return true;
-    }
-    if raw.is_empty() || raw.len() > 16 {
-        return false;
-    }
-    let unit = ["em", "ex", "px", "pt", "%"].iter().find(|&&u| raw.ends_with(u));
-    let Some(&u) = unit else {
-        return false;
-    };
-    let num_str = &raw[..raw.len() - u.len()];
-    let Ok(val) = num_str.parse::<f32>() else {
-        return false;
-    };
-    if !val.is_finite() {
-        return false;
-    }
-    match u {
-        "em" | "ex" => (-4.0..=12.0).contains(&val),
-        "px" | "pt" => (-32.0..=96.0).contains(&val),
-        "%" => (0.0..=300.0).contains(&val),
-        _ => false,
-    }
 }
 
 fn extract_jsonld_doi(val: &serde_json::Value) -> Option<String> {
@@ -1497,5 +1466,64 @@ mod tests {
         let snap2 = HtmlSanitizer::extract_snapshot_with_base(same_as_html, Some(&base));
         assert_eq!(snap2.title.as_deref(), Some("SameAs Fallback"));
         assert_eq!(snap2.doi.as_deref(), Some("10.1000/sameas-doi"));
+    }
+
+    #[test]
+    fn test_extract_snapshot_canonical_url_meta_image_fallback_and_dom_thumbnail() {
+        // 1. Invalid first og:image (.svg) falls back to twitter:image; relative URLs resolve via
+        //    canonical_url when base_url is None; dual property+name og:url still matches.
+        let html_meta_fallback = r#"<!DOCTYPE html>
+        <html>
+          <head>
+            <title>Canonical Resolution</title>
+            <meta property=" og:url " name="twitter:url" content="https://essay.example.org/2026/post/">
+            <meta property="og:image" content="/brand-logo.svg">
+            <meta name="twitter:image" content="hero.webp">
+          </head>
+          <body><article><p>Read <a href="part2">Part 2</a>.</p></article></body>
+        </html>"#;
+        let snap = HtmlSanitizer::extract_snapshot_with_base(html_meta_fallback, None);
+        assert_eq!(
+            snap.canonical_url.as_ref().map(Url::as_str),
+            Some("https://essay.example.org/2026/post/")
+        );
+        assert_eq!(
+            snap.thumbnail_url.as_deref(),
+            Some("https://essay.example.org/2026/post/hero.webp")
+        );
+        assert!(snap.content_html.contains("https://essay.example.org/2026/post/part2"));
+
+        // 2. DOM fallback thumbnail skips <math>, tracking pixels, emojis, and .svg, and picks
+        //    the first valid raster image resolved against canonical_url.
+        let html_dom_thumb = r#"<!DOCTYPE html>
+        <html>
+          <head>
+            <link rel="canonical" href="https://paper.example.org/posts/math/">
+          </head>
+          <body>
+            <article>
+              <math><mtext><img src="https://evil.example.org/inside-math.png"></mtext></math>
+              <p><img src="/pixel.gif" width="1" height="1"></p>
+              <p><img class="emoji" src="/smile.png"></p>
+              <p><img src="/diagram.svg"></p>
+              <p><img src="figures/chart.png" width="640" height="480"></p>
+            </article>
+          </body>
+        </html>"#;
+        let snap_dom = HtmlSanitizer::extract_snapshot_with_base(html_dom_thumb, None);
+        assert_eq!(
+            snap_dom.canonical_url.as_ref().map(Url::as_str),
+            Some("https://paper.example.org/posts/math/")
+        );
+        assert_eq!(
+            snap_dom.thumbnail_url.as_deref(),
+            Some("https://paper.example.org/posts/math/figures/chart.png")
+        );
+
+        // 3. Explicit private base_url must NOT be overridden by canonical_url for relative URLs.
+        let private_base = Url::parse("https://roche.tail1234.ts.net/items/1").unwrap();
+        let snap_priv =
+            HtmlSanitizer::extract_snapshot_with_base(html_dom_thumb, Some(&private_base));
+        assert!(!snap_priv.content_html.contains("figures/chart.png"));
     }
 }
