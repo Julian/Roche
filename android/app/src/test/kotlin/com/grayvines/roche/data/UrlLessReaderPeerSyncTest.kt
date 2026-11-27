@@ -1,20 +1,20 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LOCAL_PDF_SCHEME
-import com.grayvines.roche.data.catalog.ConsumptionStatus
-import com.grayvines.roche.data.catalog.EntryKind
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
-import com.grayvines.roche.data.local.nextLocalHlc
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
+import com.grayvines.roche.model.ConsumptionStatus
+import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -40,7 +40,7 @@ class UrlLessReaderPeerSyncTest {
     @Test
     fun `url-less catalog reader entry syncs state without infinite dirty loop`() = runTest {
         val dao = database.dao()
-        val hlc = nextLocalHlc(dao, SYNC_TEST_PEER_ID)
+        val hlc = PersistedHlcClock.tick(dao, database.writeLock, SYNC_TEST_PEER_ID)
         val docId = "doc-urlless-1"
         seedDirtyReaderEntry(
             dao = dao,
@@ -71,6 +71,7 @@ class UrlLessReaderPeerSyncTest {
 
         reconcilePeerSyncResponse(
             dao = dao,
+            writeLock = database.writeLock,
             response =
                 PeerSyncResponseDto(serverPeerId = "server", syncTimestamp = SYNC_TEST_NOW_ISO),
             localPeerId = SYNC_TEST_PEER_ID,
@@ -83,7 +84,7 @@ class UrlLessReaderPeerSyncTest {
     @Test
     fun `localpdf entries stay excluded and unsyncable item urls stay stripped`() = runTest {
         val dao = database.dao()
-        val hlc = nextLocalHlc(dao, SYNC_TEST_PEER_ID)
+        val hlc = PersistedHlcClock.tick(dao, database.writeLock, SYNC_TEST_PEER_ID)
         val localPdfId = "doc-local-pdf-scheme"
         val unsyncableUrlId = "doc-unsyncable-url"
 
@@ -130,7 +131,7 @@ class UrlLessReaderPeerSyncTest {
     fun `blank-url unread inbox entry with catalog history keeps inbox payload stripped`() =
         runTest {
             val dao = database.dao()
-            val hlc = nextLocalHlc(dao, SYNC_TEST_PEER_ID)
+            val hlc = PersistedHlcClock.tick(dao, database.writeLock, SYNC_TEST_PEER_ID)
             val blankUnreadId = "doc-blank-unread"
 
             seedDirtyReaderEntry(
