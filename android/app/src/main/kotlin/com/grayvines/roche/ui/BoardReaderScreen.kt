@@ -7,25 +7,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -34,7 +27,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -44,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,19 +47,17 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.stripInlineHtmlToPlainText
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -77,12 +66,23 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
+import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
+import com.grayvines.roche.ui.reader.ReaderEndCardShell
+import com.grayvines.roche.ui.reader.ReaderScaffoldFrame
+import com.grayvines.roche.ui.reader.ReaderToolbarShell
+import com.grayvines.roche.ui.reader.awaitReaderViewportDwell
+import com.grayvines.roche.ui.reader.buildInlineImageLightboxTarget
+import com.grayvines.roche.ui.reader.computeLazyListScrollFraction
+import com.grayvines.roche.ui.reader.jumpToReaderAnchor
+import com.grayvines.roche.ui.reader.readerHtmlBlockItems
+import com.grayvines.roche.ui.reader.readerPlainParagraphItems
+import com.grayvines.roche.ui.reader.rememberParsedArticleBlocks
+import com.grayvines.roche.ui.reader.splitPlainTextParagraphs
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private data class BoardReaderBundle(
     val boardId: String,
@@ -131,15 +131,7 @@ private fun rememberBoardReaderBundle(
             articleTitle = item?.title,
         )
     val plainParagraphs =
-        remember(content?.contentText) {
-            content
-                ?.contentText
-                ?.takeIf { it.isNotBlank() }
-                ?.split("\n\n")
-                ?.map { it.trim() }
-                ?.filter { it.isNotBlank() }
-                .orEmpty()
-        }
+        remember(content?.contentText) { splitPlainTextParagraphs(content?.contentText) }
     val effectiveFetchError =
         readerState?.errorMessage?.takeIf { it.isNotBlank() }
             ?: content?.fetchError?.takeIf { it.isNotBlank() }
@@ -235,9 +227,15 @@ private fun buildBoardReaderCallbacks(
 ): BoardReaderCallbacks =
     BoardReaderCallbacks(
         onJumpToAnchor = { anchorId ->
-            jumpToBoardReaderAnchor(anchorId, bundle.parsedState, listState, coroutineScope)
+            jumpToReaderAnchor(
+                anchorId = anchorId,
+                parsedState = bundle.parsedState,
+                sectionBlockOffset = BOARD_READER_HEADER_ITEMS,
+                listState = listState,
+                coroutineScope = coroutineScope,
+            )
         },
-        onZoomImage = { bmp, blk -> onOpenLightbox(buildBoardInlineImageTarget(bmp, blk)) },
+        onZoomImage = { bmp, blk -> onOpenLightbox(buildInlineImageLightboxTarget(bmp, blk)) },
         onAutoFinish = {
             dispatchBoardReaderPromote(bundle, item, BoardPromoteKind.AUTO_FINISH, onAction)
         },
@@ -336,33 +334,6 @@ private fun dispatchBoardReaderPromote(
     onAction(action)
 }
 
-private fun jumpToBoardReaderAnchor(
-    anchorId: String,
-    parsedState: ParsedArticleBlocksState,
-    listState: LazyListState,
-    coroutineScope: CoroutineScope,
-) {
-    val blockIdx =
-        parsedState.anchorBlockIndices[anchorId]
-            ?: parsedState.anchorBlockIndices[anchorId.removePrefix("prose-")]
-    if (blockIdx != null) {
-        coroutineScope.launch {
-            listState.animateScrollToItem(BOARD_READER_HEADER_ITEMS + blockIdx)
-        }
-    }
-}
-
-private fun buildBoardInlineImageTarget(
-    bitmap: ImageBitmap,
-    block: ArticleBlock.ImageBlock,
-): ReaderLightboxTarget.InlineImage =
-    ReaderLightboxTarget.InlineImage(
-        bitmap = bitmap,
-        alt = block.alt,
-        captionText =
-            block.captionPlainText ?: block.captionHtml?.let(::stripInlineHtmlToPlainText),
-    )
-
 @Composable
 private fun BoardReaderScaffold(
     board: BoardSummary?,
@@ -376,43 +347,52 @@ private fun BoardReaderScaffold(
     onDismissTypography: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    Column(
-        modifier =
-            Modifier.fillMaxSize().background(colors.background).testTag("board_reader_screen")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
-            BoardReaderTopToolbar(
+    ReaderScaffoldFrame(
+        listState = listState,
+        listTestTag = "board_reader_list",
+        fallbackProgress = if (item?.isFinished == true) 1.0 else 0.0,
+        settings = settings,
+        parsedState = bundle.parsedState,
+        sectionBlockOffset = BOARD_READER_HEADER_ITEMS,
+        showTypographyDrawer = showTypographyDrawer,
+        onDismissTypography = onDismissTypography,
+        onAction = onAction,
+        onJumpToAnchor = callbacks.onJumpToAnchor,
+        modifier = Modifier.testTag("board_reader_screen"),
+        toolbar = {
+            ReaderToolbarShell(
                 backLabel = "← ${board?.title ?: "Boards"}",
-                item = item,
+                backTestTag = "board_reader_back_btn",
                 showTypographyDrawer = showTypographyDrawer,
+                typographyTestTag = "board_reader_typography_btn",
                 onBack = { onAction(MainAction.CloseBoardReader) },
                 onToggleTypography = onToggleTypography,
-                onToggleQueue = callbacks.onToggleQueue,
-                onToggleStar = callbacks.onToggleStar,
-                onDismiss = callbacks.onDismiss,
-            )
-            ReaderScrollProgressBar(
-                listState = listState,
-                fallbackProgress = if (item?.isFinished == true) 1.0 else 0.0,
-            )
-            ReaderTypographySection(
-                visible = showTypographyDrawer,
-                isPdf = false,
-                onDismiss = onDismissTypography,
-                parsedState = bundle.parsedState,
-                sectionBlockOffset = BOARD_READER_HEADER_ITEMS,
-                settings = settings,
-                listState = listState,
-                onAction = onAction,
-            )
+            ) {
+                if (item != null) {
+                    BoardReaderItemToolbarActions(
+                        item = item,
+                        onToggleQueue = callbacks.onToggleQueue,
+                        onToggleStar = callbacks.onToggleStar,
+                        onDismiss = callbacks.onDismiss,
+                    )
+                }
+            }
+        },
+    ) { _, linkStyles ->
+        if (item != null) {
+            item(key = "board_reader_header_${bundle.itemKey}") {
+                BoardReaderArticleHeader(
+                    item = item,
+                    content = bundle.content,
+                    onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                )
+            }
         }
-        BoardReaderBodyList(
+        boardReaderMainBodyItems(
             item = item,
             bundle = bundle,
-            listState = listState,
+            linkStyles = linkStyles,
             callbacks = callbacks,
-            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -471,7 +451,7 @@ private fun BoardReaderAutoFinishEffect(
             val scrollEligible = hasUserScrolled && canScroll
             if (scrollEligible && canAutoFinish && !autoFinishFired) {
                 val fraction = computeLazyListScrollFraction(listState)
-                if (fraction != null && fraction >= BOARD_AUTO_FINISH_SCROLL_THRESHOLD) {
+                if (fraction != null && fraction >= READER_AUTO_FINISH_SCROLL_THRESHOLD) {
                     autoFinishFired = true
                     onAutoFinish()
                 }
@@ -488,88 +468,8 @@ private fun BoardShortPostDwellEffect(
     onDwellComplete: () -> Unit,
 ) {
     LaunchedEffect(itemKey, eligible) {
-        if (eligible) {
-            withFrameNanos {}
-            delay(BOARD_SHORT_POST_DWELL_MS)
-            val stillFits =
-                listState.layoutInfo.totalItemsCount > 0 &&
-                    !listState.canScrollForward &&
-                    !listState.canScrollBackward
-            if (stillFits) {
-                onDwellComplete()
-            }
-        }
-    }
-}
-
-@Composable
-private fun BoardReaderTopToolbar(
-    backLabel: String,
-    item: BoardItemView?,
-    showTypographyDrawer: Boolean,
-    onBack: () -> Unit,
-    onToggleTypography: () -> Unit,
-    onToggleQueue: () -> Unit,
-    onToggleStar: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Box(
-            contentAlignment = Alignment.CenterStart,
-            modifier =
-                Modifier.weight(1f, fill = false)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onBack)
-                    .semantics { role = Role.Button }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("board_reader_back_btn"),
-        ) {
-            Text(
-                text = backLabel,
-                color = colors.textSecondary,
-                fontSize = 13.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        BoardReaderToolbarActions(
-            item = item,
-            showTypographyDrawer = showTypographyDrawer,
-            onToggleTypography = onToggleTypography,
-            onToggleQueue = onToggleQueue,
-            onToggleStar = onToggleStar,
-            onDismiss = onDismiss,
-        )
-    }
-}
-
-@Composable
-private fun BoardReaderToolbarActions(
-    item: BoardItemView?,
-    showTypographyDrawer: Boolean,
-    onToggleTypography: () -> Unit,
-    onToggleQueue: () -> Unit,
-    onToggleStar: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        BoardReaderTypographyToggle(
-            active = showTypographyDrawer,
-            onClick = onToggleTypography,
-        )
-        if (item != null) {
-            BoardReaderItemToolbarActions(
-                item = item,
-                onToggleQueue = onToggleQueue,
-                onToggleStar = onToggleStar,
-                onDismiss = onDismiss,
-            )
+        if (eligible && awaitReaderViewportDwell(listState)) {
+            onDwellComplete()
         }
     }
 }
@@ -652,86 +552,10 @@ private fun BoardReaderTopQueuePill(
     }
 }
 
-@Composable
-private fun BoardReaderTypographyToggle(
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    val bg = if (active) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val fg = if (active) colors.accentBlue else colors.textSecondary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Typography settings"
-                }
-                .testTag("board_reader_typography_btn"),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 34.dp).widthIn(min = 34.dp).clip(shape).background(bg),
-        ) {
-            Text(
-                text = "Aa",
-                color = fg,
-                fontFamily = FontFamily.Serif,
-                fontSize = 14.sp,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BoardReaderBodyList(
-    item: BoardItemView?,
-    bundle: BoardReaderBundle,
-    listState: LazyListState,
-    callbacks: BoardReaderCallbacks,
-    modifier: Modifier = Modifier,
-) {
-    val linkStyles = rememberReaderLinkStyles()
-    CompositionLocalProvider(LocalReaderAnchorNavigator provides callbacks.onJumpToAnchor) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            val horizontalPadding =
-                resolveReaderHorizontalPadding(maxWidth = maxWidth, isPdf = false)
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().testTag("board_reader_list"),
-                contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (item != null) {
-                    item(key = "board_reader_header_${bundle.itemKey}") {
-                        BoardReaderArticleHeader(
-                            item = item,
-                            content = bundle.content,
-                            onOpenExternalUrl = callbacks.onOpenExternalUrl,
-                        )
-                    }
-                }
-                boardReaderMainBodyItems(
-                    item = item,
-                    bundle = bundle,
-                    linkStyles = linkStyles,
-                    callbacks = callbacks,
-                )
-            }
-        }
-    }
-}
-
 private fun LazyListScope.boardReaderMainBodyItems(
     item: BoardItemView?,
     bundle: BoardReaderBundle,
-    linkStyles: androidx.compose.ui.text.TextLinkStyles,
+    linkStyles: TextLinkStyles,
     callbacks: BoardReaderCallbacks,
 ) {
     when {
@@ -739,10 +563,22 @@ private fun LazyListScope.boardReaderMainBodyItems(
             item(key = "board_reader_loading") { BoardReaderLoadingCard() }
         }
         bundle.hasReadableBody && bundle.parsedState.blocks.isNotEmpty() -> {
-            boardReaderHtmlItems(item, bundle.parsedState.blocks, linkStyles, callbacks)
+            readerHtmlBlockItems(
+                blocks = bundle.parsedState.blocks,
+                keyPrefix = "board_block",
+                linkStyles = linkStyles,
+                baseUrl = item?.url,
+                onOpenUrl = callbacks.onOpenExternalUrl,
+                onZoomImage = callbacks.onZoomImage,
+            )
+            boardReaderEndCardItem(item, callbacks)
         }
         bundle.hasReadableBody && bundle.plainParagraphs.isNotEmpty() -> {
-            boardReaderPlainItems(item, bundle.plainParagraphs, callbacks)
+            readerPlainParagraphItems(
+                paragraphs = bundle.plainParagraphs,
+                keyPrefix = "board_plain",
+            )
+            boardReaderEndCardItem(item, callbacks)
         }
         else -> {
             item(key = "board_reader_fallback") {
@@ -756,38 +592,10 @@ private fun LazyListScope.boardReaderMainBodyItems(
     }
 }
 
-private fun LazyListScope.boardReaderHtmlItems(
+private fun LazyListScope.boardReaderEndCardItem(
     item: BoardItemView?,
-    blocks: List<ArticleBlock>,
-    linkStyles: androidx.compose.ui.text.TextLinkStyles,
     callbacks: BoardReaderCallbacks,
 ) {
-    itemsIndexed(items = blocks, key = { idx, _ -> "board_block_$idx" }) { _, block ->
-        SelectionContainer {
-            RenderArticleBlock(
-                block = block,
-                linkStyles = linkStyles,
-                baseUrl = item?.url,
-                onOpenUrl = callbacks.onOpenExternalUrl,
-                onZoomImage = callbacks.onZoomImage,
-            )
-        }
-    }
-    if (item != null) {
-        item(key = "board_reader_end_card") {
-            BoardReaderEndCard(item = item, callbacks = callbacks)
-        }
-    }
-}
-
-private fun LazyListScope.boardReaderPlainItems(
-    item: BoardItemView?,
-    paragraphs: List<String>,
-    callbacks: BoardReaderCallbacks,
-) {
-    itemsIndexed(items = paragraphs, key = { idx, _ -> "board_plain_$idx" }) { _, paragraph ->
-        SelectionContainer { BoardReaderPlainParagraph(paragraph) }
-    }
     if (item != null) {
         item(key = "board_reader_end_card") {
             BoardReaderEndCard(item = item, callbacks = callbacks)
@@ -992,19 +800,6 @@ private fun BoardReaderLoadingCard() {
     }
 }
 
-@Composable
-private fun BoardReaderPlainParagraph(paragraph: String) {
-    val colors = LocalRocheColors.current
-    val scale = LocalReaderFontScale.current
-    Text(
-        text = paragraph,
-        color = colors.textPrimary,
-        fontFamily = currentHeadlineFontFamily(),
-        fontSize = (16f * scale).sp,
-        lineHeight = (26f * scale).sp,
-    )
-}
-
 internal enum class BoardFallbackKind {
     FETCH_ERROR,
     SELF_POST,
@@ -1177,32 +972,13 @@ private fun BoardReaderEndCard(
     item: BoardItemView,
     callbacks: BoardReaderCallbacks,
 ) {
-    val colors = LocalRocheColors.current
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp)) {
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-        Spacer(modifier = Modifier.height(16.dp))
-        RocheSurfaceCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text =
-                        if (item.isFinished) "✓ Finished · Saved to Diary" else "Finished reading?",
-                    color = if (item.isFinished) colors.accentVerdigris else colors.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (item.isFinished) FontWeight.Medium else FontWeight.Normal,
-                )
-                BoardReaderPromotionButtons(
-                    item = item,
-                    callbacks = callbacks,
-                ) {
-                    BoardEndCardTrailingLinks(
-                        item = item,
-                        onOpenExternalUrl = callbacks.onOpenExternalUrl,
-                    )
-                }
-            }
+    ReaderEndCardShell(
+        headingText = if (item.isFinished) "✓ Finished · Saved to Diary" else "Finished reading?",
+        isFinished = item.isFinished,
+        bottomPadding = 24.dp,
+    ) {
+        BoardReaderPromotionButtons(item = item, callbacks = callbacks) {
+            BoardEndCardTrailingLinks(item = item, onOpenExternalUrl = callbacks.onOpenExternalUrl)
         }
     }
 }
@@ -1277,5 +1053,3 @@ private fun BoardReaderPromotionButtons(
 }
 
 private const val BOARD_READER_HEADER_ITEMS = 1
-private const val BOARD_AUTO_FINISH_SCROLL_THRESHOLD = 0.98
-private const val BOARD_SHORT_POST_DWELL_MS = 4_000L

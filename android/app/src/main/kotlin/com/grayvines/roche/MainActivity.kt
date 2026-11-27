@@ -27,7 +27,6 @@ import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PodcastPlaybackService
-import com.grayvines.roche.ui.LocalArticleBlockCache
 import com.grayvines.roche.ui.LocalOfflineCacheDir
 import com.grayvines.roche.ui.LocalPdfDocumentStore
 import com.grayvines.roche.ui.MainAction
@@ -36,6 +35,7 @@ import com.grayvines.roche.ui.MainViewModel
 import com.grayvines.roche.ui.MusicLaunchEffect
 import com.grayvines.roche.ui.ShellUiState
 import com.grayvines.roche.ui.components.LocalThumbnailLoader
+import com.grayvines.roche.ui.reader.LocalArticleBlockCache
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest

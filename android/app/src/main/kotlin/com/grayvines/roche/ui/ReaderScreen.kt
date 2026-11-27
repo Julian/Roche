@@ -8,47 +8,34 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,123 +43,55 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.mapBlockHeadingIndices
-import com.grayvines.roche.reader.stripInlineHtmlToPlainText
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
-import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
-import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
+import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
+import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
+import com.grayvines.roche.ui.reader.ReaderEndCardShell
+import com.grayvines.roche.ui.reader.ReaderPlainParagraph
+import com.grayvines.roche.ui.reader.ReaderScaffoldFrame
+import com.grayvines.roche.ui.reader.ReaderToolbarShell
+import com.grayvines.roche.ui.reader.awaitReaderViewportDwell
+import com.grayvines.roche.ui.reader.buildInlineImageLightboxTarget
+import com.grayvines.roche.ui.reader.computeLazyListScrollFraction
+import com.grayvines.roche.ui.reader.jumpToReaderAnchor
+import com.grayvines.roche.ui.reader.readerHtmlBlockItems
+import com.grayvines.roche.ui.reader.readerPlainParagraphItems
+import com.grayvines.roche.ui.reader.rememberParsedArticleBlocks
+import com.grayvines.roche.ui.reader.splitPlainTextParagraphs
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-
-val LocalArticleBlockCache = staticCompositionLocalOf { ArticleBlockCache() }
-
-internal data class ParsedArticleBlocksState(
-    val blocks: List<ArticleBlock>,
-    val isParsing: Boolean,
-    val outlineHeadings: List<String> = emptyList(),
-    val orderedHeadingBlockIndices: List<Int> = emptyList(),
-    val anchorBlockIndices: Map<String, Int> = emptyMap(),
-)
-
-@Composable
-internal fun rememberParsedArticleBlocks(
-    htmlBody: String?,
-    baseUrl: String?,
-    articleTitle: String? = null,
-): ParsedArticleBlocksState {
-    val cache = LocalArticleBlockCache.current
-    val cleanHtml = htmlBody?.takeIf { it.isNotBlank() }
-    val initialState =
-        remember(cache, cleanHtml, baseUrl, articleTitle) {
-            resolveInitialParsedBlocks(
-                cache = cache,
-                cleanHtml = cleanHtml,
-                baseUrl = baseUrl,
-                articleTitle = articleTitle,
-            )
-        }
-    val state by
-        produceState(initialValue = initialState, cache, cleanHtml, baseUrl, articleTitle) {
-            value = initialState
-            if (initialState.isParsing && cleanHtml != null) {
-                val parsed =
-                    cache.getOrParse(
-                        cleanHtml = cleanHtml,
-                        baseUrl = baseUrl,
-                        articleTitle = articleTitle,
-                    )
-                value =
-                    ParsedArticleBlocksState(
-                        blocks = parsed.blocks,
-                        isParsing = false,
-                        outlineHeadings = parsed.outlineHeadings,
-                        orderedHeadingBlockIndices = parsed.orderedHeadingBlockIndices,
-                        anchorBlockIndices = parsed.anchorBlockIndices,
-                    )
-            }
-        }
-    return state
-}
-
-private fun resolveInitialParsedBlocks(
-    cache: ArticleBlockCache,
-    cleanHtml: String?,
-    baseUrl: String?,
-    articleTitle: String?,
-): ParsedArticleBlocksState {
-    if (cleanHtml == null) return ParsedArticleBlocksState(emptyList(), isParsing = false)
-    val cached = cache.lookupFast(cleanHtml, baseUrl, articleTitle)
-    return if (cached != null) {
-        ParsedArticleBlocksState(
-            blocks = cached.blocks,
-            isParsing = false,
-            outlineHeadings = cached.outlineHeadings,
-            orderedHeadingBlockIndices = cached.orderedHeadingBlockIndices,
-            anchorBlockIndices = cached.anchorBlockIndices,
-        )
-    } else {
-        ParsedArticleBlocksState(emptyList(), isParsing = true)
-    }
-}
 
 private data class ReaderLayoutMetrics(
     val isLocalPdf: Boolean,
@@ -313,6 +232,22 @@ fun ReaderView(
             isDownloadingOffline = isDownloadingOffline,
         )
 
+    val callbacks =
+        buildReaderArticleCallbacks(
+            entry = entry,
+            listState = listState,
+            content = content,
+            coroutineScope = coroutineScope,
+            onUnfinishEntry = {
+                suppressAutoFinish = true
+                onAction(MainAction.UnfinishFeedEntry(entry.id))
+            },
+            onAction = onAction,
+            onShareEntry = onShareEntry,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onOpenLightbox = { activeLightboxTarget = it },
+        )
+
     ReaderScrollProgressEffect(
         entry = entry,
         listState = listState,
@@ -327,6 +262,7 @@ fun ReaderView(
         backLabel = backLabel,
         settings = settings,
         content = content,
+        callbacks = callbacks,
         isDownloadingOffline = isDownloadingOffline,
         catalogReleaseYear = catalogReleaseYear,
         playerStateFlow = playerStateFlow,
@@ -334,20 +270,30 @@ fun ReaderView(
         listState = listState,
         onToggleTypography = { showTypographyDrawer = !showTypographyDrawer },
         onDismissTypography = { showTypographyDrawer = false },
-        onUnfinishEntry = {
-            suppressAutoFinish = true
-            onAction(MainAction.UnfinishFeedEntry(entry.id))
-        },
         onAction = onAction,
-        onShareEntry = onShareEntry,
-        onOpenExternalUrl = onOpenExternalUrl,
-        onOpenLightbox = { activeLightboxTarget = it },
     )
 
-    activeLightboxTarget?.let { target ->
+    ReaderActiveLightbox(
+        target = activeLightboxTarget,
+        content = content,
+        listState = listState,
+        coroutineScope = coroutineScope,
+        onDismiss = { activeLightboxTarget = null },
+    )
+}
+
+@Composable
+private fun ReaderActiveLightbox(
+    target: ReaderLightboxTarget?,
+    content: ReaderContentBundle,
+    listState: LazyListState,
+    coroutineScope: CoroutineScope,
+    onDismiss: () -> Unit,
+) {
+    target?.let { activeTarget ->
         ReaderMediaLightboxDialog(
-            target = target,
-            onDismiss = { activeLightboxTarget = null },
+            target = activeTarget,
+            onDismiss = onDismiss,
             onPdfPageChanged = { pageIdx ->
                 if (content.pdfSession != null) {
                     coroutineScope.launch {
@@ -390,21 +336,19 @@ private fun buildReaderArticleCallbacks(
         onEditDetails = { onAction(MainAction.OpenEditEntrySheet(entry.id)) },
         onOpenExternalUrl = onOpenExternalUrl,
         onJumpToAnchor = { anchorId ->
-            jumpToReaderAnchor(anchorId, content, listState, coroutineScope)
+            jumpToReaderAnchor(
+                anchorId = anchorId,
+                parsedState = content.parsedState,
+                sectionBlockOffset = content.metrics.sectionBlockOffset,
+                listState = listState,
+                coroutineScope = coroutineScope,
+            )
         },
         onZoomPdfPage = { pageIdx ->
             content.pdfSession?.let { onOpenLightbox(ReaderLightboxTarget.PdfPage(it, pageIdx)) }
         },
         onZoomInlineImage = { bitmap, block ->
-            onOpenLightbox(
-                ReaderLightboxTarget.InlineImage(
-                    bitmap = bitmap,
-                    alt = block.alt,
-                    captionText =
-                        block.captionPlainText
-                            ?: block.captionHtml?.let(::stripInlineHtmlToPlainText),
-                )
-            )
+            onOpenLightbox(buildInlineImageLightboxTarget(bitmap, block))
         },
     )
 
@@ -415,6 +359,7 @@ private fun ReaderViewScaffold(
     backLabel: String,
     settings: Settings,
     content: ReaderContentBundle,
+    callbacks: ReaderArticleCallbacks,
     isDownloadingOffline: Boolean,
     catalogReleaseYear: Int?,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
@@ -422,123 +367,144 @@ private fun ReaderViewScaffold(
     listState: LazyListState,
     onToggleTypography: () -> Unit,
     onDismissTypography: () -> Unit,
-    onUnfinishEntry: () -> Unit,
     onAction: (MainAction) -> Unit,
-    onShareEntry: (InboxEntry) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
-    onOpenLightbox: (ReaderLightboxTarget) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val coroutineScope = rememberCoroutineScope()
-    val callbacks =
-        buildReaderArticleCallbacks(
+    val pdfSession = content.pdfSession
+    ReaderScaffoldFrame(
+        listState = listState,
+        listTestTag = "reader_article_list",
+        fallbackProgress = entry.readProgress,
+        settings = settings,
+        parsedState = content.parsedState,
+        sectionBlockOffset = content.metrics.sectionBlockOffset,
+        showTypographyDrawer = showTypographyDrawer,
+        onDismissTypography = onDismissTypography,
+        onAction = onAction,
+        onJumpToAnchor = callbacks.onJumpToAnchor,
+        isPdf = content.metrics.hasPdfPages,
+        toolbar = {
+            ReaderViewToolbar(entry, backLabel, showTypographyDrawer, onToggleTypography, onAction)
+        },
+        footer =
+            pdfSession
+                ?.takeIf { it.pageCount > 1 }
+                ?.let { session ->
+                    {
+                        ReaderPdfJumpFooter(
+                            pdfSession = session,
+                            listState = listState,
+                            pdfFirstItemIndex = content.metrics.pdfFirstItemIndex,
+                            onZoomCurrentPage = callbacks.onZoomPdfPage,
+                        )
+                    }
+                },
+    ) { maxWidth, linkStyles ->
+        readerViewBodyItems(
             entry = entry,
-            listState = listState,
             content = content,
-            coroutineScope = coroutineScope,
-            onUnfinishEntry = onUnfinishEntry,
-            onAction = onAction,
-            onShareEntry = onShareEntry,
-            onOpenExternalUrl = onOpenExternalUrl,
-            onOpenLightbox = onOpenLightbox,
-        )
-    Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
-        ReaderHeaderChrome(
-            entry = entry,
-            backLabel = backLabel,
-            settings = settings,
-            content = content,
-            showTypographyDrawer = showTypographyDrawer,
-            listState = listState,
-            onToggleTypography = onToggleTypography,
-            onDismissTypography = onDismissTypography,
-            onAction = onAction,
-        )
-        ReaderArticleBody(
-            entry = entry,
-            parsedState = content.parsedState,
-            plainParagraphs = content.plainParagraphs,
-            pdfSession = content.pdfSession,
-            isHydrating = content.awaitingBlankHydration,
             isDownloadingOffline = isDownloadingOffline,
             catalogReleaseYear = catalogReleaseYear,
             playerStateFlow = playerStateFlow,
-            listState = listState,
+            dividerColor = colors.border,
+            mutedColor = colors.textMuted,
+            proseModifier = Modifier.readerProsePadding(content.metrics.hasPdfPages, maxWidth),
+            linkStyles = linkStyles,
             callbacks = callbacks,
-            modifier = Modifier.weight(1f),
         )
-        val pdfSession = content.pdfSession
-        if (pdfSession != null && pdfSession.pageCount > 1) {
-            ReaderPdfJumpFooter(
-                pdfSession = pdfSession,
-                listState = listState,
-                pdfFirstItemIndex = content.metrics.pdfFirstItemIndex,
-                onZoomCurrentPage = { pageIdx ->
-                    onOpenLightbox(ReaderLightboxTarget.PdfPage(pdfSession, pageIdx))
-                },
-            )
-        }
     }
 }
 
 @Composable
-@Suppress("LongParameterList")
-private fun ReaderHeaderChrome(
+private fun ReaderViewToolbar(
     entry: InboxEntry,
     backLabel: String,
-    settings: Settings,
-    content: ReaderContentBundle,
     showTypographyDrawer: Boolean,
-    listState: LazyListState,
     onToggleTypography: () -> Unit,
-    onDismissTypography: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
-        ReaderTopToolbar(
+    val colors = LocalRocheColors.current
+    ReaderToolbarShell(
+        backLabel = backLabel,
+        backTestTag = "reader_back_btn",
+        showTypographyDrawer = showTypographyDrawer,
+        typographyTestTag = "reader_typography_btn",
+        onBack = { onAction(MainAction.CloseReader) },
+        onToggleTypography = onToggleTypography,
+    ) {
+        CompactStarAndArchiveButtons(
             entry = entry,
-            backLabel = backLabel,
-            showTypographyDrawer = showTypographyDrawer,
-            onToggleTypography = onToggleTypography,
-            onAction = onAction,
+            tagPrefix = "reader",
+            outlined = false,
+            onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
+            onToggleArchive = { onAction(MainAction.ToggleArchive(entry = entry)) },
         )
-        ReaderScrollProgressBar(listState = listState, fallbackProgress = entry.readProgress)
-        ReaderTypographySection(
-            visible = showTypographyDrawer,
-            isPdf = content.metrics.hasPdfPages,
-            onDismiss = onDismissTypography,
-            parsedState = content.parsedState,
-            sectionBlockOffset = content.metrics.sectionBlockOffset,
-            settings = settings,
-            listState = listState,
-            onAction = onAction,
-        )
+        RocheIconActionButton(
+            contentDescription = "More entry actions",
+            outlined = false,
+            onClick = { onAction(MainAction.OpenContextSheet(entry.id)) },
+            modifier = Modifier.testTag("reader_more_btn"),
+        ) {
+            MoreDotsIcon(tint = colors.textSecondary, size = 17.dp)
+        }
     }
 }
 
-private fun jumpToReaderAnchor(
-    anchorId: String,
+@Suppress("LongParameterList")
+private fun LazyListScope.readerViewBodyItems(
+    entry: InboxEntry,
     content: ReaderContentBundle,
-    listState: LazyListState,
-    coroutineScope: CoroutineScope,
+    isDownloadingOffline: Boolean,
+    catalogReleaseYear: Int?,
+    playerStateFlow: StateFlow<PodcastPlayerState>?,
+    dividerColor: Color,
+    mutedColor: Color,
+    proseModifier: Modifier,
+    linkStyles: TextLinkStyles,
+    callbacks: ReaderArticleCallbacks,
 ) {
-    val blockIdx =
-        content.parsedState.anchorBlockIndices[anchorId]
-            ?: content.parsedState.anchorBlockIndices[anchorId.removePrefix("prose-")]
-    if (blockIdx != null) {
-        coroutineScope.launch {
-            listState.animateScrollToItem(content.metrics.sectionBlockOffset + blockIdx)
-        }
-    }
+    readerPreBodyItems(
+        entry = entry,
+        isLocalPdf = content.metrics.isLocalPdf,
+        catalogReleaseYear = catalogReleaseYear,
+        showUncachedPdfCard = content.metrics.showUncachedPdfCard,
+        isDownloadingOffline = isDownloadingOffline,
+        playerStateFlow = playerStateFlow,
+        dividerColor = dividerColor,
+        proseModifier = proseModifier,
+        callbacks = callbacks,
+    )
+    readerArticleBodyContentItems(
+        entry = entry,
+        parsedState = content.parsedState,
+        hasPdfPages = content.metrics.hasPdfPages,
+        isHydrating = content.awaitingBlankHydration,
+        showUncachedPdfCard = content.metrics.showUncachedPdfCard,
+        plainParagraphs = content.plainParagraphs,
+        proseModifier = proseModifier,
+        mutedColor = mutedColor,
+        linkStyles = linkStyles,
+        callbacks = callbacks,
+    )
+    readerPdfPageItems(
+        pdfSession = content.pdfSession,
+        entry = entry,
+        isLocalPdf = content.metrics.isLocalPdf,
+        proseModifier = proseModifier,
+        callbacks = callbacks,
+    )
+    readerFooterItem(
+        entry = entry,
+        isLocalPdf = content.metrics.isLocalPdf,
+        proseModifier = proseModifier,
+        callbacks = callbacks,
+    )
 }
 
 @Composable
 private fun rememberReaderPlainParagraphs(entry: InboxEntry): List<String> =
     remember(entry.contentText, entry.summary) {
-        (entry.contentText?.takeIf { it.isNotBlank() } ?: entry.summary.orEmpty())
-            .split("\n\n")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+        splitPlainTextParagraphs(entry.contentText?.takeIf { it.isNotBlank() } ?: entry.summary)
     }
 
 @Composable
@@ -585,77 +551,6 @@ internal fun computeReaderBodyItemCount(
 
 internal fun orderedHeadingBlockIndices(blocks: List<ArticleBlock>): List<Int> =
     mapBlockHeadingIndices(blocks).entries.sortedBy { it.value }.map { it.key }
-
-@Suppress("LongParameterList")
-@Composable
-internal fun ReaderTypographySection(
-    visible: Boolean,
-    isPdf: Boolean = false,
-    onDismiss: () -> Unit,
-    parsedState: ParsedArticleBlocksState,
-    sectionBlockOffset: Int = HEADER_ITEM_COUNT,
-    settings: Settings,
-    listState: LazyListState,
-    onAction: (MainAction) -> Unit,
-) {
-    val coroutineScope = rememberCoroutineScope()
-    PredictiveBackDrawerContainer(visible = visible, onDismiss = onDismiss) { drawerModifier ->
-        ReaderTypographyDrawer(
-            headings = parsedState.outlineHeadings,
-            settings = settings,
-            isPdf = isPdf,
-            onAction = onAction,
-            modifier = drawerModifier,
-            onJumpToSection = { headingIndex ->
-                onDismiss()
-                parsedState.orderedHeadingBlockIndices.getOrNull(headingIndex)?.let { blockIdx ->
-                    coroutineScope.launch {
-                        listState.animateScrollToItem(sectionBlockOffset + blockIdx)
-                    }
-                }
-            },
-        )
-    }
-}
-
-@Composable
-internal fun ReaderScrollProgressBar(
-    listState: LazyListState,
-    fallbackProgress: Double,
-) {
-    val colors = LocalRocheColors.current
-    val scrollFraction by
-        remember(listState, fallbackProgress) {
-            derivedStateOf {
-                val live = computeLazyListScrollFraction(listState)
-                (live ?: fallbackProgress).toFloat().coerceIn(MIN_PROGRESS, 1f)
-            }
-        }
-
-    Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(colors.border)) {
-        Box(
-            modifier =
-                Modifier.fillMaxWidth(scrollFraction).height(2.dp).background(colors.accentBlue)
-        )
-    }
-}
-
-internal fun computeLazyListScrollFraction(listState: LazyListState): Double? {
-    val layout = listState.layoutInfo
-    val total = layout.totalItemsCount
-    val visible = layout.visibleItemsInfo
-    if (total <= 0 || visible.isEmpty()) return null
-    val canScroll = listState.canScrollForward || listState.canScrollBackward
-    if (!canScroll) return null
-    if (!listState.canScrollForward) return 1.0
-    if (!listState.canScrollBackward) return 0.0
-    val avgItemPx = visible.sumOf { it.size }.toDouble() / visible.size.toDouble()
-    val scrolledPx =
-        listState.firstVisibleItemIndex * avgItemPx + listState.firstVisibleItemScrollOffset
-    val viewportPx = (layout.viewportEndOffset - layout.viewportStartOffset).toDouble()
-    val maxScrollPx = (total * avgItemPx - viewportPx).coerceAtLeast(1.0)
-    return (scrolledPx / maxScrollPx).coerceIn(0.0, MAX_IN_FLIGHT_SCROLL_FRACTION)
-}
 
 @Composable
 @Suppress("LongParameterList")
@@ -738,16 +633,11 @@ private suspend fun syncReaderInitialOrFitScroll(
         }
         return bodyLengthBucket
     }
-    if (shouldAutoCompleteViewportFit(entry, bodyLengthBucket, canScroll, suppressAutoFinish)) {
-        withFrameNanos {}
-        delay(SHORT_ARTICLE_DWELL_MS)
-        val stillFitsViewport =
-            listState.layoutInfo.totalItemsCount > 0 &&
-                !listState.canScrollForward &&
-                !listState.canScrollBackward
-        if (stillFitsViewport) {
-            onAction(MainAction.UpdateReadProgress(entry.id, 1.0))
-        }
+    if (
+        shouldAutoCompleteViewportFit(entry, bodyLengthBucket, canScroll, suppressAutoFinish) &&
+            awaitReaderViewportDwell(listState)
+    ) {
+        onAction(MainAction.UpdateReadProgress(entry.id, 1.0))
     }
     return restoredBodyBucket
 }
@@ -772,7 +662,7 @@ private fun shouldAutoCompleteViewportFit(
         isReadableText &&
         bodyLengthBucket > 0 &&
         !canScroll &&
-        entry.readProgress < AUTO_FINISH_SCROLL_THRESHOLD
+        entry.readProgress < READER_AUTO_FINISH_SCROLL_THRESHOLD
 }
 
 private fun maybeCommitScrolledProgress(
@@ -790,14 +680,14 @@ private fun maybeCommitScrolledProgress(
     }
     val rawProgress = computeLazyListScrollFraction(listState) ?: return
     val effectiveProgress =
-        if (suppressAutoFinish && rawProgress >= AUTO_FINISH_SCROLL_THRESHOLD) {
+        if (suppressAutoFinish && rawProgress >= READER_AUTO_FINISH_SCROLL_THRESHOLD) {
             SUPPRESSED_MAX_PROGRESS
         } else {
             rawProgress
         }
     val crossedCompletion =
-        effectiveProgress >= AUTO_FINISH_SCROLL_THRESHOLD &&
-            entry.readProgress < AUTO_FINISH_SCROLL_THRESHOLD
+        effectiveProgress >= READER_AUTO_FINISH_SCROLL_THRESHOLD &&
+            entry.readProgress < READER_AUTO_FINISH_SCROLL_THRESHOLD
     if (
         crossedCompletion || abs(effectiveProgress - entry.readProgress) >= READ_PROGRESS_MIN_DELTA
     ) {
@@ -821,496 +711,6 @@ internal fun computeLiveReaderProgress(
             listState.layoutInfo.totalItemsCount > 0 &&
             readerBodyCharCount(entry) > 0 -> 1.0
         else -> null
-    }
-}
-
-@Composable
-private fun ReaderTopToolbar(
-    entry: InboxEntry,
-    backLabel: String,
-    showTypographyDrawer: Boolean,
-    onToggleTypography: () -> Unit,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        ReaderBackLinkButton(
-            backLabel = backLabel,
-            onClick = { onAction(MainAction.CloseReader) },
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            ReaderTypographyToggleButton(
-                active = showTypographyDrawer,
-                onClick = onToggleTypography,
-            )
-            CompactStarAndArchiveButtons(
-                entry = entry,
-                tagPrefix = "reader",
-                outlined = false,
-                onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
-                onToggleArchive = { onAction(MainAction.ToggleArchive(entry = entry)) },
-            )
-            RocheIconActionButton(
-                contentDescription = "More entry actions",
-                outlined = false,
-                onClick = { onAction(MainAction.OpenContextSheet(entry.id)) },
-                modifier = Modifier.testTag("reader_more_btn"),
-            ) {
-                MoreDotsIcon(tint = colors.textSecondary, size = 17.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderBackLinkButton(
-    backLabel: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    Box(
-        contentAlignment = Alignment.CenterStart,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 8.dp, vertical = 6.dp)
-                .testTag("reader_back_btn"),
-    ) {
-        Text(
-            text = backLabel,
-            color = colors.textSecondary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun ReaderTypographyToggleButton(active: Boolean, onClick: () -> Unit) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    val bg = if (active) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val textColor = if (active) colors.accentBlue else colors.textSecondary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Typography settings"
-                }
-                .testTag("reader_typography_btn"),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 34.dp).widthIn(min = 34.dp).clip(shape).background(bg),
-        ) {
-            Text(
-                text = "Aa",
-                color = textColor,
-                fontFamily = FontFamily.Serif,
-                fontSize = 14.sp,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun ReaderTypographyDrawer(
-    headings: List<String>,
-    settings: Settings,
-    onAction: (MainAction) -> Unit,
-    onJumpToSection: (headingIndex: Int) -> Unit,
-    modifier: Modifier = Modifier,
-    isPdf: Boolean = false,
-) {
-    val colors = LocalRocheColors.current
-    val scale = settings.readerFontScale
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .testTag("reader_typography_drawer"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (!isPdf) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                ReaderFontSizeStepper(currentScale = scale, onAction = onAction)
-                ReaderFontFamilySwitch(currentFont = settings.headlineFont, onAction = onAction)
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "THEME",
-                color = colors.textMuted,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.8.sp,
-            )
-            ReaderThemeSwitch(currentTheme = settings.themeMode, onAction = onAction)
-        }
-        if (headings.isNotEmpty()) {
-            ReaderSectionsOutlineList(
-                headings = headings,
-                onSelectHeading = onJumpToSection,
-            )
-        }
-    }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-}
-
-@Composable
-private fun ReaderThemeSwitch(
-    currentTheme: ThemeMode,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ReaderFontOptionTab(
-            label = "Dark",
-            selected = currentTheme == ThemeMode.DARK,
-            onClick = { onAction(MainAction.SetThemeMode(ThemeMode.DARK)) },
-            role = Role.RadioButton,
-            testTag = "reader_theme_dark_btn",
-        )
-        ReaderFontOptionTab(
-            label = "Light",
-            selected = currentTheme == ThemeMode.LIGHT,
-            onClick = { onAction(MainAction.SetThemeMode(ThemeMode.LIGHT)) },
-            role = Role.RadioButton,
-            testTag = "reader_theme_light_btn",
-        )
-    }
-}
-
-@Composable
-private fun ReaderFontSizeStepper(
-    currentScale: Float,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val pct = (currentScale * PERCENT_MULTIPLIER).roundToInt()
-    val canDecrease = currentScale > Settings.MIN_READER_FONT_SCALE + READER_SCALE_EPSILON
-    val canIncrease = currentScale < Settings.MAX_READER_FONT_SCALE - READER_SCALE_EPSILON
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(horizontal = 2.dp),
-    ) {
-        ReaderStepperButton(
-            label = "A−",
-            contentDescription = "Decrease font size",
-            testTag = "reader_font_smaller_btn",
-            enabled = canDecrease,
-            onClick = {
-                onAction(
-                    MainAction.SetReaderFontScale(
-                        (currentScale - READER_SCALE_STEP).coerceAtLeast(
-                            Settings.MIN_READER_FONT_SCALE
-                        )
-                    )
-                )
-            },
-        )
-        Text(
-            text = "$pct%",
-            color = colors.textSecondary,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Normal,
-            modifier = Modifier.widthIn(min = 38.dp),
-        )
-        ReaderStepperButton(
-            label = "A+",
-            contentDescription = "Increase font size",
-            testTag = "reader_font_larger_btn",
-            enabled = canIncrease,
-            onClick = {
-                onAction(
-                    MainAction.SetReaderFontScale(
-                        (currentScale + READER_SCALE_STEP).coerceAtMost(
-                            Settings.MAX_READER_FONT_SCALE
-                        )
-                    )
-                )
-            },
-        )
-    }
-}
-
-@Composable
-private fun ReaderStepperButton(
-    label: String,
-    contentDescription: String,
-    testTag: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val labelColor = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.45f)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(enabled = enabled, onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    this.contentDescription = contentDescription
-                    if (!enabled) {
-                        disabled()
-                    }
-                }
-                .testTag(testTag),
-    ) {
-        Text(
-            text = label,
-            color = labelColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Normal,
-        )
-    }
-}
-
-@Composable
-private fun ReaderFontFamilySwitch(
-    currentFont: HeadlineFont,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ReaderFontOptionTab(
-            label = "Serif",
-            selected = currentFont == HeadlineFont.SERIF,
-            onClick = { onAction(MainAction.SetHeadlineFont(HeadlineFont.SERIF)) },
-            role = Role.RadioButton,
-        )
-        ReaderFontOptionTab(
-            label = "Sans",
-            selected = currentFont == HeadlineFont.SANS,
-            onClick = { onAction(MainAction.SetHeadlineFont(HeadlineFont.SANS)) },
-            role = Role.RadioButton,
-        )
-    }
-}
-
-@Composable
-private fun ReaderFontOptionTab(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    role: Role = Role.Tab,
-    testTag: String? = null,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val fg = if (selected) colors.accentBlue else colors.textSecondary
-    val baseModifier =
-        Modifier.minimumInteractiveComponentSize()
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .semantics {
-                this.role = role
-                this.selected = selected
-            }
-            .let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = baseModifier,
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 32.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = label,
-                color = fg,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReaderSectionsOutlineList(
-    headings: List<String>,
-    onSelectHeading: (headingIndex: Int) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = "SECTIONS (${headings.size})",
-            color = colors.textMuted,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-        )
-        Column(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .heightIn(max = 192.dp)
-                    .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            headings.forEachIndexed { index, heading ->
-                Row(
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onSelectHeading(index) }
-                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${index + 1}.",
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                    )
-                    Text(
-                        text = heading,
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-@Suppress("LongParameterList")
-private fun ReaderArticleBody(
-    entry: InboxEntry,
-    parsedState: ParsedArticleBlocksState,
-    plainParagraphs: List<String>,
-    pdfSession: PdfRendererSession?,
-    isHydrating: Boolean,
-    isDownloadingOffline: Boolean,
-    catalogReleaseYear: Int?,
-    playerStateFlow: StateFlow<PodcastPlayerState>?,
-    listState: LazyListState,
-    callbacks: ReaderArticleCallbacks,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    val linkStyles = rememberReaderLinkStyles()
-    val isLocalPdf = isLocalPdfUrl(entry.url)
-    val hasPdfPages = pdfSession != null && pdfSession.pageCount > 0
-    val showUncachedPdfCard = !hasPdfPages && isPdfLikeEntry(entry) && !isLocalPdf
-
-    CompositionLocalProvider(LocalReaderAnchorNavigator provides callbacks.onJumpToAnchor) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            val horizontalPadding =
-                resolveReaderHorizontalPadding(maxWidth = maxWidth, isPdf = hasPdfPages)
-            val proseModifier = Modifier.readerProsePadding(hasPdfPages, maxWidth)
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().testTag("reader_article_list"),
-                contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                readerPreBodyItems(
-                    entry = entry,
-                    isLocalPdf = isLocalPdf,
-                    catalogReleaseYear = catalogReleaseYear,
-                    showUncachedPdfCard = showUncachedPdfCard,
-                    isDownloadingOffline = isDownloadingOffline,
-                    playerStateFlow = playerStateFlow,
-                    dividerColor = colors.border,
-                    proseModifier = proseModifier,
-                    callbacks = callbacks,
-                )
-                readerArticleBodyContentItems(
-                    entry = entry,
-                    parsedState = parsedState,
-                    hasPdfPages = hasPdfPages,
-                    isHydrating = isHydrating,
-                    showUncachedPdfCard = showUncachedPdfCard,
-                    plainParagraphs = plainParagraphs,
-                    proseModifier = proseModifier,
-                    mutedColor = colors.textMuted,
-                    linkStyles = linkStyles,
-                    callbacks = callbacks,
-                )
-                readerPdfPageItems(
-                    pdfSession = pdfSession,
-                    entry = entry,
-                    isLocalPdf = isLocalPdf,
-                    proseModifier = proseModifier,
-                    callbacks = callbacks,
-                )
-                readerFooterItem(
-                    entry = entry,
-                    isLocalPdf = isLocalPdf,
-                    proseModifier = proseModifier,
-                    callbacks = callbacks,
-                )
-            }
-        }
     }
 }
 
@@ -1420,23 +820,6 @@ private fun ReaderAudioBarSlot(
 private fun Modifier.readerProsePadding(hasPdfPages: Boolean, maxWidth: Dp): Modifier =
     if (hasPdfPages && maxWidth < 500.dp) this.padding(horizontal = 10.dp) else this
 
-internal fun resolveReaderHorizontalPadding(maxWidth: Dp, isPdf: Boolean): Dp =
-    if (isPdf) {
-        when {
-            maxWidth > MAX_READER_PDF_WIDTH ->
-                ((maxWidth - MAX_READER_PDF_WIDTH) / 2f).coerceAtLeast(24.dp)
-            maxWidth >= 500.dp -> 16.dp
-            else -> 8.dp
-        }
-    } else {
-        when {
-            maxWidth > MAX_READER_PROSE_WIDTH ->
-                ((maxWidth - MAX_READER_PROSE_WIDTH) / 2f).coerceAtLeast(24.dp)
-            maxWidth >= 500.dp -> 28.dp
-            else -> 18.dp
-        }
-    }
-
 @Suppress("LongParameterList")
 private fun LazyListScope.readerArticleBodyContentItems(
     entry: InboxEntry,
@@ -1447,29 +830,25 @@ private fun LazyListScope.readerArticleBodyContentItems(
     plainParagraphs: List<String>,
     proseModifier: Modifier,
     mutedColor: Color,
-    linkStyles: androidx.compose.ui.text.TextLinkStyles,
+    linkStyles: TextLinkStyles,
     callbacks: ReaderArticleCallbacks,
 ) {
     if (parsedState.blocks.isNotEmpty()) {
-        itemsIndexed(items = parsedState.blocks, key = { idx, _ -> "block_$idx" }) { _, block ->
-            Box(modifier = proseModifier) {
-                SelectionContainer {
-                    RenderArticleBlock(
-                        block = block,
-                        linkStyles = linkStyles,
-                        baseUrl = entry.url,
-                        onOpenUrl = callbacks.onOpenExternalUrl,
-                        onZoomImage = callbacks.onZoomInlineImage,
-                    )
-                }
-            }
-        }
+        readerHtmlBlockItems(
+            blocks = parsedState.blocks,
+            keyPrefix = "block",
+            linkStyles = linkStyles,
+            baseUrl = entry.url,
+            onOpenUrl = callbacks.onOpenExternalUrl,
+            onZoomImage = callbacks.onZoomInlineImage,
+            itemModifier = proseModifier,
+        )
     } else if (plainParagraphs.isNotEmpty()) {
-        itemsIndexed(items = plainParagraphs, key = { idx, _ -> "plain_$idx" }) { _, paragraph ->
-            Box(modifier = proseModifier) {
-                SelectionContainer { ReaderPlainParagraphItem(paragraph = paragraph) }
-            }
-        }
+        readerPlainParagraphItems(
+            paragraphs = plainParagraphs,
+            keyPrefix = "plain",
+            itemModifier = proseModifier,
+        )
     } else if (!hasPdfPages && (parsedState.isParsing || isHydrating)) {
         item(key = "reader_loading") {
             Text(
@@ -1597,7 +976,6 @@ private fun resolveReaderEndCardModel(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Suppress("LongParameterList")
 @Composable
 private fun ReaderEndCard(
@@ -1610,34 +988,21 @@ private fun ReaderEndCard(
     onEditDetails: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val presentation = resolveReaderEndCardModel(entry = entry, isLocalPdf = isLocalPdf)
-
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp)) {
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-        Spacer(modifier = Modifier.height(16.dp))
-        RocheSurfaceCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = presentation.headingText,
-                    color = if (entry.isFinished) colors.accentVerdigris else colors.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (entry.isFinished) FontWeight.Medium else FontWeight.Normal,
-                )
-                ReaderEndCardActionsRow(
-                    presentation = presentation,
-                    onToggleArchive = onToggleArchive,
-                    onMarkFinished = onMarkFinished,
-                    onUnfinish = onUnfinish,
-                    onShare = onShare,
-                    onEditDetails = onEditDetails,
-                    onOpenExternalUrl = onOpenExternalUrl,
-                )
-            }
-        }
+    ReaderEndCardShell(
+        headingText = presentation.headingText,
+        isFinished = entry.isFinished,
+        bottomPadding = 20.dp,
+    ) {
+        ReaderEndCardActionsRow(
+            presentation = presentation,
+            onToggleArchive = onToggleArchive,
+            onMarkFinished = onMarkFinished,
+            onUnfinish = onUnfinish,
+            onShare = onShare,
+            onEditDetails = onEditDetails,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     }
 }
 
@@ -1702,19 +1067,6 @@ private fun ReaderEndCardActionsRow(
             )
         }
     }
-}
-
-@Composable
-private fun ReaderPlainParagraphItem(paragraph: String) {
-    val colors = LocalRocheColors.current
-    val scale = LocalReaderFontScale.current
-    Text(
-        text = paragraph,
-        color = colors.textPrimary,
-        fontFamily = currentHeadlineFontFamily(),
-        fontSize = (16f * scale).sp,
-        lineHeight = (26f * scale).sp,
-    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1902,14 +1254,7 @@ internal fun ReaderBodyContent(
                     baseUrl = entry.url,
                     onOpenUrl = onOpenExternalUrl,
                     onZoomImage = { bitmap, block ->
-                        activeImageTarget =
-                            ReaderLightboxTarget.InlineImage(
-                                bitmap = bitmap,
-                                alt = block.alt,
-                                captionText =
-                                    block.captionPlainText
-                                        ?: block.captionHtml?.let(::stripInlineHtmlToPlainText),
-                            )
+                        activeImageTarget = buildInlineImageLightboxTarget(bitmap, block)
                     },
                 )
             } else if (parsedState.isParsing) {
@@ -1938,10 +1283,7 @@ internal fun ReaderBodyContent(
 @Composable
 internal fun ReaderPlainTextParagraphs(entry: InboxEntry) {
     val colors = LocalRocheColors.current
-    val bodyParagraphs =
-        (entry.contentText?.takeIf { it.isNotBlank() } ?: entry.summary.orEmpty())
-            .split("\n\n")
-            .filter { it.isNotBlank() }
+    val bodyParagraphs = rememberReaderPlainParagraphs(entry)
 
     if (bodyParagraphs.isEmpty()) {
         Text(
@@ -1952,7 +1294,7 @@ internal fun ReaderPlainTextParagraphs(entry: InboxEntry) {
         Spacer(modifier = Modifier.height(12.dp))
     } else {
         bodyParagraphs.forEach { paragraph ->
-            ReaderPlainParagraphItem(paragraph = paragraph.trim())
+            ReaderPlainParagraph(paragraph = paragraph)
             Spacer(modifier = Modifier.height(14.dp))
         }
     }
@@ -1981,18 +1323,9 @@ private fun formatReaderByline(entry: InboxEntry, catalogReleaseYear: Int? = nul
     }
     .joinToString(" · ", prefix = "· ")
 
-private val MAX_READER_PROSE_WIDTH = 520.dp
-private val MAX_READER_PDF_WIDTH = 720.dp
 private const val HEADER_ITEM_COUNT = 1
-private const val MAX_IN_FLIGHT_SCROLL_FRACTION = 0.999
-private const val MIN_PROGRESS = 0.08f
 private const val READ_PROGRESS_MIN_DELTA = 0.05
-private const val AUTO_FINISH_SCROLL_THRESHOLD = 0.98
 private const val SUPPRESSED_MAX_PROGRESS = 0.95
-private const val SHORT_ARTICLE_DWELL_MS = 4_000L
 private const val LABEL_FINISHED = "✓ Finished"
-private const val PERCENT_MULTIPLIER = 100
-private const val READER_SCALE_STEP = 0.10f
-private const val READER_SCALE_EPSILON = 0.005f
 private const val READER_RESTORE_MIN_PROGRESS = 0.02
 private const val READER_RESTORE_MAX_PROGRESS = 0.95
