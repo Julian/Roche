@@ -680,16 +680,15 @@ internal fun markBoardReaderLoading(
     val isActive =
         current.selectedReaderBoardId == boardId && current.selectedReaderExternalId == externalId
     if (!isActive) return current
-    val existingContent =
-        current.readerState?.content?.takeIf {
-            it.boardId == boardId && it.externalId == externalId
-        }
+    val matchingPrev =
+        current.readerState?.takeIf { it.boardId == boardId && it.externalId == externalId }
+    val existingContent = matchingPrev?.content
     return current.copy(
         readerState =
             BoardReaderUiState(
                 boardId = boardId,
                 externalId = externalId,
-                initialItem = resolvedFallback ?: current.readerState?.initialItem,
+                initialItem = resolvedFallback ?: matchingPrev?.initialItem,
                 content = existingContent,
                 isLoading = true,
                 errorMessage = null,

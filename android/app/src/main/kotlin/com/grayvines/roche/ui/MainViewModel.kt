@@ -10,7 +10,6 @@ import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.migrateLegacyNonAudioQueue
-import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
@@ -25,14 +24,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.shareIn
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -45,6 +40,7 @@ class MainViewModel(
     sharedPlayerController: PodcastPlayerController? = null,
     private val savedStateHandle: SavedStateHandle? = null,
     sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
+    private val sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
 ) : ViewModel() {
 
     private val ownsPlayerController: Boolean = sharedPlayerController == null
@@ -160,78 +156,43 @@ class MainViewModel(
 
     val drawLaunchEffects: Flow<CollectionDrawLaunchEffect> = drawLauncherFeature.drawLaunchEffects
 
-    private val onDemandCatalogMetaFlow =
-        combine(
-            diaryFeature.diaryState,
-            diaryFeature.detailLogsState,
-            catalogCollectionFeature.activeCollectionState,
-            catalogCollectionFeature.starredCollectionState,
-            catalogCollectionFeature.activeWantQueueState,
-        ) { _, _, _, _, _ ->
-            currentOnDemandCatalogUiState()
-        }
-
-    private val catalogDetailAuxFlow =
-        combine(
-            catalogDetailFeature.loadedState,
-            catalogDetailFeature.editingEntryState,
-            catalogCollectionFeature.catalogBrowseState,
-        ) { _, _, _ ->
-            Unit
-        }
-
-    private val featureSlicesFlow =
-        combine(
-            readerFeature.state,
-            searchFeature.state,
-            boardsFeature.state,
-            rankSessionFeature.session,
-        ) { _, _, _, _ ->
-            currentFeatureSlices()
-        }
-
-    private val auxUiMetaFlow =
-        combine(
-            drawLauncherFeature.resolvingMusicEntryId,
-            settingsFeature.settingsHubResetTick,
-            onDemandCatalogMetaFlow,
-            catalogDetailAuxFlow,
-            featureSlicesFlow,
-        ) { _, _, _, _, _ ->
-            currentAuxUiMeta()
-        }
-
-    private val baseUiStateFlow =
-        combine(
-                sharedSnapshotFlow,
-                settingsFeature.settingsForUi,
-                transientState,
-                inboxFeedsFeature.syncAndOfflineMetaFlow,
-                auxUiMetaFlow,
-            ) { snapshot, settings, _, _, _ ->
-                // Sample live in-memory StateFlows rather than combine()'s channel-buffered copies
-                // so a background Room/DataStore emission cannot pair with a superseded transient
-                // state (for example, an UndoLastArchive restore arriving before transientState's
-                // undoEvent = null event drains from combine's internal channel).
-                RootUiStateInput(
-                    snapshot = snapshot,
-                    settings = settings,
-                    local = transientState.value,
-                    features = currentFeatureSlices(),
-                    syncMeta = inboxFeedsFeature.currentSyncAndOfflineMeta(),
-                    auxMeta = currentAuxUiMeta(),
-                )
-            }
-            .scan<RootUiStateInput, DerivedUiStateSlice?>(null, ::reduceDerivedUiStateSlice)
-            .filterNotNull()
-            .map { it.uiState }
-
-    val uiState: StateFlow<MainUiState> =
-        baseUiStateFlow.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-            initialValue = buildInitialUiState(),
+    private val sliceStore =
+        MainUiSliceStore(
+            MainUiSliceDeps(
+                scope = viewModelScope,
+                sharedSnapshotFlow = sharedSnapshotFlow,
+                latestSnapshot = { repository.latestSnapshot },
+                latestSettings = { settingsRepository.latestSettings },
+                settingsFeature = settingsFeature,
+                transientState = transientState,
+                inboxFeedsFeature = inboxFeedsFeature,
+                readerFeature = readerFeature,
+                searchFeature = searchFeature,
+                boardsFeature = boardsFeature,
+                rankSessionFeature = rankSessionFeature,
+                drawLauncherFeature = drawLauncherFeature,
+                diaryFeature = diaryFeature,
+                catalogCollectionFeature = catalogCollectionFeature,
+                catalogDetailFeature = catalogDetailFeature,
+                stopTimeoutMillis = sliceStopTimeoutMillis,
+            )
         )
+
+    val shellState: StateFlow<ShellUiState> = sliceStore.shellState
+    val homeState: StateFlow<HomeUiState> = sliceStore.homeState
+    val inboxState: StateFlow<InboxUiState> = sliceStore.inboxState
+    val boardsState: StateFlow<BoardsUiState> = sliceStore.boardsState
+    val listsState: StateFlow<ListsUiState> = sliceStore.listsState
+    val diaryState: StateFlow<DiaryScreenUiState> = sliceStore.diaryState
+    val queueState: StateFlow<QueueUiState> = sliceStore.queueState
+    val starredState: StateFlow<StarredUiState> = sliceStore.starredState
+    val feedsState: StateFlow<FeedsUiState> = sliceStore.feedsState
+    val offlineState: StateFlow<OfflineUiState> = sliceStore.offlineState
+    val readerState: StateFlow<ReaderUiState> = sliceStore.readerState
+    val searchState: StateFlow<SearchUiState> = sliceStore.searchState
+    val settingsState: StateFlow<SettingsUiState> = sliceStore.settingsState
+    val modalState: StateFlow<ModalUiState> = sliceStore.modalState
+    val uiState: StateFlow<MainUiState> = sliceStore.uiState
 
     private val delegateHost = MainViewModelHost(this)
     private val inboxReaderDelegate =
@@ -325,36 +286,6 @@ class MainViewModel(
             boards = boardsFeature.state.value,
         )
 
-    private fun currentFeatureSlices(): FeatureUiSlices =
-        FeatureUiSlices(
-            reader = readerFeature.state.value,
-            search = searchFeature.state.value,
-            boards = boardsFeature.state.value,
-            rankSession = rankSessionFeature.session.value,
-        )
-
-    private fun currentOnDemandCatalogUiState(): OnDemandCatalogUiState {
-        val loadedDetail = catalogDetailFeature.loadedState.value
-        return OnDemandCatalogUiState(
-            diary = diaryFeature.diaryState.value,
-            catalogDetailLogs = diaryFeature.detailLogsState.value,
-            activeCollection = catalogCollectionFeature.activeCollectionState.value,
-            starredCollection = catalogCollectionFeature.starredCollectionState.value,
-            activeWantQueue = catalogCollectionFeature.activeWantQueueState.value,
-            catalogDetail = loadedDetail.detail,
-            catalogDetailParsedMetadata = loadedDetail.parsedMetadata,
-            editingCatalogEntry = catalogDetailFeature.editingEntryState.value,
-            catalogBrowseSearch = catalogCollectionFeature.catalogBrowseState.value,
-        )
-    }
-
-    private fun currentAuxUiMeta(): AuxUiMeta =
-        AuxUiMeta(
-            resolvingMusicEntryId = drawLauncherFeature.resolvingMusicEntryId.value,
-            settingsHubResetTick = settingsFeature.settingsHubResetTick.value,
-            onDemandCatalog = currentOnDemandCatalogUiState(),
-        )
-
     private fun observeSettledStars() {
         viewModelScope.launch {
             observeSettledStarEntries(
@@ -369,15 +300,6 @@ class MainViewModel(
             prewarmAlbumDraws(sharedSnapshotFlow, repository::prewarmCollectionDraw)
         }
     }
-
-    private fun buildInitialUiState(): MainUiState =
-        buildInitialMainUiState(
-            local = transientState.value,
-            features = currentFeatureSlices(),
-            cachedSettings = settingsRepository.latestSettings,
-            cachedSnapshot = repository.latestSnapshot,
-            syncStatus = repository.syncStatus.value,
-        )
 
     internal suspend fun readSavedBearerToken(): String = settingsFeature.readSavedBearerToken()
 
@@ -701,217 +623,8 @@ class MainViewModel(
     }
 
     internal companion object {
-        private const val STOP_TIMEOUT_MS = 5_000L
         internal const val SAVED_NAV_STATE_KEY = "roche_saved_navigation_state"
         internal const val SAVED_NAV_JSON_KEY = "roche_saved_navigation_json"
-    }
-}
-
-private data class AuxUiMeta(
-    val resolvingMusicEntryId: String?,
-    val settingsHubResetTick: Int,
-    val onDemandCatalog: OnDemandCatalogUiState,
-)
-
-private data class RootUiStateInput(
-    val snapshot: com.grayvines.roche.data.RepositorySnapshot,
-    val settings: Settings,
-    val local: TransientUiState,
-    val features: FeatureUiSlices,
-    val syncMeta: SyncAndOfflineMeta,
-    val auxMeta: AuxUiMeta,
-)
-
-private data class DerivedUiStateSlice(
-    val rawEntries: List<InboxEntry>,
-    val optimisticFavorites: Map<String, Boolean>,
-    val activeFilter: com.grayvines.roche.model.InboxFilter,
-    val queueItemIds: List<String>,
-    val rawFeeds: List<com.grayvines.roche.model.FeedItem>,
-    val rawCatalog: com.grayvines.roche.data.catalog.CatalogSnapshot,
-    val normalizedQuery: String,
-    val deepSearchQuery: String,
-    val workspaceSearch: com.grayvines.roche.data.WorkspaceSearchResult,
-    val entryProjections: EntryProjections,
-    val scopeBuckets: InboxScopeBuckets,
-    val queueEntries: List<InboxEntry>,
-    val feedProjections: FeedProjections,
-    val catalogProjections: CatalogProjections,
-    val inProgressItems: List<InProgressItem>,
-    val searchProjection: SearchProjection,
-    val uiState: MainUiState,
-)
-
-private fun reduceDerivedUiStateSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-): DerivedUiStateSlice {
-    val entriesChanged = hasEntriesInputChanged(prev, input)
-    val entryProj = resolveEntryProjectionsSlice(prev, input, entriesChanged)
-    val buckets = resolveScopeBucketsSlice(prev, input, entryProj.entries, entriesChanged)
-    val queue = resolveQueueSlice(prev, input, entryProj.entries, entriesChanged)
-    val feedProj = resolveFeedProjectionsSlice(prev, input)
-    val (catalogProj, inProgress) =
-        resolveCatalogInProgress(prev, input, entryProj.entries, entriesChanged)
-    val normQuery = input.features.search.searchQuery.trim().lowercase()
-    val searchProj = resolveSearchSlice(prev, input, entryProj.entries, normQuery, entriesChanged)
-    val inboxDerived = buildInboxDerivedState(entryProj, buckets, queue, feedProj, input.syncMeta)
-    val uiState =
-        assembleMainUiState(
-            snapshot = input.snapshot,
-            inboxDerived = inboxDerived,
-            catalogProjections = catalogProj,
-            searchProjection = searchProj,
-            settings = input.settings,
-            local = input.local,
-            features = input.features,
-            resolvingMusicEntryId = input.auxMeta.resolvingMusicEntryId,
-            settingsHubResetTick = input.auxMeta.settingsHubResetTick,
-            onDemandCatalog = input.auxMeta.onDemandCatalog,
-            inProgressItems = inProgress,
-        )
-    return DerivedUiStateSlice(
-        rawEntries = input.snapshot.entries,
-        optimisticFavorites = input.local.optimisticFavorites,
-        activeFilter = input.local.activeFilter,
-        queueItemIds = input.settings.queueItemIds,
-        rawFeeds = input.snapshot.feeds,
-        rawCatalog = input.snapshot.catalog,
-        normalizedQuery = normQuery,
-        deepSearchQuery = input.features.search.deepSearchQuery,
-        workspaceSearch = input.features.search.workspaceSearch,
-        entryProjections = entryProj,
-        scopeBuckets = buckets,
-        queueEntries = queue,
-        feedProjections = feedProj,
-        catalogProjections = catalogProj,
-        inProgressItems = inProgress,
-        searchProjection = searchProj,
-        uiState = uiState,
-    )
-}
-
-private fun resolveFeedProjectionsSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-): FeedProjections =
-    if (prev == null || input.snapshot.feeds !== prev.rawFeeds) {
-        buildFeedProjections(input.snapshot.feeds)
-    } else {
-        prev.feedProjections
-    }
-
-private fun resolveCatalogInProgress(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-    effectiveEntries: List<InboxEntry>,
-    entriesChanged: Boolean,
-): Pair<CatalogProjections, List<InProgressItem>> {
-    val catalogChanged = prev == null || input.snapshot.catalog !== prev.rawCatalog
-    val catalogProj =
-        if (catalogChanged) {
-            buildCatalogProjections(input.snapshot.catalog)
-        } else {
-            prev.catalogProjections
-        }
-    val inProgress =
-        if (entriesChanged || catalogChanged) {
-            computeInProgressItems(
-                allEntries = effectiveEntries,
-                activeStartedEntries = catalogProj.catalog.activeStartedEntries,
-            )
-        } else {
-            prev.inProgressItems
-        }
-    return catalogProj to inProgress
-}
-
-private fun buildInboxDerivedState(
-    entryProj: EntryProjections,
-    buckets: InboxScopeBuckets,
-    queue: List<InboxEntry>,
-    feedProj: FeedProjections,
-    syncMeta: SyncAndOfflineMeta,
-): InboxFeedsDerivedState =
-    InboxFeedsDerivedState(
-        entryProjections = entryProj,
-        scopeBuckets = buckets,
-        queueEntries = queue,
-        feedProjections = feedProj,
-        offlineSizes = syncMeta.offlineSizes,
-        syncStatus = syncMeta.syncStatus,
-        isManualRefreshing = syncMeta.isManualRefreshing,
-        isSyncActive = syncMeta.isSyncActive,
-        inFlightOfflineEntryIds = syncMeta.inFlightOfflineEntryIds,
-    )
-
-private fun hasEntriesInputChanged(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-): Boolean =
-    prev == null ||
-        input.snapshot.entries !== prev.rawEntries ||
-        input.local.optimisticFavorites != prev.optimisticFavorites
-
-private fun resolveEntryProjectionsSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-    entriesChanged: Boolean,
-): EntryProjections =
-    if (entriesChanged || prev == null) {
-        buildEntryProjections(
-            applyOptimisticFavorites(input.snapshot.entries, input.local.optimisticFavorites)
-        )
-    } else {
-        prev.entryProjections
-    }
-
-private fun resolveScopeBucketsSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-    effectiveEntries: List<InboxEntry>,
-    entriesChanged: Boolean,
-): InboxScopeBuckets =
-    if (entriesChanged || prev == null || input.local.activeFilter != prev.activeFilter) {
-        buildInboxScopeBuckets(effectiveEntries, input.local.activeFilter)
-    } else {
-        prev.scopeBuckets
-    }
-
-private fun resolveQueueSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-    effectiveEntries: List<InboxEntry>,
-    entriesChanged: Boolean,
-): List<InboxEntry> =
-    if (entriesChanged || prev == null || input.settings.queueItemIds != prev.queueItemIds) {
-        computeQueueEntries(effectiveEntries, input.settings.queueItemIds)
-    } else {
-        prev.queueEntries
-    }
-
-private fun resolveSearchSlice(
-    prev: DerivedUiStateSlice?,
-    input: RootUiStateInput,
-    effectiveEntries: List<InboxEntry>,
-    normQuery: String,
-    entriesChanged: Boolean,
-): SearchProjection {
-    val search = input.features.search
-    val queryChanged =
-        prev == null ||
-            normQuery != prev.normalizedQuery ||
-            search.deepSearchQuery != prev.deepSearchQuery
-    val deepChanged = prev == null || search.workspaceSearch !== prev.workspaceSearch
-    return if (entriesChanged || queryChanged || deepChanged) {
-        buildSearchProjection(
-            entries = effectiveEntries,
-            normalizedQuery = normQuery,
-            deepSearchQuery = search.deepSearchQuery,
-            workspaceSearch = search.workspaceSearch,
-        )
-    } else {
-        prev.searchProjection
     }
 }
 
@@ -970,6 +683,6 @@ private class MainViewModelHost(private val vm: MainViewModel) : InboxReaderHost
     }
 
     override suspend fun awaitInitialLoad() {
-        vm.uiState.first { !it.isInitialLoading }
+        vm.shellState.first { !it.isInitialLoading }
     }
 }
