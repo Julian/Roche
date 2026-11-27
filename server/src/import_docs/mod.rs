@@ -13,7 +13,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use quick_xml::{Reader, events::Event};
 use roche_core::document_meta::{encode_doi_for_url_path, extract_arxiv_id_from_doi};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinSet};
@@ -30,7 +29,7 @@ use self::{
 use crate::{
     content::{
         HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, extract_reflowed_pdf_html,
-        is_valid_pdf_bytes, xml_util,
+        is_valid_pdf_bytes,
     },
     db::{
         BatchCollectionInput, ContentType, Db, EntryIdentifier, LocalDocDbBatch,
@@ -560,24 +559,19 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
     let raw_html = String::from_utf8_lossy(&bytes).into_owned();
 
     let explicit_url_parsed = job.explicit_url.as_deref().and_then(|u| Url::parse(u).ok());
-    let fallback_base = explicit_url_parsed.as_ref().or(job.explicit_base_url.as_ref());
-    let canonical_from_html = extract_canonical_html_url_with_base(&raw_html, fallback_base);
-    let effective_base = explicit_url_parsed
-        .clone()
-        .or_else(|| job.explicit_base_url.clone())
-        .or_else(|| canonical_from_html.clone());
-    let final_url = job
-        .explicit_url
-        .clone()
-        .or_else(|| canonical_from_html.map(String::from))
-        .or_else(|| job.explicit_base_url.as_ref().map(ToString::to_string));
+    let fallback_base = explicit_url_parsed.or_else(|| job.explicit_base_url.clone());
 
-    let snap_base = effective_base.clone();
     let snap = tokio::task::spawn_blocking(move || {
-        HtmlSanitizer::extract_snapshot_with_base(&raw_html, snap_base.as_ref())
+        HtmlSanitizer::extract_snapshot_with_base(&raw_html, fallback_base.as_ref())
     })
     .await
     .context("HTML snapshot extraction task failed")?;
+
+    let final_url = job
+        .explicit_url
+        .clone()
+        .or_else(|| snap.canonical_url.map(String::from))
+        .or_else(|| job.explicit_base_url.as_ref().map(ToString::to_string));
 
     let final_title =
         resolve_final_title(job.spec.title.as_deref(), snap.title.as_deref(), &job.source_path);
@@ -647,95 +641,12 @@ pub fn extract_canonical_html_url(raw_html: &str) -> Option<Url> {
 }
 
 /// Extracts a canonical URL from local HTML, resolving relative `href`s against `fallback_base`.
-///
-/// Normalizes raw HTML5 through `ammonia` (`html5ever`) first so inline `<script>` (`if (a < b)`),
-/// `<template>`, and unquoted HTML5 attributes never break scanning.
 #[must_use]
 pub fn extract_canonical_html_url_with_base(
     raw_html: &str,
     fallback_base: Option<&Url>,
 ) -> Option<Url> {
-    let head_slice = &raw_html[..raw_html.floor_char_boundary(256 * 1024)];
-    let mut builder = ammonia::Builder::new();
-    builder
-        .tags(HashSet::from(["link", "meta"]))
-        .clean_content_tags(HashSet::from([
-            "script", "style", "template", "noscript", "svg", "math",
-        ]))
-        .add_tag_attributes("link", &["rel", "href"])
-        .add_tag_attributes("meta", &["property", "name", "content"])
-        .url_schemes(HashSet::from(["http", "https"]));
-    let normalized = builder.clean(head_slice).to_string();
-
-    let mut reader = Reader::from_str(&normalized);
-    reader.config_mut().check_end_names = false;
-
-    let mut og_url: Option<Url> = None;
-    let mut events = 0usize;
-    while events < 1024 {
-        events += 1;
-        match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                let name = tag.name();
-                let raw_name = name.as_ref();
-                if raw_name.eq_ignore_ascii_case("link") {
-                    let mut is_canonical = false;
-                    let mut href = None;
-                    for (k, v) in xml_util::iter_attrs(&tag) {
-                        if k.eq_ignore_ascii_case("rel")
-                            && v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical"))
-                        {
-                            is_canonical = true;
-                        } else if k.eq_ignore_ascii_case("href") {
-                            href = Some(v);
-                        }
-                    }
-                    if is_canonical
-                        && let Some(raw_href) = href
-                        && let Some(valid) =
-                            resolve_candidate_canonical_url(&raw_href, fallback_base)
-                    {
-                        return Some(valid);
-                    }
-                } else if raw_name.eq_ignore_ascii_case("meta") && og_url.is_none() {
-                    let mut is_og_url = false;
-                    let mut content = None;
-                    for (k, v) in xml_util::iter_attrs(&tag) {
-                        if (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name"))
-                            && v.trim().eq_ignore_ascii_case("og:url")
-                        {
-                            is_og_url = true;
-                        } else if k.eq_ignore_ascii_case("content") {
-                            content = Some(v);
-                        }
-                    }
-                    if is_og_url
-                        && let Some(raw_content) = content
-                        && let Some(valid) =
-                            resolve_candidate_canonical_url(&raw_content, fallback_base)
-                    {
-                        og_url = Some(valid);
-                    }
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    og_url
-}
-
-fn resolve_candidate_canonical_url(raw: &str, fallback_base: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let candidate = match Url::parse(trimmed) {
-        Ok(u) => u,
-        Err(url::ParseError::RelativeUrlWithoutBase) => fallback_base?.join(trimmed).ok()?,
-        Err(_) => return None,
-    };
-    validate_document_url(candidate.as_str(), "canonical").ok()
+    HtmlSanitizer::extract_canonical_url_with_base(raw_html, fallback_base)
 }
 
 /// Derives a canonical, Android-syncable public HTTPS URL for a PDF from (in priority order):

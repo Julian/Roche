@@ -1,4 +1,5 @@
 pub mod html;
+pub mod html_policy;
 pub mod http;
 pub mod pdf_reflow;
 pub mod reader_html;

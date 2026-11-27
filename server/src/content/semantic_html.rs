@@ -1,12 +1,16 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
 use roche_core::html_escape::push_escaped_html;
+use url::Url;
 
-use super::xml_util;
+use super::{
+    html_policy::{
+        PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml, is_block_tag, is_void_tag,
+        resolve_thumbnail_from_img_attrs,
+    },
+    xml_util,
+};
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,34 +104,47 @@ impl AncestorContext {
 }
 
 #[derive(Debug, Clone)]
-enum DomNode {
+pub(super) enum DomNode {
     Element(DomElement),
+    /// Raw XML/HTML-escaped text node (must only hold already-escaped text).
     RawText(String),
+    /// Internally generated safe markup (e.g., `MathML` from `roche_core::math`).
+    TrustedRawHtml(String),
 }
 
 #[derive(Debug, Clone)]
-struct DomElement {
-    tag: String,
-    attrs: Vec<(String, String)>,
-    children: Vec<DomNode>,
+pub(super) struct DomElement {
+    pub(super) tag: String,
+    pub(super) attrs: Vec<(String, String)>,
+    pub(super) children: Vec<DomNode>,
 }
 
 impl DomElement {
-    fn attr(&self, name: &str) -> Option<&str> {
+    pub(super) fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find_map(|(k, v)| k.eq_ignore_ascii_case(name).then_some(v.as_str()))
     }
 
-    fn has_attr(&self, name: &str) -> bool {
+    pub(super) fn has_attr(&self, name: &str) -> bool {
         self.attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
     }
 
-    fn remove_attrs(&mut self, names: &[&str]) {
+    pub(super) fn remove_attrs(&mut self, names: &[&str]) {
         self.attrs.retain(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n)));
+    }
+
+    pub(super) fn set_attr(&mut self, name: &str, value: String) {
+        if let Some((_, existing)) =
+            self.attrs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name))
+        {
+            *existing = value;
+        } else {
+            self.attrs.push((name.to_owned(), value));
+        }
     }
 
     fn has_block_descendant(&self) -> bool {
         self.children.iter().any(|child| match child {
-            DomNode::RawText(_) => false,
+            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => false,
             DomNode::Element(el) => is_block_tag(&el.tag) || el.has_block_descendant(),
         })
     }
@@ -135,6 +152,7 @@ impl DomElement {
     fn has_visible_text(&self) -> bool {
         self.children.iter().any(|child| match child {
             DomNode::RawText(t) => has_non_ws_raw_text(t),
+            DomNode::TrustedRawHtml(h) => !h.trim().is_empty(),
             DomNode::Element(el) => !is_void_tag(&el.tag) && el.has_visible_text(),
         })
     }
@@ -143,31 +161,12 @@ impl DomElement {
         self.children
             .iter()
             .map(|child| match child {
-                DomNode::RawText(t) => t.split_whitespace().map(str::len).sum(),
+                DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => {
+                    t.split_whitespace().map(str::len).sum()
+                }
                 DomNode::Element(el) => el.text_len(),
             })
             .sum()
-    }
-}
-
-const MAX_PROSE_ID_LEN: usize = 128;
-
-/// Validates a DOM `id` attribute and prefixes it with `prose-` (idempotently) so article anchors
-/// can never collide with Roche's own page element IDs.
-#[must_use]
-pub fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PROSE_ID_LEN {
-        return None;
-    }
-    if !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-    {
-        return None;
-    }
-    if trimmed.len() > 6 && trimmed[..6].eq_ignore_ascii_case("prose-") {
-        Some(Cow::Borrowed(trimmed))
-    } else {
-        Some(Cow::Owned(format!("prose-{trimmed}")))
     }
 }
 
@@ -515,17 +514,34 @@ pub fn preprocess_semantic_html(
     css_rules: &HashMap<String, TypographicFlags>,
     extract_article: bool,
 ) -> String {
+    preprocess_semantic_html_with_thumbnail(raw_html, css_rules, extract_article, None, false).0
+}
+
+/// Like [`preprocess_semantic_html`], and when `find_first_image` is `true`, also extracts the
+/// first valid raster thumbnail `<img>` URL from the normalized DOM tree before attributes or
+/// boilerplate are stripped — avoiding an extra `ammonia` pass over `raw_html`.
+#[must_use]
+pub(super) fn preprocess_semantic_html_with_thumbnail(
+    raw_html: &str,
+    css_rules: &HashMap<String, TypographicFlags>,
+    extract_article: bool,
+    base_url: Option<&Url>,
+    find_first_image: bool,
+) -> (String, Option<String>) {
     if !extract_article
+        && !find_first_image
         && css_rules.is_empty()
         && !contains_ascii_case_insensitive(raw_html, b"class=")
         && !contains_ascii_case_insensitive(raw_html, b"style=")
         && !contains_ascii_case_insensitive(raw_html, b"hidden")
     {
-        return raw_html.to_owned();
+        return (raw_html.to_owned(), None);
     }
 
     let normalized = run_structural_pre_pass(raw_html, extract_article);
     let mut root = parse_normalized_html_tree(&normalized);
+    let first_thumbnail =
+        find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
     if extract_article {
         root = extract_primary_article_root(root);
     }
@@ -541,66 +557,35 @@ pub fn preprocess_semantic_html(
     }
     let mut out = String::with_capacity(normalized.len() + 64);
     serialize_nodes(&transformed, &mut out);
-    out
+    (out, first_thumbnail)
 }
 
-/// Allowlists strictly safe presentation `MathML` tags and non-URL layout attributes on an
-/// `ammonia::Builder`, while ensuring `<annotation>` / `<annotation-xml>` subtrees are stripped.
-pub fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
-    const MATHML_TAGS: [&str; 22] = [
-        "math",
-        "mi",
-        "mn",
-        "mo",
-        "mtext",
-        "mspace",
-        "mrow",
-        "msup",
-        "msub",
-        "msubsup",
-        "mfrac",
-        "msqrt",
-        "mroot",
-        "mover",
-        "munder",
-        "munderover",
-        "mtable",
-        "mtr",
-        "mtd",
-        "mstyle",
-        "mpadded",
-        "semantics",
-    ];
-    builder.add_clean_content_tags(["annotation", "annotation-xml"]);
-    builder.add_tags(MATHML_TAGS);
-    builder.add_tag_attributes("math", ["display"]);
-    builder.add_tag_attributes("mi", ["mathvariant"]);
-    builder.add_tag_attributes("mn", ["mathvariant"]);
-    builder.add_tag_attributes("mtext", ["mathvariant"]);
-    builder.add_tag_attributes("mstyle", ["mathvariant"]);
-    builder.add_tag_attributes(
-        "mo",
-        [
-            "mathvariant",
-            "stretchy",
-            "lspace",
-            "rspace",
-            "fence",
-            "separator",
-            "accent",
-            "largeop",
-            "movablelimits",
-            "symmetric",
-        ],
-    );
-    builder.add_tag_attributes("mspace", ["width"]);
-    builder.add_tag_attributes("mfrac", ["linethickness"]);
-    builder.add_tag_attributes("mover", ["accent"]);
-    builder.add_tag_attributes("munder", ["accentunder"]);
-    builder.add_tag_attributes("munderover", ["accent", "accentunder"]);
-    builder.add_tag_attributes("mtable", ["columnalign", "rowalign"]);
-    builder.add_tag_attributes("mtr", ["columnalign", "rowalign"]);
-    builder.add_tag_attributes("mtd", ["columnalign", "rowalign", "columnspan", "rowspan"]);
+fn find_first_thumbnail_in_dom(nodes: &[DomNode], base_url: Option<&Url>) -> Option<String> {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
+        };
+        if el.tag == "math" {
+            continue;
+        }
+        if el.tag == "img" {
+            if let Some(url) = resolve_thumbnail_from_img_attrs(
+                el.attr("src"),
+                el.attr("width"),
+                el.attr("height"),
+                el.attr("class"),
+                el.attr("alt"),
+                base_url,
+            ) {
+                return Some(url);
+            }
+            continue;
+        }
+        if let Some(url) = find_first_thumbnail_in_dom(&el.children, base_url) {
+            return Some(url);
+        }
+    }
+    None
 }
 
 fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> String {
@@ -622,23 +607,7 @@ fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> St
     if include_page_chrome_tags {
         builder.add_tags(["nav", "form"]);
     }
-    builder.add_clean_content_tags([
-        "head",
-        "title",
-        "script",
-        "style",
-        "noscript",
-        "template",
-        "svg",
-        "iframe",
-        "object",
-        "embed",
-        "noembed",
-        "noframes",
-        "xmp",
-        "textarea",
-        "plaintext",
-    ]);
+    builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
     configure_safe_mathml(&mut builder);
     builder.add_generic_attributes(["class", "style", "id", "hidden", "role", "itemprop"]);
     builder.url_relative(ammonia::UrlRelative::PassThrough);
@@ -646,7 +615,7 @@ fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> St
     builder.clean(raw_html).to_string()
 }
 
-fn parse_normalized_html_tree(html: &str) -> Vec<DomNode> {
+pub(super) fn parse_normalized_html_tree(html: &str) -> Vec<DomNode> {
     let mut reader = Reader::from_str(html);
     reader.config_mut().check_end_names = false;
 
@@ -1031,7 +1000,7 @@ fn sole_meaningful_child_tag(children: &[DomNode]) -> Option<&str> {
     for child in children {
         match child {
             DomNode::RawText(t) if !has_non_ws_raw_text(t) => {}
-            DomNode::RawText(_) => return None,
+            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => return None,
             DomNode::Element(el) => {
                 if found.is_some() {
                     return None;
@@ -1104,10 +1073,10 @@ fn wrap_inline_children(
     children
 }
 
-fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
+pub(super) fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
     for node in nodes {
         match node {
-            DomNode::RawText(t) => out.push_str(t),
+            DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => out.push_str(t),
             DomNode::Element(el) => {
                 out.push('<');
                 out.push_str(&el.tag);
@@ -1130,101 +1099,29 @@ fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
     }
 }
 
-fn has_non_ws_raw_text(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    !matches!(
-        trimmed,
-        "&nbsp;" | "&#160;" | "&#xA0;" | "&#xa0;" | "&ensp;" | "&emsp;" | "&thinsp;" | "\u{00a0}"
-    )
-}
-
-fn is_void_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "param"
-            | "source"
-            | "track"
-            | "wbr"
-    )
-}
-
-fn is_block_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "address"
-            | "article"
-            | "aside"
-            | "blockquote"
-            | "caption"
-            | "center"
-            | "dd"
-            | "details"
-            | "div"
-            | "dl"
-            | "dt"
-            | "figcaption"
-            | "figure"
-            | "footer"
-            | "form"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "header"
-            | "hgroup"
-            | "hr"
-            | "li"
-            | "main"
-            | "nav"
-            | "ol"
-            | "p"
-            | "pre"
-            | "section"
-            | "summary"
-            | "table"
-            | "tbody"
-            | "td"
-            | "tfoot"
-            | "th"
-            | "thead"
-            | "tr"
-            | "ul"
-    )
-}
-
-/// Collects all `id="..."` attribute values appearing in sanitized HTML.
-#[must_use]
-pub fn collect_html_ids(clean_html: &str) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    let mut reader = Reader::from_str(clean_html);
-    reader.config_mut().check_end_names = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                if let Some(id) = xml_util::find_non_empty_attr(&tag, "id") {
-                    ids.insert(id);
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
+pub(super) fn has_non_ws_raw_text(raw: &str) -> bool {
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let trimmed = rest.trim_start();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(after) = trimmed
+            .strip_prefix("&nbsp;")
+            .or_else(|| trimmed.strip_prefix("&#160;"))
+            .or_else(|| trimmed.strip_prefix("&#xA0;"))
+            .or_else(|| trimmed.strip_prefix("&#xa0;"))
+            .or_else(|| trimmed.strip_prefix("&ensp;"))
+            .or_else(|| trimmed.strip_prefix("&emsp;"))
+            .or_else(|| trimmed.strip_prefix("&thinsp;"))
+            .or_else(|| trimmed.strip_prefix('\u{00a0}'))
+        {
+            rest = after;
+        } else {
+            return true;
         }
     }
-    ids
+    false
 }
 
 #[cfg(test)]
@@ -1267,13 +1164,5 @@ mod tests {
         assert!(out.contains("<strong><em>both</em></strong>"));
         assert!(out.contains("<s>removed</s>"));
         assert!(!out.contains("secret"));
-    }
-
-    #[test]
-    fn test_normalize_prose_id_is_safe_and_idempotent() {
-        assert_eq!(normalize_prose_id("fn:1").as_deref(), Some("prose-fn:1"));
-        assert_eq!(normalize_prose_id("prose-fn:1").as_deref(), Some("prose-fn:1"));
-        assert_eq!(normalize_prose_id("has space"), None);
-        assert_eq!(normalize_prose_id(""), None);
     }
 }
