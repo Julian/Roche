@@ -78,11 +78,9 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -214,26 +212,13 @@ internal fun FeedsTopHeaderBar(
     onBackToHome: () -> Unit = {},
     onOpenSearch: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Feeds",
         badgeText = activeFeedCount.toString(),
-        navigationAction =
-            if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = onBackToHome) }
-            } else {
-                null
-            },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("feeds_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
+        onOpenSearch = onOpenSearch,
+        searchButtonTestTag = "feeds_search_btn",
+    )
 }
 
 @Composable
@@ -1142,26 +1127,18 @@ private fun OfflineTopHeaderBar(
     count: Int,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Offline Vault",
         badgeText = count.toString(),
-        navigationAction =
+        onBackToHome =
             if (state.isUnpinnedDestination(AppTab.OFFLINE)) {
-                { UnpinnedTabBackButton(onBack = { onAction(MainAction.SelectTab(AppTab.HOME)) }) }
+                { onAction(MainAction.SelectTab(AppTab.HOME)) }
             } else {
                 null
             },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = { onAction(MainAction.OpenSearch) },
-            modifier = Modifier.testTag("offline_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        searchButtonTestTag = "offline_search_btn",
+    )
 }
 
 @Composable

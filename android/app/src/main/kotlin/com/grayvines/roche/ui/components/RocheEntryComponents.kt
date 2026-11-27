@@ -270,3 +270,37 @@ internal fun PodcastArtworkBox(
         content()
     }
 }
+
+@Composable
+internal fun EntryLandscapeThumbnail(
+    entry: InboxEntry,
+    width: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 5.dp,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val bitmap =
+        rememberEntryThumbnailBitmap(
+            primaryKey = entry.thumbnailMediaId,
+            fallbackKey = entry.effectiveThumbnailUrl,
+        )
+    Box(
+        modifier =
+            modifier
+                .size(width = width, height = height)
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, shape)
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}

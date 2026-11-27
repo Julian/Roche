@@ -4,12 +4,10 @@ package com.grayvines.roche.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,18 +71,17 @@ import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.TopHeaderCountPill
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -209,25 +206,13 @@ private fun ListsTopHeaderBar(
     onOpenSearch: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Lists",
         badgeText = countBadge,
-        navigationAction =
-            if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = onBackToHome) }
-            } else {
-                null
-            },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("lists_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
+        onOpenSearch = onOpenSearch,
+        searchButtonTestTag = "lists_search_btn",
+    )
     HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
@@ -1181,7 +1166,6 @@ private fun ActiveDrawListHeaderRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RankedEntryTableRow(
     item: RankedCatalogEntry,
@@ -1192,51 +1176,30 @@ private fun RankedEntryTableRow(
     onRemoveFromList: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .combinedClickable(onClick = onOpen ?: onFocusRank, onLongClick = onFocusRank)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 12.dp, vertical = 9.dp)
-                .testTag("ranked_entry_row_${item.entry.id}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = item.rank.toString(),
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(24.dp),
-        )
-        if (!item.entry.thumbnailUrl.isNullOrBlank() || item.entry.kind == EntryKind.ALBUM) {
-            CatalogCoverThumbnail(item.entry.thumbnailUrl, item.entry.kind, size = 36.dp)
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    RocheCatalogEntryRow(
+        title = item.entry.title,
+        subtitle = item.entry.subtitleLine,
+        onClick = onOpen ?: onFocusRank,
+        onLongClick = onFocusRank,
+        metaSpacing = 1.dp,
+        modifier = Modifier.testTag("ranked_entry_row_${item.entry.id}"),
+        leadingContent = {
             Text(
-                text = item.entry.title,
-                color = colors.textPrimary,
-                fontFamily = headlineFamily,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = item.rank.toString(),
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(24.dp),
             )
-            if (item.entry.subtitleLine.isNotBlank()) {
-                Text(
-                    text = item.entry.subtitleLine,
-                    color = colors.textSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (!item.entry.thumbnailUrl.isNullOrBlank() || item.entry.kind == EntryKind.ALBUM) {
+                CatalogCoverThumbnail(item.entry.thumbnailUrl, item.entry.kind, size = 36.dp)
             }
-        }
-        RankedEntryTrailingCluster(item, isWide, showQualityMeta, onRemoveFromList)
-    }
+        },
+        trailingContent = {
+            RankedEntryTrailingCluster(item, isWide, showQualityMeta, onRemoveFromList)
+        },
+    )
 }
 
 @Composable

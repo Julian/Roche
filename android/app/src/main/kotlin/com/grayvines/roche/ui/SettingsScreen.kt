@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,11 +50,12 @@ import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheSectionHeader
+import com.grayvines.roche.ui.components.RocheSegmentedOption
+import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.RocheTopHeader
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.ServerRackIcon
 import com.grayvines.roche.ui.components.SettingToggleRow
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
@@ -115,15 +114,11 @@ internal fun SettingsHubPage(
     val showBackToHome = state.isUnpinnedDestination(AppTab.SETTINGS)
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
-            RocheTopHeader(
+            RocheTabTopHeader(
                 title = "Settings",
-                navigationAction =
+                onBackToHome =
                     if (showBackToHome) {
-                        {
-                            UnpinnedTabBackButton(
-                                onBack = { onAction(MainAction.SelectTab(AppTab.HOME)) }
-                            )
-                        }
+                        { onAction(MainAction.SelectTab(AppTab.HOME)) }
                     } else {
                         null
                     },
@@ -649,7 +644,6 @@ internal fun SegmentedSettingBlock(
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val pickerShape = RoundedCornerShape(9.dp)
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
@@ -662,16 +656,7 @@ internal fun SegmentedSettingBlock(
             Text(text = title, color = colors.textPrimary, fontSize = 14.sp)
             Text(text = currentLabel, color = colors.textMuted, fontSize = 11.5.sp)
         }
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .clip(pickerShape)
-                    .background(colors.background)
-                    .border(1.dp, colors.border, pickerShape)
-                    .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            content = content,
-        )
+        RocheSegmentedTrack(modifier = Modifier.fillMaxWidth(), content = content)
     }
 }
 
@@ -684,48 +669,14 @@ internal fun RowScope.SegmentedOptionButton(
     swatchColor: Color? = null,
     fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val textColor = if (selected) colors.accentBlue else colors.textSecondary
-    val weight = if (selected) FontWeight.Medium else FontWeight.Normal
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-        modifier =
-            modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .clip(shape)
-                .background(bg)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.RadioButton
-                    this.selected = selected
-                }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        if (swatchColor != null) {
-            Box(
-                modifier =
-                    Modifier.size(9.dp)
-                        .clip(CircleShape)
-                        .background(swatchColor)
-                        .border(0.75.dp, colors.controlOutline, CircleShape)
-            )
-            Spacer(modifier = Modifier.size(6.dp))
-        }
-        Text(
-            text = label,
-            color = textColor,
-            fontFamily = fontFamily,
-            fontSize = 12.5.sp,
-            fontWeight = weight,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    RocheSegmentedOption(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.weight(1f),
+        swatchColor = swatchColor,
+        fontFamily = fontFamily,
+    )
 }
 
 @Composable

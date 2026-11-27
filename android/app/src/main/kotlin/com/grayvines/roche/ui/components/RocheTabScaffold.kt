@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.components
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,6 +23,55 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlinx.coroutines.CancellationException
+
+@Composable
+internal fun RocheTabTopHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+    onBackToHome: (() -> Unit)? = null,
+    navigationAction: (@Composable () -> Unit)? = null,
+    titleTrailingAction: (@Composable () -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    searchButtonTestTag: String? = null,
+    content: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val resolvedNavAction =
+        navigationAction ?: onBackToHome?.let { back -> { UnpinnedTabBackButton(onBack = back) } }
+    val trailingContent: (@Composable RowScope.() -> Unit)? =
+        if (content != null || onOpenSearch != null) {
+            {
+                content?.invoke(this)
+                if (onOpenSearch != null) {
+                    val colors = LocalRocheColors.current
+                    val searchMod =
+                        if (searchButtonTestTag != null) {
+                            Modifier.testTag(searchButtonTestTag)
+                        } else {
+                            Modifier
+                        }
+                    RocheIconActionButton(
+                        contentDescription = "Search",
+                        outlined = true,
+                        onClick = onOpenSearch,
+                        modifier = searchMod,
+                    ) {
+                        SearchIcon(tint = colors.textSecondary, size = 17.dp)
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    RocheTopHeader(
+        title = title,
+        modifier = modifier,
+        badgeText = badgeText,
+        navigationAction = resolvedNavAction,
+        titleTrailingAction = titleTrailingAction,
+        content = trailingContent,
+    )
+}
 
 @Composable
 internal fun SyncHeaderActionButton(

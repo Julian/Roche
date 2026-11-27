@@ -2,9 +2,7 @@
 
 package com.grayvines.roche.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,9 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -54,15 +49,14 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -192,26 +186,13 @@ private fun DiaryTopHeaderBar(
     onBackToHome: () -> Unit,
     onOpenSearch: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Diary",
         badgeText = entryCount.toString(),
-        navigationAction =
-            if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = onBackToHome) }
-            } else {
-                null
-            },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("diary_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
+        onOpenSearch = onOpenSearch,
+        searchButtonTestTag = "diary_search_btn",
+    )
 }
 
 @Suppress("LongParameterList")
@@ -527,7 +508,6 @@ private fun DiaryMonthSectionHeader(label: String, count: Int) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DiaryLogRow(
     diary: DiaryEntryItem,
@@ -535,79 +515,70 @@ private fun DiaryLogRow(
     onEdit: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .combinedClickable(onClick = onOpen ?: onEdit, onLongClick = onEdit)
-                .semantics { role = Role.Button }
-                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp)
-                .testTag("diary_row_${diary.id}"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = diary.dateLabel,
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            maxLines = 1,
-            modifier = Modifier.widthIn(min = 44.dp),
-        )
-        CatalogCoverThumbnail(thumbnailUrl = diary.thumbnailUrl, kind = diary.kind, size = 34.dp)
-        DiaryLogMetaColumn(diary = diary, modifier = Modifier.weight(1f))
-        DiaryTrailingBadge(diary = diary)
-        RocheIconActionButton(
-            contentDescription = "Edit diary entry for ${diary.title}",
-            outlined = false,
-            onClick = onEdit,
-            modifier = Modifier.testTag("diary_edit_btn_${diary.id}"),
-        ) {
+    val meta = remember(diary.creators, diary.releaseYear) { formatDiaryMetaLine(diary) }
+    RocheCatalogEntryRow(
+        title = diary.title,
+        onClick = onOpen ?: onEdit,
+        onLongClick = onEdit,
+        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+        horizontalSpacing = 8.dp,
+        metaSpacing = 1.dp,
+        modifier = Modifier.testTag("diary_row_${diary.id}"),
+        leadingContent = {
             Text(
-                text = "⋯",
+                text = diary.dateLabel,
                 color = colors.textMuted,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 44.dp),
             )
-        }
-    }
+            CatalogCoverThumbnail(
+                thumbnailUrl = diary.thumbnailUrl,
+                kind = diary.kind,
+                size = 34.dp,
+            )
+        },
+        subtitleContent = { DiaryLogSubtitle(meta = meta, notes = diary.notes) },
+        trailingContent = {
+            DiaryTrailingBadge(diary = diary)
+            RocheIconActionButton(
+                contentDescription = "Edit diary entry for ${diary.title}",
+                outlined = false,
+                onClick = onEdit,
+                modifier = Modifier.testTag("diary_edit_btn_${diary.id}"),
+            ) {
+                Text(
+                    text = "⋯",
+                    color = colors.textMuted,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        },
+    )
 }
 
 @Composable
-private fun DiaryLogMetaColumn(
-    diary: DiaryEntryItem,
-    modifier: Modifier = Modifier,
-) {
+private fun DiaryLogSubtitle(meta: String, notes: String?) {
     val colors = LocalRocheColors.current
-    val meta = remember(diary.creators, diary.releaseYear) { formatDiaryMetaLine(diary) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    if (meta.isNotBlank()) {
         Text(
-            text = diary.title,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Normal,
+            text = meta,
+            color = colors.textSecondary,
+            fontSize = 11.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (meta.isNotBlank()) {
-            Text(
-                text = meta,
-                color = colors.textSecondary,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!diary.notes.isNullOrBlank()) {
-            Text(
-                text = diary.notes,
-                color = colors.accentEcru,
-                fontSize = 11.5.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    }
+    if (!notes.isNullOrBlank()) {
+        Text(
+            text = notes,
+            color = colors.accentEcru,
+            fontSize = 11.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

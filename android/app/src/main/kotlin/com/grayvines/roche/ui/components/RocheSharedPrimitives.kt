@@ -6,12 +6,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -41,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.parseIsoInstant
@@ -102,6 +108,141 @@ internal fun RocheStripTab(
             )
         }
     }
+}
+
+@Composable
+internal fun RocheSegmentedTrack(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 9.dp,
+    innerPadding: Dp = 3.dp,
+    spacing: Dp = 3.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    Row(
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.background)
+                .border(1.dp, colors.border, shape)
+                .padding(innerPadding),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+internal fun RocheSegmentedOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp,
+    fontSize: TextUnit = 12.5.sp,
+    fontFamily: FontFamily = FontFamily.SansSerif,
+    swatchColor: Color? = null,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier =
+            modifier
+                .heightIn(min = 48.dp)
+                .clip(shape)
+                .background(bg)
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.RadioButton
+                    this.selected = selected
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        if (swatchColor != null) {
+            Box(
+                modifier =
+                    Modifier.size(9.dp)
+                        .clip(CircleShape)
+                        .background(swatchColor)
+                        .border(0.75.dp, colors.controlOutline, CircleShape)
+            )
+            Spacer(modifier = Modifier.size(6.dp))
+        }
+        SegmentedOptionLabel(
+            label = label,
+            selected = selected,
+            fontSize = fontSize,
+            fontFamily = fontFamily,
+        )
+    }
+}
+
+@Composable
+internal fun RocheCompactSegmentedOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp,
+    fontSize: TextUnit = 12.sp,
+    fontFamily: FontFamily = FontFamily.SansSerif,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .minimumInteractiveComponentSize()
+                .clip(shape)
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.RadioButton
+                    this.selected = selected
+                },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.heightIn(min = 32.dp)
+                    .clip(shape)
+                    .background(bg)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            SegmentedOptionLabel(
+                label = label,
+                selected = selected,
+                fontSize = fontSize,
+                fontFamily = fontFamily,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SegmentedOptionLabel(
+    label: String,
+    selected: Boolean,
+    fontSize: TextUnit,
+    fontFamily: FontFamily,
+) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = label,
+        color = if (selected) colors.accentBlue else colors.textSecondary,
+        fontFamily = fontFamily,
+        fontSize = fontSize,
+        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

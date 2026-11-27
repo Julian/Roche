@@ -2,8 +2,6 @@
 
 package com.grayvines.roche.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,9 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractCleanDomain
-import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.inferForCollection
@@ -62,17 +56,16 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -244,16 +237,17 @@ private fun StarredListHeaderBar(
     showBackToHome: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Stars",
         badgeText = totalCount.toString(),
-        navigationAction =
+        onBackToHome =
             if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = { onAction(MainAction.SelectTab(AppTab.HOME)) }) }
+                { onAction(MainAction.SelectTab(AppTab.HOME)) }
             } else {
                 null
             },
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        searchButtonTestTag = "starred_search_btn",
     ) {
         if (totalCount >= 2) {
             HeaderActionButton(
@@ -263,14 +257,6 @@ private fun StarredListHeaderBar(
                 onClick = { onAction(MainAction.StartRankingSession(STARRED_COLLECTION_ID)) },
                 modifier = Modifier.testTag("starred_rank_btn"),
             )
-        }
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = { onAction(MainAction.OpenSearch) },
-            modifier = Modifier.testTag("starred_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
         }
     }
 }
@@ -404,7 +390,6 @@ private fun StarredEntriesList(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StarredCatalogEntryRow(
     item: RankedCatalogEntry,
@@ -413,77 +398,56 @@ private fun StarredCatalogEntryRow(
     onRank: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onOpen ?: onRank, onLongClick = onRank)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .testTag("starred_catalog_row_${item.entry.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Unstar ${item.entry.title}",
-            onClick = onUnstar,
-            outlined = false,
-        ) {
-            StarIcon(tint = colors.accentEcru, isStarred = true, size = 17.dp)
-        }
-        if (!item.entry.thumbnailUrl.isNullOrBlank()) {
-            CatalogCoverThumbnail(
-                thumbnailUrl = item.entry.thumbnailUrl,
-                kind = item.entry.kind,
-                size = 38.dp,
-            )
-        }
-        StarredCatalogMetaColumn(item = item, modifier = Modifier.weight(1f))
-        if (item.tier != null) {
-            TierBadgePill(tier = item.tier)
-        }
-    }
-}
-
-@Composable
-private fun StarredCatalogMetaColumn(
-    item: RankedCatalogEntry,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(
-            text = item.entry.title,
-            color = colors.textPrimary,
-            fontFamily = headlineFamily,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RocheMetaPill(
-                text = item.entry.kind.displayLabel,
-                textColor = colors.textSecondary,
-                backgroundColor = colors.surfaceElevated,
-                borderColor = colors.border,
-            )
-            if (item.entry.subtitleLine.isNotBlank()) {
-                Text(
-                    text = item.entry.subtitleLine,
-                    color = colors.textSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+    RocheCatalogEntryRow(
+        title = item.entry.title,
+        onClick = onOpen ?: onRank,
+        onLongClick = onRank,
+        titleMaxLines = 2,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        horizontalSpacing = 8.dp,
+        metaSpacing = 3.dp,
+        modifier = Modifier.testTag("starred_catalog_row_${item.entry.id}"),
+        leadingContent = {
+            RocheIconActionButton(
+                contentDescription = "Unstar ${item.entry.title}",
+                onClick = onUnstar,
+                outlined = false,
+            ) {
+                StarIcon(tint = colors.accentEcru, isStarred = true, size = 17.dp)
+            }
+            if (!item.entry.thumbnailUrl.isNullOrBlank()) {
+                CatalogCoverThumbnail(
+                    thumbnailUrl = item.entry.thumbnailUrl,
+                    kind = item.entry.kind,
+                    size = 38.dp,
                 )
             }
-        }
-    }
+        },
+        subtitleContent = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RocheMetaPill(
+                    text = item.entry.kind.displayLabel,
+                    textColor = colors.textSecondary,
+                    backgroundColor = colors.surfaceElevated,
+                    borderColor = colors.border,
+                )
+                if (item.entry.subtitleLine.isNotBlank()) {
+                    Text(
+                        text = item.entry.subtitleLine,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        },
+        trailingContent = item.tier?.let { tier -> { TierBadgePill(tier = tier) } },
+    )
 }
 
 @Composable
@@ -530,26 +494,13 @@ private fun QueueHeaderBar(
     onBackToHome: () -> Unit,
     onOpenSearch: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Queue",
         badgeText = countBadge.toString(),
-        navigationAction =
-            if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = onBackToHome) }
-            } else {
-                null
-            },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("queue_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
+        onOpenSearch = onOpenSearch,
+        searchButtonTestTag = "queue_search_btn",
+    )
 }
 
 @Composable
@@ -1013,7 +964,6 @@ private fun WantQueueSectionHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 @Suppress("LongParameterList")
 private fun WantQueueRow(
@@ -1026,84 +976,59 @@ private fun WantQueueRow(
 ) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(item.entry.id) { mutableStateOf(false) }
-
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .combinedClickable(
-                    onClick = onOpen ?: { menuExpanded = true },
-                    onLongClick = { menuExpanded = true },
-                )
-                .semantics { role = Role.Button }
-                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp)
-                .testTag("want_row_${item.entry.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = item.rank.toString(),
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(20.dp),
-        )
-        WantQueueRowMetaColumn(
-            item = item,
-            inProgressBadge = inProgressBadge,
-            modifier = Modifier.weight(1f),
-        )
-        HeaderActionButton(label = "✓ Done", onClick = onFinish, horizontalPadding = 10.dp)
-        WantQueueRowOverflowMenu(
-            entryId = item.entry.id,
-            title = item.entry.title,
-            expanded = menuExpanded,
-            onExpandedChange = { menuExpanded = it },
-            onFinishAndRank = onFinishAndRank,
-            onRemove = onRemove,
-        )
-    }
-}
-
-@Composable
-private fun WantQueueRowMetaColumn(
-    item: RankedCatalogEntry,
-    inProgressBadge: String?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
     val meta = remember(item.entry) { buildWantMetaLine(item) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = remember(item.entry.title) { formatInlineMathAnnotated(item.entry.title) },
-            color = colors.textPrimary,
-            fontFamily = headlineFamily,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (inProgressBadge != null) {
-                RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
+
+    RocheCatalogEntryRow(
+        title = item.entry.title,
+        onClick = onOpen ?: { menuExpanded = true },
+        onLongClick = { menuExpanded = true },
+        formatTitleMath = true,
+        titleMaxLines = 2,
+        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+        horizontalSpacing = 8.dp,
+        modifier = Modifier.testTag("want_row_${item.entry.id}"),
+        leadingContent = {
+            Text(
+                text = item.rank.toString(),
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(20.dp),
+            )
+        },
+        subtitleContent = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (inProgressBadge != null) {
+                    RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
+                }
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
-            if (meta.isNotBlank()) {
-                Text(
-                    text = meta,
-                    color = colors.textSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-        }
-    }
+        },
+        trailingContent = {
+            HeaderActionButton(label = "✓ Done", onClick = onFinish, horizontalPadding = 10.dp)
+            WantQueueRowOverflowMenu(
+                entryId = item.entry.id,
+                title = item.entry.title,
+                expanded = menuExpanded,
+                onExpandedChange = { menuExpanded = it },
+                onFinishAndRank = onFinishAndRank,
+                onRemove = onRemove,
+            )
+        },
+    )
 }
 
 @Composable

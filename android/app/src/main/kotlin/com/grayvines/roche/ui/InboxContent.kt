@@ -3,9 +3,7 @@
 package com.grayvines.roche.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +25,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -44,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -63,6 +59,7 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.reader.extractInboxSnippet
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
+import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
@@ -74,20 +71,16 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.StarIcon
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.components.drawLeftAccentBar
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
-import java.util.Locale
 
 internal data class InboxRowLayout(
     val showLeadingStarButton: Boolean,
@@ -310,14 +303,23 @@ private fun InboxHeaderSection(
         if (state.isInitialLoading && entries.isEmpty()) {
             null
         } else {
-            NumberFormat.getIntegerInstance(Locale.US).format(entries.size)
+            formatIntegerCount(entries.size)
         }
-    val navAction = resolveInboxNavAction(hasScopeFilter, state, onAction)
+    val scopeBackAction = resolveInboxScopeBackAction(hasScopeFilter, onAction)
+    val onBackToHome: (() -> Unit)? =
+        if (!hasScopeFilter && state.isUnpinnedDestination(AppTab.INBOX)) {
+            { onAction(MainAction.SelectTab(AppTab.HOME)) }
+        } else {
+            null
+        }
 
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = title,
         badgeText = badgeText,
-        navigationAction = navAction,
+        onBackToHome = onBackToHome,
+        navigationAction = scopeBackAction,
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        searchButtonTestTag = "inbox_search_btn",
     ) {
         InboxHeaderActions(
             state = state,
@@ -331,7 +333,6 @@ private fun InboxHeaderSection(
                     { onAction(MainAction.OpenFeedContextSheet(feedId)) }
                 },
             onShowArchiveConfirm = { showArchiveAllConfirm = true },
-            onOpenSearch = { onAction(MainAction.OpenSearch) },
         )
     }
     if (showArchiveAllConfirm) {
@@ -347,26 +348,21 @@ private fun InboxHeaderSection(
     }
 }
 
-private fun resolveInboxNavAction(
+private fun resolveInboxScopeBackAction(
     hasScopeFilter: Boolean,
-    state: MainUiState,
     onAction: (MainAction) -> Unit,
 ): (@Composable () -> Unit)? =
-    when {
-        hasScopeFilter -> {
-            {
-                HeaderActionButton(
-                    label = "←",
-                    contentDescription = "Back",
-                    onClick = { onAction(MainAction.NavigateBackFromScope) },
-                    modifier = Modifier.testTag("clear_scope_btn"),
-                )
-            }
+    if (hasScopeFilter) {
+        {
+            HeaderActionButton(
+                label = "←",
+                contentDescription = "Back",
+                onClick = { onAction(MainAction.NavigateBackFromScope) },
+                modifier = Modifier.testTag("clear_scope_btn"),
+            )
         }
-        state.isUnpinnedDestination(AppTab.INBOX) -> {
-            { UnpinnedTabBackButton(onBack = { onAction(MainAction.SelectTab(AppTab.HOME)) }) }
-        }
-        else -> null
+    } else {
+        null
     }
 
 private fun resolveInboxHeaderTitle(
@@ -392,7 +388,6 @@ internal fun InboxHeaderActions(
     onToggleTagDrawer: () -> Unit,
     onOpenFeedSettings: (() -> Unit)? = null,
     onShowArchiveConfirm: () -> Unit,
-    onOpenSearch: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     if (selectedFeedId != null && onOpenFeedSettings != null) {
@@ -435,14 +430,6 @@ internal fun InboxHeaderActions(
         ) {
             DismissIcon(tint = colors.textSecondary, isDismissed = false, size = 17.dp)
         }
-    }
-    RocheIconActionButton(
-        contentDescription = "Search",
-        outlined = true,
-        onClick = onOpenSearch,
-        modifier = Modifier.testTag("inbox_search_btn"),
-    ) {
-        SearchIcon(tint = colors.textSecondary, size = 17.dp)
     }
 }
 
@@ -748,37 +735,12 @@ private fun InboxEntryLeadingVisuals(
         EntryLeadingStarButton(entry = entry, onToggleStar = onToggleStar)
     }
     if (entry.hasThumbnailSource()) {
-        InboxLandscapeThumbnail(entry = entry, ultraDense = ultraDense)
-    }
-}
-
-@Composable
-private fun InboxLandscapeThumbnail(entry: InboxEntry, ultraDense: Boolean) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(5.dp)
-    val width = if (ultraDense) 46.dp else 62.dp
-    val height = if (ultraDense) 34.dp else 44.dp
-    val bitmap =
-        rememberEntryThumbnailBitmap(
-            primaryKey = entry.thumbnailMediaId,
-            fallbackKey = entry.effectiveThumbnailUrl,
+        EntryLandscapeThumbnail(
+            entry = entry,
+            width = if (ultraDense) 46.dp else 62.dp,
+            height = if (ultraDense) 34.dp else 44.dp,
+            modifier = Modifier.padding(top = if (ultraDense) 0.dp else 2.dp),
         )
-    Box(
-        modifier =
-            Modifier.padding(top = if (ultraDense) 0.dp else 2.dp)
-                .size(width = width, height = height)
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
     }
 }
 

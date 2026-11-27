@@ -60,7 +60,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
@@ -70,6 +69,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -678,7 +678,6 @@ private fun SearchCatalogMatchRow(
     match: CatalogSearchEntryMatch,
     onClick: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val entry = match.entry
     val sub =
         remember(entry) {
@@ -686,40 +685,21 @@ private fun SearchCatalogMatchRow(
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
         }
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 12.dp, vertical = 9.dp)
-                .testTag("search_catalog_match_${entry.id}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CatalogCoverThumbnail(thumbnailUrl = entry.thumbnailUrl, kind = entry.kind, size = 38.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
-                color = colors.textPrimary,
-                fontFamily = currentHeadlineFontFamily(),
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    RocheCatalogEntryRow(
+        title = entry.title,
+        subtitle = sub,
+        onClick = onClick,
+        formatTitleMath = true,
+        modifier = Modifier.testTag("search_catalog_match_${entry.id}"),
+        leadingContent = {
+            CatalogCoverThumbnail(
+                thumbnailUrl = entry.thumbnailUrl,
+                kind = entry.kind,
+                size = 38.dp,
             )
-            Text(
-                text = sub,
-                color = colors.textSecondary,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (match.tier != null) {
-            TierBadgePill(tier = match.tier)
-        }
-    }
+        },
+        trailingContent = match.tier?.let { tier -> { TierBadgePill(tier = tier) } },
+    )
 }
 
 @Composable
