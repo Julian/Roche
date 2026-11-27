@@ -84,14 +84,14 @@ import com.grayvines.roche.ui.components.RocheTopHeader
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.WikipediaIcon
+import com.grayvines.roche.ui.components.drawLeftAccentBar
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-import java.text.NumberFormat
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -1605,9 +1605,6 @@ internal fun computeHomeInboxMaxItems(
         .roundToInt()
         .coerceIn(MIN_HOME_INBOX_ITEMS, MAX_HOME_INBOX_ITEMS)
 }
-
-private fun formatIntegerCount(value: Int): String =
-    NumberFormat.getIntegerInstance(Locale.US).format(value)
 
 private val HOME_HORIZONTAL_PADDING = 14.dp
 private val TWO_COLUMN_BOTTOM_BREAKPOINT = 340.dp

@@ -27,10 +27,10 @@ import com.grayvines.roche.media.ITEMS_SUBDIR
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.playback.defaultAllowedLocalAudioDirs
+import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
 import com.grayvines.roche.ranking.EpGaussianMath
 import com.grayvines.roche.ranking.EpRankingEngine
-import com.grayvines.roche.ui.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.isTrackingPixelSize
 import com.grayvines.roche.ui.resolveNextBearerToken
 import java.io.ByteArrayInputStream
@@ -436,9 +436,9 @@ class SecurityAndSettingsUxTest {
         assertFalse(isSafeAudioPlaybackSource(thumbFile.absolutePath, allowedDirs))
         assertFalse(isSafeAudioPlaybackSource(cacheSibling.absolutePath, allowedDirs))
 
-        assertEquals("1x", formatPlaybackSpeedLabel(1.0f))
+        assertEquals("1.0x", formatPlaybackSpeedLabel(1.0f))
         assertEquals("1.25x", formatPlaybackSpeedLabel(1.25f))
         assertEquals("1.5x", formatPlaybackSpeedLabel(1.5f))
-        assertEquals("2x", formatPlaybackSpeedLabel(2.0f))
+        assertEquals("2.0x", formatPlaybackSpeedLabel(2.0f))
     }
 }

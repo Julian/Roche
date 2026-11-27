@@ -73,7 +73,9 @@ import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -83,11 +85,11 @@ import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.TopHeaderCountPill
 import com.grayvines.roche.ui.components.UnpinnedTabBackButton
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.sqrt
 
@@ -113,7 +115,7 @@ fun MediaCompanionScreen(
         remember(lists) {
             lists.count { !it.isDynamic || it.entryCount > 0 || it.generatorEnabled }
         }
-    val headerCount = formatCompactInt(activeList?.entryCount ?: overviewCount)
+    val headerCount = formatIntegerCount(activeList?.entryCount ?: overviewCount)
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
     RocheRefreshableTabScaffold(
@@ -480,9 +482,9 @@ private fun ListOverviewTextColumn(
     val headlineFamily = currentHeadlineFontFamily()
     val countLabel =
         if (summary.hasGenerator && summary.poolTotalCount > 0) {
-            "${formatCompactInt(summary.entryCount)} / ${formatCompactInt(summary.poolTotalCount)}"
+            "${formatIntegerCount(summary.entryCount)} / ${formatIntegerCount(summary.poolTotalCount)}"
         } else {
-            formatCompactInt(summary.entryCount)
+            formatIntegerCount(summary.entryCount)
         }
     val subText = resolveOverviewSubtitle(summary)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -539,10 +541,10 @@ private fun OverviewDrawPill() {
 private fun resolveOverviewSubtitle(summary: CatalogListSummary): String =
     when {
         summary.generatorEnabled ->
-            "Daily draw active · ${formatCompactInt(summary.poolRemainingCount)} left"
+            "Daily draw active · ${formatIntegerCount(summary.poolRemainingCount)} left"
         summary.collectionId == STARRED_COLLECTION_ID -> "Saved favorites from Inbox & catalog"
         summary.entryCount == 1 -> "1 item"
-        summary.entryCount > 1 -> "${formatCompactInt(summary.entryCount)} items"
+        summary.entryCount > 1 -> "${formatIntegerCount(summary.entryCount)} items"
         else -> ""
     }
 
@@ -804,7 +806,7 @@ private fun ListTierFilterStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RocheStripTab(
-            label = "All (${formatCompactInt(totalCount)})",
+            label = "All (${formatIntegerCount(totalCount)})",
             selected = selectedTier == null,
             onClick = { onSelectTier(null) },
             modifier = Modifier.testTag("list_tier_all"),
@@ -838,14 +840,14 @@ private fun ListKindFilterStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RocheStripTab(
-            label = "All Types (${formatCompactInt(totalCount)})",
+            label = "All Types (${formatIntegerCount(totalCount)})",
             selected = selectedKind == null,
             onClick = { onSelectKind(null) },
             modifier = Modifier.testTag("list_kind_all"),
         )
         kindCounts.forEach { (kind, count) ->
             RocheStripTab(
-                label = "${kind.displayLabel} (${formatCompactInt(count)})",
+                label = "${kind.displayLabel} (${formatIntegerCount(count)})",
                 selected = selectedKind == kind,
                 onClick = { onSelectKind(kind) },
                 modifier = Modifier.testTag("list_kind_${kind.wireValue}"),
@@ -966,37 +968,15 @@ private fun RankedDetailLazyColumn(
             item(key = "lists_load_more") {
                 val remaining =
                     (collectionState.filteredTotalCount - rankedEntries.size).coerceAtLeast(0)
-                CollectionLoadMoreFooter(
+                RocheLoadMoreFooter(
                     remaining = remaining,
                     isLoadingMore = collectionState.isLoadingMore,
                     onLoadMore = { onAction(MainAction.LoadMoreCatalogCollection) },
+                    buttonTestTag = "lists_load_more_btn",
                 )
             }
         }
         item(key = "ranked_bottom_spacer") { Spacer(modifier = Modifier.height(72.dp)) }
-    }
-}
-
-@Composable
-private fun CollectionLoadMoreFooter(
-    remaining: Int,
-    isLoadingMore: Boolean,
-    onLoadMore: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Spacer(modifier = Modifier.height(12.dp))
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(
-            enabled = !isLoadingMore,
-            onClick = onLoadMore,
-            modifier = Modifier.testTag("lists_load_more_btn"),
-        ) {
-            Text(
-                text = if (isLoadingMore) "Loading…" else "Load More ($remaining remaining)",
-                color = colors.accentBlue,
-                fontSize = 13.sp,
-            )
-        }
     }
 }
 
@@ -1008,7 +988,7 @@ private fun RankedDetailEmptyCard(
     canEditManualList: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
-    CompanionEmptyCard(
+    RocheEmptyStateCard(
         title = "No entries in ${activeList.title} yet",
         body = "Log movies, albums, books, games, or star/finish items to build this list.",
         ctaLabel = if (canEditManualList) "+ Log & Add Entry" else "+ Log Entry",
@@ -1022,6 +1002,7 @@ private fun RankedDetailEmptyCard(
                 )
             )
         },
+        scrollable = true,
     )
 }
 
@@ -1179,7 +1160,7 @@ private fun ActiveDrawListHeaderRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "TODAY'S DRAW · #${draw.drawNumber} / ${formatCompactInt(draw.totalCount)}",
+            text = "TODAY'S DRAW · #${draw.drawNumber} / ${formatIntegerCount(draw.totalCount)}",
             color = colors.accentVerdigris,
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
@@ -1321,50 +1302,6 @@ private fun RankedScoreMark(scoreOutOfTen: Double, variance: Double) {
 
 internal fun isEditableManualUserList(list: CatalogListSummary?): Boolean =
     list != null && !list.isDynamic && list.role == CollectionRole.LIST && !list.isPriorityScoped
-
-private fun formatCompactInt(value: Int): String =
-    NumberFormat.getIntegerInstance(Locale.US).format(value)
-
-@Composable
-internal fun CompanionEmptyCard(
-    title: String,
-    body: String,
-    ctaLabel: String,
-    onCta: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Box(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        RocheSurfaceCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = title,
-                    color = colors.textPrimary,
-                    fontFamily = currentHeadlineFontFamily(),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = body,
-                    color = colors.textSecondary,
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                HeaderActionButton(
-                    label = ctaLabel,
-                    style = RocheButtonStyle.PRIMARY,
-                    onClick = onCta,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun CreateCustomListDialog(

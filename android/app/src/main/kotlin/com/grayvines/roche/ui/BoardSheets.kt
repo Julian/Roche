@@ -2,7 +2,6 @@
 
 package com.grayvines.roche.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,17 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,11 +29,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +49,8 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -75,7 +69,6 @@ fun AddBoardBottomSheet(
             pollInterval: Int,
         ) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var selectedSection by rememberSaveable { mutableStateOf(HackerNewsSection.TOP) }
     var customUrl by rememberSaveable { mutableStateOf("") }
     var customTitle by rememberSaveable { mutableStateOf("") }
@@ -96,7 +89,7 @@ fun AddBoardBottomSheet(
             }
         }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
         AddBoardSheetForm(
             selectedSection = effectiveSection,
             customUrl = customUrl,
@@ -263,13 +256,9 @@ fun EditBoardBottomSheet(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var confirmDelete by rememberSaveable(board.id) { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseEditBoardSheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseEditBoardSheet) }) {
         EditBoardSheetBody(
             board = board,
             isRefreshing = isRefreshing,
@@ -509,11 +498,7 @@ fun BoardStoryContextBottomSheet(
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseBoardStoryContextSheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseBoardStoryContextSheet) }) {
         BoardStoryContextSheetBody(
             item = item,
             userLists = userLists,
@@ -597,7 +582,7 @@ private fun BoardStoryContextLinksCard(
     val shareUrl = item.url.ifBlank { discussionUrl.orEmpty() }
     RocheSurfaceCard {
         if (showOriginal) {
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Open Original ↗",
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -610,7 +595,7 @@ private fun BoardStoryContextLinksCard(
             if (showOriginal) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = boardDiscussionSheetLabel(item.commentCount),
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -623,7 +608,7 @@ private fun BoardStoryContextLinksCard(
             if (showOriginal || discussionUrl != null) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Share link…",
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -646,14 +631,14 @@ private fun BoardStoryContextLibraryCard(
 ) {
     val colors = LocalRocheColors.current
     RocheSurfaceCard {
-        BoardSheetActionRow(
+        RocheSheetActionRow(
             label = if (item.isFinished) "Undo Finished" else "✓ Mark Finished",
             textColor = if (item.isFinished) colors.textSecondary else colors.accentVerdigris,
             onClick = { dispatchBoardContextFinish(item, onAction) },
             modifier = Modifier.testTag("board_ctx_finish"),
         )
         HorizontalDivider(color = colors.border, thickness = 1.dp)
-        BoardSheetActionRow(
+        RocheSheetActionRow(
             label = if (item.isInQueue) "Remove from Queue" else "Add to Queue",
             textColor = if (item.isInQueue) colors.textSecondary else colors.accentBlue,
             onClick = {
@@ -662,7 +647,7 @@ private fun BoardStoryContextLibraryCard(
             modifier = Modifier.testTag("board_ctx_queue"),
         )
         HorizontalDivider(color = colors.border, thickness = 1.dp)
-        BoardSheetActionRow(
+        RocheSheetActionRow(
             label = if (item.isStarred) "Remove Star" else "Star Story",
             onClick = {
                 onAction(MainAction.ToggleBoardItemStar(item.boardId, item.externalId, item))
@@ -726,7 +711,7 @@ private fun BoardStoryContextDismissCard(
     val colors = LocalRocheColors.current
     RocheSurfaceCard {
         if (item.isDismissed) {
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Restore Story",
                 textColor = colors.accentBlue,
                 onClick = {
@@ -735,7 +720,7 @@ private fun BoardStoryContextDismissCard(
                 modifier = Modifier.testTag("board_ctx_restore"),
             )
         } else {
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Dismiss Story",
                 textColor = colors.accentIndianRed,
                 onClick = {
@@ -766,7 +751,7 @@ private fun EditBoardActionsCard(
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         RocheSurfaceCard {
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = if (isRefreshing) "Refreshing…" else "Refresh Board Now",
                 textColor = colors.accentBlue,
                 isLoading = isRefreshing,
@@ -774,56 +759,26 @@ private fun EditBoardActionsCard(
                 modifier = Modifier.testTag("edit_board_refresh_btn"),
             )
             HorizontalDivider(color = colors.border, thickness = 1.dp)
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Open Board in Browser ↗",
                 onClick = onOpenBrowser,
                 modifier = Modifier.testTag("edit_board_open_browser_btn"),
             )
             HorizontalDivider(color = colors.border, thickness = 1.dp)
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = if (board.isPaused) "Resume Board Polling" else "Pause Board Polling",
                 onClick = onTogglePause,
                 modifier = Modifier.testTag("edit_board_toggle_pause_btn"),
             )
         }
         RocheSurfaceCard {
-            BoardSheetActionRow(
+            RocheSheetActionRow(
                 label = "Delete Board",
                 textColor = colors.accentIndianRed,
                 onClick = onRequestDelete,
                 modifier = Modifier.testTag("edit_board_delete_btn"),
             )
         }
-    }
-}
-
-@Composable
-private fun BoardSheetActionRow(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    textColor: Color = LocalRocheColors.current.textPrimary,
-    isLoading: Boolean = false,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(enabled = !isLoading, onClick = onClick)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = textColor,
-            )
-        }
-        Text(text = label, color = textColor, fontSize = 14.sp)
     }
 }
 

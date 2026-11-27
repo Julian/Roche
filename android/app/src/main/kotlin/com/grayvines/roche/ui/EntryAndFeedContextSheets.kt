@@ -3,24 +3,19 @@
 package com.grayvines.roche.ui
 
 import android.content.ClipData
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,9 +34,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
-import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
@@ -64,10 +55,13 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
+import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.net.URI
@@ -87,13 +81,9 @@ fun EntryContextBottomSheet(
     isInAudioUpNext: Boolean = false,
     isDownloadingOffline: Boolean = false,
 ) {
-    val colors = LocalRocheColors.current
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
 
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseContextSheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseContextSheet) }) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -210,7 +200,7 @@ private fun ContextActionCardGroup(actions: List<ContextActionSpec>) {
             if (idx > 0) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
-            ContextActionItem(
+            RocheSheetActionRow(
                 label = spec.label,
                 textColor = spec.textColor ?: colors.textPrimary,
                 isLoading = spec.isLoading,
@@ -503,10 +493,7 @@ fun FeedContextBottomSheet(
     availableTags: List<String> = emptyList(),
 ) {
     val colors = LocalRocheColors.current
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseFeedContextSheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseFeedContextSheet) }) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -1016,51 +1003,8 @@ private fun FeedHealthErrorBlock(
     }
 }
 
-private fun formatFeedPolledLabel(lastPolledIso: String?): String {
-    val parsed = parseIsoInstant(lastPolledIso) ?: return "Never"
-    val elapsedSecs =
-        java.time.Duration.between(parsed, java.time.Instant.now()).seconds.coerceAtLeast(0L)
-    return when {
-        elapsedSecs < SECONDS_PER_MINUTE -> "just now"
-        elapsedSecs < SECONDS_PER_HOUR -> "${elapsedSecs / SECONDS_PER_MINUTE}m ago"
-        elapsedSecs < SECONDS_PER_DAY -> "${elapsedSecs / SECONDS_PER_HOUR}h ago"
-        else -> "${elapsedSecs / SECONDS_PER_DAY}d ago"
-    }
-}
-
-@Composable
-private fun ContextActionItem(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    textColor: Color = LocalRocheColors.current.textPrimary,
-    isLoading: Boolean = false,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(enabled = !isLoading, onClick = onClick)
-                .semantics { role = Role.Button }
-                .padding(vertical = 13.dp, horizontal = 16.dp),
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = textColor,
-            )
-        }
-        Text(text = label, color = textColor, fontSize = 14.sp)
-    }
-}
-
-private const val SECONDS_PER_MINUTE = 60L
-private const val SECONDS_PER_HOUR = 3_600L
-private const val SECONDS_PER_DAY = 86_400L
+private fun formatFeedPolledLabel(lastPolledIso: String?): String =
+    formatRelativeTimeAgo(isoTimestamp = lastPolledIso, fallback = "Never")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1071,7 +1015,6 @@ fun AddUrlOrFeedBottomSheet(
     onDismiss: () -> Unit,
     onSave: (String, String?, String, AddSheetMode, FeedType?) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var url by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialUrl) }
     var title by rememberSaveable(initialUrl, initialTitle) { mutableStateOf(initialTitle) }
     var tags by rememberSaveable(initialUrl, initialTitle) { mutableStateOf("") }
@@ -1081,7 +1024,7 @@ fun AddUrlOrFeedBottomSheet(
         }
     var feedType by rememberSaveable(initialUrl, defaultMode) { mutableStateOf(FeedType.RSS) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
         AddSheetFormBody(
             mode = mode,
             feedType = feedType,

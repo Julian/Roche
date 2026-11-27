@@ -47,6 +47,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -58,7 +59,6 @@ import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -819,9 +819,6 @@ internal fun formatBoardsUnpinnedSubtitle(state: MainUiState): String {
         else -> "$activeCount active boards"
     }
 }
-
-internal fun formatPlaybackSpeedLabel(speed: Float): String =
-    String.format(Locale.US, "%.2f", speed).trimEnd('0').trimEnd('.') + "x"
 
 private const val DARK_INK_SWATCH = 0xFF141413
 private const val PAPER_LIGHT_SWATCH = 0xFFE4DFDA

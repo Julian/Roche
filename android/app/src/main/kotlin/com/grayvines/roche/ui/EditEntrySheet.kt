@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +47,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -59,11 +59,7 @@ fun EditEntryBottomSheet(
     onAction: (MainAction) -> Unit,
 ) {
     val entry = remember(entryId, state) { resolveEditableEntry(entryId, state) } ?: return
-    val colors = LocalRocheColors.current
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseEditEntrySheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseEditEntrySheet) }) {
         EditEntrySheetBody(
             entry = entry,
             onDismiss = { onAction(MainAction.CloseEditEntrySheet) },
