@@ -32,6 +32,7 @@ internal data class MainUiSliceDeps(
     val latestSnapshot: () -> RepositorySnapshot?,
     val latestSettings: () -> Settings?,
     val settingsFeature: SettingsFeatureModel,
+    val navBackStack: StateFlow<List<RocheNavKey>>,
     val transientState: StateFlow<TransientUiState>,
     val inboxFeedsFeature: InboxFeedsFeatureModel,
     val readerFeature: ReaderFeatureModel,
@@ -69,10 +70,10 @@ internal data class RootUiStateInput(
     val snapshot: RepositorySnapshot,
     val settings: Settings,
     val local: TransientUiState,
+    val navBackStack: List<RocheNavKey>,
     val features: FeatureUiSlices,
     val syncMeta: SyncAndOfflineMeta,
     val resolvingMusicEntryId: String?,
-    val settingsHubResetTick: Int,
     val onDemandCatalog: OnDemandCatalogUiState,
 )
 
@@ -115,6 +116,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
 
     private val inMemoryUiTriggers: Flow<Unit> =
         mergeStateTriggers(
+            deps.navBackStack,
             deps.transientState,
             deps.readerFeature.state,
             deps.searchFeature.state,
@@ -126,7 +128,6 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
             deps.inboxFeedsFeature.isSyncActive,
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
             deps.drawLauncherFeature.resolvingMusicEntryId,
-            deps.settingsFeature.settingsHubResetTick,
             deps.diaryFeature.diaryState,
             deps.diaryFeature.detailLogsState,
             deps.catalogCollectionFeature.activeCollectionState,
@@ -183,6 +184,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
                 initialValue =
                     buildInitialMainUiState(
                         local = deps.transientState.value,
+                        navBackStack = deps.navBackStack.value,
                         features = currentFeatureSlices(deps),
                         cachedSettings = deps.latestSettings(),
                         cachedSnapshot = deps.latestSnapshot(),
@@ -326,10 +328,10 @@ internal fun buildRootUiStateInput(
         snapshot = snapshot,
         settings = settings,
         local = deps.transientState.value,
+        navBackStack = deps.navBackStack.value,
         features = currentFeatureSlices(deps),
         syncMeta = deps.inboxFeedsFeature.currentSyncAndOfflineMeta(),
         resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
-        settingsHubResetTick = deps.settingsFeature.settingsHubResetTick.value,
         onDemandCatalog =
             OnDemandCatalogUiState(
                 diary = deps.diaryFeature.diaryState.value,
@@ -384,9 +386,9 @@ internal fun reduceDerivedUiStateSlice(
             searchProjection = searchProj,
             settings = input.settings,
             local = input.local,
+            navBackStack = input.navBackStack,
             features = input.features,
             resolvingMusicEntryId = input.resolvingMusicEntryId,
-            settingsHubResetTick = input.settingsHubResetTick,
             onDemandCatalog = input.onDemandCatalog,
             inProgressItems = core.inProgressItems,
         )

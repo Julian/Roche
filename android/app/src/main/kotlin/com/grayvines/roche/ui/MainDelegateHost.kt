@@ -9,6 +9,7 @@ import com.grayvines.roche.playback.PodcastPlayerController
 internal interface MainDelegateHost {
     val repository: RocheRepository
     val settingsRepository: SettingsRepository
+    val navController: RocheNavController
 
     fun currentTransientState(): TransientUiState
 

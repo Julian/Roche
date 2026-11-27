@@ -33,6 +33,7 @@ internal data class BoardsFeatureState(
     val selectedReaderBoardId: String? = null,
     val selectedReaderExternalId: String? = null,
     val readerState: BoardReaderUiState? = null,
+    val retainedBoardReader: RetainedBoardReaderEntry? = null,
 )
 
 @Suppress("TooManyFunctions", "LongParameterList")
@@ -45,6 +46,8 @@ internal class BoardsFeatureModel(
     private val onCloseDeletedBoardModals: (boardId: String) -> Unit = {},
     private val onCloseAddBoardSheet: () -> Unit = {},
     private val onCloseEditBoardSheetIfMatching: (boardId: String) -> Unit = {},
+    private val onCloseBoardReader: () -> Unit = {},
+    private val onCloseBoardReaderIfBoardMatches: (boardId: String) -> Unit = {},
     private val onShowStatusMessage: (String) -> Unit = {},
     private val onShowUndoAction: (UndoActionEvent) -> Unit = {},
     initialState: BoardsFeatureState = BoardsFeatureState(),
@@ -93,11 +96,14 @@ internal class BoardsFeatureModel(
     }
 
     fun clearBoardReaderState() {
-        _state.update {
-            it.copy(
+        val snap = latestSnapshot()
+        _state.update { current ->
+            val retained = snapshotRetainedBoardReader(current, snap) ?: current.retainedBoardReader
+            current.copy(
                 selectedReaderBoardId = null,
                 selectedReaderExternalId = null,
                 readerState = null,
+                retainedBoardReader = retained,
             )
         }
     }
@@ -129,14 +135,11 @@ internal class BoardsFeatureModel(
     ) {
         readerLoadJob?.cancel()
         val resolvedFallback = fallbackItem ?: resolveCurrentItem(boardId, externalId, null)
+        val snap = if (openSelection) latestSnapshot() else null
         _state.update { current ->
             val base =
                 if (openSelection) {
-                    current.copy(
-                        selectedBoardId = boardId,
-                        selectedReaderBoardId = boardId,
-                        selectedReaderExternalId = externalId,
-                    )
+                    applyOpenBoardReaderSelection(current, snap, boardId, externalId)
                 } else {
                     current
                 }
@@ -284,13 +287,24 @@ internal class BoardsFeatureModel(
     }
 
     private suspend fun performDeleteBoard(boardId: String) {
+        val snapBeforeDelete = latestSnapshot()
         boardRepository
             .deleteBoard(boardId)
             .onSuccess { deletedTitle ->
                 if (_state.value.selectedReaderBoardId == boardId) {
                     cancelBoardReaderLoad()
                 }
-                _state.update { current -> applyDeletedBoardState(current, boardId) }
+                _state.update { current ->
+                    val retained =
+                        if (current.selectedReaderBoardId == boardId) {
+                            snapshotRetainedBoardReader(current, snapBeforeDelete)
+                                ?: current.retainedBoardReader
+                        } else {
+                            current.retainedBoardReader
+                        }
+                    applyDeletedBoardState(current, boardId).copy(retainedBoardReader = retained)
+                }
+                onCloseBoardReaderIfBoardMatches(boardId)
                 onCloseDeletedBoardModals(boardId)
                 onShowStatusMessage("Deleted \"${deletedTitle.take(SNACKBAR_TITLE_LIMIT)}\"")
             }
@@ -410,20 +424,27 @@ internal class BoardsFeatureModel(
         if (closingReader) {
             cancelBoardReaderLoad()
         }
+        val snap = latestSnapshot()
         _state.update { current ->
             val patched =
                 patchBoardItemInState(current, action.boardId, action.externalId) {
                     it.copy(dismissedAt = dismissedIso)
                 }
             if (closingReader) {
+                val retained =
+                    snapshotRetainedBoardReader(patched, snap) ?: patched.retainedBoardReader
                 patched.copy(
                     selectedReaderBoardId = null,
                     selectedReaderExternalId = null,
                     readerState = null,
+                    retainedBoardReader = retained,
                 )
             } else {
                 patched
             }
+        }
+        if (closingReader) {
+            onCloseBoardReader()
         }
         onCloseBoardContext(action.boardId, action.externalId)
         onShowUndoAction(
@@ -724,6 +745,49 @@ internal fun applyBoardReaderLoadResult(
             },
         )
     return current.copy(readerState = nextState)
+}
+
+internal fun applyOpenBoardReaderSelection(
+    current: BoardsFeatureState,
+    snapshot: RepositorySnapshot?,
+    boardId: String,
+    externalId: String,
+): BoardsFeatureState {
+    val switchingStory =
+        current.readerState != null &&
+            (current.selectedReaderBoardId != boardId ||
+                current.selectedReaderExternalId != externalId)
+    val retained =
+        when {
+            switchingStory ->
+                snapshotRetainedBoardReader(current, snapshot) ?: current.retainedBoardReader
+            current.retainedBoardReader?.key == RocheNavKey.BoardReader(boardId, externalId) -> null
+            else -> current.retainedBoardReader
+        }
+    return current.copy(
+        selectedBoardId = boardId,
+        selectedReaderBoardId = boardId,
+        selectedReaderExternalId = externalId,
+        retainedBoardReader = retained,
+    )
+}
+
+internal fun snapshotRetainedBoardReader(
+    current: BoardsFeatureState,
+    snapshot: RepositorySnapshot?,
+): RetainedBoardReaderEntry? {
+    val reader = current.readerState ?: return null
+    val key = RocheNavKey.BoardReader(reader.boardId, reader.externalId)
+    val board = snapshot?.boards?.firstOrNull { it.id == reader.boardId }
+    val item =
+        resolveCurrentBoardItemInState(
+            snapshot = snapshot,
+            boardState = current,
+            boardId = reader.boardId,
+            externalId = reader.externalId,
+            fallback = reader.initialItem,
+        )
+    return RetainedBoardReaderEntry(key = key, board = board, item = item, readerState = reader)
 }
 
 internal fun resolveCurrentBoardItemInState(

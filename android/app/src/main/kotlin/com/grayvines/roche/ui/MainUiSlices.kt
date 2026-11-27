@@ -30,6 +30,7 @@ data class ShellUiState(
     val scopeOriginTab: AppTab? = null,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
+    val activeSettingsSubpage: SettingsNavKey? = null,
     val isInitialLoading: Boolean = true,
     val isSyncing: Boolean = false,
     val isPlayerFullscreenOpen: Boolean = false,
@@ -107,6 +108,7 @@ data class BoardsUiState(
     val selectedReaderBoardId: String? = null,
     val selectedReaderExternalId: String? = null,
     val readerState: BoardReaderUiState? = null,
+    val retainedBoardReader: RetainedBoardReaderEntry? = null,
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
 ) {
@@ -224,7 +226,7 @@ data class SettingsUiState(
     val totalStarredCount: Int = 0,
     val inProgressCount: Int = 0,
     val offlineEntryCount: Int = 0,
-    val settingsHubResetTick: Int = 0,
+    val activeSubpage: SettingsNavKey? = null,
 )
 
 data class ModalUiState(

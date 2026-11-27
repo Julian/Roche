@@ -376,31 +376,21 @@ class RankBoardAndGate5UiLogicTest {
     }
 
     @Test
-    fun `deriveRocheBackStack and popActionForTopKey model multi-layer navigation stacks`() {
-        assertEquals(
-            listOf(RocheNavKey.Tab(AppTab.HOME)),
-            deriveRocheBackStack(MainUiState()),
-        )
+    fun `RocheNavController and popActionForTopKey model multi-layer navigation stacks`() {
+        val controller = RocheNavController()
+        assertEquals(listOf(RocheNavKey.Tab(AppTab.HOME)), controller.current())
         assertNull(popActionForTopKey(RocheNavKey.Tab(AppTab.HOME)))
         assertEquals(
             MainAction.SelectTab(AppTab.HOME),
             popActionForTopKey(RocheNavKey.Tab(AppTab.INBOX)),
         )
 
-        val scopedFromFeeds =
-            MainUiState(
-                activeTab = AppTab.INBOX,
-                selectedFeedId = "f-1",
-                scopeOriginTab = AppTab.FEEDS,
-                isSearchOpen = true,
-                isPlayerFullscreenOpen = true,
-            )
-        val fullStack =
-            deriveRocheBackStack(
-                state = scopedFromFeeds,
-                activeReaderEntryId = "entry-search-1",
-                activeFullscreenPlayerEntryId = "ep-1",
-            )
+        controller.selectTab(AppTab.FEEDS)
+        controller.filterByFeed("f-1")
+        controller.openSearch()
+        controller.openReader("entry-search-1")
+        controller.openFullscreenPlayer("ep-1")
+        val fullStack = controller.current()
         assertEquals(
             listOf(
                 RocheNavKey.Tab(AppTab.HOME),
@@ -437,7 +427,7 @@ class RankBoardAndGate5UiLogicTest {
                         it.isSearchOpen &&
                         it.activeReaderEntry?.id == "entry-search-1"
                 }
-            val stackInReader = deriveRocheBackStack(readerOverSearchState)
+            val stackInReader = viewModel.navBackStack.value
             assertEquals(
                 listOf(
                     RocheNavKey.Tab(AppTab.HOME),
@@ -454,7 +444,7 @@ class RankBoardAndGate5UiLogicTest {
 
             val backInSearchState =
                 viewModel.uiState.first { it.activeReaderEntry == null && it.isSearchOpen }
-            val stackInSearch = deriveRocheBackStack(backInSearchState)
+            val stackInSearch = viewModel.navBackStack.value
             assertEquals(
                 listOf(
                     RocheNavKey.Tab(AppTab.HOME),
@@ -469,8 +459,8 @@ class RankBoardAndGate5UiLogicTest {
             assertEquals(MainAction.CloseSearch, popSearch)
             viewModel.dispatch(popSearch!!)
 
-            val backInInboxState = viewModel.uiState.first { !it.isSearchOpen }
-            val stackInInbox = deriveRocheBackStack(backInInboxState)
+            viewModel.uiState.first { !it.isSearchOpen }
+            val stackInInbox = viewModel.navBackStack.value
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.INBOX)),
                 stackInInbox,
@@ -528,7 +518,7 @@ class RankBoardAndGate5UiLogicTest {
             assertEquals("lists:$realListId", listsDetailScrollKey(customListState))
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.LISTS)),
-                deriveRocheBackStack(customListState),
+                viewModel.navBackStack.value,
             )
 
             viewModel.dispatch(MainAction.FilterByTag("systems"))
@@ -567,40 +557,38 @@ class RankBoardAndGate5UiLogicTest {
             assertNull(inPlayer.selectedReaderEntryId)
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.FullscreenPlayer("ep-nav-1")),
-                deriveRocheBackStack(inPlayer, activeAudioEntryId = "ep-nav-1"),
+                viewModel.navBackStack.value,
             )
 
             viewModel.dispatch(MainAction.SeekPlayerToMs(45_000L))
             viewModel.playerState.first { it.positionMs == 45_000L }
 
             viewModel.dispatch(MainAction.OpenReader("ep-nav-1", forceArticleView = true))
-            val inReader =
-                viewModel.uiState.first {
-                    !it.isPlayerFullscreenOpen && it.selectedReaderEntryId == "ep-nav-1"
-                }
+            viewModel.uiState.first {
+                !it.isPlayerFullscreenOpen && it.selectedReaderEntryId == "ep-nav-1"
+            }
             assertTrue(viewModel.playerState.value.isPlaying)
             assertEquals(45_000L, viewModel.playerState.value.positionMs)
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Reader("ep-nav-1")),
-                deriveRocheBackStack(inReader, activeAudioEntryId = "ep-nav-1"),
+                viewModel.navBackStack.value,
             )
 
             viewModel.dispatch(MainAction.PlayAudioEntry("ep-nav-1", openFullscreen = true))
-            val backInPlayer =
-                viewModel.uiState.first {
-                    it.isPlayerFullscreenOpen && it.selectedReaderEntryId == null
-                }
-            val playerStack = deriveRocheBackStack(backInPlayer, activeAudioEntryId = "ep-nav-1")
+            viewModel.uiState.first {
+                it.isPlayerFullscreenOpen && it.selectedReaderEntryId == null
+            }
+            val playerStack = viewModel.navBackStack.value
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.FullscreenPlayer("ep-nav-1")),
                 playerStack,
             )
 
             viewModel.dispatch(popActionForTopKey(playerStack.last())!!)
-            val collapsed = viewModel.uiState.first { !it.isPlayerFullscreenOpen }
+            viewModel.uiState.first { !it.isPlayerFullscreenOpen }
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME)),
-                deriveRocheBackStack(collapsed, activeAudioEntryId = "ep-nav-1"),
+                viewModel.navBackStack.value,
             )
             collectJob.cancel()
         }
@@ -632,7 +620,7 @@ class RankBoardAndGate5UiLogicTest {
 
             verifyRestoredViewModel(savedJson)
             verifyDeletedReaderPruned()
-            verifySyncRocheNavBackStackAndScrollSnapshot()
+            verifyNavControllerAndScrollSnapshot()
         }
 
     private suspend fun kotlinx.coroutines.test.TestScope.verifyRestoredViewModel(
@@ -665,7 +653,7 @@ class RankBoardAndGate5UiLogicTest {
                     RocheNavKey.Search,
                     RocheNavKey.Reader("i-f1"),
                 ),
-                deriveRocheBackStack(initialFrame),
+                recreatedVm.navBackStack.value,
             )
 
             val collectJob = collectInBackground(recreatedVm.uiState)
@@ -727,28 +715,17 @@ class RankBoardAndGate5UiLogicTest {
         }
     }
 
-    private fun verifySyncRocheNavBackStackAndScrollSnapshot() {
-        val liveStack =
-            mutableListOf<androidx.navigation3.runtime.NavKey>(
-                RocheNavKey.Tab(AppTab.HOME),
-                RocheNavKey.Tab(AppTab.INBOX),
-                RocheNavKey.Search,
-            )
-        syncRocheNavBackStack(
-            liveStack,
-            listOf(
-                RocheNavKey.Tab(AppTab.HOME),
-                RocheNavKey.Tab(AppTab.FEEDS),
-                RocheNavKey.ScopedInbox(feedId = "f-1", tag = null),
-            ),
-        )
+    private fun verifyNavControllerAndScrollSnapshot() {
+        val nav = RocheNavController()
+        nav.selectTab(AppTab.FEEDS)
+        nav.filterByFeed("f-1")
         assertEquals(
             listOf(
                 RocheNavKey.Tab(AppTab.HOME),
                 RocheNavKey.Tab(AppTab.FEEDS),
                 RocheNavKey.ScopedInbox(feedId = "f-1", tag = null),
             ),
-            liveStack,
+            nav.current(),
         )
 
         val holder =

@@ -45,14 +45,11 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.catalog.inferForCollection
@@ -87,6 +84,7 @@ fun MainScreen(
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    navBackStack: List<RocheNavKey>? = null,
     playerStateFlow: StateFlow<PodcastPlayerState> = IdlePlayerStateFlow,
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onImportOpml: () -> Unit = {},
@@ -107,12 +105,27 @@ fun MainScreen(
         isAudioPlayingFlow.collectAsStateWithLifecycle(initialValue = false)
     val activePlayerEntry = state.resolveActivePlayerEntry(activeAudioEntryId)
     val activeReaderEntry = state.activeReaderEntry
+    var localSettingsSubpage by remember(state.activeTab) { mutableStateOf<SettingsNavKey?>(null) }
+    val effectiveOnAction: (MainAction) -> Unit =
+        if (navBackStack == null) {
+            { action ->
+                when (action) {
+                    is MainAction.OpenSettingsSubpage -> localSettingsSubpage = action.page
+                    MainAction.CloseSettingsSubpage,
+                    MainAction.ResetSettingsToHub -> localSettingsSubpage = null
+                    else -> Unit
+                }
+                onAction(action)
+            }
+        } else {
+            onAction
+        }
     val currentState by rememberUpdatedState(state)
     val currentActiveAudioEntryId by rememberUpdatedState(activeAudioEntryId)
     val currentPlayerEntry by rememberUpdatedState(activePlayerEntry)
     val currentPlayerStateFlow by rememberUpdatedState(playerStateFlow)
     val currentReaderEntry by rememberUpdatedState(activeReaderEntry)
-    val currentOnAction by rememberUpdatedState(onAction)
+    val currentOnAction by rememberUpdatedState(effectiveOnAction)
     val currentOnShareEntry by rememberUpdatedState(onShareEntry)
     val currentOnShareLink by rememberUpdatedState(onShareLink)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
@@ -122,17 +135,30 @@ fun MainScreen(
     val currentOnRevealSavedBearerToken by rememberUpdatedState(onRevealSavedBearerToken)
     val activeFullscreenPlayerEntryId =
         activePlayerEntry?.id?.takeIf { state.isPlayerFullscreenOpen }
-    val desiredBackStack =
-        remember(state, activeReaderEntry?.id, activeFullscreenPlayerEntryId) {
-            deriveRocheBackStack(
-                state = state,
-                activeAudioEntryId = activeAudioEntryId,
-                activeFullscreenPlayerEntryId = activeFullscreenPlayerEntryId,
-            )
-        }
-    val navBackStack = rememberNavBackStack(*desiredBackStack.toTypedArray())
-    LaunchedEffect(desiredBackStack) { syncRocheNavBackStack(navBackStack, desiredBackStack) }
-    val topKey = desiredBackStack.last()
+    val activeBackStack =
+        navBackStack?.takeIf { it.isNotEmpty() }
+            ?: remember(
+                state,
+                activeReaderEntry?.id,
+                activeFullscreenPlayerEntryId,
+                localSettingsSubpage,
+            ) {
+                buildBackStackFromLegacyFields(
+                    activeTab = state.activeTab,
+                    selectedFeedId = state.selectedFeedId,
+                    selectedTag = state.selectedTag,
+                    scopeOriginTab = state.scopeOriginTab,
+                    isSearchOpen = state.isSearchOpen,
+                    selectedReaderEntryId =
+                        activeReaderEntry?.id
+                            ?: state.selectedReaderEntryId?.takeIf { state.isInitialLoading },
+                    selectedBoardReaderBoardId = state.selectedBoardReaderBoardId,
+                    selectedBoardReaderExternalId = state.selectedBoardReaderExternalId,
+                    fullscreenPlayerEntryId = activeFullscreenPlayerEntryId,
+                    settingsSubpage = localSettingsSubpage,
+                )
+            }
+    val topKey = activeBackStack.last()
     val chromeFlags = computeChromeFlags(topKey)
     val activeTabForBar = resolveBarTab(topKey, state)
     var chromeBottomPx by remember { mutableIntStateOf(0) }
@@ -169,13 +195,14 @@ fun MainScreen(
                         launchScroll = { block -> coroutineScope.launch { block() } },
                     )
                 },
-                onAction = onAction,
+                onAction = effectiveOnAction,
             ) {
                 NavDisplay(
-                    backStack = navBackStack,
+                    backStack = activeBackStack,
                     modifier = Modifier.fillMaxSize(),
                     onBack = {
-                        (navBackStack.lastOrNull() as? RocheNavKey)
+                        activeBackStack
+                            .lastOrNull()
                             ?.let(::popActionForTopKey)
                             ?.let(currentOnAction)
                     },
@@ -190,6 +217,15 @@ fun MainScreen(
                                     onAction = currentOnAction,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
                                     onOpenCollectionDraw = currentOnOpenCollectionDraw,
+                                )
+                            }
+
+                            entry<RocheNavKey.SettingsPage> { settingsKey ->
+                                SettingsSubpageContent(
+                                    page = settingsKey.page,
+                                    state = currentState,
+                                    onAction = currentOnAction,
+                                    onBack = { currentOnAction(MainAction.CloseSettingsSubpage) },
                                     onImportOpml = currentOnImportOpml,
                                     onExportOpml = currentOnExportOpml,
                                     onRevealSavedBearerToken = currentOnRevealSavedBearerToken,
@@ -326,19 +362,21 @@ internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
             topKey !is RocheNavKey.FullscreenPlayer
     val topTab = (topKey as? RocheNavKey.Tab)?.tab
     val isInboxTop = topKey is RocheNavKey.ScopedInbox || topTab == AppTab.INBOX
+    val isSettingsTop = topKey is RocheNavKey.SettingsPage || topTab == AppTab.SETTINGS
     val showAddFab =
         showChrome &&
             topKey !is RocheNavKey.Search &&
-            topTab != AppTab.SETTINGS &&
+            !isSettingsTop &&
             !isInboxTop &&
             topTab != AppTab.BOARDS
     return MainChromeFlags(showChrome = showChrome, showAddFab = showAddFab)
 }
 
-private fun resolveBarTab(topKey: RocheNavKey, state: MainUiState): AppTab =
+internal fun resolveBarTab(topKey: RocheNavKey, state: MainUiState): AppTab =
     when (topKey) {
         is RocheNavKey.Tab -> topKey.tab
         is RocheNavKey.ScopedInbox -> AppTab.INBOX
+        is RocheNavKey.SettingsPage -> AppTab.SETTINGS
         else -> state.activeTab
     }
 
@@ -766,12 +804,6 @@ private fun MainReaderDestination(
     }
 }
 
-private class BoardReaderExitCache {
-    var board: BoardSummary? = null
-    var item: BoardItemView? = null
-    var readerState: BoardReaderUiState? = null
-}
-
 @Composable
 private fun MainBoardReaderDestination(
     boardKey: RocheNavKey.BoardReader,
@@ -780,27 +812,15 @@ private fun MainBoardReaderDestination(
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val exitCache = remember(boardKey) { BoardReaderExitCache() }
-    val liveBoard = state.boards.firstOrNull { it.id == boardKey.boardId }
-    val liveItem = resolveLiveBoardReaderItem(state, boardKey.boardId, boardKey.externalId)
-    val liveReaderState =
+    val retained = state.retainedBoardReader?.takeIf { it.key == boardKey }
+    val effectiveBoard = state.boards.firstOrNull { it.id == boardKey.boardId } ?: retained?.board
+    val effectiveItem =
+        resolveLiveBoardReaderItem(state, boardKey.boardId, boardKey.externalId) ?: retained?.item
+    val effectiveReaderState =
         state.boardReaderState?.takeIf {
             it.boardId == boardKey.boardId && it.externalId == boardKey.externalId
         }
-    if (liveBoard != null) {
-        exitCache.board = liveBoard
-    }
-    if (liveItem != null) {
-        exitCache.item = liveItem
-    }
-    if (liveReaderState != null) {
-        exitCache.readerState = liveReaderState
-    }
-    val effectiveBoard = liveBoard ?: exitCache.board
-    val effectiveItem = liveItem ?: exitCache.item
-    val effectiveReaderState =
-        liveReaderState
-            ?: exitCache.readerState
+            ?: retained?.readerState
             ?: BoardReaderUiState(
                 boardId = boardKey.boardId,
                 externalId = boardKey.externalId,
@@ -870,9 +890,6 @@ internal fun MainTabDestinationContent(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
-    onImportOpml: () -> Unit,
-    onExportOpml: () -> Unit,
-    onRevealSavedBearerToken: suspend () -> String,
 ) {
     when (tab) {
         AppTab.HOME ->
@@ -945,14 +962,7 @@ internal fun MainTabDestinationContent(
                 listState = scrollStates.lazyListState("diary"),
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.SETTINGS ->
-            SettingsTabContent(
-                state = state,
-                onAction = onAction,
-                onImportOpml = onImportOpml,
-                onExportOpml = onExportOpml,
-                onRevealSavedBearerToken = onRevealSavedBearerToken,
-            )
+        AppTab.SETTINGS -> SettingsTabContent(state = state, onAction = onAction)
     }
 }
 

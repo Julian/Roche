@@ -251,13 +251,11 @@ class UiFeatureModelsAndModalSheetTest {
         env.seedDefaultData()
         val vm = MainViewModel(env.repository, env.settings)
         try {
+            vm.navController.openFullscreenPlayer("ep-1")
             vm.transientState.value =
-                vm.transientState.value.copy(
-                    isPlayerFullscreenOpen = true,
-                    activeModal = ActiveModalSheet.PlayerSpeed,
-                )
+                vm.transientState.value.copy(activeModal = ActiveModalSheet.PlayerSpeed)
             vm.readerFeature.refreshActiveEpisodeNotes(null)
-            assertFalse(vm.transientState.value.isPlayerFullscreenOpen)
+            assertFalse(vm.navBackStack.value.isPlayerFullscreenOpen)
             assertNull(vm.transientState.value.activeModal)
 
             val addModal = ActiveModalSheet.AddUrlOrFeed("https://example.com")

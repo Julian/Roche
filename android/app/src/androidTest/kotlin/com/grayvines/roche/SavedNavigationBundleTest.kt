@@ -1,0 +1,74 @@
+package com.grayvines.roche
+
+import androidx.savedstate.serialization.decodeFromSavedState
+import androidx.savedstate.serialization.encodeToSavedState
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.ui.BoardStreamFilter
+import com.grayvines.roche.ui.RocheNavKey
+import com.grayvines.roche.ui.SavedNavigationUiState
+import com.grayvines.roche.ui.SettingsNavKey
+import com.grayvines.roche.ui.TransientUiState
+import com.grayvines.roche.ui.resolveInitialBackStack
+import com.grayvines.roche.ui.toSavedNavigationUiState
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class SavedNavigationBundleTest {
+    @Test
+    fun savedNavigationUiStateRoundTripsAllPolymorphicNavKeysThroughAndroidBundle() {
+        val navKeys =
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.FEEDS),
+                RocheNavKey.ScopedInbox(feedId = "feed-1", tag = "rust"),
+                RocheNavKey.Tab(AppTab.SETTINGS),
+                RocheNavKey.SettingsPage(SettingsNavKey.Server),
+                RocheNavKey.SettingsPage(SettingsNavKey.Appearance),
+                RocheNavKey.SettingsPage(SettingsNavKey.Navigation),
+                RocheNavKey.SettingsPage(SettingsNavKey.Data),
+                RocheNavKey.Search,
+                RocheNavKey.Reader("entry-42"),
+                RocheNavKey.BoardReader("board-hn", "story-99"),
+            )
+        val original =
+            SavedNavigationUiState(
+                backStack = navKeys,
+                activeFilter = InboxFilter.ALL,
+                searchQuery = "navigation3",
+                selectedCatalogCollectionId = "col-1",
+                selectedWantCollectionId = "want-1",
+                selectedBoardId = "board-hn",
+                boardStreamFilter = BoardStreamFilter.DISMISSED,
+            )
+
+        val bundle = encodeToSavedState(SavedNavigationUiState.serializer(), original)
+        val decoded = decodeFromSavedState(SavedNavigationUiState.serializer(), bundle)
+
+        assertEquals(original, decoded)
+        assertEquals(navKeys, decoded.resolveInitialBackStack())
+    }
+
+    @Test
+    fun toSavedNavigationUiStateStripsTransientFullscreenPlayerBeforeBundleEncoding() {
+        val stackWithPlayer =
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.QUEUE),
+                RocheNavKey.FullscreenPlayer("ep-7"),
+            )
+        val saved =
+            toSavedNavigationUiState(
+                navBackStack = stackWithPlayer,
+                local = TransientUiState(),
+            )
+
+        val bundle = encodeToSavedState(SavedNavigationUiState.serializer(), saved)
+        val decoded = decodeFromSavedState(SavedNavigationUiState.serializer(), bundle)
+
+        assertEquals(
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.QUEUE)),
+            decoded.resolveInitialBackStack(),
+        )
+    }
+}

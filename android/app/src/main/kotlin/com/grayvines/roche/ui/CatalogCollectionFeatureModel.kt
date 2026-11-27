@@ -115,14 +115,15 @@ internal class CatalogCollectionFeatureModel(
 
     fun startObserving(
         snapshotFlow: Flow<RepositorySnapshot>,
+        navBackStackFlow: Flow<List<RocheNavKey>>,
         transientFlow: Flow<TransientUiState>,
         searchFlow: Flow<SearchFeatureState>,
     ) {
         val revisionFlow = snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged()
-        observeActiveListCollection(revisionFlow, transientFlow)
-        observeStarredCollection(revisionFlow, transientFlow)
-        observeActiveWantQueue(snapshotFlow, transientFlow)
-        observeCatalogBrowseSearch(snapshotFlow, searchFlow)
+        observeActiveListCollection(revisionFlow, navBackStackFlow, transientFlow)
+        observeStarredCollection(revisionFlow, navBackStackFlow)
+        observeActiveWantQueue(snapshotFlow, navBackStackFlow, transientFlow)
+        observeCatalogBrowseSearch(snapshotFlow, navBackStackFlow, searchFlow)
     }
 
     fun setCollectionTierFilter(collectionId: String?, tier: Char?) {
@@ -198,11 +199,16 @@ internal class CatalogCollectionFeatureModel(
 
     private fun observeActiveListCollection(
         revisionFlow: Flow<String>,
+        navBackStackFlow: Flow<List<RocheNavKey>>,
         transientFlow: Flow<TransientUiState>,
     ) {
         val selectedTargetFlow =
-            transientFlow
-                .map { Pair(it.activeTab == AppTab.LISTS, it.selectedCatalogCollectionId) }
+            combine(
+                    navBackStackFlow.map { it.activeTab == AppTab.LISTS }.distinctUntilChanged(),
+                    transientFlow.map { it.selectedCatalogCollectionId }.distinctUntilChanged(),
+                ) { isListsTab, colId ->
+                    isListsTab to colId
+                }
                 .distinctUntilChanged()
         val paramsFlow =
             combine(
@@ -250,10 +256,10 @@ internal class CatalogCollectionFeatureModel(
 
     private fun observeStarredCollection(
         revisionFlow: Flow<String>,
-        transientFlow: Flow<TransientUiState>,
+        navBackStackFlow: Flow<List<RocheNavKey>>,
     ) {
         val starredActiveFlow =
-            transientFlow.map { it.activeTab == AppTab.STARRED }.distinctUntilChanged()
+            navBackStackFlow.map { it.activeTab == AppTab.STARRED }.distinctUntilChanged()
         val paramsFlow =
             combine(starredActiveFlow, starredFilterOverride, starredLimitOverride) {
                     active,
@@ -354,6 +360,7 @@ internal class CatalogCollectionFeatureModel(
 
     private fun observeActiveWantQueue(
         snapshotFlow: Flow<RepositorySnapshot>,
+        navBackStackFlow: Flow<List<RocheNavKey>>,
         transientFlow: Flow<TransientUiState>,
     ) {
         val wantQueueTargetFlow =
@@ -361,10 +368,9 @@ internal class CatalogCollectionFeatureModel(
                     snapshotFlow
                         .map { it.catalogRevisionStamp to it.catalog.wantQueues }
                         .distinctUntilChanged(),
-                    transientFlow
-                        .map { it.activeTab to it.selectedWantCollectionId }
-                        .distinctUntilChanged(),
-                ) { (rev, queues), (tab, selectedId) ->
+                    navBackStackFlow.map { it.activeTab }.distinctUntilChanged(),
+                    transientFlow.map { it.selectedWantCollectionId }.distinctUntilChanged(),
+                ) { (rev, queues), tab, selectedId ->
                     val targetId =
                         if (tab == AppTab.QUEUE) {
                             resolveActiveWantQueue(queues, selectedId)?.collectionId
@@ -410,6 +416,7 @@ internal class CatalogCollectionFeatureModel(
 
     private fun observeCatalogBrowseSearch(
         snapshotFlow: Flow<RepositorySnapshot>,
+        navBackStackFlow: Flow<List<RocheNavKey>>,
         searchFlow: Flow<SearchFeatureState>,
     ) {
         val browseKeyFlow =
@@ -417,12 +424,11 @@ internal class CatalogCollectionFeatureModel(
                     snapshotFlow
                         .map { it.catalogRevisionStamp to it.catalog.globalTiers }
                         .distinctUntilChanged(),
-                    searchFlow
-                        .map { it.isSearchOpen && it.searchQuery.isBlank() }
-                        .distinctUntilChanged(),
+                    navBackStackFlow.map { it.isSearchOpen }.distinctUntilChanged(),
+                    searchFlow.map { it.searchQuery.isBlank() }.distinctUntilChanged(),
                     browseCatalogLimit,
-                ) { (rev, tiers), isBlankSearchOpen, limit ->
-                    BrowseCatalogQueryKey(rev, tiers, isBlankSearchOpen, limit)
+                ) { (rev, tiers), isSearchOpen, isBlankQuery, limit ->
+                    BrowseCatalogQueryKey(rev, tiers, isSearchOpen && isBlankQuery, limit)
                 }
                 .distinctUntilChanged()
         scope.launch {

@@ -1,0 +1,444 @@
+package com.grayvines.roche.ui
+
+import androidx.lifecycle.viewModelScope
+import com.grayvines.roche.core.coreJson
+import com.grayvines.roche.data.RepositorySnapshot
+import com.grayvines.roche.data.TestRocheEnv
+import com.grayvines.roche.data.boards.BoardItemView
+import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.local.BoardEntity
+import com.grayvines.roche.data.local.BoardItemEntity
+import com.grayvines.roche.data.local.InboxItemRow
+import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.BoardOrderMode
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RocheNavigationTest {
+    @Test
+    fun `settings subpages push onto root back stack and pop cleanly`() {
+        val controller = RocheNavController()
+        controller.selectTab(AppTab.SETTINGS)
+        controller.openSettingsSubpage(SettingsNavKey.Appearance)
+
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.SETTINGS),
+                RocheNavKey.SettingsPage(SettingsNavKey.Appearance),
+            ),
+            controller.current(),
+        )
+        assertEquals(AppTab.SETTINGS, controller.current().activeTab)
+        assertEquals(SettingsNavKey.Appearance, controller.current().activeSettingsSubpage)
+        assertEquals(
+            MainAction.CloseSettingsSubpage,
+            popActionForTopKey(controller.current().last()),
+        )
+
+        val chrome = computeChromeFlags(controller.current().last())
+        assertTrue(chrome.showChrome)
+        assertFalse(chrome.showAddFab)
+        assertEquals(AppTab.SETTINGS, resolveBarTab(controller.current().last(), MainUiState()))
+
+        controller.closeSettingsSubpage()
+        assertEquals(
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
+            controller.current(),
+        )
+        assertNull(controller.current().activeSettingsSubpage)
+
+        controller.openSettingsSubpage(SettingsNavKey.Data)
+        controller.resetSettingsToHub()
+        assertEquals(
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
+            controller.current(),
+        )
+    }
+
+    @Test
+    fun `scoped inbox preserves origin tab and clearDeletedFeedScope keeps surviving overlays`() {
+        val controller = RocheNavController()
+        controller.selectTab(AppTab.FEEDS)
+        controller.filterByFeed("feed-1")
+        assertEquals(AppTab.INBOX, controller.current().activeTab)
+        assertEquals(AppTab.FEEDS, controller.current().scopeOriginTab)
+        assertEquals("feed-1", controller.current().selectedFeedId)
+
+        controller.filterByTag("rust")
+        assertEquals(AppTab.FEEDS, controller.current().scopeOriginTab)
+        assertNull(controller.current().selectedFeedId)
+        assertEquals("rust", controller.current().selectedTag)
+
+        controller.pruneMissing(readerId = "missing-entry", feedId = null, boardReaderId = null)
+        assertEquals("rust", controller.current().selectedTag)
+
+        controller.filterByFeed("feed-2")
+        controller.openSearch()
+        controller.openReader("entry-other-feed")
+        controller.clearDeletedFeedScope("feed-2")
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.FEEDS),
+                RocheNavKey.Search,
+                RocheNavKey.Reader("entry-other-feed"),
+            ),
+            controller.current(),
+        )
+    }
+
+    @Test
+    fun `normalizeRocheBackStack deduplicates non-adjacent keys and fullscreen player yields cleanly`() {
+        val normalized =
+            normalizeRocheBackStack(
+                listOf(
+                    RocheNavKey.Tab(AppTab.INBOX),
+                    RocheNavKey.Search,
+                    RocheNavKey.Tab(AppTab.HOME),
+                    RocheNavKey.Tab(AppTab.INBOX),
+                    RocheNavKey.Search,
+                )
+            )
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.INBOX),
+                RocheNavKey.Search,
+            ),
+            normalized,
+        )
+
+        val controller = RocheNavController()
+        controller.selectTab(AppTab.QUEUE)
+        controller.openFullscreenPlayer("ep-1")
+        assertTrue(controller.current().isPlayerFullscreenOpen)
+
+        controller.syncFullscreenPlayerEntry("ep-2")
+        assertEquals(RocheNavKey.FullscreenPlayer("ep-2"), controller.current().last())
+
+        controller.openReader("ep-2")
+        assertFalse(controller.current().isPlayerFullscreenOpen)
+        assertEquals(RocheNavKey.Reader("ep-2"), controller.current().last())
+
+        controller.openFullscreenPlayer("ep-2")
+        controller.openBoardReader("board-hn", "story-1")
+        assertFalse(controller.current().isPlayerFullscreenOpen)
+        assertEquals(RocheNavKey.BoardReader("board-hn", "story-1"), controller.current().last())
+
+        controller.clearRemovedEntries(setOf("ep-2"), clearingActivePlayer = false)
+        assertNull(controller.current().selectedReaderEntryId)
+    }
+
+    @Test
+    fun `SavedNavigationUiState round-trips backStack, strips FullscreenPlayer, and migrates legacy JSON`() {
+        val navStack =
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.SETTINGS),
+                RocheNavKey.SettingsPage(SettingsNavKey.Navigation),
+                RocheNavKey.FullscreenPlayer("ep-transient"),
+            )
+        val saved = toSavedNavigationUiState(navBackStack = navStack, local = TransientUiState())
+        assertFalse(saved.backStack.any { it is RocheNavKey.FullscreenPlayer })
+        val encoded = coreJson.encodeToString(SavedNavigationUiState.serializer(), saved)
+        val decoded = coreJson.decodeFromString(SavedNavigationUiState.serializer(), encoded)
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.SETTINGS),
+                RocheNavKey.SettingsPage(SettingsNavKey.Navigation),
+            ),
+            decoded.resolveInitialBackStack(),
+        )
+
+        val restoredWithPlayer = SavedNavigationUiState(backStack = navStack)
+        assertFalse(
+            restoredWithPlayer.resolveInitialBackStack().any { it is RocheNavKey.FullscreenPlayer }
+        )
+
+        val legacyJson =
+            """{"activeTab":"INBOX","selectedFeedId":"feed-legacy",""" +
+                """"scopeOriginTab":"FEEDS","isSearchOpen":true,""" +
+                """"selectedReaderEntryId":"entry-legacy"}"""
+        val legacyDecoded =
+            coreJson.decodeFromString(SavedNavigationUiState.serializer(), legacyJson)
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.FEEDS),
+                RocheNavKey.ScopedInbox(feedId = "feed-legacy", tag = null),
+                RocheNavKey.Search,
+                RocheNavKey.Reader("entry-legacy"),
+            ),
+            legacyDecoded.resolveInitialBackStack(),
+        )
+    }
+
+    @Test
+    fun `board reader retained snapshot preserves A on switch to B and clears on reopen A`() {
+        val board = sampleNavBoard("board-hn")
+        val itemA = sampleNavBoardItem("board-hn", "story-a")
+        val itemB = sampleNavBoardItem("board-hn", "story-b")
+        val readerA =
+            BoardReaderUiState(
+                boardId = "board-hn",
+                externalId = "story-a",
+                initialItem = itemA,
+                isLoading = false,
+            )
+        val snapshot =
+            RepositorySnapshot(
+                entries = emptyList(),
+                feeds = emptyList(),
+                tags = emptyList(),
+                boards = listOf(board),
+                boardItems = mapOf("board-hn" to listOf(itemA, itemB)),
+            )
+        val stateA =
+            BoardsFeatureState(
+                selectedBoardId = "board-hn",
+                selectedReaderBoardId = "board-hn",
+                selectedReaderExternalId = "story-a",
+                readerState = readerA,
+            )
+
+        val switchedToB = applyOpenBoardReaderSelection(stateA, snapshot, "board-hn", "story-b")
+        assertNotNull(switchedToB.retainedBoardReader)
+        assertEquals(
+            RocheNavKey.BoardReader("board-hn", "story-a"),
+            switchedToB.retainedBoardReader?.key,
+        )
+        assertEquals(itemA, switchedToB.retainedBoardReader?.item)
+
+        val closedB =
+            switchedToB.copy(
+                selectedReaderBoardId = null,
+                selectedReaderExternalId = null,
+                readerState = null,
+            )
+        val reopenedA = applyOpenBoardReaderSelection(closedB, snapshot, "board-hn", "story-a")
+        assertNull(reopenedA.retainedBoardReader)
+    }
+
+    @Test
+    fun `SaveUrlOrFeed closes search and reader and SettingsPage updates feature slices`(
+        @TempDir tempDir: File
+    ) = runTest {
+        withNavViewModel(tempDir) { env, vm ->
+            env.database.dao().upsertItem(sampleNavItem("entry-1"))
+            val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+            val shellJob = backgroundScope.launch { vm.shellState.collect {} }
+            val settingsJob = backgroundScope.launch { vm.settingsState.collect {} }
+            vm.uiState.first { it.allEntries.size == 1 }
+
+            vm.dispatch(MainAction.OpenSearch)
+            vm.dispatch(MainAction.OpenReader("entry-1"))
+            vm.dispatch(
+                MainAction.SaveUrlOrFeed(
+                    url = "https://example.com/saved",
+                    titleOverride = "Saved Title",
+                    tagCsv = "",
+                )
+            )
+            advanceUntilIdle()
+            assertFalse(vm.navBackStack.value.isSearchOpen)
+            assertNull(vm.navBackStack.value.selectedReaderEntryId)
+
+            vm.dispatch(MainAction.SelectTab(AppTab.SETTINGS))
+            vm.dispatch(MainAction.OpenSettingsSubpage(SettingsNavKey.Server))
+            assertEquals(
+                SettingsNavKey.Server,
+                vm.settingsState.first { it.activeSubpage == SettingsNavKey.Server }.activeSubpage,
+            )
+            assertEquals(
+                SettingsNavKey.Server,
+                vm.shellState
+                    .first { it.activeSettingsSubpage == SettingsNavKey.Server }
+                    .activeSettingsSubpage,
+            )
+            vm.dispatch(MainAction.ResetSettingsToHub)
+            assertNull(vm.settingsState.first { it.activeSubpage == null }.activeSubpage)
+
+            uiJob.cancel()
+            shellJob.cancel()
+            settingsJob.cancel()
+        }
+    }
+
+    @Test
+    fun `dismissing and deleting board reader retains snapshot and background delete closes reader`(
+        @TempDir tempDir: File
+    ) = runTest {
+        withNavViewModel(tempDir) { env, vm ->
+            seedNavBoardAndItem(env, "board-1", "story-1")
+            env.database.dao().upsertItem(sampleNavItem("entry-bg-del"))
+            val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+            vm.uiState.first { it.boards.size == 1 && it.allEntries.size == 1 }
+
+            val liveItem = vm.uiState.value.boardItemsByBoardId["board-1"]!!.first()
+            vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
+            vm.dispatch(
+                MainAction.DismissBoardItem(
+                    "board-1",
+                    "story-1",
+                    liveItem.title,
+                    closeReaderIfOpen = true,
+                )
+            )
+            val afterDismiss = vm.uiState.first { it.selectedBoardReaderBoardId == null }
+            assertEquals(
+                RocheNavKey.BoardReader("board-1", "story-1"),
+                afterDismiss.retainedBoardReader?.key,
+            )
+
+            vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
+            vm.dispatch(MainAction.DeleteBoard("board-1"))
+            val afterDelete = vm.uiState.first { it.boards.isEmpty() }
+            assertNull(afterDelete.selectedBoardReaderBoardId)
+            assertEquals(
+                RocheNavKey.BoardReader("board-1", "story-1"),
+                afterDelete.retainedBoardReader?.key,
+            )
+
+            vm.dispatch(MainAction.OpenReader("entry-bg-del"))
+            vm.uiState.first { it.selectedReaderEntryId == "entry-bg-del" }
+            env.database.catalogEntryDao().deleteRawEntryById("entry-bg-del")
+            vm.uiState.first { it.selectedReaderEntryId == null }
+            assertNull(vm.navBackStack.value.selectedReaderEntryId)
+            uiJob.cancel()
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private suspend fun kotlinx.coroutines.test.TestScope.withNavViewModel(
+    tempDir: File,
+    block: suspend (TestRocheEnv, MainViewModel) -> Unit,
+) {
+    Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+    val env = TestRocheEnv(tempDir)
+    val vm = MainViewModel(env.repository, env.settings)
+    try {
+        block(env, vm)
+    } finally {
+        vm.playerController.releaseController()
+        vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        env.close()
+        Dispatchers.resetMain()
+    }
+}
+
+private suspend fun seedNavBoardAndItem(env: TestRocheEnv, boardId: String, externalId: String) {
+    env.database
+        .boardDao()
+        .upsertBoard(
+            BoardEntity(
+                id = boardId,
+                adapterType = BoardAdapterType.HACKER_NEWS.wireValue,
+                sourceKey = "top",
+                sourceUrl = "https://news.ycombinator.com/",
+                sourceConfigJson = """{"section":"top"}""",
+                title = "HN Top",
+                orderMode = BoardOrderMode.RANKED.wireValue,
+                pollInterval = 30,
+                isActive = true,
+                createdAt = "2026-11-27T00:00:00Z",
+                updatedAt = "2026-11-27T00:00:00Z",
+            )
+        )
+    env.database
+        .boardDao()
+        .insertBoardItems(
+            listOf(
+                BoardItemEntity(
+                    boardId = boardId,
+                    externalId = externalId,
+                    rank = 1,
+                    title = "Board Story",
+                    url = "https://example.com/story",
+                    discussionUrl = "https://news.ycombinator.com/item?id=1",
+                    author = "alice",
+                    domain = "example.com",
+                    publishedAt = "2026-11-27T00:00:00Z",
+                    score = 100,
+                    commentCount = 10,
+                    summary = "Summary",
+                    selfTextHtml = null,
+                    fetchedAt = "2026-11-27T00:00:00Z",
+                )
+            )
+        )
+}
+
+private fun sampleNavItem(id: String): InboxItemRow =
+    InboxItemRow(
+        id = id,
+        feedId = null,
+        feedTitle = "Saved",
+        title = "Item $id",
+        url = "https://example.com/$id",
+        author = null,
+        summary = "Summary",
+        contentText = "Body",
+        contentHtml = "<p>Body</p>",
+        contentType = "article",
+        status = "unread",
+        isFavorite = false,
+        isCachedOffline = false,
+        publishedAt = "2026-11-27T00:00:00Z",
+        createdAt = "2026-11-27T00:00:00Z",
+        readProgress = 0.0,
+        thumbnailMediaId = null,
+        duration = null,
+    )
+
+private fun sampleNavBoard(id: String): BoardSummary =
+    BoardSummary(
+        id = id,
+        adapterType = BoardAdapterType.HACKER_NEWS,
+        sourceKey = "top",
+        sourceUrl = "https://news.ycombinator.com/",
+        sourceConfigJson = """{"section":"top"}""",
+        title = "HN Top",
+        orderMode = BoardOrderMode.RANKED,
+        pollInterval = 30,
+        isActive = true,
+    )
+
+private fun sampleNavBoardItem(boardId: String, externalId: String): BoardItemView =
+    BoardItemView(
+        boardId = boardId,
+        externalId = externalId,
+        rank = 1,
+        title = "Navigation 3 State Ownership",
+        url = "https://example.com/nav3",
+        discussionUrl = "https://news.ycombinator.com/item?id=1",
+        author = "alice",
+        domain = "example.com",
+        publishedAt = "2026-11-27T00:00:00Z",
+        score = 200,
+        commentCount = 42,
+        summary = "Deep dive",
+        selfTextHtml = null,
+    )

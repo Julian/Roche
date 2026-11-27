@@ -37,19 +37,23 @@ private data class ShellSettingsKey(
 )
 
 private data class ShellTransientKey(
-    val activeTab: AppTab,
     val activeFilter: InboxFilter,
-    val selectedTag: String?,
-    val selectedFeedId: String?,
-    val scopeOriginTab: AppTab?,
     val selectedCatalogCollectionId: String?,
     val selectedWantCollectionId: String?,
     val isSyncing: Boolean,
-    val isPlayerFullscreenOpen: Boolean,
     val activeModal: ActiveModalSheet?,
     val undoEvent: UndoActionEvent?,
     val statusBanner: String?,
     val messageSequence: Long,
+)
+
+private data class ShellNavKey(
+    val activeTab: AppTab,
+    val selectedTag: String?,
+    val selectedFeedId: String?,
+    val scopeOriginTab: AppTab?,
+    val activeSettingsSubpage: SettingsNavKey?,
+    val isPlayerFullscreenOpen: Boolean,
 )
 
 private data class HomeCoreKey(
@@ -58,15 +62,13 @@ private data class HomeCoreKey(
     val catalog: CatalogSnapshot,
 )
 
-private data class InboxScopeKey(
+private data class InboxNavScopeKey(
     val selectedTag: String?,
     val selectedFeedId: String?,
     val scopeOriginTab: AppTab?,
-    val refreshingFeedIds: Set<String>,
-    val isSyncing: Boolean,
 )
 
-private data class BoardsSnapshotKey(
+internal data class BoardsSnapshotKey(
     val isInitialLoading: Boolean,
     val boards: List<BoardSummary>,
     val boardItems: Map<String, List<BoardItemView>>,
@@ -168,19 +170,24 @@ private fun buildShellSettingsKey(settings: Settings): ShellSettingsKey =
 
 private fun TransientUiState.toShellKey(): ShellTransientKey =
     ShellTransientKey(
-        activeTab = activeTab,
         activeFilter = activeFilter,
-        selectedTag = selectedTag,
-        selectedFeedId = selectedFeedId,
-        scopeOriginTab = scopeOriginTab,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         isSyncing = isSyncing,
-        isPlayerFullscreenOpen = isPlayerFullscreenOpen,
         activeModal = activeModal,
         undoEvent = undoEvent,
         statusBanner = statusBanner,
         messageSequence = messageSequence,
+    )
+
+private fun List<RocheNavKey>.toShellNavKey(): ShellNavKey =
+    ShellNavKey(
+        activeTab = activeTab,
+        selectedTag = selectedTag,
+        selectedFeedId = selectedFeedId,
+        scopeOriginTab = scopeOriginTab,
+        activeSettingsSubpage = activeSettingsSubpage,
+        isPlayerFullscreenOpen = isPlayerFullscreenOpen,
     )
 
 private fun buildShellUiStateSnapshot(
@@ -190,17 +197,19 @@ private fun buildShellUiStateSnapshot(
     sKey: ShellSettingsKey,
 ): ShellUiState {
     val local = deps.transientState.value
+    val nav = deps.navBackStack.value
     return ShellUiState(
-        activeTab = local.activeTab,
+        activeTab = nav.activeTab,
         activeFilter = local.activeFilter,
-        selectedTag = local.selectedTag,
-        selectedFeedId = local.selectedFeedId,
-        scopeOriginTab = local.scopeOriginTab,
+        selectedTag = nav.selectedTag,
+        selectedFeedId = nav.selectedFeedId,
+        scopeOriginTab = nav.scopeOriginTab,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
+        activeSettingsSubpage = nav.activeSettingsSubpage,
         isInitialLoading = isLoading,
         isSyncing = local.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
-        isPlayerFullscreenOpen = local.isPlayerFullscreenOpen,
+        isPlayerFullscreenOpen = nav.isPlayerFullscreenOpen,
         activeModal = local.activeModal,
         hasActiveRankSession = deps.rankSessionFeature.session.value != null,
         undoEvent = local.undoEvent,
@@ -236,6 +245,7 @@ internal fun buildShellStateFlow(
     val settingsKeyFlow = redactedSettingsFlow.map(::buildShellSettingsKey).distinctUntilChanged()
     val shellTriggers =
         mergeStateTriggers(
+            deps.navBackStack.map { it.toShellNavKey() }.distinctUntilChanged(),
             deps.transientState.map { it.toShellKey() }.distinctUntilChanged(),
             deps.inboxFeedsFeature.isSyncActive,
             deps.rankSessionFeature.session.map { it != null }.distinctUntilChanged(),
@@ -307,34 +317,29 @@ internal fun buildInboxStateFlow(
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<InboxUiState> {
     val initLocal = deps.transientState.value
+    val initNav = deps.navBackStack.value
     val triggers =
         mergeStateTriggers(
-            deps.transientState
-                .map {
-                    InboxScopeKey(
-                        selectedTag = it.selectedTag,
-                        selectedFeedId = it.selectedFeedId,
-                        scopeOriginTab = it.scopeOriginTab,
-                        refreshingFeedIds = it.refreshingFeedIds,
-                        isSyncing = it.isSyncing,
-                    )
-                }
+            deps.navBackStack
+                .map { InboxNavScopeKey(it.selectedTag, it.selectedFeedId, it.scopeOriginTab) }
                 .distinctUntilChanged(),
+            deps.transientState.map { it.refreshingFeedIds to it.isSyncing }.distinctUntilChanged(),
             deps.inboxFeedsFeature.isManualRefreshing,
             deps.inboxFeedsFeature.isSyncActive,
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
         )
     return combine(coreEntriesFlow, redactedSettingsFlow, triggers) { core, settings, _ ->
             val local = deps.transientState.value
+            val nav = deps.navBackStack.value
             InboxUiState(
                 isInitialLoading = false,
                 activeFilter = core.activeFilter,
-                selectedTag = local.selectedTag,
-                selectedFeedId = local.selectedFeedId,
-                scopeOriginTab = local.scopeOriginTab,
+                selectedTag = nav.selectedTag,
+                selectedFeedId = nav.selectedFeedId,
+                scopeOriginTab = nav.scopeOriginTab,
                 allEntries = core.entryProjections.entries,
                 visibleEntries =
-                    core.scopeBuckets.resolveVisible(local.selectedFeedId, local.selectedTag),
+                    core.scopeBuckets.resolveVisible(nav.selectedFeedId, nav.selectedTag),
                 unscopedInboxEntries = core.scopeBuckets.unscopedEntries,
                 entriesByFeedId = core.scopeBuckets.entriesByFeedId,
                 entriesByTag = core.scopeBuckets.entriesByTag,
@@ -356,9 +361,9 @@ internal fun buildInboxStateFlow(
             InboxUiState(
                 isInitialLoading = true,
                 activeFilter = initLocal.activeFilter,
-                selectedTag = initLocal.selectedTag,
-                selectedFeedId = initLocal.selectedFeedId,
-                scopeOriginTab = initLocal.scopeOriginTab,
+                selectedTag = initNav.selectedTag,
+                selectedFeedId = initNav.selectedFeedId,
+                scopeOriginTab = initNav.scopeOriginTab,
                 isSyncing = initLocal.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
                 settings = deps.initialRedactedSettings(),
             ),
@@ -371,6 +376,13 @@ internal fun buildBoardsStateFlow(
 ): StateFlow<BoardsUiState> {
     val initSnap = deps.latestSnapshot()
     val initBoards = deps.boardsFeature.state.value
+    val initBoardReader = deps.navBackStack.value.selectedBoardReader
+    val initActiveReader =
+        initBoards.readerState?.takeIf {
+            initBoardReader != null &&
+                it.boardId == initBoardReader.boardId &&
+                it.externalId == initBoardReader.externalId
+        }
     val snapshotBoardsFlow =
         deps.sharedSnapshotFlow
             .map { snap -> snap.toBoardsSnapshotKey(deps.hasEphemeralBoardItems()) }
@@ -381,26 +393,13 @@ internal fun buildBoardsStateFlow(
             }
             .distinctUntilChanged()
     val triggers =
-        mergeStateTriggers(deps.boardsFeature.state, deps.inboxFeedsFeature.isManualRefreshing)
+        mergeStateTriggers(
+            deps.boardsFeature.state,
+            deps.navBackStack.map { it.selectedBoardReader }.distinctUntilChanged(),
+            deps.inboxFeedsFeature.isManualRefreshing,
+        )
     return combine(snapshotBoardsFlow, redactedSettingsFlow, triggers) { snapKey, settings, _ ->
-            val boards = deps.boardsFeature.state.value
-            BoardsUiState(
-                isInitialLoading = snapKey.isInitialLoading,
-                boards = snapKey.boards,
-                boardItemsByBoardId = snapKey.boardItems,
-                selectedBoardId = boards.selectedBoardId,
-                streamFilter = boards.streamFilter,
-                filterQuery = boards.filterQuery,
-                creatingBoardKeys = boards.creatingBoardKeys,
-                refreshingBoardIds = boards.refreshingBoardIds,
-                paginationByBoardId =
-                    deps.reconcileBoardsPagination(boards, snapKey.ephemeralSnapshot),
-                selectedReaderBoardId = boards.selectedReaderBoardId,
-                selectedReaderExternalId = boards.selectedReaderExternalId,
-                readerState = boards.readerState,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+            assembleBoardsUiState(deps, snapKey, settings)
         }
         .distinctUntilChanged()
         .stateIn(
@@ -413,12 +412,45 @@ internal fun buildBoardsStateFlow(
                 selectedBoardId = initBoards.selectedBoardId,
                 streamFilter = initBoards.streamFilter,
                 filterQuery = initBoards.filterQuery,
-                selectedReaderBoardId = initBoards.selectedReaderBoardId,
-                selectedReaderExternalId = initBoards.selectedReaderExternalId,
-                readerState = initBoards.readerState,
+                selectedReaderBoardId = initBoardReader?.boardId,
+                selectedReaderExternalId = initBoardReader?.externalId,
+                readerState = initActiveReader,
+                retainedBoardReader = initBoards.retainedBoardReader,
                 settings = deps.initialRedactedSettings(),
             ),
         )
+}
+
+internal fun assembleBoardsUiState(
+    deps: MainUiSliceDeps,
+    snapKey: BoardsSnapshotKey,
+    settings: Settings,
+): BoardsUiState {
+    val boards = deps.boardsFeature.state.value
+    val boardReader = deps.navBackStack.value.selectedBoardReader
+    val activeReader =
+        boards.readerState?.takeIf {
+            boardReader != null &&
+                it.boardId == boardReader.boardId &&
+                it.externalId == boardReader.externalId
+        }
+    return BoardsUiState(
+        isInitialLoading = snapKey.isInitialLoading,
+        boards = snapKey.boards,
+        boardItemsByBoardId = snapKey.boardItems,
+        selectedBoardId = boards.selectedBoardId,
+        streamFilter = boards.streamFilter,
+        filterQuery = boards.filterQuery,
+        creatingBoardKeys = boards.creatingBoardKeys,
+        refreshingBoardIds = boards.refreshingBoardIds,
+        paginationByBoardId = deps.reconcileBoardsPagination(boards, snapKey.ephemeralSnapshot),
+        selectedReaderBoardId = boardReader?.boardId,
+        selectedReaderExternalId = boardReader?.externalId,
+        readerState = activeReader,
+        retainedBoardReader = boards.retainedBoardReader,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
 }
 
 private fun RepositorySnapshot?.toBoardsSnapshotKey(includeSnapshot: Boolean): BoardsSnapshotKey =
@@ -688,15 +720,20 @@ internal fun buildReaderStateFlow(
     coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<ReaderUiState> {
-    val initLocal = deps.transientState.value
+    val initNav = deps.navBackStack.value
     val initReader = deps.readerFeature.state.value
+    val initReaderId = initNav.selectedReaderEntryId
     val triggers =
         mergeStateTriggers(
             deps.readerFeature.state,
-            deps.transientState
-                .map { ReaderScopeKey(it.activeTab, it.selectedFeedId, it.selectedTag) }
+            deps.navBackStack
+                .map {
+                    Pair(
+                        ReaderScopeKey(it.activeTab, it.selectedFeedId, it.selectedTag),
+                        it.selectedReaderEntryId to it.isSearchOpen,
+                    )
+                }
                 .distinctUntilChanged(),
-            deps.searchFeature.state.map { it.isSearchOpen }.distinctUntilChanged(),
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
         )
     return combine(
@@ -713,14 +750,13 @@ internal fun buildReaderStateFlow(
             deps.scope,
             SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
             ReaderUiState(
-                selectedReaderEntryId = initReader.selectedReaderEntryId,
+                selectedReaderEntryId = initReaderId,
                 isReaderHydrating =
-                    initReader.selectedReaderEntryId != null &&
-                        initReader.selectedReaderEntryId in initReader.hydratingEntryIds,
-                activeTab = initLocal.activeTab,
-                isSearchOpen = deps.searchFeature.state.value.isSearchOpen,
-                selectedFeedId = initLocal.selectedFeedId,
-                selectedTag = initLocal.selectedTag,
+                    initReaderId != null && initReaderId in initReader.hydratingEntryIds,
+                activeTab = initNav.activeTab,
+                isSearchOpen = initNav.isSearchOpen,
+                selectedFeedId = initNav.selectedFeedId,
+                selectedTag = initNav.selectedTag,
                 settings = deps.initialRedactedSettings(),
             ),
         )
@@ -733,8 +769,8 @@ internal fun assembleReaderUiState(
     settings: Settings,
 ): ReaderUiState {
     val reader = deps.readerFeature.state.value
-    val local = deps.transientState.value
-    val selectedId = reader.selectedReaderEntryId
+    val nav = deps.navBackStack.value
+    val selectedId = nav.selectedReaderEntryId
     val activeEntry = selectedId?.let { id ->
         entryById[id]?.let { base ->
             val full =
@@ -751,11 +787,11 @@ internal fun assembleReaderUiState(
         activePlayerNotesContent = reader.activePlayerNotesContent,
         isReaderHydrating = selectedId != null && selectedId in reader.hydratingEntryIds,
         inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-        activeTab = local.activeTab,
-        isSearchOpen = deps.searchFeature.state.value.isSearchOpen,
-        selectedFeedId = local.selectedFeedId,
-        selectedFeedTitle = feeds.firstOrNull { it.id == local.selectedFeedId }?.title,
-        selectedTag = local.selectedTag,
+        activeTab = nav.activeTab,
+        isSearchOpen = nav.isSearchOpen,
+        selectedFeedId = nav.selectedFeedId,
+        selectedFeedTitle = feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
+        selectedTag = nav.selectedTag,
         settings = settings,
     )
 }
@@ -769,6 +805,7 @@ internal fun buildSearchStateFlow(
     val triggers =
         mergeStateTriggers(
             deps.searchFeature.state,
+            deps.navBackStack.map { it.isSearchOpen }.distinctUntilChanged(),
             deps.catalogCollectionFeature.catalogBrowseState,
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
         )
@@ -782,7 +819,10 @@ internal fun buildSearchStateFlow(
             SearchSliceInput(
                 entryProjections = entryProj,
                 catalog = catalog,
-                search = deps.searchFeature.state.value,
+                search =
+                    deps.searchFeature.state.value.copy(
+                        isSearchOpen = deps.navBackStack.value.isSearchOpen
+                    ),
                 settings = settings,
             )
         }
@@ -796,7 +836,7 @@ internal fun buildSearchStateFlow(
             deps.scope,
             SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
             SearchUiState(
-                isSearchOpen = initSearch.isSearchOpen,
+                isSearchOpen = deps.navBackStack.value.isSearchOpen,
                 searchQuery = initSearch.searchQuery,
                 settings = deps.initialRedactedSettings(),
             ),
@@ -865,9 +905,9 @@ internal fun buildSettingsStateFlow(deps: MainUiSliceDeps): StateFlow<SettingsUi
     val statusSignals =
         mergeStateTriggers(
             deps.transientState.map { it.isSyncing to it.localNetworkTier }.distinctUntilChanged(),
+            deps.navBackStack.map { it.activeSettingsSubpage }.distinctUntilChanged(),
             deps.inboxFeedsFeature.syncStatus,
             deps.inboxFeedsFeature.isSyncActive,
-            deps.settingsFeature.settingsHubResetTick,
         )
     return combine(deps.settingsFeature.settingsForUi, snapshotSettingsFlow, statusSignals) {
             rawSettings,
@@ -905,7 +945,7 @@ internal fun assembleSettingsUiState(
         totalStarredCount = snapKey.totalStarredCount,
         inProgressCount = snapKey.inProgressCount,
         offlineEntryCount = snapKey.offlineEntryCount,
-        settingsHubResetTick = deps.settingsFeature.settingsHubResetTick.value,
+        activeSubpage = deps.navBackStack.value.activeSettingsSubpage,
     )
 }
 
@@ -965,8 +1005,9 @@ internal fun buildModalStateFlow(
     val modalTriggers =
         mergeStateTriggers(
             deps.transientState
-                .map { Triple(it.activeModal, it.enrichingCatalogEntryIds, it.activeTab) }
+                .map { it.activeModal to it.enrichingCatalogEntryIds }
                 .distinctUntilChanged(),
+            deps.navBackStack.map { it.activeTab }.distinctUntilChanged(),
             deps.rankSessionFeature.session,
             deps.catalogDetailFeature.loadedState,
             deps.catalogDetailFeature.editingEntryState,
@@ -990,7 +1031,7 @@ internal fun buildModalStateFlow(
                 activeModal = deps.transientState.value.activeModal,
                 rankSession = deps.rankSessionFeature.session.value,
                 hasBearerToken = deps.latestSettings()?.bearerToken?.isNotBlank() == true,
-                activeTab = deps.transientState.value.activeTab,
+                activeTab = deps.navBackStack.value.activeTab,
                 settings = deps.initialRedactedSettings(),
             ),
         )
@@ -1013,7 +1054,7 @@ internal fun assembleModalUiState(
         editingCatalogEntry = deps.catalogDetailFeature.editingEntryState.value,
         enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,
         hasBearerToken = rawSettings.bearerToken.isNotBlank(),
-        activeTab = local.activeTab,
+        activeTab = deps.navBackStack.value.activeTab,
         tags = coreKey.tags,
         feeds = coreKey.feeds,
         boards = coreKey.boards,
