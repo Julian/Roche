@@ -2,9 +2,6 @@
 
 package com.grayvines.roche.ui
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -61,19 +57,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.grayvines.roche.BuildConfig
 import com.grayvines.roche.core.isLoopbackHost
-import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.model.isCrossPeerRescueError
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.findActivity
 import java.net.URI
-import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -268,7 +265,7 @@ private fun SecureServerWindowEffect(onPauseClearSecrets: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(context) {
-        val window = context.findHostActivity()?.window
+        val window = context.findActivity()?.window
         val hadSecureFlag =
             window != null &&
                 window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -292,13 +289,6 @@ private fun SecureServerWindowEffect(onPauseClearSecrets: () -> Unit) {
     }
 }
 
-private tailrec fun Context.findHostActivity(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findHostActivity()
-        else -> null
-    }
-
 @Composable
 private fun DisconnectServerConfirmDialog(
     serverUrl: String,
@@ -306,12 +296,10 @@ private fun DisconnectServerConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    AlertDialog(
+    RocheAlertDialog(
+        title = "Disconnect Server?",
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textSecondary,
-        title = { Text("Disconnect Server?") },
         text = {
             Text(
                 "This clears your saved server URL ($serverUrl) and bearer token on this device. " +
@@ -720,16 +708,8 @@ internal fun resolveSyncHealthPresentation(
     }
 }
 
-internal fun formatRelativeSyncTime(isoTimestamp: String, now: Instant = Instant.now()): String {
-    val parsed = parseIsoInstant(isoTimestamp) ?: return "recently"
-    val minutes = Duration.between(parsed, now).toMinutes().coerceAtLeast(0L)
-    return when {
-        minutes < 1L -> "just now"
-        minutes < MINUTES_PER_HOUR -> "${minutes}m ago"
-        minutes < MINUTES_PER_DAY -> "${minutes / MINUTES_PER_HOUR}h ago"
-        else -> "${minutes / MINUTES_PER_DAY}d ago"
-    }
-}
+internal fun formatRelativeSyncTime(isoTimestamp: String, now: Instant = Instant.now()): String =
+    formatRelativeTimeAgo(isoTimestamp = isoTimestamp, fallback = "recently", now = now)
 
 private fun buildSyncedHubSubtitle(relativeLabel: String, peerCount: Int): String =
     if (peerCount > 0) {
@@ -743,9 +723,6 @@ private fun formatActivePeersSummary(peerCount: Int): String {
     val peerNoun = if (peerCount == 1) "peer" else "peers"
     return "$peerCount active $peerNoun · Cooperative sync"
 }
-
-private const val MINUTES_PER_HOUR = 60L
-private const val MINUTES_PER_DAY = 60L * 24L
 
 @Composable
 private fun ServerStatusHeaderRow(

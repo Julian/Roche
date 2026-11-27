@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SheetActionFooter
@@ -60,16 +60,12 @@ internal fun CollectionDrawNoteModalSheet(
     generator: CollectionGeneratorState?,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val draw = generator?.currentDraw
     var notes by
         rememberSaveable(dialog.collectionId, draw?.entryId, dialog.mode) { mutableStateOf("") }
     val isAbandon = dialog.mode == DrawNoteDialogMode.ABANDON
 
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseDrawNoteDialog) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseDrawNoteDialog) }) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -178,11 +174,7 @@ internal fun QuickLogBottomSheet(
     existingEntryId: String? = null,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.CloseQuickLogSheet) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseQuickLogSheet) }) {
         QuickLogSheetBody(
             defaultToWant = defaultToWant,
             targetCollectionId = targetCollectionId,

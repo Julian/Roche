@@ -71,6 +71,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SearchIcon
@@ -659,23 +660,14 @@ private fun SearchCatalogMatchesSection(
                 SearchCatalogMatchRow(match = match, onClick = { onOpenEntry(match.entry.id) })
             }
             if (isTruncated && onShowMore != null) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable(onClick = onShowMore)
-                            .semantics { role = Role.Button }
-                            .testTag("search_catalog_show_more_btn"),
-                ) {
-                    Text(
-                        text = "Show more (${totalCount - matches.size} remaining)",
-                        color = colors.accentBlue,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                RocheLoadMoreFooter(
+                    remaining = (totalCount - matches.size).coerceAtLeast(0),
+                    onLoadMore = onShowMore,
+                    actionLabel = "Show more",
+                    buttonTestTag = "search_catalog_show_more_btn",
+                    showTopDivider = true,
+                    fontSize = 12.5.sp,
+                )
             }
         }
     }

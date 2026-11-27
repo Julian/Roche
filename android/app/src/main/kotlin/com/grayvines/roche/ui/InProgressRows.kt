@@ -50,6 +50,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors

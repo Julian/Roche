@@ -29,7 +29,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -49,12 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -92,8 +87,11 @@ import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ranking.RankDropZone
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.dashedRoundBorder
+import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
@@ -105,7 +103,6 @@ internal fun FocusedRankBottomSheet(
     session: ActiveRankSessionUiState,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val sheetState =
         rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
@@ -113,12 +110,11 @@ internal fun FocusedRankBottomSheet(
         )
     val settlement = session.settlement
 
-    ModalBottomSheet(
+    RocheModalBottomSheet(
         onDismissRequest = { onAction(MainAction.CloseRankSession) },
         sheetState = sheetState,
         sheetGesturesEnabled = settlement != null,
         dragHandle = settlement?.let { { BottomSheetDefaults.DragHandle() } },
-        containerColor = colors.surface,
     ) {
         if (settlement != null) {
             RankSettlementSheetBody(
@@ -1678,7 +1674,7 @@ private fun Modifier.rankCardChrome(
         .clip(shape)
         .background(colors.background)
         .border(1.dp, borderColor, shape)
-        .focusLeftAccentBar(enabled = isFocused && !isDraggingSource, color = colors.accentBlue)
+        .drawLeftAccentBar(if (isFocused && !isDraggingSource) colors.accentBlue else null)
 }
 
 @Suppress("LongParameterList")
@@ -1727,19 +1723,6 @@ private fun rankCardA11yActions(
         )
     }
 }
-
-private fun Modifier.focusLeftAccentBar(enabled: Boolean, color: Color): Modifier =
-    if (enabled) {
-        drawBehind {
-            drawRect(
-                color = color,
-                topLeft = Offset.Zero,
-                size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
-            )
-        }
-    } else {
-        this
-    }
 
 private fun Modifier.reportCardBounds(
     entryId: String,
@@ -2113,19 +2096,6 @@ private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
             fontSize = 12.sp,
         )
     }
-}
-
-private fun Modifier.dashedRoundBorder(color: Color, radius: Dp): Modifier = drawBehind {
-    val px = radius.toPx()
-    drawRoundRect(
-        color = color,
-        cornerRadius = CornerRadius(px, px),
-        style =
-            Stroke(
-                width = 1.2.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 8f)),
-            ),
-    )
 }
 
 internal fun computeDisplayGroupRanks(

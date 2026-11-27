@@ -30,7 +30,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +81,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlin.math.abs
@@ -113,9 +113,8 @@ fun PlaybackSpeedAndPodcastSheet(
         }
     val autoDownloadEpisodes = feed?.autoDownloadEpisodes == true
 
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.SetPlayerSpeedSheetOpen(false)) },
-        containerColor = colors.surface,
+    RocheModalBottomSheet(
+        onDismissRequest = { onAction(MainAction.SetPlayerSpeedSheetOpen(false)) }
     ) {
         Column(
             modifier =
@@ -281,10 +280,7 @@ internal fun PlayerContentDrawerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { onAction(MainAction.SelectPlayerDrawerTab(null)) },
-        containerColor = colors.surface,
-    ) {
+    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.SelectPlayerDrawerTab(null)) }) {
         Column(modifier = Modifier.fillMaxWidth().testTag("player_content_drawer_sheet")) {
             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 FullscreenPlayerDrawerBar(

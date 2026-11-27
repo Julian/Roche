@@ -12,7 +12,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,6 +30,7 @@ import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheTheme
 import java.io.InputStream
@@ -241,12 +241,10 @@ internal fun ShareConfirmationDialog(
         } else {
             payload.url
         }
-    AlertDialog(
+    RocheAlertDialog(
+        title = title,
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textSecondary,
-        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!payload.title.isNullOrBlank() && !isLocalPdfUrl(payload.url)) {

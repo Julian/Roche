@@ -31,13 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,9 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -80,10 +73,12 @@ import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTopHeader
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.UnpinnedTabBackButton
+import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
@@ -658,62 +653,14 @@ internal fun InboxEntryRowItem(
             onDownloadOffline = onDownloadOffline,
         )
     }
-    if (!swipeToArchiveEnabled) {
-        rowContent()
-        return
-    }
-    InboxSwipeableRowWrapper(
-        entry = entry,
-        onToggleArchive = onToggleArchive,
+    RocheSwipeToDismissRow(
+        resetKey = entry.status to entry.isFinished,
+        onSwipeDismiss = onToggleArchive,
+        dismissLabel = if (entry.isDismissed) "Mark New" else "Dismiss",
+        isDismissed = entry.isDismissed,
+        enabled = swipeToArchiveEnabled,
         content = rowContent,
     )
-}
-
-@Composable
-private fun InboxSwipeableRowWrapper(
-    entry: InboxEntry,
-    onToggleArchive: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val dismissState = rememberSwipeToDismissBoxState()
-    LaunchedEffect(dismissState.currentValue, entry.status, entry.isFinished) {
-        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-        }
-    }
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        onDismiss = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onToggleArchive()
-            }
-        },
-        backgroundContent = { InboxSwipeArchiveBackground(isDismissed = entry.isDismissed) },
-        content = { content() },
-    )
-}
-
-@Composable
-private fun InboxSwipeArchiveBackground(isDismissed: Boolean) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxSize()
-                .background(colors.accentVerdigris.copy(alpha = 0.22f))
-                .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = if (isDismissed) "Mark New" else "Dismiss",
-            color = colors.accentVerdigris,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        DismissIcon(tint = colors.accentVerdigris, isDismissed = isDismissed)
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -785,19 +732,6 @@ private fun InboxEntryRowSurface(
         )
     }
 }
-
-internal fun Modifier.drawLeftAccentBar(accentColor: Color?): Modifier =
-    if (accentColor == null) {
-        this
-    } else {
-        drawBehind {
-            drawRect(
-                color = accentColor,
-                topLeft = Offset.Zero,
-                size = Size(width = 3.dp.toPx(), height = size.height),
-            )
-        }
-    }
 
 internal fun InboxEntry.hasThumbnailSource(): Boolean =
     showsThumbnailPreview &&

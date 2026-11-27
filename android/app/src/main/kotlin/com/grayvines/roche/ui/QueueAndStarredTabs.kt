@@ -62,7 +62,9 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -193,10 +195,12 @@ private fun StarredTabBody(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                StarredLoadMoreButton(
+                RocheLoadMoreFooter(
+                    remaining = remainingToLoad,
                     isLoadingMore = state.starredCollection.isLoadingMore,
-                    remainingCount = remainingToLoad,
                     onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
+                    buttonTestTag = "starred_load_more_btn",
+                    topSpacerHeight = 0.dp,
                 )
             }
         } else if (isFilterSettled || state.catalog.starredEntryIds.isEmpty()) {
@@ -388,42 +392,15 @@ private fun StarredEntriesList(
             }
             if (hasMore) {
                 item(key = "starred_load_more") {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        StarredLoadMoreButton(
-                            isLoadingMore = isLoadingMore,
-                            remainingCount = remainingCount,
-                            onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
-                        )
-                    }
+                    RocheLoadMoreFooter(
+                        remaining = remainingCount,
+                        isLoadingMore = isLoadingMore,
+                        onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
+                        buttonTestTag = "starred_load_more_btn",
+                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StarredLoadMoreButton(
-    isLoadingMore: Boolean,
-    remainingCount: Int,
-    onLoadMore: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    TextButton(
-        enabled = !isLoadingMore,
-        onClick = onLoadMore,
-        modifier = Modifier.testTag("starred_load_more_btn"),
-    ) {
-        Text(
-            text =
-                when {
-                    isLoadingMore -> "Loading…"
-                    remainingCount > 0 -> "Load More ($remainingCount remaining)"
-                    else -> "Load More"
-                },
-            color = colors.accentBlue,
-            fontSize = 13.sp,
-        )
     }
 }
 
@@ -900,7 +877,7 @@ private fun WantQueueEmptySection(
         } else {
             "Save movies, books, albums, or games you want to experience next and prioritize them locally."
         }
-    CompanionEmptyCard(
+    RocheEmptyStateCard(
         title = "No entries in ${activeQueue?.title ?: "Want Queue"} yet",
         body = bodyText,
         ctaLabel = if (isWantToRead) "+ Add URL to Want to Read" else "+ Add to Want Queue",

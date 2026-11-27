@@ -19,11 +19,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -39,9 +43,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import java.text.NumberFormat
+import java.time.Duration
+import java.time.Instant
+import java.util.Locale
 
 @Composable
 internal fun RocheStripTab(
@@ -314,9 +323,63 @@ internal fun formatHumanByteSize(bytes: Long): String {
     val mb = kb * 1_024.0
     val gb = mb * 1_024.0
     return when {
-        bytes >= gb -> "%.1f GB".format(java.util.Locale.US, bytes / gb)
-        bytes >= mb -> "%.1f MB".format(java.util.Locale.US, bytes / mb)
-        bytes >= kb -> "%.0f KB".format(java.util.Locale.US, bytes / kb)
+        bytes >= gb -> "%.1f GB".format(Locale.US, bytes / gb)
+        bytes >= mb -> "%.1f MB".format(Locale.US, bytes / mb)
+        bytes >= kb -> "%.0f KB".format(Locale.US, bytes / kb)
         else -> "$bytes B"
     }
 }
+
+internal fun Modifier.drawLeftAccentBar(accentColor: Color?, width: Dp = 3.dp): Modifier =
+    if (accentColor == null) {
+        this
+    } else {
+        drawBehind {
+            drawRect(
+                color = accentColor,
+                topLeft = Offset.Zero,
+                size = Size(width = width.toPx(), height = size.height),
+            )
+        }
+    }
+
+internal fun Modifier.dashedRoundBorder(
+    color: Color,
+    radius: Dp,
+    strokeWidth: Dp = 1.2.dp,
+    dashPx: Float = 14f,
+    gapPx: Float = 8f,
+): Modifier = drawBehind {
+    val px = radius.toPx()
+    drawRoundRect(
+        color = color,
+        cornerRadius = CornerRadius(px, px),
+        style =
+            Stroke(
+                width = strokeWidth.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx)),
+            ),
+    )
+}
+
+internal fun formatIntegerCount(value: Int): String =
+    NumberFormat.getIntegerInstance(Locale.US).format(value)
+
+internal fun formatRelativeTimeAgo(
+    isoTimestamp: String?,
+    fallback: String,
+    now: Instant = Instant.now(),
+): String {
+    val parsed = parseIsoInstant(isoTimestamp) ?: return fallback
+    val elapsedSecs = Duration.between(parsed, now).seconds.coerceAtLeast(0L)
+    return when {
+        elapsedSecs < SECONDS_PER_MINUTE -> "just now"
+        elapsedSecs < SECONDS_PER_HOUR -> "${elapsedSecs / SECONDS_PER_MINUTE}m ago"
+        elapsedSecs < SECONDS_PER_DAY -> "${elapsedSecs / SECONDS_PER_HOUR}h ago"
+        else -> "${elapsedSecs / SECONDS_PER_DAY}d ago"
+    }
+}
+
+private const val SECONDS_PER_MINUTE = 60L
+private const val SECONDS_PER_HOUR = 3_600L
+private const val SECONDS_PER_DAY = 86_400L

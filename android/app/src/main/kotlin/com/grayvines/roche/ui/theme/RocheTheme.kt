@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
 import com.grayvines.roche.model.HeadlineFont
@@ -138,12 +140,20 @@ fun RocheTheme(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? =
+internal tailrec fun Context.findActivity(): Activity? =
     when (this) {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
     }
+
+object RocheShapes {
+    val Pill = RoundedCornerShape(5.dp)
+    val Control = RoundedCornerShape(8.dp)
+    val Card = RoundedCornerShape(12.dp)
+    val Sheet = RoundedCornerShape(16.dp)
+    val Dialog = RoundedCornerShape(24.dp)
+}
 
 internal fun buildMaterialScheme(rocheColors: RocheColors): ColorScheme =
     if (rocheColors.isDark) {

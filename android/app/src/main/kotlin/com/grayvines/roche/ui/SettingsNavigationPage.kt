@@ -38,12 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -60,7 +56,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -69,6 +64,7 @@ import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.dashedRoundBorder
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 
@@ -387,7 +383,13 @@ private fun Modifier.dockSlotChrome(
     val borderColor = if (isSelected || isDropHovered) colors.accentBlue else colors.border
     val borderMod =
         if (isDropHovered || isDraggingSource) {
-            Modifier.dashedSlotBorder(colors.accentBlue, 9.dp)
+            Modifier.dashedRoundBorder(
+                color = colors.accentBlue,
+                radius = 9.dp,
+                strokeWidth = 1.4.dp,
+                dashPx = 12f,
+                gapPx = 7f,
+            )
         } else {
             Modifier.border(1.dp, borderColor, shape)
         }
@@ -556,19 +558,6 @@ private fun ThreeDotDragIndicator(tint: Color) {
             drawCircle(color = tint, radius = r, center = Offset(size.width * frac, cy))
         }
     }
-}
-
-private fun Modifier.dashedSlotBorder(color: Color, radius: Dp): Modifier = drawBehind {
-    val px = radius.toPx()
-    drawRoundRect(
-        color = color,
-        cornerRadius = CornerRadius(px, px),
-        style =
-            Stroke(
-                width = 1.4.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 7f)),
-            ),
-    )
 }
 
 internal fun resolveHoveredDockSlot(

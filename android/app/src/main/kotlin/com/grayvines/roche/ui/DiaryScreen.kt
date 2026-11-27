@@ -54,7 +54,9 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTopHeader
@@ -393,12 +395,13 @@ private fun DiaryEmptyBody(
             )
         }
     } else {
-        CompanionEmptyCard(
+        RocheEmptyStateCard(
             title = "Your consumption diary is empty",
             body =
                 "Finished articles, podcasts, videos, active list draws, and logged media appear here chronologically.",
             ctaLabel = "+ Log First Entry",
             onCta = onQuickLog,
+            scrollable = true,
         )
     }
 }
@@ -450,10 +453,11 @@ private fun DiaryMonthsList(
         }
         if (hasMore) {
             item(key = "diary_load_more") {
-                DiaryLoadMoreFooter(
+                RocheLoadMoreFooter(
                     remaining = (totalFilteredCount - diaryEntries.size).coerceAtLeast(0),
                     isLoadingMore = isLoadingMore,
                     onLoadMore = { onAction(MainAction.LoadMoreDiary) },
+                    buttonTestTag = "diary_load_more_btn",
                 )
             }
         }
@@ -495,29 +499,6 @@ private fun DiaryGroupedLogRow(
     ) {
         if (!isFirst) HorizontalDivider(color = colors.border, thickness = 1.dp)
         DiaryLogRow(diary = diary, onOpen = onOpen, onEdit = { onEditLog(diary) })
-    }
-}
-
-@Composable
-private fun DiaryLoadMoreFooter(
-    remaining: Int,
-    isLoadingMore: Boolean,
-    onLoadMore: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Spacer(modifier = Modifier.height(12.dp))
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(
-            enabled = !isLoadingMore,
-            onClick = onLoadMore,
-            modifier = Modifier.testTag("diary_load_more_btn"),
-        ) {
-            Text(
-                text = if (isLoadingMore) "Loading…" else "Load More ($remaining remaining)",
-                color = colors.accentBlue,
-                fontSize = 13.sp,
-            )
-        }
     }
 }
 

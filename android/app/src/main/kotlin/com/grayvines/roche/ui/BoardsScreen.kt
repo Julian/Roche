@@ -37,11 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,11 +76,13 @@ import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTopHeader
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.StarIcon
@@ -877,36 +876,19 @@ private fun BoardStreamEmptyCard(
     dismissedCount: Int,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val (title, subtitle) = resolveBoardEmptyCopy(board, streamFilter, filterQuery, dismissedCount)
-    Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-        RocheSurfaceCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = title,
-                    color = colors.textPrimary,
-                    fontFamily = currentHeadlineFontFamily(),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = subtitle,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.5.sp,
-                )
-                BoardStreamEmptyActionButton(
-                    board = board,
-                    streamFilter = streamFilter,
-                    filterQuery = filterQuery,
-                    dismissedCount = dismissedCount,
-                    onAction = onAction,
-                )
-            }
-        }
+    RocheEmptyStateCard(
+        title = title,
+        body = subtitle,
+        outerPadding = 16.dp,
+    ) {
+        BoardStreamEmptyActionButton(
+            board = board,
+            streamFilter = streamFilter,
+            filterQuery = filterQuery,
+            dismissedCount = dismissedCount,
+            onAction = onAction,
+        )
     }
 }
 
@@ -1006,49 +988,12 @@ private fun BoardStoryRowItem(
             onOpenContextSheet = onOpenContextSheet,
         )
     }
-    if (!swipeToDismissEnabled) {
-        rowContent()
-        return
-    }
-    val dismissState = rememberSwipeToDismissBoxState()
-    LaunchedEffect(dismissState.currentValue, item.isDismissed) {
-        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-        }
-    }
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        onDismiss = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onToggleDismiss()
-            }
-        },
-        backgroundContent = { BoardSwipeDismissBackground() },
-        content = { rowContent() },
+    RocheSwipeToDismissRow(
+        resetKey = item.isDismissed,
+        onSwipeDismiss = onToggleDismiss,
+        enabled = swipeToDismissEnabled,
+        content = rowContent,
     )
-}
-
-@Composable
-private fun BoardSwipeDismissBackground() {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxSize()
-                .background(colors.accentVerdigris.copy(alpha = 0.22f))
-                .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "Dismiss",
-            color = colors.accentVerdigris,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        DismissIcon(tint = colors.accentVerdigris, isDismissed = false)
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

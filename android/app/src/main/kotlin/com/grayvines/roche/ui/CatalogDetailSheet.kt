@@ -32,10 +32,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +83,8 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.WikipediaIcon
@@ -107,7 +107,6 @@ internal fun CatalogDetailBottomSheet(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val model = rememberCatalogDetailModel(entryId, state) ?: return
-    val colors = LocalRocheColors.current
     val scrollState = rememberScrollState()
     val previousEntryId = state.catalogDetailStack.dropLast(1).lastOrNull()
     val previousTitle = rememberPreviousDetailTitle(entryId, previousEntryId, state)
@@ -120,9 +119,8 @@ internal fun CatalogDetailBottomSheet(
 
     LaunchedEffect(entryId) { scrollState.scrollTo(0) }
 
-    ModalBottomSheet(
+    RocheModalBottomSheet(
         onDismissRequest = { onAction(MainAction.CloseCatalogDetailSheet) },
-        containerColor = colors.surface,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         CatalogDetailModalBody(
@@ -1088,28 +1086,14 @@ private fun CatalogDiaryCardBody(
         CatalogDiaryHistoryRow(log = log, onEdit = { onEditDiaryLog(log) })
     }
     if (hasMore) {
-        CatalogDiaryLoadMoreRow(
+        RocheLoadMoreFooter(
             remaining = (totalCount - logs.size).coerceAtLeast(0),
             onLoadMore = { onAction(MainAction.LoadMoreCatalogDetailLogs) },
+            actionLabel = "Show more",
+            buttonTestTag = "catalog_detail_logs_load_more_btn",
+            showTopDivider = true,
+            fontSize = 12.sp,
         )
-    }
-}
-
-@Composable
-private fun CatalogDiaryLoadMoreRow(remaining: Int, onLoadMore: () -> Unit) {
-    val colors = LocalRocheColors.current
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(
-            onClick = onLoadMore,
-            modifier = Modifier.testTag("catalog_detail_logs_load_more_btn"),
-        ) {
-            Text(
-                text = "Show more ($remaining remaining)",
-                color = colors.accentBlue,
-                fontSize = 12.sp,
-            )
-        }
     }
 }
 
