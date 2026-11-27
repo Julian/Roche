@@ -83,10 +83,8 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.StarIcon
-import com.grayvines.roche.ui.components.UnpinnedTabBackButton
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.delay
@@ -211,27 +209,13 @@ private fun BoardsTopHeaderBar(
     onBackToHome: () -> Unit,
     onOpenSearch: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val badgeText = activeBoard?.let { activeStoryCount.toString() }
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Boards",
-        badgeText = badgeText,
-        navigationAction =
-            if (showBackToHome) {
-                { UnpinnedTabBackButton(onBack = onBackToHome) }
-            } else {
-                null
-            },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("boards_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        badgeText = activeBoard?.let { activeStoryCount.toString() },
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
+        onOpenSearch = onOpenSearch,
+        searchButtonTestTag = "boards_search_btn",
+    )
 }
 
 @Composable

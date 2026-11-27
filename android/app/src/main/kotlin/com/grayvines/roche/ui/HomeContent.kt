@@ -73,6 +73,7 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.BottomTabIcon
+import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -80,13 +81,11 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
-import com.grayvines.roche.ui.components.RocheTopHeader
-import com.grayvines.roche.ui.components.SearchIcon
+import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -138,7 +137,7 @@ fun HomeTabContent(
 @Composable
 private fun HomeTopHeaderBar(onAction: (MainAction) -> Unit) {
     val colors = LocalRocheColors.current
-    RocheTopHeader(
+    RocheTabTopHeader(
         title = "Roche",
         titleTrailingAction = {
             RocheIconActionButton(
@@ -150,16 +149,9 @@ private fun HomeTopHeaderBar(onAction: (MainAction) -> Unit) {
                 BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textMuted, size = 17.dp)
             }
         },
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Search",
-            outlined = true,
-            onClick = { onAction(MainAction.OpenSearch) },
-            modifier = Modifier.testTag("home_search_btn"),
-        ) {
-            SearchIcon(tint = colors.textSecondary, size = 17.dp)
-        }
-    }
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        searchButtonTestTag = "home_search_btn",
+    )
 }
 
 @Composable
@@ -1241,7 +1233,12 @@ private fun HomeInboxPreviewRow(
         verticalAlignment = Alignment.Top,
     ) {
         if (hasThumbSource) {
-            HomeCompactEntryThumbnail(entry = entry)
+            EntryLandscapeThumbnail(
+                entry = entry,
+                width = 56.dp,
+                height = 40.dp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
@@ -1259,34 +1256,6 @@ private fun HomeInboxPreviewRow(
                 trailingMetaText = "· ${entry.formattedPublishedLabel}",
                 showOfflineIndicator = true,
                 showStarDot = entry.isFavorite,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeCompactEntryThumbnail(entry: InboxEntry) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(5.dp)
-    val bitmap =
-        rememberEntryThumbnailBitmap(
-            primaryKey = entry.thumbnailMediaId,
-            fallbackKey = entry.effectiveThumbnailUrl,
-        )
-    Box(
-        modifier =
-            Modifier.padding(top = 2.dp)
-                .size(width = 56.dp, height = 40.dp)
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
             )
         }
     }

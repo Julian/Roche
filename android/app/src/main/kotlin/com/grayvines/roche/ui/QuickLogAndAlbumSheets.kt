@@ -2,22 +2,17 @@
 
 package com.grayvines.roche.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,24 +24,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheSegmentedOption
+import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SheetActionFooter
@@ -397,88 +386,52 @@ private fun QuickLogModeChipsRow(
     addToWant: Boolean,
     onSelectMode: (listOnly: Boolean, want: Boolean) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(10.dp)
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
+    RocheSegmentedTrack(modifier = Modifier.fillMaxWidth(), cornerRadius = 10.dp) {
         if (hasTargetList) {
             QuickLogModeSegment(
                 label = "List Only",
                 selected = addToListOnly,
                 onClick = { onSelectMode(true, false) },
-                modifier = Modifier.weight(1f),
             )
             QuickLogModeSegment(
                 label = "Log & Add",
                 selected = !addToListOnly && !addToWant,
                 onClick = { onSelectMode(false, false) },
-                modifier = Modifier.weight(1f),
             )
             QuickLogModeSegment(
                 label = "Want & Add",
                 selected = !addToListOnly && addToWant,
                 onClick = { onSelectMode(false, true) },
-                modifier = Modifier.weight(1f),
             )
         } else {
             QuickLogModeSegment(
                 label = "Log Diary",
                 selected = !addToWant,
                 onClick = { onSelectMode(false, false) },
-                modifier = Modifier.weight(1f),
             )
             QuickLogModeSegment(
                 label = "Want Queue",
                 selected = addToWant,
                 onClick = { onSelectMode(false, true) },
-                modifier = Modifier.weight(1f),
             )
         }
     }
 }
 
 @Composable
-private fun QuickLogModeSegment(
+private fun RowScope.QuickLogModeSegment(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val textColor = if (selected) colors.accentBlue else colors.textSecondary
-    val weight = if (selected) FontWeight.Medium else FontWeight.Normal
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .heightIn(min = 48.dp)
-                .clip(shape)
-                .background(bg)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.RadioButton
-                    this.selected = selected
-                }
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 13.sp,
-            fontWeight = weight,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    RocheSegmentedOption(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        cornerRadius = 7.dp,
+        fontSize = 13.sp,
+        modifier = Modifier.weight(1f),
+    )
 }
 
 internal fun creatorFieldLabelForKind(kind: EntryKind): String =

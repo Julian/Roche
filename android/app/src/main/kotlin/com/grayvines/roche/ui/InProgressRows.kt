@@ -3,20 +3,17 @@
 package com.grayvines.roche.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -44,14 +40,15 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
-import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -179,7 +176,7 @@ internal fun InProgressReaderRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (entry.hasThumbnailSource()) {
-            InProgressEntryThumbnail(entry = entry)
+            EntryLandscapeThumbnail(entry = entry, width = 52.dp, height = 38.dp)
         }
         InProgressReaderMetaColumn(entry = entry, modifier = Modifier.weight(1f))
         InProgressReaderActions(
@@ -338,7 +335,6 @@ private fun InProgressReaderOverflowMenu(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 @Suppress("LongParameterList")
 internal fun InProgressStartedCatalogRow(
@@ -353,49 +349,48 @@ internal fun InProgressStartedCatalogRow(
         rememberSaveable("${testTagPrefix}_cat_${item.entryId}") {
             mutableStateOf(false)
         }
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .combinedClickable(onClick = onOpen, onLongClick = { menuExpanded = true })
-                .semantics { role = Role.Button }
-                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp)
-                .testTag("${testTagPrefix}_${item.entryId}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CatalogCoverThumbnail(
-            thumbnailUrl = item.thumbnailUrl,
-            kind = item.kind,
-            size = 38.dp,
-            cornerRadius = 5.dp,
-        )
-        StartedCatalogMetaColumn(item = item, modifier = Modifier.weight(1f))
-        HeaderActionButton(
-            label = "✓ Done",
-            onClick = onFinish,
-            horizontalPadding = 10.dp,
-            modifier = Modifier.testTag("${testTagPrefix}_done_${item.entryId}"),
-        )
-        StartedCatalogOverflowMenu(
-            entryId = item.entryId,
-            title = item.title,
-            expanded = menuExpanded,
-            onExpandedChange = { menuExpanded = it },
-            onFinishAndRank = onFinishAndRank,
-            onSkip = onSkip,
-            testTagPrefix = testTagPrefix,
-        )
-    }
+    RocheCatalogEntryRow(
+        title = item.title,
+        onClick = onOpen,
+        onLongClick = { menuExpanded = true },
+        formatTitleMath = true,
+        titleMaxLines = 2,
+        titleLineHeight = 19.sp,
+        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+        metaSpacing = 3.dp,
+        modifier = Modifier.testTag("${testTagPrefix}_${item.entryId}"),
+        leadingContent = {
+            CatalogCoverThumbnail(
+                thumbnailUrl = item.thumbnailUrl,
+                kind = item.kind,
+                size = 38.dp,
+                cornerRadius = 5.dp,
+            )
+        },
+        subtitleContent = { StartedCatalogSubtitleDetails(item = item) },
+        trailingContent = {
+            HeaderActionButton(
+                label = "✓ Done",
+                onClick = onFinish,
+                horizontalPadding = 10.dp,
+                modifier = Modifier.testTag("${testTagPrefix}_done_${item.entryId}"),
+            )
+            StartedCatalogOverflowMenu(
+                entryId = item.entryId,
+                title = item.title,
+                expanded = menuExpanded,
+                onExpandedChange = { menuExpanded = it },
+                onFinishAndRank = onFinishAndRank,
+                onSkip = onSkip,
+                testTagPrefix = testTagPrefix,
+            )
+        },
+    )
 }
 
 @Composable
-private fun StartedCatalogMetaColumn(
-    item: DiaryEntryItem,
-    modifier: Modifier = Modifier,
-) {
+private fun StartedCatalogSubtitleDetails(item: DiaryEntryItem) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
     val subtitle =
         remember(item.creators, item.releaseYear, item.dateLabel) {
             buildList {
@@ -405,47 +400,35 @@ private fun StartedCatalogMetaColumn(
                 }
                 .joinToString(" · ")
         }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RocheMetaPill(text = "Started", textColor = colors.accentBlue)
+        RocheMetaPill(
+            text = item.kind.displayLabel,
+            textColor = colors.textSecondary,
+            backgroundColor = colors.surfaceElevated,
+            borderColor = colors.border,
+        )
+    }
+    if (subtitle.isNotBlank()) {
         Text(
-            text = remember(item.title) { formatInlineMathAnnotated(item.title) },
-            color = colors.textPrimary,
-            fontFamily = headlineFamily,
-            fontSize = 14.5.sp,
-            lineHeight = 19.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
+            text = subtitle,
+            color = colors.textMuted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RocheMetaPill(text = "Started", textColor = colors.accentBlue)
-            RocheMetaPill(
-                text = item.kind.displayLabel,
-                textColor = colors.textSecondary,
-                backgroundColor = colors.surfaceElevated,
-                borderColor = colors.border,
-            )
-        }
-        if (subtitle.isNotBlank()) {
-            Text(
-                text = subtitle,
-                color = colors.textMuted,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!item.notes.isNullOrBlank()) {
-            Text(
-                text = item.notes,
-                color = colors.textSecondary,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    }
+    if (!item.notes.isNullOrBlank()) {
+        Text(
+            text = item.notes,
+            color = colors.textSecondary,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -506,33 +489,6 @@ private fun InProgressBar(progressFraction: Float) {
                     .clip(shape)
                     .background(colors.accentBlue)
         )
-    }
-}
-
-@Composable
-private fun InProgressEntryThumbnail(entry: InboxEntry) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(5.dp)
-    val bitmap =
-        rememberEntryThumbnailBitmap(
-            primaryKey = entry.thumbnailMediaId,
-            fallbackKey = entry.effectiveThumbnailUrl,
-        )
-    Box(
-        modifier =
-            Modifier.size(width = 52.dp, height = 38.dp)
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
     }
 }
 

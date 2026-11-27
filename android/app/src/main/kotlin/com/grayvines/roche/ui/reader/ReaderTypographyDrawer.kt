@@ -18,19 +18,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +39,8 @@ import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.MainAction
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
+import com.grayvines.roche.ui.components.RocheCompactSegmentedOption
+import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -137,29 +136,18 @@ private fun ReaderThemeSwitch(
     currentTheme: ThemeMode,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ReaderFontOptionTab(
+    RocheSegmentedTrack(cornerRadius = 8.dp, innerPadding = 2.dp, spacing = 0.dp) {
+        RocheCompactSegmentedOption(
             label = "Dark",
             selected = currentTheme == ThemeMode.DARK,
             onClick = { onAction(MainAction.SetThemeMode(ThemeMode.DARK)) },
-            role = Role.RadioButton,
-            testTag = "reader_theme_dark_btn",
+            modifier = Modifier.testTag("reader_theme_dark_btn"),
         )
-        ReaderFontOptionTab(
+        RocheCompactSegmentedOption(
             label = "Light",
             selected = currentTheme == ThemeMode.LIGHT,
             onClick = { onAction(MainAction.SetThemeMode(ThemeMode.LIGHT)) },
-            role = Role.RadioButton,
-            testTag = "reader_theme_light_btn",
+            modifier = Modifier.testTag("reader_theme_light_btn"),
         )
     }
 }
@@ -263,68 +251,17 @@ private fun ReaderFontFamilySwitch(
     currentFont: HeadlineFont,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.background)
-                .border(1.dp, colors.border, shape)
-                .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ReaderFontOptionTab(
+    RocheSegmentedTrack(cornerRadius = 8.dp, innerPadding = 2.dp, spacing = 0.dp) {
+        RocheCompactSegmentedOption(
             label = "Serif",
             selected = currentFont == HeadlineFont.SERIF,
             onClick = { onAction(MainAction.SetHeadlineFont(HeadlineFont.SERIF)) },
-            role = Role.RadioButton,
         )
-        ReaderFontOptionTab(
+        RocheCompactSegmentedOption(
             label = "Sans",
             selected = currentFont == HeadlineFont.SANS,
             onClick = { onAction(MainAction.SetHeadlineFont(HeadlineFont.SANS)) },
-            role = Role.RadioButton,
         )
-    }
-}
-
-@Composable
-private fun ReaderFontOptionTab(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    role: Role = Role.Tab,
-    testTag: String? = null,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val fg = if (selected) colors.accentBlue else colors.textSecondary
-    val baseModifier =
-        Modifier.minimumInteractiveComponentSize()
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .semantics {
-                this.role = role
-                this.selected = selected
-            }
-            .let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
-    Box(contentAlignment = Alignment.Center, modifier = baseModifier) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 32.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = label,
-                color = fg,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            )
-        }
     }
 }
 
