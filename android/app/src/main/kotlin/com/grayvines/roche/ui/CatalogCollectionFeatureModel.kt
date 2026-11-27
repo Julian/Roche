@@ -3,8 +3,8 @@ package com.grayvines.roche.ui
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
+import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
@@ -86,7 +86,7 @@ private data class BrowseCatalogQueryKey(
 @Suppress("TooManyFunctions")
 internal class CatalogCollectionFeatureModel(
     private val scope: CoroutineScope,
-    private val repository: RocheRepository,
+    private val catalog: CatalogStore,
 ) {
     private val activeTierOverride = MutableStateFlow<Pair<String, Char?>?>(null)
     private val activeKindOverride = MutableStateFlow<Pair<String, EntryKind?>?>(null)
@@ -116,12 +116,13 @@ internal class CatalogCollectionFeatureModel(
     fun startObserving(
         snapshotFlow: Flow<RepositorySnapshot>,
         transientFlow: Flow<TransientUiState>,
+        searchFlow: Flow<SearchFeatureState>,
     ) {
         val revisionFlow = snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged()
         observeActiveListCollection(revisionFlow, transientFlow)
         observeStarredCollection(revisionFlow, transientFlow)
         observeActiveWantQueue(snapshotFlow, transientFlow)
-        observeCatalogBrowseSearch(snapshotFlow, transientFlow)
+        observeCatalogBrowseSearch(snapshotFlow, searchFlow)
     }
 
     fun setCollectionTierFilter(collectionId: String?, tier: Char?) {
@@ -297,7 +298,7 @@ internal class CatalogCollectionFeatureModel(
         val offset = if (canAppend) prev.entries.size else 0
         val limit = if (canAppend) params.pageLimit - prev.entries.size else params.pageLimit
         val loaded = runSuspendCatching {
-            repository.catalog.loadCollectionPage(
+            catalog.loadCollectionPage(
                 collectionIdOrSlug = STARRED_COLLECTION_ID,
                 kindFilters = params.kindFilters,
                 limit = limit,
@@ -387,7 +388,7 @@ internal class CatalogCollectionFeatureModel(
         targetFlow: MutableStateFlow<CatalogCollectionUiState>,
     ) {
         val result = runSuspendCatching {
-            repository.catalog.loadCollectionPage(
+            catalog.loadCollectionPage(
                 collectionIdOrSlug = collectionIdOrSlug,
                 limit = WANT_QUEUE_FULL_LIMIT,
                 offset = 0,
@@ -409,14 +410,14 @@ internal class CatalogCollectionFeatureModel(
 
     private fun observeCatalogBrowseSearch(
         snapshotFlow: Flow<RepositorySnapshot>,
-        transientFlow: Flow<TransientUiState>,
+        searchFlow: Flow<SearchFeatureState>,
     ) {
         val browseKeyFlow =
             combine(
                     snapshotFlow
                         .map { it.catalogRevisionStamp to it.catalog.globalTiers }
                         .distinctUntilChanged(),
-                    transientFlow
+                    searchFlow
                         .map { it.isSearchOpen && it.searchQuery.isBlank() }
                         .distinctUntilChanged(),
                     browseCatalogLimit,
@@ -433,7 +434,7 @@ internal class CatalogCollectionFeatureModel(
 
     private suspend fun refreshCatalogBrowse(key: BrowseCatalogQueryKey) {
         val result = runSuspendCatching {
-            repository.catalog.searchCatalogEntries(
+            catalog.searchCatalogEntries(
                 rawQuery = "",
                 includeWhenBlank = true,
                 limit = key.limit,
@@ -496,7 +497,7 @@ internal class CatalogCollectionFeatureModel(
         val offset = if (canAppend) prev.entries.size else 0
         val limit = if (canAppend) params.pageLimit - prev.entries.size else params.pageLimit
         val loaded = runSuspendCatching {
-            repository.catalog.loadCollectionPage(
+            catalog.loadCollectionPage(
                 collectionIdOrSlug = colId,
                 tierFilter = params.tierFilter,
                 kindFilter = params.kindFilter,

@@ -1,8 +1,9 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.SyncManager
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.matchesInboxFilter
 import com.grayvines.roche.model.FeedItem
@@ -75,7 +76,8 @@ internal data class InboxFeedsDerivedState(
 
 internal class InboxFeedsFeatureModel(
     private val scope: CoroutineScope,
-    private val repository: RocheRepository,
+    private val inbox: InboxRepository,
+    private val sync: SyncManager,
 ) {
     private val _isManualRefreshing = MutableStateFlow(false)
     val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
@@ -83,15 +85,15 @@ internal class InboxFeedsFeatureModel(
     private val _offlineSizes = MutableStateFlow(OfflineCacheSizes())
     val offlineSizes: StateFlow<OfflineCacheSizes> = _offlineSizes.asStateFlow()
 
-    val syncStatus: StateFlow<SyncStatusState> = repository.syncStatus
+    val syncStatus: StateFlow<SyncStatusState> = sync.syncStatus
 
     val syncAndOfflineMetaFlow: Flow<SyncAndOfflineMeta> =
         combine(
             offlineSizes,
             syncStatus,
             isManualRefreshing,
-            repository.isSyncActive,
-            repository.inFlightOfflineEntryIds,
+            sync.isSyncActive,
+            inbox.inFlightOfflineEntryIds,
         ) { _, _, _, _, _ ->
             currentSyncAndOfflineMeta()
         }
@@ -101,8 +103,8 @@ internal class InboxFeedsFeatureModel(
             offlineSizes = offlineSizes.value,
             syncStatus = syncStatus.value,
             isManualRefreshing = isManualRefreshing.value,
-            isSyncActive = repository.isSyncActive.value,
-            inFlightOfflineEntryIds = repository.inFlightOfflineEntryIds.value,
+            isSyncActive = sync.isSyncActive.value,
+            inFlightOfflineEntryIds = inbox.inFlightOfflineEntryIds.value,
         )
 
     fun startObservingOfflineSizes(snapshotFlow: Flow<RepositorySnapshot>) {
@@ -115,7 +117,7 @@ internal class InboxFeedsFeatureModel(
                         _offlineSizes.value = OfflineCacheSizes()
                     } else {
                         val byId = runSuspendCatching {
-                            repository.cachedItemBytesByEntryId()
+                            inbox.cachedItemBytesByEntryId()
                         }
                             .getOrDefault(emptyMap())
                         _offlineSizes.value =
@@ -132,7 +134,7 @@ internal class InboxFeedsFeatureModel(
     fun refreshOfflineSizes() {
         scope.launch {
             val byId = runSuspendCatching {
-                repository.cachedItemBytesByEntryId()
+                inbox.cachedItemBytesByEntryId()
             }
                 .getOrDefault(emptyMap())
             val total = byId.values.sum()

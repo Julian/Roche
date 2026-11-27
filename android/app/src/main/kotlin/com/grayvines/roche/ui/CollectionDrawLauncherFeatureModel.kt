@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import kotlinx.coroutines.CoroutineScope
@@ -31,9 +30,9 @@ internal fun CollectionDrawSnapshot.musicResolveKey(): String = entryId.ifBlank 
 
 internal data class CatalogProjections(val catalog: CatalogSnapshot = CatalogSnapshot())
 
-internal class CatalogRankFeatureModel(
+internal class CollectionDrawLauncherFeatureModel(
     private val scope: CoroutineScope,
-    private val repository: RocheRepository,
+    private val resolveStreaming: suspend (CollectionDrawSnapshot) -> CollectionDrawSnapshot,
 ) {
     private var musicResolveJob: Job? = null
 
@@ -74,9 +73,7 @@ internal class CatalogRankFeatureModel(
         musicResolveJob = scope.launch {
             try {
                 val resolved = runSuspendCatching {
-                    withTimeoutOrNull(ALBUM_RESOLVE_TIMEOUT_MS) {
-                        repository.resolveCollectionDrawStreaming(draw)
-                    }
+                    withTimeoutOrNull(ALBUM_RESOLVE_TIMEOUT_MS) { resolveStreaming(draw) }
                 }
                 val enriched = resolved.getOrNull() ?: draw
                 _drawLaunchEffects.trySend(

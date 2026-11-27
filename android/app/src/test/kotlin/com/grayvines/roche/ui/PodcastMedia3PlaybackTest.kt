@@ -503,17 +503,17 @@ class PodcastMedia3PlaybackTest {
                 TransientUiState(),
                 MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.UP_NEXT),
             )
-        assertEquals(PlayerDrawerTab.UP_NEXT, opened.activePlayerDrawerTab)
+        assertEquals(PlayerDrawerTab.UP_NEXT, opened.activeModal.playerDrawerTab)
 
         val retapped =
             reduceUiAction(
                 opened,
                 MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.UP_NEXT),
             )
-        assertEquals(PlayerDrawerTab.UP_NEXT, retapped.activePlayerDrawerTab)
+        assertEquals(PlayerDrawerTab.UP_NEXT, retapped.activeModal.playerDrawerTab)
 
         val closed = reduceUiAction(retapped, MainAction.SelectPlayerDrawerTab(null))
-        assertNull(closed.activePlayerDrawerTab)
+        assertNull(closed.activeModal.playerDrawerTab)
         assertTrue(MainUiState(activePlayerDrawerTab = PlayerDrawerTab.UP_NEXT).hasOpenModalSheet)
         assertFalse(MainUiState(activePlayerDrawerTab = null).hasOpenModalSheet)
     }

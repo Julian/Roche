@@ -9,7 +9,7 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -54,16 +54,15 @@ class CatalogDetailAndSheetsTest {
                 ),
             )
         assertNull(prefilled.catalogDetailEntryId)
-        assertTrue(prefilled.isQuickLogSheetOpen)
-        assertEquals(EntryKind.ALBUM, prefilled.quickLogPrefillKind)
-        assertEquals("21", prefilled.quickLogPrefillTitle)
-        assertEquals("Adele", prefilled.quickLogPrefillCreators)
-        assertEquals(2011, prefilled.quickLogPrefillReleaseYear)
+        val quickLog = prefilled.activeModal.quickLog
+        assertNotNull(quickLog)
+        assertEquals(EntryKind.ALBUM, quickLog?.prefillKind)
+        assertEquals("21", quickLog?.prefillTitle)
+        assertEquals("Adele", quickLog?.prefillCreators)
+        assertEquals(2011, quickLog?.prefillReleaseYear)
 
         val closedQuick = reduceUiAction(prefilled, MainAction.CloseQuickLogSheet)
-        assertFalse(closedQuick.isQuickLogSheetOpen)
-        assertNull(closedQuick.quickLogPrefillKind)
-        assertEquals("", closedQuick.quickLogPrefillTitle)
+        assertNull(closedQuick.activeModal.quickLog)
 
         val openedEdit = reduceUiAction(closedQuick, MainAction.OpenEditEntrySheet("paper-1"))
         assertEquals("paper-1", openedEdit.editingCatalogEntryId)

@@ -268,18 +268,35 @@ class UiReviewFixesTest {
 
         assertEquals(articleFull.contentHtml, state.activeReaderEntry?.contentHtml)
         assertEquals(podcastFull.contentHtml, state.resolveActivePlayerEntry("pod-1")?.contentHtml)
+    }
 
-        val closed =
-            reduceUiAction(
-                TransientUiState(
-                    selectedReaderEntryId = "article-1",
-                    readerContent = articleFull,
-                    activePlayerNotesContent = podcastFull,
-                ),
-                MainAction.CloseReader,
-            )
-        assertNull(closed.readerContent)
-        assertEquals(podcastFull, closed.activePlayerNotesContent)
+    @Test
+    fun `ReaderFeatureModel closeReader preserves activePlayerNotesContent`(
+        @TempDir tempDir: File
+    ) = runTest {
+        val env = TestRocheEnv(tempDir)
+        try {
+            val articleFull = ReaderItemContent("article-1", "<p>Full body</p>", "Full body")
+            val podcastFull = ReaderItemContent("pod-1", "<p>Show notes</p>", "Show notes")
+            val readerFeature =
+                ReaderFeatureModel(
+                    scope = backgroundScope,
+                    inbox = env.repository.inbox,
+                    activePlayerIdProvider = { "pod-1" },
+                    onActivePlayerNotesUpdated = { _, _ -> },
+                    initialState =
+                        ReaderFeatureState(
+                            selectedReaderEntryId = "article-1",
+                            readerContent = articleFull,
+                            activePlayerNotesContent = podcastFull,
+                        ),
+                )
+            readerFeature.closeReader()
+            assertNull(readerFeature.state.value.readerContent)
+            assertEquals(podcastFull, readerFeature.state.value.activePlayerNotesContent)
+        } finally {
+            env.close()
+        }
     }
 
     @Suppress("LongParameterList")
@@ -584,19 +601,33 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `CloseSearch clears query and removes Search key from derived back stack`() {
-        val openState = MainUiState(isSearchOpen = true, searchQuery = "distributed systems")
-        assertTrue(RocheNavKey.Search in deriveRocheBackStack(openState))
+    fun `CloseSearch clears query and removes Search key from derived back stack`(
+        @TempDir tempDir: File
+    ) = runTest {
+        val env = TestRocheEnv(tempDir)
+        try {
+            val openState = MainUiState(isSearchOpen = true, searchQuery = "distributed systems")
+            assertTrue(RocheNavKey.Search in deriveRocheBackStack(openState))
 
-        val closedTransient =
-            reduceUiAction(
-                TransientUiState(isSearchOpen = true, searchQuery = "distributed systems"),
-                MainAction.CloseSearch,
-            )
-        assertFalse(closedTransient.isSearchOpen)
-        assertEquals("", closedTransient.searchQuery)
-        val closedUi = MainUiState(isSearchOpen = false, searchQuery = "")
-        assertFalse(RocheNavKey.Search in deriveRocheBackStack(closedUi))
+            val searchFeature =
+                SearchFeatureModel(
+                    scope = backgroundScope,
+                    inbox = env.repository.inbox,
+                    catalog = env.repository.catalog,
+                    initialState =
+                        SearchFeatureState(
+                            isSearchOpen = true,
+                            searchQuery = "distributed systems",
+                        ),
+                )
+            searchFeature.closeSearch()
+            assertFalse(searchFeature.state.value.isSearchOpen)
+            assertEquals("", searchFeature.state.value.searchQuery)
+            val closedUi = MainUiState(isSearchOpen = false, searchQuery = "")
+            assertFalse(RocheNavKey.Search in deriveRocheBackStack(closedUi))
+        } finally {
+            env.close()
+        }
     }
 
     @Test

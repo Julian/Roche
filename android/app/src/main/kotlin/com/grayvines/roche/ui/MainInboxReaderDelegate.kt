@@ -13,9 +13,14 @@ import com.grayvines.roche.model.InboxFilter
 import kotlinx.coroutines.flow.first
 
 @Suppress("TooManyFunctions")
-internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
+internal class MainInboxReaderDelegate(
+    private val host: InboxReaderHost,
+    private val queueFeature: QueueFeatureModel,
+    private val readerFeature: ReaderFeatureModel,
+    private val searchFeature: SearchFeatureModel,
+    private val boardsFeature: BoardsFeatureModel,
+) {
     internal val inFlightStarCounts = mutableMapOf<String, Int>()
-    private val queueDelegate = MainQueueActionsDelegate(host)
 
     internal suspend fun execute(action: MainAction.InboxReaderMutation) {
         when (action) {
@@ -34,7 +39,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
             is MainAction.ToggleReadState -> performToggleReadState(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
-            MainAction.EvictPlayedOfflineEntries -> performEvictPlayedOffline(host)
+            MainAction.EvictPlayedOfflineEntries -> queueFeature.evictPlayedOffline()
             is MainAction.ToggleTagOnEntry ->
                 host.repository.toggleTagOnItem(itemId = action.entryId, tagName = action.tagName)
             is MainAction.UpdateReadProgress ->
@@ -88,8 +93,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         host.updateTransient {
             it.copy(
                 isPlayerFullscreenOpen = false,
-                isPlayerSpeedSheetOpen = false,
-                activePlayerDrawerTab = null,
+                activeModal = it.activeModal.clearIfPlayerSheet(),
             )
         }
     }
@@ -116,13 +120,13 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
                 performSetFeedAutoDownload(action.feedId, action.enabled)
             is MainAction.SetFeedPlaybackSpeed ->
                 performSetFeedPlaybackSpeed(action.feedId, action.speed)
-            is MainAction.ToggleQueueMembership -> queueDelegate.toggleMembership(action.entryId)
-            is MainAction.AddToQueue -> queueDelegate.addToQueue(action.entryId, action.playNext)
+            is MainAction.ToggleQueueMembership -> queueFeature.toggleMembership(action.entryId)
+            is MainAction.AddToQueue -> queueFeature.addToQueue(action.entryId, action.playNext)
             is MainAction.RemoveFromQueue ->
-                queueDelegate.removeFromQueue(action.entryId, showBanner = true)
-            is MainAction.MoveQueueItemUp -> queueDelegate.moveUp(action.entryId)
-            is MainAction.MoveQueueItemToTop -> queueDelegate.moveToTop(action.entryId)
-            is MainAction.ReorderQueue -> queueDelegate.reorder(action.orderedEntryIds)
+                queueFeature.removeFromQueue(action.entryId, showBanner = true)
+            is MainAction.MoveQueueItemUp -> queueFeature.moveUp(action.entryId)
+            is MainAction.MoveQueueItemToTop -> queueFeature.moveToTop(action.entryId)
+            is MainAction.ReorderQueue -> queueFeature.reorder(action.orderedEntryIds)
         }
     }
 
@@ -137,17 +141,14 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
                 toggleIfCurrent = !openFullscreen,
             )
         if (played) {
-            host.updateTransient { current ->
-                if (openFullscreen) {
-                    current.copy(
-                        selectedReaderEntryId = null,
-                        readerContent = current.readerContent?.takeIf { it.itemId == entryId },
-                        contextSheetEntryId = null,
-                        isPlayerFullscreenOpen = true,
-                        activePlayerDrawerTab = null,
-                    )
-                } else {
-                    current.copy(contextSheetEntryId = null)
+            if (openFullscreen) {
+                readerFeature.closeReaderKeepingNotesFor(entryId)
+                host.updateTransient { current ->
+                    current.copy(isPlayerFullscreenOpen = true, activeModal = null)
+                }
+            } else {
+                host.updateTransient { current ->
+                    current.copy(activeModal = current.activeModal.clearEntryContext())
                 }
             }
         }
@@ -160,7 +161,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
             host.updateTransient {
                 it.copy(
                     isPlayerFullscreenOpen = true,
-                    activePlayerDrawerTab = null,
+                    activeModal = it.activeModal.clearIfPlayerSheet(),
                 )
             }
         }
@@ -240,7 +241,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         val isRead = host.repository.toggleReadState(entryId)
         host.updateTransient {
             it.copy(
-                contextSheetEntryId = null,
+                activeModal = it.activeModal.clearEntryContext(),
                 undoEvent = null,
                 statusBanner = if (isRead) "Marked as read" else "Marked as unread",
                 messageSequence = it.messageSequence + 1,
@@ -253,9 +254,9 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         val wasCached = prevEntry?.isCachedOffline == true
         val cached = host.repository.toggleOfflineCache(entryId)
         host.refreshOfflineSizes()
-        if (cached && host.currentTransientState().selectedReaderEntryId == entryId) {
+        if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
             host.repository.hydrateItemContentIfNeeded(entryId)?.let { content ->
-                host.applyReaderContentIfActive(entryId, content)
+                readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
         val entry = host.latestEntries().firstOrNull { it.id == entryId } ?: prevEntry
@@ -285,9 +286,9 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         val prevEntry = host.latestEntries().firstOrNull { it.id == entryId }
         val cached = host.repository.cacheEntryOffline(entryId)
         host.refreshOfflineSizes()
-        if (cached && host.currentTransientState().selectedReaderEntryId == entryId) {
+        if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
             host.repository.hydrateItemContentIfNeeded(entryId)?.let { content ->
-                host.applyReaderContentIfActive(entryId, content)
+                readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
         val entry = host.latestEntries().firstOrNull { it.id == entryId } ?: prevEntry
@@ -320,17 +321,10 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         val wasFinished = snapshot?.wasFinished ?: entry.isFinished
         val previousProgress = snapshot?.previousProgress ?: entry.readProgress
         val label = resolveDismissSnackbarLabel(entry, targetDismiss, wasFinished)
+        readerFeature.clearIfEntryMatches(entry.id)
         host.updateTransient { current ->
-            val nextReaderId =
-                if (current.selectedReaderEntryId == entry.id) {
-                    null
-                } else {
-                    current.selectedReaderEntryId
-                }
             current.copy(
-                selectedReaderEntryId = nextReaderId,
-                readerContent = nextReaderId?.let { current.readerContent },
-                contextSheetEntryId = null,
+                activeModal = current.activeModal.clearEntryContext(),
                 statusBanner = null,
                 messageSequence = current.messageSequence + 1,
                 undoEvent =
@@ -408,7 +402,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
                 host.showStatusMessage(msg)
             }
             is UndoActionKind.RestoreQueueItem -> {
-                restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
+                queueFeature.restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
                 host.showStatusMessage("Restored to Audio Up Next")
             }
             is UndoActionKind.RestoreOfflineCache -> {
@@ -419,33 +413,21 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
             }
             is UndoActionKind.RestoreBoardDismiss -> {
                 host.repository.undismissBoardItem(kind.boardId, kind.externalId)
-                host.updateTransient { current ->
-                    patchBoardItemInTransient(current, kind.boardId, kind.externalId) {
-                        it.copy(dismissedAt = null)
-                    }
-                }
+                boardsFeature.restoreDismissedBoardItem(kind.boardId, kind.externalId)
                 host.showStatusMessage("Restored story")
             }
         }
     }
 
-    private suspend fun restoreQueueItemAtIndex(entryId: String, previousIndex: Int) {
-        host.settingsRepository.update { current ->
-            val next = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            next.add(previousIndex.coerceIn(0, next.size), entryId)
-            current.copy(queueItemIds = next)
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-    }
-
     private suspend fun performArchiveVisibleEntries() {
         val local = host.currentTransientState()
+        val searchQuery = searchFeature.state.value.searchQuery
         val entries = applyOptimisticFavorites(host.latestEntries(), local.optimisticFavorites)
         val visible =
             RocheRepository.filterEntries(
                 entries = entries,
                 filter = local.activeFilter,
-                searchQuery = local.searchQuery,
+                searchQuery = searchQuery,
                 selectedTag = local.selectedTag,
                 selectedFeedId = local.selectedFeedId,
             )
@@ -458,7 +440,7 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
                 allUnread =
                     local.selectedFeedId == null &&
                         local.selectedTag == null &&
-                        local.searchQuery.isBlank() &&
+                        searchQuery.isBlank() &&
                         local.activeFilter == InboxFilter.UNREAD,
             )
         if (snapshots.isEmpty()) return
@@ -503,18 +485,13 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
                 } else {
                     AddSheetMode.WANT_TO_READ
                 }
-        host.cancelDeepSearch()
+        searchFeature.closeSearch()
+        readerFeature.closeReader()
         host.updateTransient {
-            it.clearSearch()
-                .copy(
-                    isAddSheetOpen = false,
-                    prefilledShareUrl = "",
-                    prefilledShareTitle = "",
-                    prefilledShareIsFeed = false,
-                    selectedReaderEntryId = null,
-                    readerContent = null,
-                    undoEvent = null,
-                )
+            it.copy(
+                activeModal = it.activeModal.clearAddSheet(),
+                undoEvent = null,
+            )
         }
         if (resolvedMode == AddSheetMode.SUBSCRIBE_FEED) {
             performSubscribeFeedAction(cleanUrl, titleOverride, feedType)
@@ -616,150 +593,3 @@ internal class MainInboxReaderDelegate(private val host: InboxReaderHost) {
         }
     }
 }
-
-internal class MainQueueActionsDelegate(private val host: InboxReaderHost) {
-    suspend fun toggleMembership(entryId: String) {
-        val inQueue = entryId in host.settingsRepository.settings.first().queueItemIds
-        if (inQueue) {
-            removeFromQueue(entryId, showBanner = true)
-        } else {
-            addToQueue(entryId, playNext = false)
-        }
-    }
-
-    suspend fun addToQueue(entryId: String, playNext: Boolean) {
-        val targetEntry = host.latestEntries().firstOrNull { it.id == entryId }
-        if (targetEntry == null || !targetEntry.isPlayableAudio) {
-            host.updateTransient { it.copy(contextSheetEntryId = null) }
-            return
-        }
-        val activeAudioId = host.playerController.state.value.currentEntryId
-        host.settingsRepository.update { current ->
-            val withoutTarget = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            if (playNext) {
-                val insertIndex =
-                    if (activeAudioId != null && withoutTarget.firstOrNull() == activeAudioId) {
-                        1
-                    } else {
-                        0
-                    }
-                withoutTarget.add(insertIndex.coerceAtMost(withoutTarget.size), entryId)
-            } else {
-                withoutTarget.add(entryId)
-            }
-            current.copy(queueItemIds = withoutTarget)
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-        host.updateTransient { it.copy(contextSheetEntryId = null) }
-        host.showStatusMessage(if (playNext) "Queued to play next" else "Added to Audio Up Next")
-    }
-
-    suspend fun removeFromQueue(entryId: String, showBanner: Boolean) {
-        var previousIndex = -1
-        host.settingsRepository.update { current ->
-            previousIndex = current.queueItemIds.indexOf(entryId)
-            current.copy(queueItemIds = current.queueItemIds.filterNot { it == entryId })
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-        host.updateTransient { it.copy(contextSheetEntryId = null) }
-        if (showBanner && previousIndex >= 0) {
-            val titlePart =
-                host
-                    .latestEntries()
-                    .firstOrNull { it.id == entryId }
-                    ?.title
-                    ?.take(SNACKBAR_TITLE_LIMIT)
-                    ?.let { " · $it" }
-                    .orEmpty()
-            host.showUndoAction(
-                UndoActionEvent(
-                    message = "Removed from Audio Up Next$titlePart",
-                    kind = UndoActionKind.RestoreQueueItem(entryId, previousIndex),
-                )
-            )
-        } else if (showBanner) {
-            host.showStatusMessage("Removed from Audio Up Next")
-        }
-    }
-
-    suspend fun moveUp(entryId: String) {
-        host.settingsRepository.update { current ->
-            val list = current.queueItemIds.toMutableList()
-            val idx = list.indexOf(entryId)
-            if (idx > 0) {
-                val prev = list[idx - 1]
-                list[idx - 1] = entryId
-                list[idx] = prev
-            }
-            current.copy(queueItemIds = list)
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-    }
-
-    suspend fun moveToTop(entryId: String) {
-        val activeAudioId = host.playerController.state.value.currentEntryId
-        host.settingsRepository.update { current ->
-            val withoutTarget = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            val targetIdx =
-                if (activeAudioId != null && withoutTarget.firstOrNull() == activeAudioId) {
-                    1
-                } else {
-                    0
-                }
-            withoutTarget.add(targetIdx.coerceAtMost(withoutTarget.size), entryId)
-            current.copy(queueItemIds = withoutTarget)
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-        host.showStatusMessage("Moved to top of Audio Up Next")
-    }
-
-    suspend fun reorder(orderedVisibleIds: List<String>) {
-        host.settingsRepository.update { current ->
-            val next = applyVisibleQueueReorder(current.queueItemIds, orderedVisibleIds)
-            if (next == current.queueItemIds) current else current.copy(queueItemIds = next)
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
-    }
-}
-
-internal fun applyVisibleQueueReorder(
-    currentQueueIds: List<String>,
-    orderedVisibleIds: List<String>,
-): List<String> {
-    val currentSet = currentQueueIds.toHashSet()
-    val validReordered = orderedVisibleIds.distinct().filter { it in currentSet }
-    if (validReordered.size <= 1) return currentQueueIds
-    val reorderedSet = validReordered.toHashSet()
-    val iterator = validReordered.iterator()
-    return currentQueueIds.map { existingId ->
-        if (existingId in reorderedSet && iterator.hasNext()) {
-            iterator.next()
-        } else {
-            existingId
-        }
-    }
-}
-
-internal suspend fun performEvictPlayedOffline(host: InboxReaderHost) {
-    val targets =
-        host.latestEntries().filter { it.isCachedOffline && isPlayedOrReadOfflineEntry(it) }
-    if (targets.isEmpty()) {
-        host.showStatusMessage("No played or read offline copies to remove")
-        return
-    }
-    var removedCount = 0
-    for (entry in targets) {
-        runSuspendCatching { host.repository.removeOfflineCache(entry.id) }
-            .onSuccess { removedCount += 1 }
-    }
-    host.refreshOfflineSizes()
-    val noun = if (removedCount == 1) "copy" else "copies"
-    host.showStatusMessage("Removed $removedCount played/read offline $noun")
-}
-
-internal fun isPlayedOrReadOfflineEntry(entry: InboxEntry): Boolean =
-    entry.isArchived ||
-        entry.isRead ||
-        entry.isPlayableAudio && entry.readProgress >= PLAYED_OFFLINE_THRESHOLD
-
-private const val PLAYED_OFFLINE_THRESHOLD = 0.90

@@ -412,7 +412,7 @@ class CatalogRankAndDiaryFlowsTest {
                         existingEntryId = albumId,
                     ),
                 )
-            assertEquals(albumId, quickLogState.quickLogExistingEntryId)
+            assertEquals(albumId, quickLogState.activeModal.quickLog?.existingEntryId)
             uiJob.cancel()
         }
 

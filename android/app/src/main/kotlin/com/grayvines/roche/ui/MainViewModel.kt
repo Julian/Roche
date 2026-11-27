@@ -1,23 +1,18 @@
 package com.grayvines.roche.ui
 
-import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
-import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
-import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
-import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.NoOpAudioPlayerBackend
@@ -95,44 +90,75 @@ class MainViewModel(
     private val inboxFeedsFeature =
         InboxFeedsFeatureModel(
             scope = viewModelScope,
-            repository = repository,
+            inbox = repository.inbox,
+            sync = repository.sync,
         )
-    private val readerFeature =
+    internal val readerFeature =
         ReaderFeatureModel(
             scope = viewModelScope,
-            repository = repository,
-            transientState = transientState,
+            inbox = repository.inbox,
             activePlayerIdProvider = { playerController.state.value.currentEntryId },
             onActivePlayerNotesUpdated = ::refreshActivePlayerChapters,
+            onActivePlayerCleared = ::handleActivePlayerCleared,
+            initialState = restoredNavState?.toInitialReaderState() ?: ReaderFeatureState(),
         )
-    private val catalogRankFeature =
-        CatalogRankFeatureModel(
+    private val drawLauncherFeature =
+        CollectionDrawLauncherFeatureModel(
             scope = viewModelScope,
-            repository = repository,
+            resolveStreaming = repository::resolveCollectionDrawStreaming,
         )
-    private val diaryFeature =
-        DiaryFeatureModel(
-            scope = viewModelScope,
-            repository = repository,
-        )
+    private val diaryFeature = DiaryFeatureModel(viewModelScope, repository.catalog)
     private val catalogCollectionFeature =
-        CatalogCollectionFeatureModel(
-            scope = viewModelScope,
-            repository = repository,
-        )
-    private val catalogDetailFeature =
-        CatalogDetailFeatureModel(
-            scope = viewModelScope,
-            repository = repository,
-        )
-    private val searchFeature =
+        CatalogCollectionFeatureModel(viewModelScope, repository.catalog)
+    private val catalogDetailFeature = CatalogDetailFeatureModel(viewModelScope, repository.catalog)
+    internal val searchFeature =
         SearchFeatureModel(
             scope = viewModelScope,
-            repository = repository,
-            transientState = transientState,
+            inbox = repository.inbox,
+            catalog = repository.catalog,
+            initialState = restoredNavState?.toInitialSearchState() ?: SearchFeatureState(),
+        )
+    internal val boardsFeature =
+        BoardsFeatureModel(
+            scope = viewModelScope,
+            boardRepository = repository.boards,
+            catalog = repository.catalog,
+            latestSnapshot = { repository.latestSnapshot },
+            onCloseBoardContext = { bId, extId ->
+                updateActiveModal { it.clearBoardContextIfMatching(bId, extId) }
+            },
+            onCloseDeletedBoardModals = { bId ->
+                updateActiveModal { it.clearForDeletedBoard(bId) }
+            },
+            onCloseAddBoardSheet = { updateActiveModal { it.clearAddBoard() } },
+            onCloseEditBoardSheetIfMatching = { bId ->
+                updateActiveModal { it.clearEditBoardIfMatching(bId) }
+            },
+            onShowStatusMessage = ::showStatusMessage,
+            onShowUndoAction = ::showUndoAction,
+            initialState = restoredNavState?.toInitialBoardsState() ?: BoardsFeatureState(),
+        )
+    private val rankSessionFeature =
+        RankSessionFeatureModel(
+            catalog = repository.catalog,
+            settingsRepository = settingsRepository,
+            onShowStatusMessage = ::showStatusMessage,
+            onSessionOpened = { updateActiveModal { it.closeCatalogDetail() } },
+        )
+    private val queueFeature =
+        QueueFeatureModel(
+            inbox = repository.inbox,
+            settingsRepository = settingsRepository,
+            playerController = playerController,
+            playbackOrchestrator = playbackOrchestrator,
+            latestEntries = ::latestEntries,
+            onCloseContextSheet = { updateActiveModal { it.clearEntryContext() } },
+            onShowStatusMessage = ::showStatusMessage,
+            onShowUndoAction = ::showUndoAction,
+            onRefreshOfflineSizes = ::refreshOfflineSizes,
         )
 
-    val drawLaunchEffects: Flow<CollectionDrawLaunchEffect> = catalogRankFeature.drawLaunchEffects
+    val drawLaunchEffects: Flow<CollectionDrawLaunchEffect> = drawLauncherFeature.drawLaunchEffects
 
     private val onDemandCatalogMetaFlow =
         combine(
@@ -147,20 +173,31 @@ class MainViewModel(
 
     private val catalogDetailAuxFlow =
         combine(
-            catalogDetailFeature.detailState,
+            catalogDetailFeature.loadedState,
             catalogDetailFeature.editingEntryState,
             catalogCollectionFeature.catalogBrowseState,
         ) { _, _, _ ->
             Unit
         }
 
+    private val featureSlicesFlow =
+        combine(
+            readerFeature.state,
+            searchFeature.state,
+            boardsFeature.state,
+            rankSessionFeature.session,
+        ) { _, _, _, _ ->
+            currentFeatureSlices()
+        }
+
     private val auxUiMetaFlow =
         combine(
-            catalogRankFeature.resolvingMusicEntryId,
+            drawLauncherFeature.resolvingMusicEntryId,
             settingsFeature.settingsHubResetTick,
             onDemandCatalogMetaFlow,
             catalogDetailAuxFlow,
-        ) { _, _, _, _ ->
+            featureSlicesFlow,
+        ) { _, _, _, _, _ ->
             currentAuxUiMeta()
         }
 
@@ -180,6 +217,7 @@ class MainViewModel(
                     snapshot = snapshot,
                     settings = settings,
                     local = transientState.value,
+                    features = currentFeatureSlices(),
                     syncMeta = inboxFeedsFeature.currentSyncAndOfflineMeta(),
                     auxMeta = currentAuxUiMeta(),
                 )
@@ -196,16 +234,23 @@ class MainViewModel(
         )
 
     private val delegateHost = MainViewModelHost(this)
-    private val inboxReaderDelegate = MainInboxReaderDelegate(delegateHost)
+    private val inboxReaderDelegate =
+        MainInboxReaderDelegate(
+            host = delegateHost,
+            queueFeature = queueFeature,
+            readerFeature = readerFeature,
+            searchFeature = searchFeature,
+            boardsFeature = boardsFeature,
+        )
     private val syncFeedDelegate = MainSyncFeedDelegate(delegateHost)
-    private val catalogActionsDelegate = MainCatalogActionsDelegate(delegateHost)
-    private val boardsDelegate = MainBoardsDelegate(delegateHost, viewModelScope)
+    private val catalogActionsDelegate =
+        MainCatalogActionsDelegate(delegateHost, rankSessionFeature)
 
     init {
         savedStateHandle?.setSavedStateProvider(SAVED_NAV_STATE_KEY) {
             encodeToSavedState(
                 SavedNavigationUiState.serializer(),
-                transientState.value.toSavedNavigationUiState(),
+                currentSavedNavigationState(),
             )
         }
         playerController.setUiErrorListener(uiErrorListener)
@@ -230,10 +275,12 @@ class MainViewModel(
         catalogCollectionFeature.startObserving(
             snapshotFlow = sharedSnapshotFlow,
             transientFlow = transientState,
+            searchFlow = searchFeature.state,
         )
         catalogDetailFeature.startObserving(
             snapshotFlow = sharedSnapshotFlow,
-            transientFlow = transientState,
+            detailStackFlow = transientState.map { it.catalogDetailStack },
+            editingEntryIdFlow = transientState.map { it.editingCatalogEntryId },
         )
         viewModelScope.launch {
             migrateLegacyNonAudioQueue(
@@ -248,92 +295,89 @@ class MainViewModel(
         restoredNavState?.let(::restoreNavigationSideEffects)
     }
 
-    private fun currentOnDemandCatalogUiState(): OnDemandCatalogUiState =
-        OnDemandCatalogUiState(
+    private fun updateActiveModal(transform: (ActiveModalSheet?) -> ActiveModalSheet?) {
+        transientState.update { current ->
+            val nextModal = transform(current.activeModal)
+            if (nextModal !== current.activeModal) {
+                current.copy(activeModal = nextModal)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun handleActivePlayerCleared() {
+        transientState.update { current ->
+            val nextModal = current.activeModal.clearIfPlayerSheet()
+            if (current.isPlayerFullscreenOpen || nextModal !== current.activeModal) {
+                current.copy(isPlayerFullscreenOpen = false, activeModal = nextModal)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun currentSavedNavigationState(): SavedNavigationUiState =
+        toSavedNavigationUiState(
+            local = transientState.value,
+            search = searchFeature.state.value,
+            reader = readerFeature.state.value,
+            boards = boardsFeature.state.value,
+        )
+
+    private fun currentFeatureSlices(): FeatureUiSlices =
+        FeatureUiSlices(
+            reader = readerFeature.state.value,
+            search = searchFeature.state.value,
+            boards = boardsFeature.state.value,
+            rankSession = rankSessionFeature.session.value,
+        )
+
+    private fun currentOnDemandCatalogUiState(): OnDemandCatalogUiState {
+        val loadedDetail = catalogDetailFeature.loadedState.value
+        return OnDemandCatalogUiState(
             diary = diaryFeature.diaryState.value,
             catalogDetailLogs = diaryFeature.detailLogsState.value,
             activeCollection = catalogCollectionFeature.activeCollectionState.value,
             starredCollection = catalogCollectionFeature.starredCollectionState.value,
             activeWantQueue = catalogCollectionFeature.activeWantQueueState.value,
-            catalogDetail = catalogDetailFeature.detailState.value,
+            catalogDetail = loadedDetail.detail,
+            catalogDetailParsedMetadata = loadedDetail.parsedMetadata,
             editingCatalogEntry = catalogDetailFeature.editingEntryState.value,
             catalogBrowseSearch = catalogCollectionFeature.catalogBrowseState.value,
         )
+    }
 
     private fun currentAuxUiMeta(): AuxUiMeta =
         AuxUiMeta(
-            resolvingMusicEntryId = catalogRankFeature.resolvingMusicEntryId.value,
+            resolvingMusicEntryId = drawLauncherFeature.resolvingMusicEntryId.value,
             settingsHubResetTick = settingsFeature.settingsHubResetTick.value,
             onDemandCatalog = currentOnDemandCatalogUiState(),
         )
 
     private fun observeSettledStars() {
         viewModelScope.launch {
-            sharedSnapshotFlow
-                .map { snap -> snap.entries.associate { it.id to it.isFavorite } }
-                .distinctUntilChanged()
-                .collect { persistedById ->
-                    inboxReaderDelegate.reconcileOptimisticStars(persistedById)
-                }
+            observeSettledStarEntries(
+                sharedSnapshotFlow,
+                inboxReaderDelegate::reconcileOptimisticStars,
+            )
         }
     }
 
     private fun observeActiveCollectionDraws() {
         viewModelScope.launch {
-            sharedSnapshotFlow
-                .map { snap ->
-                    snap.catalog.generators
-                        .filter { it.enabled }
-                        .mapNotNull { it.currentDraw }
-                        .filter { it.kind == EntryKind.ALBUM }
-                }
-                .distinctUntilChanged()
-                .collect { draws ->
-                    draws.forEach { draw -> repository.prewarmCollectionDraw(draw) }
-                }
+            prewarmAlbumDraws(sharedSnapshotFlow, repository::prewarmCollectionDraw)
         }
     }
 
-    private fun buildInitialUiState(): MainUiState {
-        val local = transientState.value
-        val cachedSettings = settingsRepository.latestSettings
-        val cachedSnapshot =
-            repository.latestSnapshot
-                ?: return MainUiState(
-                    activeTab = local.activeTab,
-                    activeFilter = local.activeFilter,
-                    isSearchOpen = local.isSearchOpen,
-                    searchQuery = local.searchQuery,
-                    selectedTag = local.selectedTag,
-                    selectedFeedId = local.selectedFeedId,
-                    scopeOriginTab = local.scopeOriginTab,
-                    selectedReaderEntryId = local.selectedReaderEntryId,
-                    hydratingEntryIds = local.hydratingEntryIds,
-                    syncStatus = repository.syncStatus.value,
-                    companionSubTab = local.companionSubTab,
-                    selectedCatalogCollectionId = local.selectedCatalogCollectionId,
-                    selectedWantCollectionId = local.selectedWantCollectionId,
-                    selectedBoardId = local.selectedBoardId,
-                    boardStreamFilter = local.boardStreamFilter,
-                    selectedBoardReaderBoardId = local.selectedBoardReaderBoardId,
-                    selectedBoardReaderExternalId = local.selectedBoardReaderExternalId,
-                    boardReaderState = local.boardReaderState,
-                    isPlayerFullscreenOpen = local.isPlayerFullscreenOpen,
-                    isPlayerSpeedSheetOpen = local.isPlayerSpeedSheetOpen,
-                    activePlayerDrawerTab = local.activePlayerDrawerTab,
-                    localNetworkTier = local.localNetworkTier,
-                    settings = (cachedSettings ?: Settings()).redactedForUi(),
-                    hasBearerToken = cachedSettings?.bearerToken?.isNotBlank() == true,
-                    isInitialLoading = true,
-                )
-        return buildMainUiState(
-            snapshot = cachedSnapshot,
-            settings = cachedSettings ?: Settings(),
-            local = local,
-            localNetworkTier = local.localNetworkTier,
+    private fun buildInitialUiState(): MainUiState =
+        buildInitialMainUiState(
+            local = transientState.value,
+            features = currentFeatureSlices(),
+            cachedSettings = settingsRepository.latestSettings,
+            cachedSnapshot = repository.latestSnapshot,
             syncStatus = repository.syncStatus.value,
         )
-    }
 
     internal suspend fun readSavedBearerToken(): String = settingsFeature.readSavedBearerToken()
 
@@ -343,8 +387,8 @@ class MainViewModel(
 
     override fun onCleared() {
         searchFeature.cancelSearch()
-        catalogRankFeature.cancelPendingResolve()
-        boardsDelegate.cancelBoardReaderLoad()
+        drawLauncherFeature.cancelPendingResolve()
+        boardsFeature.cancelBoardReaderLoad()
         playerController.clearUiErrorListener(uiErrorListener)
         if (ownsPlayerController) {
             playerController.releaseController()
@@ -396,8 +440,20 @@ class MainViewModel(
                 return
             }
         }
+        applyFeatureUiTransitions(action)
         transientState.update { reduceUiAction(it, action) }
         handleUiSideEffects(action)
+    }
+
+    private fun applyFeatureUiTransitions(action: MainAction.Ui) {
+        dispatchFeatureUiTransition(
+            action = action,
+            boardsFeature = boardsFeature,
+            readerFeature = readerFeature,
+            searchFeature = searchFeature,
+            rankSessionFeature = rankSessionFeature,
+            catalogCollectionFeature = catalogCollectionFeature,
+        )
     }
 
     private fun handleUiSideEffects(action: MainAction.Ui) {
@@ -407,15 +463,11 @@ class MainViewModel(
             return
         }
         when (action) {
-            is MainAction.OpenReader -> openReaderAndCancelBoardLoad(action.entryId)
-            is MainAction.OpenBoardReader ->
-                boardsDelegate.loadBoardReader(action.boardId, action.externalId, action.item)
-            MainAction.CloseBoardReader -> boardsDelegate.cancelBoardReaderLoad()
-            is MainAction.UpdateSearchQuery -> handleUpdateSearchQuery(action.query)
+            is MainAction.OpenReader -> launchReaderOpenSideEffects(action.entryId)
             MainAction.LoadMoreCatalogSearch -> loadMoreCatalogSearch()
             MainAction.ResetSettingsToHub -> settingsFeature.requestResetToHub()
             is MainAction.LaunchCollectionDraw ->
-                catalogRankFeature.launchCollectionDraw(
+                drawLauncherFeature.launchCollectionDraw(
                     draw = action.draw,
                     readableEntryIds = uiState.value.readableEntryIds,
                     onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
@@ -424,43 +476,18 @@ class MainViewModel(
                     },
                 )
             is MainAction.EnrichAndLaunchMusicDraw ->
-                catalogRankFeature.enrichAndLaunchMusicDraw(action.draw)
-            MainAction.CloseSearch -> handleCloseSearch()
-            is MainAction.SelectTab,
-            is MainAction.FilterByTag,
-            is MainAction.FilterByFeed,
-            is MainAction.OpenCompanionSection -> cancelSearchAndBoardReader()
+                drawLauncherFeature.enrichAndLaunchMusicDraw(action.draw)
             else -> Unit
         }
     }
 
     private fun loadMoreCatalogSearch() {
-        val cleanQuery = transientState.value.searchQuery.trim().trimStart('#').trim()
+        val cleanQuery = searchFeature.state.value.searchQuery.trim().trimStart('#').trim()
         if (cleanQuery.isEmpty()) {
             catalogCollectionFeature.loadMoreBrowseCatalog()
         } else {
             searchFeature.loadMoreCatalogSearch()
         }
-    }
-
-    private fun handleUpdateSearchQuery(query: String) {
-        catalogCollectionFeature.resetBrowseCatalogLimit()
-        searchFeature.scheduleWorkspaceSearch(query)
-    }
-
-    private fun handleCloseSearch() {
-        catalogCollectionFeature.resetBrowseCatalogLimit()
-        searchFeature.cancelSearch()
-    }
-
-    private fun openReaderAndCancelBoardLoad(entryId: String) {
-        boardsDelegate.cancelBoardReaderLoad()
-        launchReaderOpenSideEffects(entryId)
-    }
-
-    private fun cancelSearchAndBoardReader() {
-        searchFeature.cancelSearch()
-        boardsDelegate.cancelBoardReaderLoad()
     }
 
     private fun launchReaderOpenSideEffects(entryId: String) {
@@ -473,7 +500,7 @@ class MainViewModel(
         val restoredBoardId = restored.selectedBoardReaderBoardId
         val restoredBoardExtId = restored.selectedBoardReaderExternalId
         if (restoredBoardId != null && restoredBoardExtId != null) {
-            boardsDelegate.loadBoardReader(restoredBoardId, restoredBoardExtId, null)
+            boardsFeature.loadBoardReader(restoredBoardId, restoredBoardExtId, null)
         }
         if (restored.isSearchOpen && restored.searchQuery.isNotBlank()) {
             searchFeature.scheduleWorkspaceSearch(restored.searchQuery)
@@ -493,52 +520,21 @@ class MainViewModel(
             .isNotEmpty()
 
     private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
-        val snapshot = sharedSnapshotFlow.first()
-        val missingReaderId =
-            restored.selectedReaderEntryId?.takeIf { targetId ->
-                snapshot.entries.none { it.id == targetId }
-            }
-        val missingFeedId =
-            restored.selectedFeedId?.takeIf { targetFeedId ->
-                snapshot.feeds.none { it.id == targetFeedId } &&
-                    snapshot.entries.none { it.feedId == targetFeedId }
-            }
-        val missingBoardId =
-            restored.selectedBoardId?.takeIf { targetBoardId ->
-                snapshot.boards.none { it.id == targetBoardId }
-            }
-        val missingBoardReaderId =
-            restored.selectedBoardReaderBoardId?.takeIf { targetBoardId ->
-                snapshot.boards.none { it.id == targetBoardId }
-            }
-        val hasMissing =
-            listOfNotNull(missingReaderId, missingFeedId, missingBoardId, missingBoardReaderId)
-                .isNotEmpty()
-        if (hasMissing) {
-            if (missingBoardReaderId != null) {
-                boardsDelegate.cancelBoardReaderLoad()
-            }
-            transientState.update { current ->
-                pruneMissingRestoredState(
-                    current = current,
-                    missingReaderId = missingReaderId,
-                    missingFeedId = missingFeedId,
-                    missingBoardId = missingBoardId,
-                    missingBoardReaderId = missingBoardReaderId,
-                )
-            }
+        val missing = findMissingRestoredSelection(restored, sharedSnapshotFlow.first())
+        readerFeature.pruneMissingReader(missing.readerId)
+        if (missing.boardId != null || missing.boardReaderId != null) {
+            boardsFeature.pruneMissingBoardSelection(missing.boardId, missing.boardReaderId)
+        }
+        if (missing.feedId != null) {
+            transientState.update { current -> pruneMissingRestoredFeed(current, missing.feedId) }
         }
     }
 
     internal fun exportSavedNavigationJson(): String =
         Json.encodeToString(
             SavedNavigationUiState.serializer(),
-            transientState.value.toSavedNavigationUiState(),
+            currentSavedNavigationState(),
         )
-
-    internal fun cancelDeepSearch() {
-        searchFeature.cancelSearch()
-    }
 
     internal fun isManualRefreshing(): Boolean = inboxFeedsFeature.isManualRefreshing.value
 
@@ -590,7 +586,7 @@ class MainViewModel(
             is MainAction.InboxReaderMutation -> inboxReaderDelegate.execute(action)
             is MainAction.SyncFeedMutation -> syncFeedDelegate.execute(action)
             is MainAction.CatalogMutation -> catalogActionsDelegate.execute(action)
-            is MainAction.BoardMutation -> boardsDelegate.execute(action)
+            is MainAction.BoardMutation -> boardsFeature.execute(action)
         }
     }
 
@@ -618,32 +614,13 @@ class MainViewModel(
         if (clearingActivePlayer) {
             playerController.stopAndClear()
         }
-        clearRemovedTransientSelection(removedIds, clearingActivePlayer)
-    }
-
-    private fun clearRemovedTransientSelection(
-        removedIds: Set<String>,
-        clearingActivePlayer: Boolean,
-    ) {
+        readerFeature.clearRemovedEntries(removedIds)
         transientState.update { current ->
-            val nextReaderId = current.selectedReaderEntryId?.takeUnless { it in removedIds }
-            val nextContent = nextReaderId?.let { current.readerContent }
-            val nextPlayerNotes =
-                current.activePlayerNotesContent?.takeUnless { it.itemId in removedIds }
-            val nextSheetId = current.contextSheetEntryId?.takeUnless { it in removedIds }
-            val nextEditId = current.editingCatalogEntryId?.takeUnless { it in removedIds }
             current.copy(
-                selectedReaderEntryId = nextReaderId,
-                readerContent = nextContent,
-                activePlayerNotesContent = nextPlayerNotes,
-                contextSheetEntryId = nextSheetId,
-                editingCatalogEntryId = nextEditId,
+                activeModal =
+                    current.activeModal.clearForRemovedEntries(removedIds, clearingActivePlayer),
                 isPlayerFullscreenOpen =
                     if (clearingActivePlayer) false else current.isPlayerFullscreenOpen,
-                isPlayerSpeedSheetOpen =
-                    if (clearingActivePlayer) false else current.isPlayerSpeedSheetOpen,
-                activePlayerDrawerTab =
-                    if (clearingActivePlayer) null else current.activePlayerDrawerTab,
             )
         }
     }
@@ -681,10 +658,6 @@ class MainViewModel(
     internal fun refreshLocalNetworkTier() {
         val tier = repository.currentNetworkTier()
         transientState.update { it.copy(localNetworkTier = tier) }
-    }
-
-    internal fun applyReaderContentIfActive(entryId: String, content: ReaderItemContent) {
-        readerFeature.applyReaderContentIfActive(entryId, content)
     }
 
     internal fun tryAcquireSyncLock(): Boolean {
@@ -744,6 +717,7 @@ private data class RootUiStateInput(
     val snapshot: com.grayvines.roche.data.RepositorySnapshot,
     val settings: Settings,
     val local: TransientUiState,
+    val features: FeatureUiSlices,
     val syncMeta: SyncAndOfflineMeta,
     val auxMeta: AuxUiMeta,
 )
@@ -779,7 +753,7 @@ private fun reduceDerivedUiStateSlice(
     val feedProj = resolveFeedProjectionsSlice(prev, input)
     val (catalogProj, inProgress) =
         resolveCatalogInProgress(prev, input, entryProj.entries, entriesChanged)
-    val normQuery = input.local.searchQuery.trim().lowercase()
+    val normQuery = input.features.search.searchQuery.trim().lowercase()
     val searchProj = resolveSearchSlice(prev, input, entryProj.entries, normQuery, entriesChanged)
     val inboxDerived = buildInboxDerivedState(entryProj, buckets, queue, feedProj, input.syncMeta)
     val uiState =
@@ -790,6 +764,7 @@ private fun reduceDerivedUiStateSlice(
             searchProjection = searchProj,
             settings = input.settings,
             local = input.local,
+            features = input.features,
             resolvingMusicEntryId = input.auxMeta.resolvingMusicEntryId,
             settingsHubResetTick = input.auxMeta.settingsHubResetTick,
             onDemandCatalog = input.auxMeta.onDemandCatalog,
@@ -803,8 +778,8 @@ private fun reduceDerivedUiStateSlice(
         rawFeeds = input.snapshot.feeds,
         rawCatalog = input.snapshot.catalog,
         normalizedQuery = normQuery,
-        deepSearchQuery = input.local.deepSearchQuery,
-        workspaceSearch = input.local.workspaceSearch,
+        deepSearchQuery = input.features.search.deepSearchQuery,
+        workspaceSearch = input.features.search.workspaceSearch,
         entryProjections = entryProj,
         scopeBuckets = buckets,
         queueEntries = queue,
@@ -922,84 +897,22 @@ private fun resolveSearchSlice(
     normQuery: String,
     entriesChanged: Boolean,
 ): SearchProjection {
+    val search = input.features.search
     val queryChanged =
         prev == null ||
             normQuery != prev.normalizedQuery ||
-            input.local.deepSearchQuery != prev.deepSearchQuery
-    val deepChanged = prev == null || input.local.workspaceSearch !== prev.workspaceSearch
+            search.deepSearchQuery != prev.deepSearchQuery
+    val deepChanged = prev == null || search.workspaceSearch !== prev.workspaceSearch
     return if (entriesChanged || queryChanged || deepChanged) {
         buildSearchProjection(
             entries = effectiveEntries,
             normalizedQuery = normQuery,
-            deepSearchQuery = input.local.deepSearchQuery,
-            workspaceSearch = input.local.workspaceSearch,
+            deepSearchQuery = search.deepSearchQuery,
+            workspaceSearch = search.workspaceSearch,
         )
     } else {
         prev.searchProjection
     }
-}
-
-internal fun restoreSavedNavigationState(
-    savedStateHandle: SavedStateHandle
-): SavedNavigationUiState? {
-    val savedBundle = savedStateHandle.remove<Bundle>(MainViewModel.SAVED_NAV_STATE_KEY)
-    if (savedBundle != null) {
-        runCatching { decodeFromSavedState(SavedNavigationUiState.serializer(), savedBundle) }
-            .getOrNull()
-            ?.let {
-                return it
-            }
-    }
-    val savedJson = savedStateHandle.remove<String>(MainViewModel.SAVED_NAV_JSON_KEY)
-    return savedJson?.let { raw ->
-        runCatching { coreJson.decodeFromString(SavedNavigationUiState.serializer(), raw) }
-            .getOrNull()
-    }
-}
-
-internal fun pruneMissingRestoredState(
-    current: TransientUiState,
-    missingReaderId: String?,
-    missingFeedId: String?,
-    missingBoardId: String? = null,
-    missingBoardReaderId: String? = null,
-): TransientUiState {
-    val prunedFeed = pruneMissingReaderAndFeed(current, missingReaderId, missingFeedId)
-    return pruneMissingBoardSelection(prunedFeed, missingBoardId, missingBoardReaderId)
-}
-
-private fun pruneMissingReaderAndFeed(
-    current: TransientUiState,
-    missingReaderId: String?,
-    missingFeedId: String?,
-): TransientUiState {
-    val clearReader = missingReaderId != null && current.selectedReaderEntryId == missingReaderId
-    val clearFeed = missingFeedId != null && current.selectedFeedId == missingFeedId
-    return current.copy(
-        selectedReaderEntryId = if (clearReader) null else current.selectedReaderEntryId,
-        readerContent = if (clearReader) null else current.readerContent,
-        selectedFeedId = if (clearFeed) null else current.selectedFeedId,
-        scopeOriginTab =
-            if (clearFeed && current.selectedTag == null) null else current.scopeOriginTab,
-    )
-}
-
-private fun pruneMissingBoardSelection(
-    current: TransientUiState,
-    missingBoardId: String?,
-    missingBoardReaderId: String?,
-): TransientUiState {
-    val clearBoard = missingBoardId != null && current.selectedBoardId == missingBoardId
-    val clearBoardReader =
-        missingBoardReaderId != null && current.selectedBoardReaderBoardId == missingBoardReaderId
-    return current.copy(
-        selectedBoardId = if (clearBoard) null else current.selectedBoardId,
-        selectedBoardReaderBoardId =
-            if (clearBoardReader) null else current.selectedBoardReaderBoardId,
-        selectedBoardReaderExternalId =
-            if (clearBoardReader) null else current.selectedBoardReaderExternalId,
-        boardReaderState = if (clearBoardReader) null else current.boardReaderState,
-    )
 }
 
 @Suppress("TooManyFunctions")
@@ -1034,14 +947,6 @@ private class MainViewModelHost(private val vm: MainViewModel) : InboxReaderHost
 
     override suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
         vm.cleanupRemovedEntries(removedIds)
-    }
-
-    override fun cancelDeepSearch() {
-        vm.cancelDeepSearch()
-    }
-
-    override fun applyReaderContentIfActive(entryId: String, content: ReaderItemContent) {
-        vm.applyReaderContentIfActive(entryId, content)
     }
 
     override fun refreshOfflineSizes() {

@@ -185,12 +185,13 @@ data class MainUiState(
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
-    val contextSheetEntryId: String? = null,
-    val feedContextSheetId: String? = null,
-    val isAddSheetOpen: Boolean = false,
-    val prefilledShareUrl: String = "",
-    val prefilledShareTitle: String = "",
-    val prefilledShareIsFeed: Boolean = false,
+    val activeModal: ActiveModalSheet? = null,
+    val contextSheetEntryId: String? = activeModal.entryContextId,
+    val feedContextSheetId: String? = activeModal.feedContextId,
+    val isAddSheetOpen: Boolean = activeModal.addUrlOrFeed != null,
+    val prefilledShareUrl: String = activeModal.addUrlOrFeed?.prefilledUrl.orEmpty(),
+    val prefilledShareTitle: String = activeModal.addUrlOrFeed?.prefilledTitle.orEmpty(),
+    val prefilledShareIsFeed: Boolean = activeModal.addUrlOrFeed?.preferSubscribeFeed == true,
     val isInitialLoading: Boolean = false,
     val isSyncing: Boolean = false,
     val isManualRefreshing: Boolean = false,
@@ -213,9 +214,9 @@ data class MainUiState(
     val selectedBoardId: String? = null,
     val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
     val boardFilterQuery: String = "",
-    val isAddBoardSheetOpen: Boolean = false,
-    val editBoardSheetId: String? = null,
-    val boardContextSheetTarget: BoardStoryContextTarget? = null,
+    val isAddBoardSheetOpen: Boolean = activeModal.isAddBoardOpen,
+    val editBoardSheetId: String? = activeModal.editBoardId,
+    val boardContextSheetTarget: BoardStoryContextTarget? = activeModal.boardContextTarget,
     val creatingBoardKeys: Set<String> = emptySet(),
     val refreshingBoardIds: Set<String> = emptySet(),
     val boardPaginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
@@ -242,29 +243,35 @@ data class MainUiState(
     val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val catalogDetail: CatalogEntryDetailResult? = null,
+    val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
     val resolvingMusicEntryId: String? = null,
     val companionSubTab: CompanionSubTab = CompanionSubTab.LISTS,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
-    val catalogDetailEntryId: String? = null,
-    val catalogDetailStack: List<String> = listOfNotNull(catalogDetailEntryId),
-    val editingCatalogEntryId: String? = null,
-    val isQuickLogSheetOpen: Boolean = false,
-    val quickLogDefaultWant: Boolean = false,
-    val quickLogTargetCollectionId: String? = null,
-    val quickLogTargetCollectionTitle: String? = null,
-    val quickLogPrefillKind: EntryKind? = null,
-    val quickLogPrefillTitle: String = "",
-    val quickLogPrefillCreators: String = "",
-    val quickLogPrefillReleaseYear: Int? = null,
-    val quickLogExistingEntryId: String? = null,
-    val drawNoteDialog: DrawNoteDialogState? = null,
+    val catalogDetailEntryId: String? = activeModal.catalogDetailEntryId,
+    val catalogDetailStack: List<String> =
+        if (activeModal is ActiveModalSheet.CatalogDetail) {
+            activeModal.entryStack
+        } else {
+            listOfNotNull(catalogDetailEntryId)
+        },
+    val editingCatalogEntryId: String? = activeModal.editingCatalogEntryId,
+    val isQuickLogSheetOpen: Boolean = activeModal.quickLog != null,
+    val quickLogDefaultWant: Boolean = activeModal.quickLog?.defaultWant ?: false,
+    val quickLogTargetCollectionId: String? = activeModal.quickLog?.targetCollectionId,
+    val quickLogTargetCollectionTitle: String? = activeModal.quickLog?.targetCollectionTitle,
+    val quickLogPrefillKind: EntryKind? = activeModal.quickLog?.prefillKind,
+    val quickLogPrefillTitle: String = activeModal.quickLog?.prefillTitle.orEmpty(),
+    val quickLogPrefillCreators: String = activeModal.quickLog?.prefillCreators.orEmpty(),
+    val quickLogPrefillReleaseYear: Int? = activeModal.quickLog?.prefillReleaseYear,
+    val quickLogExistingEntryId: String? = activeModal.quickLog?.existingEntryId,
+    val drawNoteDialog: DrawNoteDialogState? = activeModal.drawNoteDialog,
     val rankSession: ActiveRankSessionUiState? = null,
     val isPlayerFullscreenOpen: Boolean = false,
-    val isPlayerSpeedSheetOpen: Boolean = false,
-    val activePlayerDrawerTab: PlayerDrawerTab? = null,
+    val isPlayerSpeedSheetOpen: Boolean = activeModal.isPlayerSpeedOpen,
+    val activePlayerDrawerTab: PlayerDrawerTab? = activeModal.playerDrawerTab,
     val settingsHubResetTick: Int = 0,
     val undoEvent: UndoActionEvent? = null,
     val statusBanner: String? = null,
@@ -309,7 +316,8 @@ data class MainUiState(
 
     val hasOpenModalSheet: Boolean
         get() =
-            contextSheetEntryId != null ||
+            activeModal != null ||
+                contextSheetEntryId != null ||
                 feedContextSheetId != null ||
                 isAddSheetOpen ||
                 isAddBoardSheetOpen ||
@@ -942,66 +950,46 @@ sealed interface MainAction {
 internal data class TransientUiState(
     val activeTab: AppTab = AppTab.HOME,
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
-    val isSearchOpen: Boolean = false,
-    val searchQuery: String = "",
-    val deepSearchQuery: String = "",
-    val workspaceSearch: WorkspaceSearchResult = WorkspaceSearchResult(),
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
     val selectedTag: String? = null,
     val selectedFeedId: String? = null,
     val scopeOriginTab: AppTab? = null,
-    val selectedReaderEntryId: String? = null,
-    val readerContent: ReaderItemContent? = null,
-    val activePlayerNotesContent: ReaderItemContent? = null,
-    val hydratingEntryIds: Set<String> = emptySet(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
-    val contextSheetEntryId: String? = null,
-    val feedContextSheetId: String? = null,
-    val isAddSheetOpen: Boolean = false,
-    val prefilledShareUrl: String = "",
-    val prefilledShareTitle: String = "",
-    val prefilledShareIsFeed: Boolean = false,
     val isSyncing: Boolean = false,
     val companionSubTab: CompanionSubTab = CompanionSubTab.LISTS,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
-    val selectedBoardId: String? = null,
-    val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
-    val boardFilterQuery: String = "",
-    val isAddBoardSheetOpen: Boolean = false,
-    val editBoardSheetId: String? = null,
-    val boardContextSheetTarget: BoardStoryContextTarget? = null,
-    val creatingBoardKeys: Set<String> = emptySet(),
-    val refreshingBoardIds: Set<String> = emptySet(),
-    val boardPaginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
-    val selectedBoardReaderBoardId: String? = null,
-    val selectedBoardReaderExternalId: String? = null,
-    val boardReaderState: BoardReaderUiState? = null,
-    val catalogDetailStack: List<String> = emptyList(),
-    val editingCatalogEntryId: String? = null,
-    val isQuickLogSheetOpen: Boolean = false,
-    val quickLogDefaultWant: Boolean = false,
-    val quickLogTargetCollectionId: String? = null,
-    val quickLogTargetCollectionTitle: String? = null,
-    val quickLogPrefillKind: EntryKind? = null,
-    val quickLogPrefillTitle: String = "",
-    val quickLogPrefillCreators: String = "",
-    val quickLogPrefillReleaseYear: Int? = null,
-    val quickLogExistingEntryId: String? = null,
-    val drawNoteDialog: DrawNoteDialogState? = null,
-    val rankSession: ActiveRankSessionUiState? = null,
     val isPlayerFullscreenOpen: Boolean = false,
-    val isPlayerSpeedSheetOpen: Boolean = false,
-    val activePlayerDrawerTab: PlayerDrawerTab? = null,
+    val activeModal: ActiveModalSheet? = null,
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val undoEvent: UndoActionEvent? = null,
     val statusBanner: String? = null,
     val messageSequence: Long = 0L,
 ) {
+    val catalogDetailStack: List<String>
+        get() = activeModal.catalogDetailStack
+
     val catalogDetailEntryId: String?
-        get() = catalogDetailStack.lastOrNull()
+        get() = activeModal.catalogDetailEntryId
+
+    val editingCatalogEntryId: String?
+        get() = activeModal.editingCatalogEntryId
 }
+
+internal data class FeatureUiSlices(
+    val reader: ReaderFeatureState = ReaderFeatureState(),
+    val search: SearchFeatureState = SearchFeatureState(),
+    val boards: BoardsFeatureState = BoardsFeatureState(),
+    val rankSession: ActiveRankSessionUiState? = null,
+)
+
+internal data class MissingRestoredSelection(
+    val readerId: String?,
+    val feedId: String?,
+    val boardId: String?,
+    val boardReaderId: String?,
+)
 
 @Serializable
 internal data class SavedNavigationUiState(
@@ -1022,23 +1010,28 @@ internal data class SavedNavigationUiState(
     val selectedBoardReaderExternalId: String? = null,
 )
 
-internal fun TransientUiState.toSavedNavigationUiState(): SavedNavigationUiState =
+internal fun toSavedNavigationUiState(
+    local: TransientUiState,
+    search: SearchFeatureState = SearchFeatureState(),
+    reader: ReaderFeatureState = ReaderFeatureState(),
+    boards: BoardsFeatureState = BoardsFeatureState(),
+): SavedNavigationUiState =
     SavedNavigationUiState(
-        activeTab = activeTab,
-        activeFilter = activeFilter,
-        isSearchOpen = isSearchOpen,
-        searchQuery = searchQuery,
-        selectedTag = selectedTag,
-        selectedFeedId = selectedFeedId,
-        scopeOriginTab = scopeOriginTab,
-        selectedReaderEntryId = selectedReaderEntryId,
-        companionSubTab = companionSubTab,
-        selectedCatalogCollectionId = selectedCatalogCollectionId,
-        selectedWantCollectionId = selectedWantCollectionId,
-        selectedBoardId = selectedBoardId,
-        boardStreamFilter = boardStreamFilter,
-        selectedBoardReaderBoardId = selectedBoardReaderBoardId,
-        selectedBoardReaderExternalId = selectedBoardReaderExternalId,
+        activeTab = local.activeTab,
+        activeFilter = local.activeFilter,
+        isSearchOpen = search.isSearchOpen,
+        searchQuery = search.searchQuery,
+        selectedTag = local.selectedTag,
+        selectedFeedId = local.selectedFeedId,
+        scopeOriginTab = local.scopeOriginTab,
+        selectedReaderEntryId = reader.selectedReaderEntryId,
+        companionSubTab = local.companionSubTab,
+        selectedCatalogCollectionId = local.selectedCatalogCollectionId,
+        selectedWantCollectionId = local.selectedWantCollectionId,
+        selectedBoardId = boards.selectedBoardId,
+        boardStreamFilter = boards.streamFilter,
+        selectedBoardReaderBoardId = boards.selectedReaderBoardId,
+        selectedBoardReaderExternalId = boards.selectedReaderExternalId,
     )
 
 internal fun SavedNavigationUiState.toInitialTransientUiState(
@@ -1047,21 +1040,31 @@ internal fun SavedNavigationUiState.toInitialTransientUiState(
     TransientUiState(
         activeTab = activeTab,
         activeFilter = activeFilter,
-        isSearchOpen = isSearchOpen,
-        searchQuery = searchQuery,
         selectedTag = selectedTag,
         selectedFeedId = selectedFeedId,
         scopeOriginTab = scopeOriginTab,
-        selectedReaderEntryId = selectedReaderEntryId,
-        hydratingEntryIds = setOfNotNull(selectedReaderEntryId),
         companionSubTab = companionSubTab,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
+        localNetworkTier = localNetworkTier,
+    )
+
+internal fun SavedNavigationUiState.toInitialSearchState(): SearchFeatureState =
+    SearchFeatureState(isSearchOpen = isSearchOpen, searchQuery = searchQuery)
+
+internal fun SavedNavigationUiState.toInitialReaderState(): ReaderFeatureState =
+    ReaderFeatureState(
+        selectedReaderEntryId = selectedReaderEntryId,
+        hydratingEntryIds = setOfNotNull(selectedReaderEntryId),
+    )
+
+internal fun SavedNavigationUiState.toInitialBoardsState(): BoardsFeatureState =
+    BoardsFeatureState(
         selectedBoardId = selectedBoardId,
-        boardStreamFilter = boardStreamFilter,
-        selectedBoardReaderBoardId = selectedBoardReaderBoardId,
-        selectedBoardReaderExternalId = selectedBoardReaderExternalId,
-        boardReaderState =
+        streamFilter = boardStreamFilter,
+        selectedReaderBoardId = selectedBoardReaderBoardId,
+        selectedReaderExternalId = selectedBoardReaderExternalId,
+        readerState =
             if (selectedBoardReaderBoardId != null && selectedBoardReaderExternalId != null) {
                 BoardReaderUiState(
                     boardId = selectedBoardReaderBoardId,
@@ -1071,15 +1074,6 @@ internal fun SavedNavigationUiState.toInitialTransientUiState(
             } else {
                 null
             },
-        localNetworkTier = localNetworkTier,
-    )
-
-internal fun TransientUiState.clearSearch(): TransientUiState =
-    copy(
-        isSearchOpen = false,
-        searchQuery = "",
-        deepSearchQuery = "",
-        workspaceSearch = WorkspaceSearchResult(),
     )
 
 internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry {
@@ -1137,6 +1131,7 @@ internal data class OnDemandCatalogUiState(
     val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val catalogDetail: CatalogEntryDetailResult? = null,
+    val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
 )
@@ -1149,6 +1144,7 @@ internal fun assembleMainUiState(
     searchProjection: SearchProjection,
     settings: Settings,
     local: TransientUiState,
+    features: FeatureUiSlices = FeatureUiSlices(),
     resolvingMusicEntryId: String?,
     settingsHubResetTick: Int,
     onDemandCatalog: OnDemandCatalogUiState = OnDemandCatalogUiState(),
@@ -1164,27 +1160,33 @@ internal fun assembleMainUiState(
             selectedFeedId = local.selectedFeedId,
             selectedTag = local.selectedTag,
         )
+    val modal = local.activeModal
+    val addModal = modal.addUrlOrFeed
+    val quickLog = modal.quickLog
+    val reader = features.reader
+    val search = features.search
+    val boards = features.boards
     return MainUiState(
         activeTab = local.activeTab,
         activeFilter = local.activeFilter,
-        isSearchOpen = local.isSearchOpen,
-        searchQuery = local.searchQuery,
+        isSearchOpen = search.isSearchOpen,
+        searchQuery = search.searchQuery,
         selectedTag = local.selectedTag,
         selectedFeedId = local.selectedFeedId,
         scopeOriginTab = local.scopeOriginTab,
-        selectedReaderEntryId = local.selectedReaderEntryId,
-        readerContent = local.readerContent,
-        activePlayerNotesContent = local.activePlayerNotesContent,
-        hydratingEntryIds = local.hydratingEntryIds,
+        selectedReaderEntryId = reader.selectedReaderEntryId,
+        readerContent = reader.readerContent,
+        activePlayerNotesContent = reader.activePlayerNotesContent,
+        hydratingEntryIds = reader.hydratingEntryIds,
         inFlightOfflineEntryIds = inboxDerived.inFlightOfflineEntryIds,
         refreshingFeedIds = local.refreshingFeedIds,
         enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,
-        contextSheetEntryId = local.contextSheetEntryId,
-        feedContextSheetId = local.feedContextSheetId,
-        isAddSheetOpen = local.isAddSheetOpen,
-        prefilledShareUrl = local.prefilledShareUrl,
-        prefilledShareTitle = local.prefilledShareTitle,
-        prefilledShareIsFeed = local.prefilledShareIsFeed,
+        contextSheetEntryId = modal.entryContextId,
+        feedContextSheetId = modal.feedContextId,
+        isAddSheetOpen = addModal != null,
+        prefilledShareUrl = addModal?.prefilledUrl.orEmpty(),
+        prefilledShareTitle = addModal?.prefilledTitle.orEmpty(),
+        prefilledShareIsFeed = addModal?.preferSubscribeFeed == true,
         isInitialLoading = false,
         isSyncing = isSyncing,
         isManualRefreshing = inboxDerived.isManualRefreshing,
@@ -1203,19 +1205,19 @@ internal fun assembleMainUiState(
         tags = snapshot.tags,
         boards = snapshot.boards,
         boardItemsByBoardId = snapshot.boardItems,
-        selectedBoardId = local.selectedBoardId,
-        boardStreamFilter = local.boardStreamFilter,
-        boardFilterQuery = local.boardFilterQuery,
-        isAddBoardSheetOpen = local.isAddBoardSheetOpen,
-        editBoardSheetId = local.editBoardSheetId,
-        boardContextSheetTarget = local.boardContextSheetTarget,
-        creatingBoardKeys = local.creatingBoardKeys,
-        refreshingBoardIds = local.refreshingBoardIds,
+        selectedBoardId = boards.selectedBoardId,
+        boardStreamFilter = boards.streamFilter,
+        boardFilterQuery = boards.filterQuery,
+        isAddBoardSheetOpen = modal.isAddBoardOpen,
+        editBoardSheetId = modal.editBoardId,
+        boardContextSheetTarget = modal.boardContextTarget,
+        creatingBoardKeys = boards.creatingBoardKeys,
+        refreshingBoardIds = boards.refreshingBoardIds,
         boardPaginationByBoardId =
-            reconcileBoardPaginationMap(local.boardPaginationByBoardId, snapshot),
-        selectedBoardReaderBoardId = local.selectedBoardReaderBoardId,
-        selectedBoardReaderExternalId = local.selectedBoardReaderExternalId,
-        boardReaderState = local.boardReaderState,
+            reconcileBoardPaginationMap(boards.paginationByBoardId, snapshot),
+        selectedBoardReaderBoardId = boards.selectedReaderBoardId,
+        selectedBoardReaderExternalId = boards.selectedReaderExternalId,
+        boardReaderState = boards.readerState,
         activePeers = snapshot.activePeers,
         localNetworkTier = local.localNetworkTier,
         settings = settings.redactedForUi(),
@@ -1235,29 +1237,31 @@ internal fun assembleMainUiState(
         starredCollection = onDemandCatalog.starredCollection,
         activeWantQueue = onDemandCatalog.activeWantQueue,
         catalogDetail = onDemandCatalog.catalogDetail,
+        catalogDetailParsedMetadata = onDemandCatalog.catalogDetailParsedMetadata,
         editingCatalogEntry = onDemandCatalog.editingCatalogEntry,
         catalogBrowseSearch = onDemandCatalog.catalogBrowseSearch,
         resolvingMusicEntryId = resolvingMusicEntryId,
         companionSubTab = local.companionSubTab,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
-        catalogDetailEntryId = local.catalogDetailEntryId,
-        catalogDetailStack = local.catalogDetailStack,
-        editingCatalogEntryId = local.editingCatalogEntryId,
-        isQuickLogSheetOpen = local.isQuickLogSheetOpen,
-        quickLogDefaultWant = local.quickLogDefaultWant,
-        quickLogTargetCollectionId = local.quickLogTargetCollectionId,
-        quickLogTargetCollectionTitle = local.quickLogTargetCollectionTitle,
-        quickLogPrefillKind = local.quickLogPrefillKind,
-        quickLogPrefillTitle = local.quickLogPrefillTitle,
-        quickLogPrefillCreators = local.quickLogPrefillCreators,
-        quickLogPrefillReleaseYear = local.quickLogPrefillReleaseYear,
-        quickLogExistingEntryId = local.quickLogExistingEntryId,
-        drawNoteDialog = local.drawNoteDialog,
-        rankSession = local.rankSession,
+        activeModal = modal,
+        catalogDetailEntryId = modal.catalogDetailEntryId,
+        catalogDetailStack = modal.catalogDetailStack,
+        editingCatalogEntryId = modal.editingCatalogEntryId,
+        isQuickLogSheetOpen = quickLog != null,
+        quickLogDefaultWant = quickLog?.defaultWant == true,
+        quickLogTargetCollectionId = quickLog?.targetCollectionId,
+        quickLogTargetCollectionTitle = quickLog?.targetCollectionTitle,
+        quickLogPrefillKind = quickLog?.prefillKind,
+        quickLogPrefillTitle = quickLog?.prefillTitle.orEmpty(),
+        quickLogPrefillCreators = quickLog?.prefillCreators.orEmpty(),
+        quickLogPrefillReleaseYear = quickLog?.prefillReleaseYear,
+        quickLogExistingEntryId = quickLog?.existingEntryId,
+        drawNoteDialog = modal.drawNoteDialog,
+        rankSession = features.rankSession,
         isPlayerFullscreenOpen = local.isPlayerFullscreenOpen,
-        isPlayerSpeedSheetOpen = local.isPlayerSpeedSheetOpen,
-        activePlayerDrawerTab = local.activePlayerDrawerTab,
+        isPlayerSpeedSheetOpen = modal.isPlayerSpeedOpen,
+        activePlayerDrawerTab = modal.playerDrawerTab,
         settingsHubResetTick = settingsHubResetTick,
         undoEvent = local.undoEvent,
         statusBanner = local.statusBanner,
@@ -1269,6 +1273,7 @@ internal fun buildMainUiState(
     snapshot: RepositorySnapshot,
     settings: Settings,
     local: TransientUiState,
+    features: FeatureUiSlices = FeatureUiSlices(),
     localNetworkTier: NetworkTier = local.localNetworkTier,
     syncStatus: SyncStatusState = SyncStatusState(),
 ): MainUiState {
@@ -1276,17 +1281,18 @@ internal fun buildMainUiState(
     val entryProjections = buildEntryProjections(effectiveEntries)
     val scopeBuckets = buildInboxScopeBuckets(effectiveEntries, local.activeFilter)
     val feedProjections = buildFeedProjections(snapshot.feeds)
-    val normalizedQuery = local.searchQuery.trim().lowercase()
+    val search = features.search
+    val normalizedQuery = search.searchQuery.trim().lowercase()
     val searchResults =
         resolveMergedSearchResults(
             entries = effectiveEntries,
             normalizedQuery = normalizedQuery,
-            deepSearchQuery = local.deepSearchQuery,
-            deepSearchResults = local.workspaceSearch.entries,
+            deepSearchQuery = search.deepSearchQuery,
+            deepSearchResults = search.workspaceSearch.entries,
         )
     val activeWorkspace =
-        if (normalizedQuery.isNotBlank() && local.deepSearchQuery == normalizedQuery) {
-            local.workspaceSearch
+        if (normalizedQuery.isNotBlank() && search.deepSearchQuery == normalizedQuery) {
+            search.workspaceSearch
         } else {
             WorkspaceSearchResult()
         }
@@ -1305,6 +1311,7 @@ internal fun buildMainUiState(
             SearchProjection(results = searchResults, workspaceResult = activeWorkspace),
         settings = settings,
         local = local.copy(localNetworkTier = localNetworkTier),
+        features = features,
         resolvingMusicEntryId = null,
         settingsHubResetTick = 0,
     )

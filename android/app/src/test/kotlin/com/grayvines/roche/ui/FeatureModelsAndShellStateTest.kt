@@ -328,9 +328,13 @@ class FeatureModelsAndShellStateTest {
         }
 
     @Test
-    fun `CatalogRankFeatureModel cancels pending music resolve when another draw launches`() =
+    fun `CollectionDrawLauncherFeatureModel cancels pending music resolve when another draw launches`() =
         runTest {
-            val feature = CatalogRankFeatureModel(scope = this, repository = env.repository)
+            val feature =
+                CollectionDrawLauncherFeatureModel(
+                    scope = this,
+                    resolveStreaming = env.repository::resolveCollectionDrawStreaming,
+                )
             val effects = mutableListOf<CollectionDrawLaunchEffect>()
             val collectJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
