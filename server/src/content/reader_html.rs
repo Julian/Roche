@@ -1,32 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
-    fmt::{self, Write as _},
+    fmt::Write as _,
 };
 
-use roche_core::document_meta::render_inline_math_html;
+use roche_core::{
+    html_escape::HtmlEscape,
+    math::{render_inline_math_html, render_latex_expr_to_mathml},
+};
 use url::Url;
 
 use super::{HtmlSanitizer, semantic_html};
-
-/// HTML-escapes interpolated text (`&`, `<`, `>`, `"`, `'`) with zero intermediate heap allocation.
-#[derive(Debug, Clone, Copy)]
-pub struct Esc<'a>(pub &'a str);
-
-impl fmt::Display for Esc<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for ch in self.0.chars() {
-            match ch {
-                '&' => f.write_str("&amp;")?,
-                '<' => f.write_str("&lt;")?,
-                '>' => f.write_str("&gt;")?,
-                '"' => f.write_str("&quot;")?,
-                '\'' => f.write_str("&#39;")?,
-                other => f.write_char(other)?,
-            }
-        }
-        Ok(())
-    }
-}
 
 /// Estimates reading time in minutes (at ~230 WPM) from HTML or plain text.
 #[must_use]
@@ -498,7 +481,7 @@ fn strip_duplicate_id_attr(attrs: &str, seen_ids: &mut HashSet<String>) -> Optio
         rebuilt.push(' ');
         rebuilt.push_str(&k);
         if let Some(val) = v {
-            let _ = write!(rebuilt, "=\"{}\"", Esc(&val));
+            let _ = write!(rebuilt, "=\"{}\"", HtmlEscape(&val));
         }
     }
     Some(rebuilt)
@@ -512,16 +495,16 @@ fn rewrite_anchor_attrs_for_local_fragment(
     let parsed = parse_html_attrs(attrs);
     let mut rebuilt = String::new();
     if let Some(id_val) = inject_id {
-        let _ = write!(rebuilt, " id=\"{}\"", Esc(id_val));
+        let _ = write!(rebuilt, " id=\"{}\"", HtmlEscape(id_val));
     }
     for (k, v) in parsed {
         if k.eq_ignore_ascii_case("href") {
-            let _ = write!(rebuilt, " href=\"#{}\"", Esc(local_id));
+            let _ = write!(rebuilt, " href=\"#{}\"", HtmlEscape(local_id));
         } else if !k.eq_ignore_ascii_case("target") && !k.eq_ignore_ascii_case("rel") {
             rebuilt.push(' ');
             rebuilt.push_str(&k);
             if let Some(val) = v {
-                let _ = write!(rebuilt, "=\"{}\"", Esc(&val));
+                let _ = write!(rebuilt, "=\"{}\"", HtmlEscape(&val));
             }
         }
     }
@@ -534,7 +517,7 @@ fn rewrite_anchor_attrs_for_local_fragment(
 ///
 /// - Strips a duplicate leading `<h1>` when it repeats the article title.
 /// - Replaces WordPress/Twemoji emoji `<img>` tags with Unicode `alt` text, converts `latex.php`
-///   math images into readable `<em>` math, and strips tracking pixels.
+///   math images into native presentation `MathML` (`<math>`), and strips tracking pixels.
 /// - Drops empty `<p></p>` blocks, deduplicates `id` attributes, and rewires in-page footnote
 ///   links (`#fn1` / `<article-url>#fn1`) to matching `#prose-...` targets inside the article.
 /// - Dynamically demotes headings from the highest heading level present so top article
@@ -605,9 +588,10 @@ fn harden_reader_prose_html_with_context(
             let width = get_parsed_attr(&parsed_attrs, "width");
             let height = get_parsed_attr(&parsed_attrs, "height");
             if is_latex_img_src(src) && !alt.trim().is_empty() {
-                let formatted = semantic_html::format_latex_alt_to_html(alt);
-                if !formatted.is_empty() {
-                    let _ = write!(out, "<em>{formatted}</em>");
+                let expr = alt.trim().trim_matches('$').trim();
+                let mathml = render_latex_expr_to_mathml(expr, false);
+                if !mathml.is_empty() {
+                    out.push_str(&mathml);
                 }
                 continue;
             }
@@ -616,7 +600,7 @@ fn harden_reader_prose_html_with_context(
                     out.push_str("↩\u{FE0E}");
                     rest = rest.trim_start_matches(['\u{FE0E}', '\u{FE0F}']);
                 } else {
-                    let _ = write!(out, "{}", Esc(alt.trim()));
+                    let _ = write!(out, "{}", HtmlEscape(alt.trim()));
                 }
                 continue;
             }
@@ -720,5 +704,19 @@ mod tests {
         assert!(!out.contains("<p></p>"));
         assert!(!out.contains("feedburner"));
         assert!(out.contains("<p>Body</p>"));
+    }
+
+    #[test]
+    fn harden_reader_prose_renders_wordpress_latex_images_as_safe_mathml() {
+        let html = r#"<p>Prime <img src="https://s0.wp.com/latex.php?latex=p%5Cgeq+17" alt="p\geq 17"> and <img src="https://s0.wp.com/latex.php?latex=x" alt="$\alpha_i + x^{n+1} \in \mathbb{R}$"> and <img src="https://s0.wp.com/latex.php?latex=xss" alt="<script>alert(1)</script>"></p>"#;
+        let out = sanitize_and_harden_reader_html(html, None, None);
+        assert!(out.contains("<math><mi>p</mi><mo>≥</mo><mn>17</mn></math>"), "got: {out}");
+        assert!(out.contains("<msub><mi>α</mi><mi>i</mi></msub>"), "got: {out}");
+        assert!(
+            out.contains("<msup><mi>x</mi><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></msup>"),
+            "got: {out}"
+        );
+        assert!(out.contains("<mi mathvariant=\"normal\">ℝ</mi>"), "got: {out}");
+        assert!(!out.contains("<script>"), "got: {out}");
     }
 }

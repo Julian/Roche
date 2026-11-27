@@ -4,6 +4,7 @@ use std::{
 };
 
 use quick_xml::{Reader, events::Event};
+use roche_core::html_escape::push_escaped_html;
 
 use super::xml_util;
 
@@ -1114,7 +1115,7 @@ fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
                     out.push(' ');
                     out.push_str(k);
                     out.push_str("=\"");
-                    push_escaped_attr(out, v);
+                    push_escaped_html(out, v);
                     out.push('"');
                 }
                 out.push('>');
@@ -1125,18 +1126,6 @@ fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
                     out.push('>');
                 }
             }
-        }
-    }
-}
-
-fn push_escaped_attr(out: &mut String, val: &str) {
-    for ch in val.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
         }
     }
 }
@@ -1218,200 +1207,6 @@ fn is_block_tag(tag: &str) -> bool {
     )
 }
 
-/// Converts simple inline `WordPress` `latex.php` `alt` text (e.g. `p\geq 17`, `x^2 + \alpha_i`)
-/// into readable HTML using Unicode math symbols and `<sup>`/`<sub>` tags.
-#[must_use]
-pub fn format_latex_alt_to_html(raw_latex: &str) -> String {
-    let trimmed = raw_latex.trim().trim_matches('$').trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let replaced = replace_latex_commands(trimmed);
-    convert_latex_scripts(&replaced)
-}
-
-fn replace_latex_commands(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
-                end += 1;
-            }
-            if end > start {
-                let cmd = &input[i..end];
-                if let Some(sym) = latex_symbol_replacement(cmd) {
-                    out.push_str(sym);
-                } else if !is_latex_font_command(cmd) {
-                    out.push_str(cmd);
-                }
-                i = end;
-                continue;
-            }
-        }
-        if let Some(ch) = input[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-fn is_latex_font_command(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "\\mathrm"
-            | "\\mathbf"
-            | "\\mathit"
-            | "\\mathsf"
-            | "\\mathtt"
-            | "\\mathcal"
-            | "\\mathbb"
-            | "\\text"
-            | "\\textbf"
-            | "\\textit"
-            | "\\textrm"
-            | "\\texttt"
-            | "\\operatorname"
-    )
-}
-
-fn latex_symbol_replacement(cmd: &str) -> Option<&'static str> {
-    Some(match cmd {
-        "\\geq" | "\\ge" => " ≥ ",
-        "\\leq" | "\\le" => " ≤ ",
-        "\\neq" | "\\ne" => " ≠ ",
-        "\\approx" => " ≈ ",
-        "\\equiv" => " ≡ ",
-        "\\sim" => " ∼ ",
-        "\\times" => " × ",
-        "\\cdot" => " · ",
-        "\\pm" => " ± ",
-        "\\infty" => "∞",
-        "\\notin" => " ∉ ",
-        "\\in" => " ∈ ",
-        "\\subseteq" => " ⊆ ",
-        "\\subset" => " ⊂ ",
-        "\\supseteq" => " ⊇ ",
-        "\\supset" => " ⊃ ",
-        "\\cup" => " ∪ ",
-        "\\cap" => " ∩ ",
-        "\\forall" => "∀",
-        "\\exists" => "∃",
-        "\\emptyset" => "∅",
-        "\\rightarrow" | "\\to" => " → ",
-        "\\leftarrow" => " ← ",
-        "\\mapsto" => " ↦ ",
-        "\\Rightarrow" => " ⇒ ",
-        "\\iff" => " ⇔ ",
-        "\\ell" => "ℓ",
-        "\\alpha" => "α",
-        "\\beta" => "β",
-        "\\gamma" => "γ",
-        "\\delta" => "δ",
-        "\\epsilon" | "\\varepsilon" => "ε",
-        "\\zeta" => "ζ",
-        "\\eta" => "η",
-        "\\theta" => "θ",
-        "\\lambda" => "λ",
-        "\\mu" => "μ",
-        "\\nu" => "ν",
-        "\\pi" => "π",
-        "\\rho" => "ρ",
-        "\\sigma" => "σ",
-        "\\tau" => "τ",
-        "\\phi" | "\\varphi" => "φ",
-        "\\chi" => "χ",
-        "\\psi" => "ψ",
-        "\\omega" => "ω",
-        "\\Gamma" => "Γ",
-        "\\Delta" => "Δ",
-        "\\Theta" => "Θ",
-        "\\Lambda" => "Λ",
-        "\\Pi" => "Π",
-        "\\Sigma" => "Σ",
-        "\\Phi" => "Φ",
-        "\\Psi" => "Ψ",
-        "\\Omega" => "Ω",
-        _ => return None,
-    })
-}
-
-fn convert_latex_scripts(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let mut out = String::with_capacity(input.len() + 16);
-    let mut i = 0usize;
-    while i < chars.len() {
-        let ch = chars[i];
-        if (ch == '^' || ch == '_') && i + 1 < chars.len() {
-            let tag = if ch == '^' { "sup" } else { "sub" };
-            let next = chars[i + 1];
-            if next == '{' {
-                if let Some(rel_close) = chars[i + 2..].iter().position(|&c| c == '}') {
-                    let close_idx = i + 2 + rel_close;
-                    out.push('<');
-                    out.push_str(tag);
-                    out.push('>');
-                    for &c in &chars[i + 2..close_idx] {
-                        push_escaped_html_char(&mut out, c);
-                    }
-                    out.push_str("</");
-                    out.push_str(tag);
-                    out.push('>');
-                    i = close_idx + 1;
-                    continue;
-                }
-            } else if next.is_alphanumeric() || matches!(next, '+' | '-' | '=') {
-                out.push('<');
-                out.push_str(tag);
-                out.push('>');
-                push_escaped_html_char(&mut out, next);
-                out.push_str("</");
-                out.push_str(tag);
-                out.push('>');
-                i += 2;
-                continue;
-            }
-        }
-        if ch != '{' && ch != '}' {
-            push_escaped_html_char(&mut out, ch);
-        }
-        i += 1;
-    }
-    collapse_ascii_spaces(&out)
-}
-
-fn push_escaped_html_char(out: &mut String, ch: char) {
-    match ch {
-        '&' => out.push_str("&amp;"),
-        '<' => out.push_str("&lt;"),
-        '>' => out.push_str("&gt;"),
-        other => out.push(other),
-    }
-}
-
-fn collapse_ascii_spaces(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev_ws = false;
-    for ch in s.chars() {
-        if ch.is_whitespace() {
-            if !prev_ws {
-                out.push(' ');
-                prev_ws = true;
-            }
-        } else {
-            out.push(ch);
-            prev_ws = false;
-        }
-    }
-    out.trim().to_owned()
-}
-
 /// Collects all `id="..."` attribute values appearing in sanitized HTML.
 #[must_use]
 pub fn collect_html_ids(clean_html: &str) -> HashSet<String> {
@@ -1480,14 +1275,5 @@ mod tests {
         assert_eq!(normalize_prose_id("prose-fn:1").as_deref(), Some("prose-fn:1"));
         assert_eq!(normalize_prose_id("has space"), None);
         assert_eq!(normalize_prose_id(""), None);
-    }
-
-    #[test]
-    fn test_format_latex_alt_to_html_handles_symbols_and_scripts() {
-        assert_eq!(format_latex_alt_to_html(r"p\geq 17"), "p ≥ 17");
-        assert_eq!(
-            format_latex_alt_to_html(r"\alpha_i + x^{n+1} \in \mathbb{R}"),
-            "α<sub>i</sub> + x<sup>n+1</sup> ∈ R"
-        );
     }
 }
