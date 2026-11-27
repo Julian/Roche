@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -87,24 +86,17 @@ internal class InboxFeedsFeatureModel(
 
     val syncStatus: StateFlow<SyncStatusState> = sync.syncStatus
 
-    val syncAndOfflineMetaFlow: Flow<SyncAndOfflineMeta> =
-        combine(
-            offlineSizes,
-            syncStatus,
-            isManualRefreshing,
-            sync.isSyncActive,
-            inbox.inFlightOfflineEntryIds,
-        ) { _, _, _, _, _ ->
-            currentSyncAndOfflineMeta()
-        }
+    val isSyncActive: StateFlow<Boolean> = sync.isSyncActive
+
+    val inFlightOfflineEntryIds: StateFlow<Set<String>> = inbox.inFlightOfflineEntryIds
 
     fun currentSyncAndOfflineMeta(): SyncAndOfflineMeta =
         SyncAndOfflineMeta(
             offlineSizes = offlineSizes.value,
             syncStatus = syncStatus.value,
             isManualRefreshing = isManualRefreshing.value,
-            isSyncActive = sync.isSyncActive.value,
-            inFlightOfflineEntryIds = inbox.inFlightOfflineEntryIds.value,
+            isSyncActive = isSyncActive.value,
+            inFlightOfflineEntryIds = inFlightOfflineEntryIds.value,
         )
 
     fun startObservingOfflineSizes(snapshotFlow: Flow<RepositorySnapshot>) {

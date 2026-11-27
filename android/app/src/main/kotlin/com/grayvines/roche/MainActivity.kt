@@ -8,9 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,8 +20,11 @@ import androidx.lifecycle.lifecycleScope
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.ui.CollectionDrawLaunchEffect
 import com.grayvines.roche.ui.LocalArticleBlockCache
@@ -28,10 +33,13 @@ import com.grayvines.roche.ui.LocalPdfDocumentStore
 import com.grayvines.roche.ui.MainAction
 import com.grayvines.roche.ui.MainScreen
 import com.grayvines.roche.ui.MainViewModel
+import com.grayvines.roche.ui.ShellUiState
 import com.grayvines.roche.ui.components.LocalThumbnailLoader
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -77,15 +85,22 @@ class MainActivity : ComponentActivity() {
         val articleBlockCache = appGraph.articleBlockCache
 
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val initialRootConfig =
+                remember(viewModel) { viewModel.shellState.value.toRootShellConfig() }
+            val rootConfigFlow =
+                remember(viewModel) {
+                    viewModel.shellState.map { it.toRootShellConfig() }.distinctUntilChanged()
+                }
+            val rootConfig by
+                rootConfigFlow.collectAsStateWithLifecycle(initialValue = initialRootConfig)
             LaunchedEffect(viewModel) {
                 viewModel.drawLaunchEffects.collect(::handleDrawLaunchEffect)
             }
-            LaunchedEffect(state.isInitialLoading, state.settings.serverUrl) {
-                if (!state.isInitialLoading) {
+            LaunchedEffect(rootConfig.isInitialLoading, rootConfig.serverUrl) {
+                if (!rootConfig.isInitialLoading) {
                     PeerSyncScheduler.schedulePeriodicSync(
                         context = this@MainActivity,
-                        serverUrl = state.settings.serverUrl,
+                        serverUrl = rootConfig.serverUrl,
                     )
                 }
             }
@@ -96,14 +111,12 @@ class MainActivity : ComponentActivity() {
                 LocalArticleBlockCache provides articleBlockCache,
             ) {
                 RocheTheme(
-                    themeMode = state.settings.themeMode,
-                    headlineFont = state.settings.headlineFont,
-                    readerFontScale = state.settings.readerFontScale,
+                    themeMode = rootConfig.themeMode,
+                    headlineFont = rootConfig.headlineFont,
+                    readerFontScale = rootConfig.readerFontScale,
                 ) {
-                    MainScreen(
-                        state = state,
-                        playerStateFlow = viewModel.playerState,
-                        onAction = viewModel::dispatch,
+                    MainScreenContentHost(
+                        viewModel = viewModel,
                         onShareEntry = ::shareEntryViaSystemSheet,
                         onOpenExternalUrl = ::openUrlInBrowser,
                         onImportOpml = { importOpmlLauncher.launch(OPML_MIME_TYPES) },
@@ -113,7 +126,6 @@ class MainActivity : ComponentActivity() {
                                 launchMusicTrack(this@MainActivity, track, ::openUrlInBrowser)
                             }
                         },
-                        onRevealSavedBearerToken = viewModel::readSavedBearerToken,
                     )
                 }
             }
@@ -290,4 +302,44 @@ class MainActivity : ComponentActivity() {
         private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto")
         private val OPML_MIME_TYPES = arrayOf("text/xml", "application/xml", "text/x-opml", "*/*")
     }
+}
+
+internal data class RootShellConfig(
+    val isInitialLoading: Boolean,
+    val serverUrl: String,
+    val themeMode: ThemeMode,
+    val headlineFont: HeadlineFont,
+    val readerFontScale: Float,
+)
+
+internal fun ShellUiState.toRootShellConfig(): RootShellConfig =
+    RootShellConfig(
+        isInitialLoading = isInitialLoading,
+        serverUrl = serverUrl,
+        themeMode = themeMode,
+        headlineFont = headlineFont,
+        readerFontScale = readerFontScale,
+    )
+
+@Composable
+internal fun MainScreenContentHost(
+    viewModel: MainViewModel,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onImportOpml: () -> Unit,
+    onExportOpml: () -> Unit,
+    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    MainScreen(
+        state = state,
+        playerStateFlow = viewModel.playerState,
+        onAction = viewModel::dispatch,
+        onShareEntry = onShareEntry,
+        onOpenExternalUrl = onOpenExternalUrl,
+        onImportOpml = onImportOpml,
+        onExportOpml = onExportOpml,
+        onPlayMusicTrack = onPlayMusicTrack,
+        onRevealSavedBearerToken = viewModel::readSavedBearerToken,
+    )
 }
