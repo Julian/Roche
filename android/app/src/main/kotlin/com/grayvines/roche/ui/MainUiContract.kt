@@ -217,6 +217,7 @@ data class MainUiState(
     val selectedBoardReaderBoardId: String? = null,
     val selectedBoardReaderExternalId: String? = null,
     val boardReaderState: BoardReaderUiState? = null,
+    val retainedBoardReader: RetainedBoardReaderEntry? = null,
     val activePeers: List<PeerNodeDto> = emptyList(),
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val settings: Settings = Settings(),
@@ -265,7 +266,7 @@ data class MainUiState(
     val isPlayerFullscreenOpen: Boolean = false,
     val isPlayerSpeedSheetOpen: Boolean = activeModal.isPlayerSpeedOpen,
     val activePlayerDrawerTab: PlayerDrawerTab? = activeModal.playerDrawerTab,
-    val settingsHubResetTick: Int = 0,
+    val navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
     val undoEvent: UndoActionEvent? = null,
     val statusBanner: String? = null,
     val messageSequence: Long = 0L,
@@ -439,6 +440,10 @@ sealed interface MainAction {
     sealed interface BoardMutation : Mutation
 
     data class SelectTab(val tab: AppTab) : NavigationUi
+
+    data class OpenSettingsSubpage(val page: SettingsNavKey) : NavigationUi
+
+    data object CloseSettingsSubpage : NavigationUi
 
     data object ResetSettingsToHub : NavigationUi
 
@@ -940,18 +945,13 @@ sealed interface MainAction {
 }
 
 internal data class TransientUiState(
-    val activeTab: AppTab = AppTab.HOME,
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
-    val selectedTag: String? = null,
-    val selectedFeedId: String? = null,
-    val scopeOriginTab: AppTab? = null,
     val refreshingFeedIds: Set<String> = emptySet(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
-    val isPlayerFullscreenOpen: Boolean = false,
     val activeModal: ActiveModalSheet? = null,
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val undoEvent: UndoActionEvent? = null,
@@ -984,85 +984,101 @@ internal data class MissingRestoredSelection(
 
 @Serializable
 internal data class SavedNavigationUiState(
-    val activeTab: AppTab = AppTab.HOME,
+    val backStack: List<RocheNavKey> = emptyList(),
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
-    val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
-    val selectedTag: String? = null,
-    val selectedFeedId: String? = null,
-    val scopeOriginTab: AppTab? = null,
-    val selectedReaderEntryId: String? = null,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
     val selectedBoardId: String? = null,
     val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
+    // Legacy fields preserved for backward-compatible deserialization of pre-Nav3 saved state.
+    val activeTab: AppTab = AppTab.HOME,
+    val isSearchOpen: Boolean = false,
+    val selectedTag: String? = null,
+    val selectedFeedId: String? = null,
+    val scopeOriginTab: AppTab? = null,
+    val selectedReaderEntryId: String? = null,
     val selectedBoardReaderBoardId: String? = null,
     val selectedBoardReaderExternalId: String? = null,
 )
 
+internal fun SavedNavigationUiState.resolveInitialBackStack(): List<RocheNavKey> =
+    if (backStack.isNotEmpty()) {
+        normalizeRocheBackStack(backStack.filterNot { it is RocheNavKey.FullscreenPlayer })
+    } else {
+        buildBackStackFromLegacyFields(
+            activeTab = activeTab,
+            selectedFeedId = selectedFeedId,
+            selectedTag = selectedTag,
+            scopeOriginTab = scopeOriginTab,
+            isSearchOpen = isSearchOpen,
+            selectedReaderEntryId = selectedReaderEntryId,
+            selectedBoardReaderBoardId = selectedBoardReaderBoardId,
+            selectedBoardReaderExternalId = selectedBoardReaderExternalId,
+        )
+    }
+
 internal fun toSavedNavigationUiState(
+    navBackStack: List<RocheNavKey>,
     local: TransientUiState,
     search: SearchFeatureState = SearchFeatureState(),
-    reader: ReaderFeatureState = ReaderFeatureState(),
     boards: BoardsFeatureState = BoardsFeatureState(),
 ): SavedNavigationUiState =
     SavedNavigationUiState(
-        activeTab = local.activeTab,
+        backStack =
+            normalizeRocheBackStack(navBackStack.filterNot { it is RocheNavKey.FullscreenPlayer }),
         activeFilter = local.activeFilter,
-        isSearchOpen = search.isSearchOpen,
         searchQuery = search.searchQuery,
-        selectedTag = local.selectedTag,
-        selectedFeedId = local.selectedFeedId,
-        scopeOriginTab = local.scopeOriginTab,
-        selectedReaderEntryId = reader.selectedReaderEntryId,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
         selectedBoardId = boards.selectedBoardId,
         boardStreamFilter = boards.streamFilter,
-        selectedBoardReaderBoardId = boards.selectedReaderBoardId,
-        selectedBoardReaderExternalId = boards.selectedReaderExternalId,
     )
 
 internal fun SavedNavigationUiState.toInitialTransientUiState(
     localNetworkTier: NetworkTier
 ): TransientUiState =
     TransientUiState(
-        activeTab = activeTab,
         activeFilter = activeFilter,
-        selectedTag = selectedTag,
-        selectedFeedId = selectedFeedId,
-        scopeOriginTab = scopeOriginTab,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         localNetworkTier = localNetworkTier,
     )
 
-internal fun SavedNavigationUiState.toInitialSearchState(): SearchFeatureState =
-    SearchFeatureState(isSearchOpen = isSearchOpen, searchQuery = searchQuery)
+internal fun SavedNavigationUiState.toInitialSearchState(
+    stack: List<RocheNavKey> = resolveInitialBackStack()
+): SearchFeatureState =
+    SearchFeatureState(isSearchOpen = stack.isSearchOpen, searchQuery = searchQuery)
 
-internal fun SavedNavigationUiState.toInitialReaderState(): ReaderFeatureState =
-    ReaderFeatureState(
-        selectedReaderEntryId = selectedReaderEntryId,
-        hydratingEntryIds = setOfNotNull(selectedReaderEntryId),
+internal fun SavedNavigationUiState.toInitialReaderState(
+    stack: List<RocheNavKey> = resolveInitialBackStack()
+): ReaderFeatureState {
+    val readerId = stack.selectedReaderEntryId
+    return ReaderFeatureState(
+        selectedReaderEntryId = readerId,
+        hydratingEntryIds = setOfNotNull(readerId),
     )
+}
 
-internal fun SavedNavigationUiState.toInitialBoardsState(): BoardsFeatureState =
-    BoardsFeatureState(
+internal fun SavedNavigationUiState.toInitialBoardsState(
+    stack: List<RocheNavKey> = resolveInitialBackStack()
+): BoardsFeatureState {
+    val boardReader = stack.selectedBoardReader
+    return BoardsFeatureState(
         selectedBoardId = selectedBoardId,
         streamFilter = boardStreamFilter,
-        selectedReaderBoardId = selectedBoardReaderBoardId,
-        selectedReaderExternalId = selectedBoardReaderExternalId,
+        selectedReaderBoardId = boardReader?.boardId,
+        selectedReaderExternalId = boardReader?.externalId,
         readerState =
-            if (selectedBoardReaderBoardId != null && selectedBoardReaderExternalId != null) {
+            boardReader?.let { key ->
                 BoardReaderUiState(
-                    boardId = selectedBoardReaderBoardId,
-                    externalId = selectedBoardReaderExternalId,
+                    boardId = key.boardId,
+                    externalId = key.externalId,
                     isLoading = true,
                 )
-            } else {
-                null
             },
     )
+}
 
 internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry {
     if (full == null) return this
@@ -1132,9 +1148,9 @@ internal fun assembleMainUiState(
     searchProjection: SearchProjection,
     settings: Settings,
     local: TransientUiState,
+    navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
     features: FeatureUiSlices = FeatureUiSlices(),
     resolvingMusicEntryId: String?,
-    settingsHubResetTick: Int,
     onDemandCatalog: OnDemandCatalogUiState = OnDemandCatalogUiState(),
     inProgressItems: List<InProgressItem> =
         computeInProgressItems(
@@ -1143,10 +1159,12 @@ internal fun assembleMainUiState(
         ),
 ): MainUiState {
     val isSyncing = local.isSyncing || inboxDerived.isSyncActive
+    val selectedFeedId = navBackStack.selectedFeedId
+    val selectedTag = navBackStack.selectedTag
     val visible =
         inboxDerived.scopeBuckets.resolveVisible(
-            selectedFeedId = local.selectedFeedId,
-            selectedTag = local.selectedTag,
+            selectedFeedId = selectedFeedId,
+            selectedTag = selectedTag,
         )
     val modal = local.activeModal
     val addModal = modal.addUrlOrFeed
@@ -1154,15 +1172,22 @@ internal fun assembleMainUiState(
     val reader = features.reader
     val search = features.search
     val boards = features.boards
+    val boardReaderKey = navBackStack.selectedBoardReader
+    val activeBoardReaderState =
+        boards.readerState?.takeIf {
+            boardReaderKey != null &&
+                it.boardId == boardReaderKey.boardId &&
+                it.externalId == boardReaderKey.externalId
+        }
     return MainUiState(
-        activeTab = local.activeTab,
+        activeTab = navBackStack.activeTab,
         activeFilter = local.activeFilter,
-        isSearchOpen = search.isSearchOpen,
+        isSearchOpen = navBackStack.isSearchOpen,
         searchQuery = search.searchQuery,
-        selectedTag = local.selectedTag,
-        selectedFeedId = local.selectedFeedId,
-        scopeOriginTab = local.scopeOriginTab,
-        selectedReaderEntryId = reader.selectedReaderEntryId,
+        selectedTag = selectedTag,
+        selectedFeedId = selectedFeedId,
+        scopeOriginTab = navBackStack.scopeOriginTab,
+        selectedReaderEntryId = navBackStack.selectedReaderEntryId,
         readerContent = reader.readerContent,
         activePlayerNotesContent = reader.activePlayerNotesContent,
         hydratingEntryIds = reader.hydratingEntryIds,
@@ -1203,9 +1228,10 @@ internal fun assembleMainUiState(
         refreshingBoardIds = boards.refreshingBoardIds,
         boardPaginationByBoardId =
             reconcileBoardPaginationMap(boards.paginationByBoardId, snapshot),
-        selectedBoardReaderBoardId = boards.selectedReaderBoardId,
-        selectedBoardReaderExternalId = boards.selectedReaderExternalId,
-        boardReaderState = boards.readerState,
+        selectedBoardReaderBoardId = boardReaderKey?.boardId,
+        selectedBoardReaderExternalId = boardReaderKey?.externalId,
+        boardReaderState = activeBoardReaderState,
+        retainedBoardReader = boards.retainedBoardReader,
         activePeers = snapshot.activePeers,
         localNetworkTier = local.localNetworkTier,
         settings = settings.redactedForUi(),
@@ -1246,10 +1272,10 @@ internal fun assembleMainUiState(
         quickLogExistingEntryId = quickLog?.existingEntryId,
         drawNoteDialog = modal.drawNoteDialog,
         rankSession = features.rankSession,
-        isPlayerFullscreenOpen = local.isPlayerFullscreenOpen,
+        isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
         isPlayerSpeedSheetOpen = modal.isPlayerSpeedOpen,
         activePlayerDrawerTab = modal.playerDrawerTab,
-        settingsHubResetTick = settingsHubResetTick,
+        navBackStack = navBackStack,
         undoEvent = local.undoEvent,
         statusBanner = local.statusBanner,
         messageSequence = local.messageSequence,
@@ -1260,6 +1286,7 @@ internal fun buildMainUiState(
     snapshot: RepositorySnapshot,
     settings: Settings,
     local: TransientUiState,
+    navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
     features: FeatureUiSlices = FeatureUiSlices(),
     localNetworkTier: NetworkTier = local.localNetworkTier,
     syncStatus: SyncStatusState = SyncStatusState(),
@@ -1298,9 +1325,9 @@ internal fun buildMainUiState(
             SearchProjection(results = searchResults, workspaceResult = activeWorkspace),
         settings = settings,
         local = local.copy(localNetworkTier = localNetworkTier),
+        navBackStack = navBackStack,
         features = features,
         resolvingMusicEntryId = null,
-        settingsHubResetTick = 0,
     )
 }
 

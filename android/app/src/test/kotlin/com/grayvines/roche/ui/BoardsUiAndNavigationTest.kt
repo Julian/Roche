@@ -21,7 +21,6 @@ import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
-import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
@@ -84,29 +83,26 @@ class BoardsUiAndNavigationTest {
     }
 
     @Test
-    fun `deriveRocheBackStack popActionForTopKey and computeChromeFlags handle BoardReader`() {
-        val boardTabState = MainUiState(activeTab = AppTab.BOARDS, selectedBoardId = "b-hn")
+    fun `RocheNavController popActionForTopKey and computeChromeFlags handle BoardReader`() {
+        val nav = RocheNavController()
+        nav.selectTab(AppTab.BOARDS)
         assertEquals(
             listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.BOARDS)),
-            deriveRocheBackStack(boardTabState),
+            nav.current(),
         )
         val boardTabChrome = computeChromeFlags(RocheNavKey.Tab(AppTab.BOARDS))
         assertTrue(boardTabChrome.showChrome)
         assertFalse(boardTabChrome.showAddFab)
         assertFalse(boardTabChrome.hasFab)
 
-        val readerState =
-            boardTabState.copy(
-                selectedBoardReaderBoardId = "b-hn",
-                selectedBoardReaderExternalId = "42001",
-            )
+        nav.openBoardReader("b-hn", "42001")
         assertEquals(
             listOf(
                 RocheNavKey.Tab(AppTab.HOME),
                 RocheNavKey.Tab(AppTab.BOARDS),
                 RocheNavKey.BoardReader("b-hn", "42001"),
             ),
-            deriveRocheBackStack(readerState),
+            nav.current(),
         )
         assertEquals(
             MainAction.CloseBoardReader,
@@ -172,7 +168,13 @@ class BoardsUiAndNavigationTest {
                 Json.encodeToString(
                     SavedNavigationUiState.serializer(),
                     toSavedNavigationUiState(
-                        local = TransientUiState(activeTab = AppTab.BOARDS),
+                        navBackStack =
+                            listOf(
+                                RocheNavKey.Tab(AppTab.HOME),
+                                RocheNavKey.Tab(AppTab.BOARDS),
+                                RocheNavKey.BoardReader("b-1", "101"),
+                            ),
+                        local = TransientUiState(),
                         boards =
                             BoardsFeatureState(
                                 selectedBoardId = "b-1",
@@ -183,11 +185,9 @@ class BoardsUiAndNavigationTest {
                     ),
                 )
             val decoded = Json.decodeFromString(SavedNavigationUiState.serializer(), savedJson)
-            assertEquals(
-                AppTab.BOARDS,
-                decoded.toInitialTransientUiState(NetworkTier.WIFI).activeTab,
-            )
-            val restoredBoards = decoded.toInitialBoardsState()
+            val restoredStack = decoded.resolveInitialBackStack()
+            assertEquals(AppTab.BOARDS, restoredStack.activeTab)
+            val restoredBoards = decoded.toInitialBoardsState(restoredStack)
             assertEquals("b-1", restoredBoards.selectedBoardId)
             assertEquals("101", restoredBoards.selectedReaderExternalId)
 

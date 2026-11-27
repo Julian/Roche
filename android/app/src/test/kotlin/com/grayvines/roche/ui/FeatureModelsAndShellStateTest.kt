@@ -384,10 +384,24 @@ class FeatureModelsAndShellStateTest {
     fun `ResetSettingsToHub and catalog detail stack transitions update state cleanly`() = runTest {
         val uiJob = collectInBackground(viewModel.uiState)
         viewModel.uiState.first { !it.isInitialLoading }
+        viewModel.dispatch(MainAction.SelectTab(AppTab.SETTINGS))
+        viewModel.dispatch(MainAction.OpenSettingsSubpage(SettingsNavKey.Server))
+        assertEquals(
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME),
+                RocheNavKey.Tab(AppTab.SETTINGS),
+                RocheNavKey.SettingsPage(SettingsNavKey.Server),
+            ),
+            viewModel.navBackStack.value,
+        )
         viewModel.dispatch(MainAction.ResetSettingsToHub)
         assertEquals(
-            1,
-            viewModel.uiState.first { it.settingsHubResetTick == 1 }.settingsHubResetTick,
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
+            viewModel.navBackStack.value,
+        )
+        assertEquals(
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
+            viewModel.uiState.first { it.navBackStack.activeSettingsSubpage == null }.navBackStack,
         )
 
         val stacked =

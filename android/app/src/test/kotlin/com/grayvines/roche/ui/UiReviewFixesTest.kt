@@ -334,19 +334,15 @@ class UiReviewFixesTest {
 
     @Test
     fun `SelectFilter preserves feed and tag scope`() {
-        val scoped =
-            TransientUiState(
-                activeTab = AppTab.INBOX,
-                activeFilter = InboxFilter.ALL,
-                selectedFeedId = "feed-1",
-                selectedTag = "systems",
-                scopeOriginTab = AppTab.FEEDS,
-            )
-        val updated = reduceUiAction(scoped, MainAction.SelectFilter(InboxFilter.ARCHIVED))
+        val nav = RocheNavController()
+        nav.selectTab(AppTab.FEEDS)
+        nav.filterByFeed("feed-1")
+        val action = MainAction.SelectFilter(InboxFilter.ARCHIVED)
+        dispatchNavigationTransition(action, nav, activeAudioEntryId = null)
+        val updated = reduceUiAction(TransientUiState(activeFilter = InboxFilter.ALL), action)
         assertEquals(InboxFilter.ARCHIVED, updated.activeFilter)
-        assertEquals("feed-1", updated.selectedFeedId)
-        assertEquals("systems", updated.selectedTag)
-        assertEquals(AppTab.FEEDS, updated.scopeOriginTab)
+        assertEquals("feed-1", nav.current().selectedFeedId)
+        assertEquals(AppTab.FEEDS, nav.current().scopeOriginTab)
     }
 
     @Test
@@ -601,13 +597,14 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `CloseSearch clears query and removes Search key from derived back stack`(
+    fun `CloseSearch clears query and removes Search key from navigation back stack`(
         @TempDir tempDir: File
     ) = runTest {
         val env = TestRocheEnv(tempDir)
         try {
-            val openState = MainUiState(isSearchOpen = true, searchQuery = "distributed systems")
-            assertTrue(RocheNavKey.Search in deriveRocheBackStack(openState))
+            val navController = RocheNavController()
+            navController.openSearch()
+            assertTrue(RocheNavKey.Search in navController.current())
 
             val searchFeature =
                 SearchFeatureModel(
@@ -621,10 +618,10 @@ class UiReviewFixesTest {
                         ),
                 )
             searchFeature.closeSearch()
+            navController.closeSearch()
             assertFalse(searchFeature.state.value.isSearchOpen)
             assertEquals("", searchFeature.state.value.searchQuery)
-            val closedUi = MainUiState(isSearchOpen = false, searchQuery = "")
-            assertFalse(RocheNavKey.Search in deriveRocheBackStack(closedUi))
+            assertFalse(RocheNavKey.Search in navController.current())
         } finally {
             env.close()
         }

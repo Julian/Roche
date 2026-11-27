@@ -26,12 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,9 +42,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.ui.NavDisplay
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
@@ -73,71 +65,43 @@ import kotlin.math.roundToInt
 fun SettingsTabContent(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
-    onImportOpml: () -> Unit = {},
-    onExportOpml: () -> Unit = {},
-    onRevealSavedBearerToken: suspend () -> String = { "" },
 ) {
-    val settingsBackStack = rememberNavBackStack(SettingsNavKey.Hub)
-    SettingsHubResetEffect(state.settingsHubResetTick) {
-        while (settingsBackStack.size > 1) settingsBackStack.removeLastOrNull()
-    }
-    val popSubpage: () -> Unit = {
-        if (settingsBackStack.size > 1) settingsBackStack.removeLastOrNull()
-    }
-    val openSubpage: (SettingsNavKey) -> Unit = { key ->
-        if (settingsBackStack.lastOrNull() != key) settingsBackStack.add(key)
-    }
-
-    NavDisplay(
-        backStack = settingsBackStack,
-        onBack = popSubpage,
-        entryProvider =
-            entryProvider {
-                entry<SettingsNavKey.Hub> {
-                    SettingsHubPage(
-                        state = state,
-                        onAction = onAction,
-                        onOpenSubpage = openSubpage,
-                    )
-                }
-                entry<SettingsNavKey.Server> {
-                    SettingsServerPage(
-                        state = state,
-                        onAction = onAction,
-                        onBack = popSubpage,
-                        onRevealSavedBearerToken = onRevealSavedBearerToken,
-                    )
-                }
-                entry<SettingsNavKey.Appearance> {
-                    SettingsAppearancePage(state = state, onAction = onAction, onBack = popSubpage)
-                }
-                entry<SettingsNavKey.Navigation> {
-                    SettingsNavigationBarPage(
-                        state = state,
-                        onAction = onAction,
-                        onBack = popSubpage,
-                    )
-                }
-                entry<SettingsNavKey.Data> {
-                    SettingsDataPage(
-                        feedCount = state.feeds.size,
-                        onImportOpml = onImportOpml,
-                        onExportOpml = onExportOpml,
-                        onBack = popSubpage,
-                    )
-                }
-            },
+    SettingsHubPage(
+        state = state,
+        onAction = onAction,
+        onOpenSubpage = { page -> onAction(MainAction.OpenSettingsSubpage(page)) },
     )
 }
 
 @Composable
-private fun SettingsHubResetEffect(resetTick: Int, onResetToHub: () -> Unit) {
-    var lastHandledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
-    LaunchedEffect(resetTick) {
-        if (resetTick > lastHandledResetTick) {
-            lastHandledResetTick = resetTick
-            onResetToHub()
-        }
+internal fun SettingsSubpageContent(
+    page: SettingsNavKey,
+    state: MainUiState,
+    onAction: (MainAction) -> Unit,
+    onBack: () -> Unit,
+    onImportOpml: () -> Unit = {},
+    onExportOpml: () -> Unit = {},
+    onRevealSavedBearerToken: suspend () -> String = { "" },
+) {
+    when (page) {
+        SettingsNavKey.Server ->
+            SettingsServerPage(
+                state = state,
+                onAction = onAction,
+                onBack = onBack,
+                onRevealSavedBearerToken = onRevealSavedBearerToken,
+            )
+        SettingsNavKey.Appearance ->
+            SettingsAppearancePage(state = state, onAction = onAction, onBack = onBack)
+        SettingsNavKey.Navigation ->
+            SettingsNavigationBarPage(state = state, onAction = onAction, onBack = onBack)
+        SettingsNavKey.Data ->
+            SettingsDataPage(
+                feedCount = state.feeds.size,
+                onImportOpml = onImportOpml,
+                onExportOpml = onExportOpml,
+                onBack = onBack,
+            )
     }
 }
 

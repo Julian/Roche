@@ -236,6 +236,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 if (feedEntryIds.isNotEmpty()) {
                     host.cleanupRemovedEntries(feedEntryIds)
                 }
+                host.navController.clearDeletedFeedScope(feedId)
                 host.updateTransient { current ->
                     applyDeletedFeedState(current = current, feedId = feedId, title = title)
                 }
@@ -249,23 +250,13 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         current: TransientUiState,
         feedId: String,
         title: String,
-    ): TransientUiState {
-        val deletingScopedFeed = current.selectedFeedId == feedId
-        return current.copy(
-            activeTab =
-                if (deletingScopedFeed) {
-                    current.scopeOriginTab ?: AppTab.FEEDS
-                } else {
-                    current.activeTab
-                },
-            selectedFeedId = if (deletingScopedFeed) null else current.selectedFeedId,
-            scopeOriginTab = if (deletingScopedFeed) null else current.scopeOriginTab,
+    ): TransientUiState =
+        current.copy(
             activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
             undoEvent = null,
             statusBanner = "Unsubscribed from \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
             messageSequence = current.messageSequence + 1,
         )
-    }
 
     private suspend fun performSyncWithServerConfig(action: MainAction.SyncWithServerConfig) {
         host.refreshLocalNetworkTier()

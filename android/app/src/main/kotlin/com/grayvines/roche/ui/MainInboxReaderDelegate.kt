@@ -90,12 +90,8 @@ internal class MainInboxReaderDelegate(
     private fun performDismissMiniPlayer() {
         host.playerController.flushCurrentProgressIfNeeded()
         host.playerController.stopAndClear()
-        host.updateTransient {
-            it.copy(
-                isPlayerFullscreenOpen = false,
-                activeModal = it.activeModal.clearIfPlayerSheet(),
-            )
-        }
+        host.navController.closeFullscreenPlayer()
+        host.updateTransient { it.copy(activeModal = it.activeModal.clearIfPlayerSheet()) }
     }
 
     private suspend fun performSetSkipSilence(enabled: Boolean) {
@@ -143,9 +139,10 @@ internal class MainInboxReaderDelegate(
         if (played) {
             if (openFullscreen) {
                 readerFeature.closeReaderKeepingNotesFor(entryId)
-                host.updateTransient { current ->
-                    current.copy(isPlayerFullscreenOpen = true, activeModal = null)
-                }
+                boardsFeature.cancelBoardReaderLoad()
+                boardsFeature.clearBoardReaderState()
+                host.navController.openFullscreenPlayer(entryId, closeReader = true)
+                host.updateTransient { current -> current.copy(activeModal = null) }
             } else {
                 host.updateTransient { current ->
                     current.copy(activeModal = current.activeModal.clearEntryContext())
@@ -158,12 +155,10 @@ internal class MainInboxReaderDelegate(
         val wasIdle = !host.playerController.state.value.hasActiveEpisode
         val started = host.playbackOrchestrator.performSkipToNextQueuedAudio(host.playerController)
         if (started && wasIdle) {
-            host.updateTransient {
-                it.copy(
-                    isPlayerFullscreenOpen = true,
-                    activeModal = it.activeModal.clearIfPlayerSheet(),
-                )
+            host.playerController.state.value.currentEntryId?.let { activeId ->
+                host.navController.openFullscreenPlayer(activeId)
             }
+            host.updateTransient { it.copy(activeModal = it.activeModal.clearIfPlayerSheet()) }
         }
     }
 
@@ -322,6 +317,7 @@ internal class MainInboxReaderDelegate(
         val previousProgress = snapshot?.previousProgress ?: entry.readProgress
         val label = resolveDismissSnackbarLabel(entry, targetDismiss, wasFinished)
         readerFeature.clearIfEntryMatches(entry.id)
+        host.navController.closeReaderIfMatches(entry.id)
         host.updateTransient { current ->
             current.copy(
                 activeModal = current.activeModal.clearEntryContext(),
@@ -421,6 +417,9 @@ internal class MainInboxReaderDelegate(
 
     private suspend fun performArchiveVisibleEntries() {
         val local = host.currentTransientState()
+        val nav = host.navController.current()
+        val selectedTag = nav.selectedTag
+        val selectedFeedId = nav.selectedFeedId
         val searchQuery = searchFeature.state.value.searchQuery
         val entries = applyOptimisticFavorites(host.latestEntries(), local.optimisticFavorites)
         val visible =
@@ -428,18 +427,18 @@ internal class MainInboxReaderDelegate(
                 entries = entries,
                 filter = local.activeFilter,
                 searchQuery = searchQuery,
-                selectedTag = local.selectedTag,
-                selectedFeedId = local.selectedFeedId,
+                selectedTag = selectedTag,
+                selectedFeedId = selectedFeedId,
             )
         val newIds = visible.filter { it.isNew }.map { it.id }
         if (newIds.isEmpty()) return
         val snapshots =
             host.repository.archiveBatchWithSnapshots(
                 entryIds = newIds,
-                feedId = local.selectedFeedId,
+                feedId = selectedFeedId,
                 allUnread =
-                    local.selectedFeedId == null &&
-                        local.selectedTag == null &&
+                    selectedFeedId == null &&
+                        selectedTag == null &&
                         searchQuery.isBlank() &&
                         local.activeFilter == InboxFilter.UNREAD,
             )
@@ -486,7 +485,9 @@ internal class MainInboxReaderDelegate(
                     AddSheetMode.WANT_TO_READ
                 }
         searchFeature.closeSearch()
+        host.navController.closeSearch()
         readerFeature.closeReader()
+        host.navController.closeReader()
         host.updateTransient {
             it.copy(
                 activeModal = it.activeModal.clearAddSheet(),

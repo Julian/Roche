@@ -9,6 +9,7 @@ import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
+import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -32,6 +33,45 @@ internal fun restoreSavedNavigationState(
     }
 }
 
+internal fun dispatchNavigationTransition(
+    action: MainAction.Ui,
+    navController: RocheNavController,
+    activeAudioEntryId: String?,
+) {
+    when (action) {
+        is MainAction.SelectTab -> navController.selectTab(action.tab)
+        is MainAction.OpenSettingsSubpage -> navController.openSettingsSubpage(action.page)
+        MainAction.CloseSettingsSubpage -> navController.closeSettingsSubpage()
+        MainAction.ResetSettingsToHub -> navController.resetSettingsToHub()
+        is MainAction.FilterByTag -> navController.filterByTag(action.tagName)
+        is MainAction.FilterByFeed -> navController.filterByFeed(action.feedId)
+        MainAction.NavigateBackFromScope -> navController.navigateBackFromScope()
+        is MainAction.OpenCatalogCollection -> navController.selectTab(AppTab.LISTS)
+        is MainAction.OpenWantQueue -> navController.selectTab(AppTab.QUEUE)
+        else -> dispatchOverlayNavigation(action, navController, activeAudioEntryId)
+    }
+}
+
+private fun dispatchOverlayNavigation(
+    action: MainAction.Ui,
+    navController: RocheNavController,
+    activeAudioEntryId: String?,
+) {
+    when (action) {
+        MainAction.OpenSearch -> navController.openSearch()
+        MainAction.CloseSearch -> navController.closeSearch()
+        is MainAction.OpenReader -> navController.openReader(action.entryId)
+        MainAction.CloseReader -> navController.closeReader()
+        is MainAction.OpenBoardReader ->
+            navController.openBoardReader(action.boardId, action.externalId)
+        MainAction.CloseBoardReader -> navController.closeBoardReader()
+        MainAction.OpenFullscreenPlayer ->
+            activeAudioEntryId?.let { navController.openFullscreenPlayer(it) }
+        MainAction.CloseFullscreenPlayer -> navController.closeFullscreenPlayer()
+        else -> Unit
+    }
+}
+
 @Suppress("LongParameterList")
 internal fun dispatchFeatureUiTransition(
     action: MainAction.Ui,
@@ -43,7 +83,7 @@ internal fun dispatchFeatureUiTransition(
 ) {
     when (action) {
         is MainAction.BoardUi -> applyBoardUiTransition(action, readerFeature, boardsFeature)
-        MainAction.OpenSearch -> searchFeature.openSearch()
+        MainAction.OpenSearch -> openSearchOverlay(readerFeature, boardsFeature, searchFeature)
         MainAction.CloseSearch ->
             applySearchQueryTransition(null, searchFeature, catalogCollectionFeature)
         is MainAction.UpdateSearchQuery ->
@@ -52,10 +92,11 @@ internal fun dispatchFeatureUiTransition(
         MainAction.CloseReader -> readerFeature.closeReader()
         MainAction.CloseRankSession -> rankSessionFeature.closeSession()
         MainAction.DismissRankInlineNotice -> rankSessionFeature.dismissInlineNotice()
-        MainAction.NavigateBackFromScope -> closeActiveReaders(readerFeature, boardsFeature)
         is MainAction.SelectTab,
+        is MainAction.OpenSettingsSubpage,
         is MainAction.FilterByTag,
         is MainAction.FilterByFeed,
+        MainAction.NavigateBackFromScope,
         is MainAction.OpenCatalogCollection,
         is MainAction.OpenWantQueue ->
             closeActiveReaders(
@@ -90,6 +131,15 @@ private fun applySearchQueryTransition(
     } else {
         searchFeature.updateSearchQuery(query)
     }
+}
+
+private fun openSearchOverlay(
+    readerFeature: ReaderFeatureModel,
+    boardsFeature: BoardsFeatureModel,
+    searchFeature: SearchFeatureModel,
+) {
+    closeActiveReaders(readerFeature, boardsFeature)
+    searchFeature.openSearch()
 }
 
 private fun openInboxReader(
@@ -144,14 +194,16 @@ internal suspend fun prewarmAlbumDraws(
 internal fun findMissingRestoredSelection(
     restored: SavedNavigationUiState,
     snapshot: RepositorySnapshot,
-): MissingRestoredSelection =
-    MissingRestoredSelection(
+): MissingRestoredSelection {
+    val stack = restored.resolveInitialBackStack()
+    val boardReader = stack.selectedBoardReader
+    return MissingRestoredSelection(
         readerId =
-            restored.selectedReaderEntryId?.takeIf { targetId ->
+            stack.selectedReaderEntryId?.takeIf { targetId ->
                 snapshot.entries.none { it.id == targetId }
             },
         feedId =
-            restored.selectedFeedId?.takeIf { targetFeedId ->
+            stack.selectedFeedId?.takeIf { targetFeedId ->
                 snapshot.feeds.none { it.id == targetFeedId } &&
                     snapshot.entries.none { it.feedId == targetFeedId }
             },
@@ -160,28 +212,38 @@ internal fun findMissingRestoredSelection(
                 snapshot.boards.none { it.id == targetBoardId }
             },
         boardReaderId =
-            restored.selectedBoardReaderBoardId?.takeIf { targetBoardId ->
+            boardReader?.boardId?.takeIf { targetBoardId ->
                 snapshot.boards.none { it.id == targetBoardId }
             },
     )
+}
 
+@Suppress("LongParameterList")
 internal fun buildInitialMainUiState(
     local: TransientUiState,
+    navBackStack: List<RocheNavKey>,
     features: FeatureUiSlices,
     cachedSettings: Settings?,
     cachedSnapshot: RepositorySnapshot?,
     syncStatus: SyncStatusState,
 ): MainUiState {
+    val boardReader = navBackStack.selectedBoardReader
+    val activeBoardReaderState =
+        features.boards.readerState?.takeIf {
+            boardReader != null &&
+                it.boardId == boardReader.boardId &&
+                it.externalId == boardReader.externalId
+        }
     if (cachedSnapshot == null) {
         return MainUiState(
-            activeTab = local.activeTab,
+            activeTab = navBackStack.activeTab,
             activeFilter = local.activeFilter,
-            isSearchOpen = features.search.isSearchOpen,
+            isSearchOpen = navBackStack.isSearchOpen,
             searchQuery = features.search.searchQuery,
-            selectedTag = local.selectedTag,
-            selectedFeedId = local.selectedFeedId,
-            scopeOriginTab = local.scopeOriginTab,
-            selectedReaderEntryId = features.reader.selectedReaderEntryId,
+            selectedTag = navBackStack.selectedTag,
+            selectedFeedId = navBackStack.selectedFeedId,
+            scopeOriginTab = navBackStack.scopeOriginTab,
+            selectedReaderEntryId = navBackStack.selectedReaderEntryId,
             hydratingEntryIds = features.reader.hydratingEntryIds,
             syncStatus = syncStatus,
             selectedCatalogCollectionId = local.selectedCatalogCollectionId,
@@ -189,12 +251,14 @@ internal fun buildInitialMainUiState(
             selectedBoardId = features.boards.selectedBoardId,
             boardStreamFilter = features.boards.streamFilter,
             boardFilterQuery = features.boards.filterQuery,
-            selectedBoardReaderBoardId = features.boards.selectedReaderBoardId,
-            selectedBoardReaderExternalId = features.boards.selectedReaderExternalId,
-            boardReaderState = features.boards.readerState,
+            selectedBoardReaderBoardId = boardReader?.boardId,
+            selectedBoardReaderExternalId = boardReader?.externalId,
+            boardReaderState = activeBoardReaderState,
+            retainedBoardReader = features.boards.retainedBoardReader,
             activeModal = local.activeModal,
             rankSession = features.rankSession,
-            isPlayerFullscreenOpen = local.isPlayerFullscreenOpen,
+            isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
+            navBackStack = navBackStack,
             localNetworkTier = local.localNetworkTier,
             settings = (cachedSettings ?: Settings()).redactedForUi(),
             hasBearerToken = cachedSettings?.bearerToken?.isNotBlank() == true,
@@ -205,23 +269,9 @@ internal fun buildInitialMainUiState(
         snapshot = cachedSnapshot,
         settings = cachedSettings ?: Settings(),
         local = local,
+        navBackStack = navBackStack,
         features = features,
         localNetworkTier = local.localNetworkTier,
         syncStatus = syncStatus,
     )
-}
-
-internal fun pruneMissingRestoredFeed(
-    current: TransientUiState,
-    missingFeedId: String?,
-): TransientUiState {
-    val clearFeed = missingFeedId != null && current.selectedFeedId == missingFeedId
-    return if (clearFeed) {
-        current.copy(
-            selectedFeedId = null,
-            scopeOriginTab = current.selectedTag?.let { current.scopeOriginTab },
-        )
-    } else {
-        current
-    }
 }

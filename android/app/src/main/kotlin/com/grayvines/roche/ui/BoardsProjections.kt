@@ -45,6 +45,13 @@ data class BoardReaderUiState(
     val isPromoting: Boolean = false,
 )
 
+data class RetainedBoardReaderEntry(
+    val key: RocheNavKey.BoardReader,
+    val board: BoardSummary? = null,
+    val item: BoardItemView? = null,
+    val readerState: BoardReaderUiState,
+)
+
 data class BoardStoryContextTarget(
     val boardId: String,
     val externalId: String,

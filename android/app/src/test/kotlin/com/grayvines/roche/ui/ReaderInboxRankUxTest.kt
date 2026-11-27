@@ -84,17 +84,17 @@ class ReaderInboxRankUxTest {
     }
 
     @Test
-    fun `resolveNextScopeOriginTab returns Inbox when filtering by tag from unscoped Inbox`() {
-        val fromInbox = TransientUiState(activeTab = AppTab.INBOX, scopeOriginTab = null)
-        assertEquals(AppTab.INBOX, resolveNextScopeOriginTab(fromInbox, hasNewScope = true))
+    fun `resolveNextScopeOrigin returns Inbox when filtering by tag from unscoped Inbox`() {
+        val fromInbox = tabBaseBackStack(AppTab.INBOX)
+        assertEquals(AppTab.INBOX, resolveNextScopeOrigin(fromInbox, hasNewScope = true))
 
-        val fromFeeds = TransientUiState(activeTab = AppTab.FEEDS, scopeOriginTab = null)
-        assertEquals(AppTab.FEEDS, resolveNextScopeOriginTab(fromFeeds, hasNewScope = true))
+        val fromFeeds = tabBaseBackStack(AppTab.FEEDS)
+        assertEquals(AppTab.FEEDS, resolveNextScopeOrigin(fromFeeds, hasNewScope = true))
 
         val alreadyFromFeeds =
-            TransientUiState(activeTab = AppTab.INBOX, scopeOriginTab = AppTab.FEEDS)
-        assertEquals(AppTab.FEEDS, resolveNextScopeOriginTab(alreadyFromFeeds, hasNewScope = true))
-        assertNull(resolveNextScopeOriginTab(fromInbox, hasNewScope = false))
+            tabBaseBackStack(AppTab.FEEDS) + RocheNavKey.ScopedInbox(feedId = "f-1", tag = null)
+        assertEquals(AppTab.FEEDS, resolveNextScopeOrigin(alreadyFromFeeds, hasNewScope = true))
+        assertNull(resolveNextScopeOrigin(fromInbox, hasNewScope = false))
     }
 
     @Test

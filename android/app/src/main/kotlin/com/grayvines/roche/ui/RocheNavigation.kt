@@ -2,6 +2,10 @@ package com.grayvines.roche.ui
 
 import androidx.navigation3.runtime.NavKey
 import com.grayvines.roche.model.AppTab
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -14,6 +18,8 @@ sealed interface RocheNavKey : NavKey {
         val tag: String?,
     ) : RocheNavKey
 
+    @Serializable data class SettingsPage(val page: SettingsNavKey) : RocheNavKey
+
     @Serializable data object Search : RocheNavKey
 
     @Serializable data class Reader(val entryId: String) : RocheNavKey
@@ -24,9 +30,7 @@ sealed interface RocheNavKey : NavKey {
 }
 
 @Serializable
-sealed interface SettingsNavKey : NavKey {
-    @Serializable data object Hub : SettingsNavKey
-
+sealed interface SettingsNavKey {
     @Serializable data object Server : SettingsNavKey
 
     @Serializable data object Appearance : SettingsNavKey
@@ -36,64 +40,126 @@ sealed interface SettingsNavKey : NavKey {
     @Serializable data object Data : SettingsNavKey
 }
 
-internal fun deriveRocheBackStack(
-    state: MainUiState,
-    activeAudioEntryId: String? = null,
-    activeReaderEntryId: String? =
-        state.activeReaderEntry?.id
-            ?: state.selectedReaderEntryId?.takeIf { state.isInitialLoading },
-    activeFullscreenPlayerEntryId: String? =
-        state.resolveActivePlayerEntry(activeAudioEntryId)?.id?.takeIf {
-            state.isPlayerFullscreenOpen
-        },
-): List<RocheNavKey> = buildList {
-    add(RocheNavKey.Tab(AppTab.HOME))
-    val isScopedInbox =
-        state.activeTab == AppTab.INBOX &&
-            (state.selectedFeedId != null || state.selectedTag != null)
-    val originOrActiveTab =
-        if (isScopedInbox) {
-            state.scopeOriginTab ?: AppTab.HOME
-        } else {
-            state.activeTab
+internal val List<RocheNavKey>.scopedInboxKey: RocheNavKey.ScopedInbox?
+    get() = filterIsInstance<RocheNavKey.ScopedInbox>().lastOrNull()
+
+internal val List<RocheNavKey>.selectedFeedId: String?
+    get() = scopedInboxKey?.feedId
+
+internal val List<RocheNavKey>.selectedTag: String?
+    get() = scopedInboxKey?.tag
+
+internal val List<RocheNavKey>.scopeOriginTab: AppTab?
+    get() {
+        val scopedIdx = indexOfLast { it is RocheNavKey.ScopedInbox }
+        if (scopedIdx < 0) return null
+        return subList(0, scopedIdx).filterIsInstance<RocheNavKey.Tab>().lastOrNull()?.tab
+            ?: AppTab.HOME
+    }
+
+internal val List<RocheNavKey>.activeSettingsSubpage: SettingsNavKey?
+    get() = filterIsInstance<RocheNavKey.SettingsPage>().lastOrNull()?.page
+
+internal val List<RocheNavKey>.activeTab: AppTab
+    get() =
+        when {
+            scopedInboxKey != null -> AppTab.INBOX
+            activeSettingsSubpage != null -> AppTab.SETTINGS
+            else -> filterIsInstance<RocheNavKey.Tab>().lastOrNull()?.tab ?: AppTab.HOME
         }
-    if (originOrActiveTab != AppTab.HOME) {
-        add(RocheNavKey.Tab(originOrActiveTab))
+
+internal val List<RocheNavKey>.isSearchOpen: Boolean
+    get() = any { it is RocheNavKey.Search }
+
+internal val List<RocheNavKey>.selectedReaderEntryId: String?
+    get() = filterIsInstance<RocheNavKey.Reader>().lastOrNull()?.entryId
+
+internal val List<RocheNavKey>.selectedBoardReader: RocheNavKey.BoardReader?
+    get() = filterIsInstance<RocheNavKey.BoardReader>().lastOrNull()
+
+internal val List<RocheNavKey>.isPlayerFullscreenOpen: Boolean
+    get() = any { it is RocheNavKey.FullscreenPlayer }
+
+internal fun normalizeRocheBackStack(raw: List<RocheNavKey>): List<RocheNavKey> {
+    val home = RocheNavKey.Tab(AppTab.HOME)
+    val seen = LinkedHashSet<RocheNavKey>(raw.size + 1)
+    seen.add(home)
+    raw.forEach { key ->
+        if (key != home) {
+            seen.add(key)
+        }
     }
-    if (isScopedInbox) {
-        add(
-            RocheNavKey.ScopedInbox(
-                feedId = state.selectedFeedId,
-                tag = state.selectedTag,
-            )
-        )
+    return seen.toList()
+}
+
+internal fun tabBaseBackStack(tab: AppTab): List<RocheNavKey> =
+    if (tab == AppTab.HOME) {
+        listOf(RocheNavKey.Tab(AppTab.HOME))
+    } else {
+        listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(tab))
     }
-    if (state.isSearchOpen) {
-        add(RocheNavKey.Search)
+
+internal fun resolveNextScopeOrigin(stack: List<RocheNavKey>, hasNewScope: Boolean): AppTab? =
+    when {
+        !hasNewScope -> null
+        stack.scopedInboxKey != null -> stack.scopeOriginTab ?: AppTab.INBOX
+        else -> stack.activeTab
     }
-    addOverlayNavKeys(
-        state = state,
-        activeReaderEntryId = activeReaderEntryId,
-        activeFullscreenPlayerEntryId = activeFullscreenPlayerEntryId,
+
+internal fun buildScopedInboxBackStack(
+    current: List<RocheNavKey>,
+    feedId: String?,
+    tag: String?,
+): List<RocheNavKey> {
+    val hasScope = feedId != null || tag != null
+    if (!hasScope) return tabBaseBackStack(AppTab.INBOX)
+    val origin = resolveNextScopeOrigin(current, hasNewScope = true) ?: AppTab.INBOX
+    return tabBaseBackStack(origin) + RocheNavKey.ScopedInbox(feedId = feedId, tag = tag)
+}
+
+@Suppress("LongParameterList")
+internal fun buildBackStackFromLegacyFields(
+    activeTab: AppTab,
+    selectedFeedId: String?,
+    selectedTag: String?,
+    scopeOriginTab: AppTab?,
+    isSearchOpen: Boolean,
+    selectedReaderEntryId: String?,
+    selectedBoardReaderBoardId: String?,
+    selectedBoardReaderExternalId: String?,
+    fullscreenPlayerEntryId: String? = null,
+    settingsSubpage: SettingsNavKey? = null,
+): List<RocheNavKey> = buildList {
+    val isScoped = activeTab == AppTab.INBOX && (selectedFeedId != null || selectedTag != null)
+    val baseTab = if (isScoped) scopeOriginTab ?: AppTab.HOME else activeTab
+    addAll(tabBaseBackStack(baseTab))
+    when {
+        isScoped -> add(RocheNavKey.ScopedInbox(feedId = selectedFeedId, tag = selectedTag))
+        activeTab == AppTab.SETTINGS && settingsSubpage != null ->
+            add(RocheNavKey.SettingsPage(settingsSubpage))
+    }
+    appendLegacyOverlayKeys(
+        isSearchOpen = isSearchOpen,
+        selectedReaderEntryId = selectedReaderEntryId,
+        selectedBoardReaderBoardId = selectedBoardReaderBoardId,
+        selectedBoardReaderExternalId = selectedBoardReaderExternalId,
+        fullscreenPlayerEntryId = fullscreenPlayerEntryId,
     )
 }
 
-private fun MutableList<RocheNavKey>.addOverlayNavKeys(
-    state: MainUiState,
-    activeReaderEntryId: String?,
-    activeFullscreenPlayerEntryId: String?,
+private fun MutableList<RocheNavKey>.appendLegacyOverlayKeys(
+    isSearchOpen: Boolean,
+    selectedReaderEntryId: String?,
+    selectedBoardReaderBoardId: String?,
+    selectedBoardReaderExternalId: String?,
+    fullscreenPlayerEntryId: String?,
 ) {
-    if (activeReaderEntryId != null) {
-        add(RocheNavKey.Reader(activeReaderEntryId))
+    if (isSearchOpen) add(RocheNavKey.Search)
+    if (selectedReaderEntryId != null) add(RocheNavKey.Reader(selectedReaderEntryId))
+    if (selectedBoardReaderBoardId != null && selectedBoardReaderExternalId != null) {
+        add(RocheNavKey.BoardReader(selectedBoardReaderBoardId, selectedBoardReaderExternalId))
     }
-    val boardReaderBoardId = state.selectedBoardReaderBoardId
-    val boardReaderExternalId = state.selectedBoardReaderExternalId
-    if (boardReaderBoardId != null && boardReaderExternalId != null) {
-        add(RocheNavKey.BoardReader(boardReaderBoardId, boardReaderExternalId))
-    }
-    if (activeFullscreenPlayerEntryId != null) {
-        add(RocheNavKey.FullscreenPlayer(activeFullscreenPlayerEntryId))
-    }
+    if (fullscreenPlayerEntryId != null) add(RocheNavKey.FullscreenPlayer(fullscreenPlayerEntryId))
 }
 
 internal fun popActionForTopKey(topKey: RocheNavKey): MainAction? =
@@ -102,6 +168,7 @@ internal fun popActionForTopKey(topKey: RocheNavKey): MainAction? =
         is RocheNavKey.BoardReader -> MainAction.CloseBoardReader
         is RocheNavKey.Reader -> MainAction.CloseReader
         RocheNavKey.Search -> MainAction.CloseSearch
+        is RocheNavKey.SettingsPage -> MainAction.CloseSettingsSubpage
         is RocheNavKey.ScopedInbox -> MainAction.NavigateBackFromScope
         is RocheNavKey.Tab ->
             if (topKey.tab != AppTab.HOME) {
@@ -111,32 +178,197 @@ internal fun popActionForTopKey(topKey: RocheNavKey): MainAction? =
             }
     }
 
-internal fun syncRocheNavBackStack(
-    navBackStack: MutableList<NavKey>,
-    desired: List<RocheNavKey>,
+internal class RocheNavController(
+    initialBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME))
 ) {
-    if (desired.isEmpty()) return
-    var commonPrefix = 0
-    val minSize = minOf(navBackStack.size, desired.size)
-    while (commonPrefix < minSize && navBackStack[commonPrefix] == desired[commonPrefix]) {
-        commonPrefix++
+    private val _backStack = MutableStateFlow(normalizeRocheBackStack(initialBackStack))
+    internal val backStack: StateFlow<List<RocheNavKey>> = _backStack.asStateFlow()
+
+    internal fun current(): List<RocheNavKey> = _backStack.value
+
+    internal fun selectTab(tab: AppTab) {
+        _backStack.value = tabBaseBackStack(tab)
     }
-    if (commonPrefix == navBackStack.size && commonPrefix == desired.size) {
-        return
+
+    internal fun openSettingsSubpage(page: SettingsNavKey) {
+        _backStack.value = tabBaseBackStack(AppTab.SETTINGS) + RocheNavKey.SettingsPage(page)
     }
-    var writeStart = commonPrefix
-    if (writeStart == 0) {
-        if (navBackStack.isEmpty()) {
-            navBackStack.add(desired[0])
-        } else {
-            navBackStack[0] = desired[0]
+
+    internal fun closeSettingsSubpage() {
+        _backStack.update { current ->
+            val withoutPage = current.filterNot { it is RocheNavKey.SettingsPage }
+            normalizeRocheBackStack(withoutPage)
         }
-        writeStart = 1
     }
-    for (index in navBackStack.lastIndex downTo writeStart) {
-        navBackStack.removeAt(index)
+
+    internal fun resetSettingsToHub() {
+        _backStack.update { current ->
+            if (current.activeSettingsSubpage != null) {
+                normalizeRocheBackStack(current.filterNot { it is RocheNavKey.SettingsPage })
+            } else {
+                current
+            }
+        }
     }
-    for (index in writeStart until desired.size) {
-        navBackStack.add(desired[index])
+
+    internal fun filterByTag(tagName: String?) {
+        _backStack.update { current ->
+            buildScopedInboxBackStack(current = current, feedId = null, tag = tagName)
+        }
+    }
+
+    internal fun filterByFeed(feedId: String?) {
+        _backStack.update { current ->
+            buildScopedInboxBackStack(current = current, feedId = feedId, tag = null)
+        }
+    }
+
+    internal fun navigateBackFromScope() {
+        _backStack.update { current ->
+            tabBaseBackStack(current.scopeOriginTab ?: AppTab.HOME)
+        }
+    }
+
+    internal fun clearDeletedFeedScope(feedId: String) {
+        _backStack.update { current ->
+            if (current.selectedFeedId == feedId) {
+                normalizeRocheBackStack(
+                    current.filterNot { it is RocheNavKey.ScopedInbox && it.feedId == feedId }
+                )
+            } else {
+                current
+            }
+        }
+    }
+
+    internal fun openSearch() {
+        _backStack.update { current ->
+            val base = current.filterNot { it.isOverlayKey() }
+            normalizeRocheBackStack(base + RocheNavKey.Search)
+        }
+    }
+
+    internal fun closeSearch() {
+        _backStack.update { current ->
+            normalizeRocheBackStack(current.filterNot { it is RocheNavKey.Search })
+        }
+    }
+
+    internal fun openReader(entryId: String) {
+        _backStack.update { current ->
+            val stripped = current.filterNot { key ->
+                key is RocheNavKey.Reader ||
+                    key is RocheNavKey.BoardReader ||
+                    key is RocheNavKey.FullscreenPlayer
+            }
+            normalizeRocheBackStack(stripped + RocheNavKey.Reader(entryId))
+        }
+    }
+
+    internal fun closeReader() {
+        _backStack.update { current ->
+            normalizeRocheBackStack(current.filterNot { it is RocheNavKey.Reader })
+        }
+    }
+
+    internal fun closeReaderIfMatches(entryId: String) {
+        _backStack.update { current ->
+            if (current.selectedReaderEntryId == entryId) {
+                normalizeRocheBackStack(current.filterNot { it is RocheNavKey.Reader })
+            } else {
+                current
+            }
+        }
+    }
+
+    internal fun openBoardReader(boardId: String, externalId: String) {
+        _backStack.update { current ->
+            val stripped = current.filterNot {
+                it is RocheNavKey.Reader ||
+                    it is RocheNavKey.BoardReader ||
+                    it is RocheNavKey.FullscreenPlayer
+            }
+            normalizeRocheBackStack(stripped + RocheNavKey.BoardReader(boardId, externalId))
+        }
+    }
+
+    internal fun closeBoardReader() {
+        _backStack.update { current ->
+            normalizeRocheBackStack(current.filterNot { it is RocheNavKey.BoardReader })
+        }
+    }
+
+    internal fun closeBoardReaderIfMatches(boardId: String) {
+        _backStack.update { current ->
+            if (current.selectedBoardReader?.boardId == boardId) {
+                normalizeRocheBackStack(current.filterNot { it is RocheNavKey.BoardReader })
+            } else {
+                current
+            }
+        }
+    }
+
+    internal fun openFullscreenPlayer(entryId: String, closeReader: Boolean = false) {
+        _backStack.update { current ->
+            val stripped = current.filterNot { key ->
+                key is RocheNavKey.FullscreenPlayer ||
+                    closeReader && (key is RocheNavKey.Reader || key is RocheNavKey.BoardReader)
+            }
+            normalizeRocheBackStack(stripped + RocheNavKey.FullscreenPlayer(entryId))
+        }
+    }
+
+    internal fun syncFullscreenPlayerEntry(entryId: String) {
+        _backStack.update { current ->
+            if (!current.isPlayerFullscreenOpen) {
+                current
+            } else {
+                val updated = current.map { key ->
+                    if (key is RocheNavKey.FullscreenPlayer) {
+                        RocheNavKey.FullscreenPlayer(entryId)
+                    } else {
+                        key
+                    }
+                }
+                normalizeRocheBackStack(updated)
+            }
+        }
+    }
+
+    internal fun closeFullscreenPlayer() {
+        _backStack.update { current ->
+            normalizeRocheBackStack(current.filterNot { it is RocheNavKey.FullscreenPlayer })
+        }
+    }
+
+    internal fun clearRemovedEntries(removedIds: Set<String>, clearingActivePlayer: Boolean) {
+        if (removedIds.isEmpty() && !clearingActivePlayer) return
+        _backStack.update { current ->
+            val pruned = current.filterNot { key ->
+                key is RocheNavKey.Reader && key.entryId in removedIds ||
+                    clearingActivePlayer && key is RocheNavKey.FullscreenPlayer
+            }
+            normalizeRocheBackStack(pruned)
+        }
+    }
+
+    internal fun pruneMissing(readerId: String?, feedId: String?, boardReaderId: String?) {
+        if (readerId == null && feedId == null && boardReaderId == null) return
+        _backStack.update { current ->
+            val pruned = current.filterNot { key ->
+                readerId != null && key is RocheNavKey.Reader && key.entryId == readerId ||
+                    feedId != null && key is RocheNavKey.ScopedInbox && key.feedId == feedId ||
+                    boardReaderId != null &&
+                        key is RocheNavKey.BoardReader &&
+                        key.boardId == boardReaderId
+            }
+            normalizeRocheBackStack(pruned)
+        }
     }
 }
+
+internal fun RocheNavKey.isOverlayKey(): Boolean =
+    this is RocheNavKey.Search ||
+        this is RocheNavKey.Reader ||
+        this is RocheNavKey.BoardReader ||
+        this is RocheNavKey.FullscreenPlayer

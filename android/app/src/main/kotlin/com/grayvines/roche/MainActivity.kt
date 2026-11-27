@@ -317,6 +317,7 @@ internal fun MainScreenContentHost(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     MainScreen(
         state = state,
+        navBackStack = state.navBackStack,
         playerStateFlow = viewModel.playerState,
         onAction = viewModel::dispatch,
         onShareEntry = onShareEntry,

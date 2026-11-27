@@ -11,6 +11,7 @@ import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.AudioPlayerBackend
@@ -46,6 +47,11 @@ class MainViewModel(
     private val ownsPlayerController: Boolean = sharedPlayerController == null
     private val restoredNavState: SavedNavigationUiState? =
         savedStateHandle?.let(::restoreSavedNavigationState)
+    private val restoredBackStack: List<RocheNavKey> =
+        restoredNavState?.resolveInitialBackStack() ?: listOf(RocheNavKey.Tab(AppTab.HOME))
+
+    internal val navController = RocheNavController(restoredBackStack)
+    val navBackStack: StateFlow<List<RocheNavKey>> = navController.backStack
 
     internal val playbackOrchestrator: PodcastPlaybackOrchestrator =
         sharedPlaybackOrchestrator
@@ -96,7 +102,8 @@ class MainViewModel(
             activePlayerIdProvider = { playerController.state.value.currentEntryId },
             onActivePlayerNotesUpdated = ::refreshActivePlayerChapters,
             onActivePlayerCleared = ::handleActivePlayerCleared,
-            initialState = restoredNavState?.toInitialReaderState() ?: ReaderFeatureState(),
+            initialState =
+                restoredNavState?.toInitialReaderState(restoredBackStack) ?: ReaderFeatureState(),
         )
     private val drawLauncherFeature =
         CollectionDrawLauncherFeatureModel(
@@ -112,7 +119,8 @@ class MainViewModel(
             scope = viewModelScope,
             inbox = repository.inbox,
             catalog = repository.catalog,
-            initialState = restoredNavState?.toInitialSearchState() ?: SearchFeatureState(),
+            initialState =
+                restoredNavState?.toInitialSearchState(restoredBackStack) ?: SearchFeatureState(),
         )
     internal val boardsFeature =
         BoardsFeatureModel(
@@ -130,9 +138,12 @@ class MainViewModel(
             onCloseEditBoardSheetIfMatching = { bId ->
                 updateActiveModal { it.clearEditBoardIfMatching(bId) }
             },
+            onCloseBoardReader = navController::closeBoardReader,
+            onCloseBoardReaderIfBoardMatches = navController::closeBoardReaderIfMatches,
             onShowStatusMessage = ::showStatusMessage,
             onShowUndoAction = ::showUndoAction,
-            initialState = restoredNavState?.toInitialBoardsState() ?: BoardsFeatureState(),
+            initialState =
+                restoredNavState?.toInitialBoardsState(restoredBackStack) ?: BoardsFeatureState(),
         )
     private val rankSessionFeature =
         RankSessionFeatureModel(
@@ -164,6 +175,7 @@ class MainViewModel(
                 latestSnapshot = { repository.latestSnapshot },
                 latestSettings = { settingsRepository.latestSettings },
                 settingsFeature = settingsFeature,
+                navBackStack = navController.backStack,
                 transientState = transientState,
                 inboxFeedsFeature = inboxFeedsFeature,
                 readerFeature = readerFeature,
@@ -229,12 +241,14 @@ class MainViewModel(
         observeActiveEpisodeNotes()
         observeActiveCollectionDraws()
         observeSettledStars()
+        observeRemovedActiveReader()
         diaryFeature.startObserving(
             snapshotFlow = sharedSnapshotFlow,
             detailEntryIdFlow = transientState.map { it.catalogDetailEntryId },
         )
         catalogCollectionFeature.startObserving(
             snapshotFlow = sharedSnapshotFlow,
+            navBackStackFlow = navController.backStack,
             transientFlow = transientState,
             searchFlow = searchFeature.state,
         )
@@ -268,10 +282,11 @@ class MainViewModel(
     }
 
     private fun handleActivePlayerCleared() {
+        navController.closeFullscreenPlayer()
         transientState.update { current ->
             val nextModal = current.activeModal.clearIfPlayerSheet()
-            if (current.isPlayerFullscreenOpen || nextModal !== current.activeModal) {
-                current.copy(isPlayerFullscreenOpen = false, activeModal = nextModal)
+            if (nextModal !== current.activeModal) {
+                current.copy(activeModal = nextModal)
             } else {
                 current
             }
@@ -280,9 +295,9 @@ class MainViewModel(
 
     private fun currentSavedNavigationState(): SavedNavigationUiState =
         toSavedNavigationUiState(
+            navBackStack = navController.current(),
             local = transientState.value,
             search = searchFeature.state.value,
-            reader = readerFeature.state.value,
             boards = boardsFeature.state.value,
         )
 
@@ -292,6 +307,18 @@ class MainViewModel(
                 sharedSnapshotFlow,
                 inboxReaderDelegate::reconcileOptimisticStars,
             )
+        }
+    }
+
+    private fun observeRemovedActiveReader() {
+        viewModelScope.launch {
+            sharedSnapshotFlow.collect { snapshot ->
+                val openReaderId = navController.current().selectedReaderEntryId
+                if (openReaderId != null && snapshot.entries.none { it.id == openReaderId }) {
+                    readerFeature.pruneMissingReader(openReaderId)
+                    navController.closeReaderIfMatches(openReaderId)
+                }
+            }
         }
     }
 
@@ -322,7 +349,12 @@ class MainViewModel(
             playerController.state
                 .map { it.currentEntryId }
                 .distinctUntilChanged()
-                .collectLatest(readerFeature::refreshActiveEpisodeNotes)
+                .collectLatest { entryId ->
+                    if (entryId != null) {
+                        navController.syncFullscreenPlayerEntry(entryId)
+                    }
+                    readerFeature.refreshActiveEpisodeNotes(entryId)
+                }
         }
     }
 
@@ -362,8 +394,14 @@ class MainViewModel(
                 return
             }
         }
+        val previousTab = navController.current().activeTab
         applyFeatureUiTransitions(action)
-        transientState.update { reduceUiAction(it, action) }
+        dispatchNavigationTransition(
+            action = action,
+            navController = navController,
+            activeAudioEntryId = playerController.state.value.currentEntryId,
+        )
+        transientState.update { reduceUiAction(it, action, currentTab = previousTab) }
         handleUiSideEffects(action)
     }
 
@@ -387,7 +425,6 @@ class MainViewModel(
         when (action) {
             is MainAction.OpenReader -> launchReaderOpenSideEffects(action.entryId)
             MainAction.LoadMoreCatalogSearch -> loadMoreCatalogSearch()
-            MainAction.ResetSettingsToHub -> settingsFeature.requestResetToHub()
             is MainAction.LaunchCollectionDraw ->
                 drawLauncherFeature.launchCollectionDraw(
                     draw = action.draw,
@@ -417,37 +454,38 @@ class MainViewModel(
     }
 
     private fun restoreNavigationSideEffects(restored: SavedNavigationUiState) {
-        restored.selectedReaderEntryId?.let(readerFeature::hydrateEntryIfNeeded)
-        val restoredBoardId = restored.selectedBoardReaderBoardId
-        val restoredBoardExtId = restored.selectedBoardReaderExternalId
-        if (restoredBoardId != null && restoredBoardExtId != null) {
-            boardsFeature.loadBoardReader(restoredBoardId, restoredBoardExtId, null)
+        val stack = restoredBackStack
+        stack.selectedReaderEntryId?.let(readerFeature::hydrateEntryIfNeeded)
+        val boardReader = stack.selectedBoardReader
+        if (boardReader != null) {
+            boardsFeature.loadBoardReader(boardReader.boardId, boardReader.externalId, null)
         }
-        if (restored.isSearchOpen && restored.searchQuery.isNotBlank()) {
+        if (stack.isSearchOpen && restored.searchQuery.isNotBlank()) {
             searchFeature.scheduleWorkspaceSearch(restored.searchQuery)
         }
-        if (hasRestoredSelection(restored)) {
+        if (hasRestoredSelection(restored, stack)) {
             viewModelScope.launch { reconcileRestoredSelection(restored) }
         }
     }
 
-    private fun hasRestoredSelection(restored: SavedNavigationUiState): Boolean =
+    private fun hasRestoredSelection(
+        restored: SavedNavigationUiState,
+        stack: List<RocheNavKey>,
+    ): Boolean =
         listOfNotNull(
-                restored.selectedReaderEntryId,
-                restored.selectedFeedId,
+                stack.selectedReaderEntryId,
+                stack.selectedFeedId,
                 restored.selectedBoardId,
-                restored.selectedBoardReaderBoardId,
+                stack.selectedBoardReader?.boardId,
             )
             .isNotEmpty()
 
     private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
         val missing = findMissingRestoredSelection(restored, sharedSnapshotFlow.first())
+        navController.pruneMissing(missing.readerId, missing.feedId, missing.boardReaderId)
         readerFeature.pruneMissingReader(missing.readerId)
         if (missing.boardId != null || missing.boardReaderId != null) {
             boardsFeature.pruneMissingBoardSelection(missing.boardId, missing.boardReaderId)
-        }
-        if (missing.feedId != null) {
-            transientState.update { current -> pruneMissingRestoredFeed(current, missing.feedId) }
         }
     }
 
@@ -536,12 +574,11 @@ class MainViewModel(
             playerController.stopAndClear()
         }
         readerFeature.clearRemovedEntries(removedIds)
+        navController.clearRemovedEntries(removedIds, clearingActivePlayer)
         transientState.update { current ->
             current.copy(
                 activeModal =
-                    current.activeModal.clearForRemovedEntries(removedIds, clearingActivePlayer),
-                isPlayerFullscreenOpen =
-                    if (clearingActivePlayer) false else current.isPlayerFullscreenOpen,
+                    current.activeModal.clearForRemovedEntries(removedIds, clearingActivePlayer)
             )
         }
     }
@@ -638,6 +675,9 @@ private class MainViewModelHost(private val vm: MainViewModel) : InboxReaderHost
 
     override val settingsRepository: SettingsRepository
         get() = vm.settingsRepository
+
+    override val navController: RocheNavController
+        get() = vm.navController
 
     override val playerController: PodcastPlayerController
         get() = vm.playerController

@@ -14,6 +14,7 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ThemeMode
@@ -498,6 +499,7 @@ class MainUiSlicesTest {
                 latestSnapshot = latestSnapshot,
                 latestSettings = { env.settings.latestSettings },
                 settingsFeature = SettingsFeatureModel(env.settings),
+                navBackStack = MutableStateFlow(listOf(RocheNavKey.Tab(AppTab.HOME))),
                 transientState = MutableStateFlow(TransientUiState()),
                 inboxFeedsFeature =
                     InboxFeedsFeatureModel(
