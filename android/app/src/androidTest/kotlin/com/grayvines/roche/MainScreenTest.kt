@@ -428,10 +428,7 @@ class MainScreenTest {
         composeRule.onNodeWithTag("collection_draw_skip_btn").performScrollTo().performClick()
         org.junit.Assert.assertEquals(
             listOf(
-                com.grayvines.roche.ui.MainAction.OpenCompanionSection(
-                    com.grayvines.roche.ui.CompanionSubTab.LISTS,
-                    "col-jazz-canon",
-                ),
+                com.grayvines.roche.ui.MainAction.OpenCatalogCollection("col-jazz-canon"),
                 com.grayvines.roche.ui.MainAction.OpenDrawNoteDialog(
                     "col-jazz-canon",
                     com.grayvines.roche.ui.DrawNoteDialogMode.FINISH_AND_RANK,

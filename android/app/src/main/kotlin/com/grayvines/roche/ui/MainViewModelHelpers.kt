@@ -56,7 +56,8 @@ internal fun dispatchFeatureUiTransition(
         is MainAction.SelectTab,
         is MainAction.FilterByTag,
         is MainAction.FilterByFeed,
-        is MainAction.OpenCompanionSection ->
+        is MainAction.OpenCatalogCollection,
+        is MainAction.OpenWantQueue ->
             closeActiveReaders(
                 readerFeature = readerFeature,
                 boardsFeature = boardsFeature,
@@ -183,7 +184,6 @@ internal fun buildInitialMainUiState(
             selectedReaderEntryId = features.reader.selectedReaderEntryId,
             hydratingEntryIds = features.reader.hydratingEntryIds,
             syncStatus = syncStatus,
-            companionSubTab = local.companionSubTab,
             selectedCatalogCollectionId = local.selectedCatalogCollectionId,
             selectedWantCollectionId = local.selectedWantCollectionId,
             selectedBoardId = features.boards.selectedBoardId,

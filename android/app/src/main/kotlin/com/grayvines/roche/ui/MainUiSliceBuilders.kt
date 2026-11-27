@@ -354,7 +354,7 @@ internal fun buildInboxStateFlow(
             deps.scope,
             SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
             InboxUiState(
-                isInitialLoading = deps.latestSnapshot() == null,
+                isInitialLoading = true,
                 activeFilter = initLocal.activeFilter,
                 selectedTag = initLocal.selectedTag,
                 selectedFeedId = initLocal.selectedFeedId,
@@ -369,6 +369,7 @@ internal fun buildBoardsStateFlow(
     deps: MainUiSliceDeps,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<BoardsUiState> {
+    val initSnap = deps.latestSnapshot()
     val initBoards = deps.boardsFeature.state.value
     val snapshotBoardsFlow =
         deps.sharedSnapshotFlow
@@ -406,7 +407,9 @@ internal fun buildBoardsStateFlow(
             deps.scope,
             SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
             BoardsUiState(
-                isInitialLoading = deps.latestSnapshot() == null,
+                isInitialLoading = initSnap == null,
+                boards = initSnap?.boards.orEmpty(),
+                boardItemsByBoardId = initSnap?.boardItems.orEmpty(),
                 selectedBoardId = initBoards.selectedBoardId,
                 streamFilter = initBoards.streamFilter,
                 filterQuery = initBoards.filterQuery,

@@ -5,6 +5,7 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.FeedRow
@@ -242,69 +243,75 @@ class FeatureModelsAndShellStateTest {
     }
 
     @Test
-    fun `LaunchCollectionDraw routes music effects and non-music reader or external links`() =
-        runTest {
-            seedFeedItems("f-d", listOf("art-draw-1"))
-            val effects = mutableListOf<CollectionDrawLaunchEffect>()
-            val uiJob = collectInBackground(viewModel.uiState)
-            val effectJob =
-                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    viewModel.drawLaunchEffects.collect { effects.add(it) }
-                }
-            viewModel.uiState.first { "art-draw-1" in it.readableEntryIds }
+    fun `LaunchCollectionDraw and PlayMusicTrack route unified MusicLaunchEffect flow`() = runTest {
+        seedFeedItems("f-d", listOf("art-draw-1"))
+        val effects = mutableListOf<MusicLaunchEffect>()
+        val uiJob = collectInBackground(viewModel.uiState)
+        val effectJob =
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.musicLaunchEffects.collect { effects.add(it) }
+            }
+        viewModel.uiState.first { "art-draw-1" in it.readableEntryIds }
 
-            val albumDraw =
-                CollectionDrawSnapshot(
-                    collectionId = "col-albums",
-                    entryId = "alb-1",
-                    kind = EntryKind.ALBUM,
-                    title = "Kind of Blue",
-                    creator = "Miles Davis",
-                    youtubeMusicId = "MPREb_123456",
-                )
-            viewModel.dispatch(MainAction.LaunchCollectionDraw(albumDraw))
-            assertEquals(
-                listOf(CollectionDrawLaunchEffect.ProbeOrLaunchMusicAlbum(albumDraw)),
-                effects,
+        val albumDraw =
+            CollectionDrawSnapshot(
+                collectionId = "col-albums",
+                entryId = "alb-1",
+                kind = EntryKind.ALBUM,
+                title = "Kind of Blue",
+                creator = "Miles Davis",
+                youtubeMusicId = "MPREb_123456",
             )
+        viewModel.dispatch(MainAction.LaunchCollectionDraw(albumDraw))
+        assertEquals(listOf(MusicLaunchEffect.ProbeOrLaunchMusicAlbum(albumDraw)), effects)
 
-            val externalBookDraw =
-                CollectionDrawSnapshot(
-                    collectionId = "col-books",
-                    entryId = "book-1",
-                    kind = EntryKind.BOOK,
-                    title = "Designing Data-Intensive Applications",
-                    url = "https://dataintensive.net",
-                )
-            viewModel.dispatch(MainAction.LaunchCollectionDraw(externalBookDraw))
-            assertEquals(
-                CollectionDrawLaunchEffect.OpenExternalUrl("https://dataintensive.net"),
-                effects.last(),
+        val trackReq =
+            MusicTrackLaunchRequest(
+                trackTitle = "So What",
+                albumTitle = "Kind of Blue",
+                artist = "Miles Davis",
+                spotifyUri = "spotify:track:123",
             )
+        viewModel.dispatch(MainAction.PlayMusicTrack(trackReq))
+        assertEquals(MusicLaunchEffect.LaunchMusicTrack(trackReq), effects.last())
 
-            val readableArticleDraw =
-                CollectionDrawSnapshot(
-                    collectionId = "col-articles",
-                    entryId = "art-draw-1",
-                    kind = EntryKind.ARTICLE,
-                    title = "Readable Essay",
-                )
-            viewModel.dispatch(MainAction.LaunchCollectionDraw(readableArticleDraw))
-            val readerOpened = viewModel.uiState.first { it.selectedReaderEntryId == "art-draw-1" }
-            assertEquals("art-draw-1", readerOpened.selectedReaderEntryId)
+        val externalBookDraw =
+            CollectionDrawSnapshot(
+                collectionId = "col-books",
+                entryId = "book-1",
+                kind = EntryKind.BOOK,
+                title = "Designing Data-Intensive Applications",
+                url = "https://dataintensive.net",
+            )
+        viewModel.dispatch(MainAction.LaunchCollectionDraw(externalBookDraw))
+        assertEquals(
+            MusicLaunchEffect.OpenExternalUrl("https://dataintensive.net"),
+            effects.last(),
+        )
 
-            effectJob.cancel()
-            uiJob.cancel()
-        }
+        val readableArticleDraw =
+            CollectionDrawSnapshot(
+                collectionId = "col-articles",
+                entryId = "art-draw-1",
+                kind = EntryKind.ARTICLE,
+                title = "Readable Essay",
+            )
+        viewModel.dispatch(MainAction.LaunchCollectionDraw(readableArticleDraw))
+        val readerOpened = viewModel.uiState.first { it.selectedReaderEntryId == "art-draw-1" }
+        assertEquals("art-draw-1", readerOpened.selectedReaderEntryId)
+
+        effectJob.cancel()
+        uiJob.cancel()
+    }
 
     @Test
     fun `EnrichAndLaunchMusicDraw uses fallback resolve key and clears resolving spinner`() =
         runTest {
-            val effects = mutableListOf<CollectionDrawLaunchEffect>()
+            val effects = mutableListOf<MusicLaunchEffect>()
             val uiJob = collectInBackground(viewModel.uiState)
             val effectJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    viewModel.drawLaunchEffects.collect { effects.add(it) }
+                    viewModel.musicLaunchEffects.collect { effects.add(it) }
                 }
             val blankIdDraw =
                 CollectionDrawSnapshot(
@@ -317,7 +324,7 @@ class FeatureModelsAndShellStateTest {
             assertEquals("John Coltrane|A Love Supreme", blankIdDraw.musicResolveKey())
             viewModel.dispatch(MainAction.EnrichAndLaunchMusicDraw(blankIdDraw))
             assertEquals(
-                listOf(CollectionDrawLaunchEffect.LaunchEnrichedMusicAlbum(blankIdDraw)),
+                listOf(MusicLaunchEffect.LaunchEnrichedMusicAlbum(blankIdDraw)),
                 effects,
             )
             assertNull(
@@ -335,10 +342,10 @@ class FeatureModelsAndShellStateTest {
                     scope = this,
                     resolveStreaming = env.repository::resolveCollectionDrawStreaming,
                 )
-            val effects = mutableListOf<CollectionDrawLaunchEffect>()
+            val effects = mutableListOf<MusicLaunchEffect>()
             val collectJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    feature.drawLaunchEffects.collect { effects.add(it) }
+                    feature.musicLaunchEffects.collect { effects.add(it) }
                 }
             val drawA =
                 CollectionDrawSnapshot(
@@ -367,7 +374,7 @@ class FeatureModelsAndShellStateTest {
             testScheduler.advanceUntilIdle()
             assertNull(feature.resolvingMusicEntryId.value)
             assertEquals(
-                listOf(CollectionDrawLaunchEffect.OpenExternalUrl("https://example.com/book-b")),
+                listOf(MusicLaunchEffect.OpenExternalUrl("https://example.com/book-b")),
                 effects,
             )
             collectJob.cancel()

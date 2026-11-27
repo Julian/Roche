@@ -104,7 +104,6 @@ internal fun CatalogDetailBottomSheet(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val model = rememberCatalogDetailModel(entryId, state) ?: return
@@ -135,7 +134,6 @@ internal fun CatalogDetailBottomSheet(
             onAction = onAction,
             onEditDiaryLog = { editingLogId = it.id },
             onOpenCollectionDraw = onOpenCollectionDraw,
-            onPlayMusicTrack = onPlayMusicTrack,
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
@@ -198,7 +196,6 @@ private fun CatalogDetailModalBody(
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     BackHandler(enabled = true) {
@@ -233,7 +230,6 @@ private fun CatalogDetailModalBody(
                 onAction = onAction,
                 onEditDiaryLog = onEditDiaryLog,
                 onOpenCollectionDraw = onOpenCollectionDraw,
-                onPlayMusicTrack = onPlayMusicTrack,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
             Spacer(modifier = Modifier.height(20.dp))
@@ -270,7 +266,6 @@ private fun CatalogDetailSheetContent(
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val refreshState = CatalogMetaRefreshState(canRefreshOnline, isEnriching)
@@ -283,7 +278,6 @@ private fun CatalogDetailSheetContent(
                 onAction = onAction,
                 onEditDiaryLog = onEditDiaryLog,
                 onPlayAlbum = { onOpenCollectionDraw(model.entry.toMusicLaunchSnapshot()) },
-                onPlayMusicTrack = onPlayMusicTrack,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
         EntryKind.ARTIST ->
@@ -301,7 +295,6 @@ private fun CatalogDetailSheetContent(
                 refreshState = refreshState,
                 onAction = onAction,
                 onEditDiaryLog = onEditDiaryLog,
-                onPlayMusicTrack = onPlayMusicTrack,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
     }
@@ -461,11 +454,11 @@ private fun AlbumDetailSheetBody(
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
     onPlayAlbum: () -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val openList: (String) -> Unit = { colId ->
-        onAction(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, colId))
+    val openList: (String) -> Unit = { colId -> onAction(MainAction.OpenCatalogCollection(colId)) }
+    val onPlayTrack: (MusicTrackLaunchRequest) -> Unit = { track ->
+        onAction(MainAction.PlayMusicTrack(track))
     }
     AlbumDetailHero(
         model = model,
@@ -484,7 +477,7 @@ private fun AlbumDetailSheetBody(
             verticalAlignment = Alignment.Top,
         ) {
             Box(modifier = Modifier.weight(ALBUM_TRACKLIST_WEIGHT)) {
-                AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayMusicTrack)
+                AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayTrack)
             }
             Column(
                 modifier = Modifier.weight(ALBUM_SIDE_WEIGHT),
@@ -509,7 +502,7 @@ private fun AlbumDetailSheetBody(
             }
         }
     } else {
-        AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayMusicTrack)
+        AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayTrack)
         CatalogListsSection(model.appearances, model.wikiUrl, null, openList, onOpenExternalUrl)
         CatalogDiarySection(
             entry = model.entry,
@@ -1614,15 +1607,13 @@ private fun GenericCatalogDetailBody(
     refreshState: CatalogMetaRefreshState,
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val entry = model.entry
-    val openList: (String) -> Unit = { colId ->
-        onAction(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, colId))
-    }
-    val onPlaySong = buildSongPlayCallback(entry, onPlayMusicTrack)
+    val openList: (String) -> Unit = { colId -> onAction(MainAction.OpenCatalogCollection(colId)) }
+    val onPlaySong =
+        buildSongPlayCallback(entry) { track -> onAction(MainAction.PlayMusicTrack(track)) }
     GenericCatalogDetailHero(model = model, onAction = onAction, onPlaySong = onPlaySong)
     CatalogDetailActionStrip(model, refreshState, onAction)
     if (!entry.summary.isNullOrBlank()) {

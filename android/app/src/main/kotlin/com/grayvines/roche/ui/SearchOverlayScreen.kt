@@ -445,13 +445,13 @@ private fun SearchListMatchesSection(
                 SearchListMatchRow(
                     list = list,
                     onClick = {
-                        val subTab =
+                        val action =
                             if (list.role == CollectionRole.WANT) {
-                                CompanionSubTab.WANT
+                                MainAction.OpenWantQueue(list.collectionId)
                             } else {
-                                CompanionSubTab.LISTS
+                                MainAction.OpenCatalogCollection(list.collectionId)
                             }
-                        onAction(MainAction.OpenCompanionSection(subTab, list.collectionId))
+                        onAction(action)
                     },
                 )
             }

@@ -154,7 +154,7 @@ class MainViewModel(
             onRefreshOfflineSizes = ::refreshOfflineSizes,
         )
 
-    val drawLaunchEffects: Flow<CollectionDrawLaunchEffect> = drawLauncherFeature.drawLaunchEffects
+    val musicLaunchEffects: Flow<MusicLaunchEffect> = drawLauncherFeature.musicLaunchEffects
 
     private val sliceStore =
         MainUiSliceStore(
@@ -393,12 +393,11 @@ class MainViewModel(
                     draw = action.draw,
                     readableEntryIds = uiState.value.readableEntryIds,
                     onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
-                    onOpenList = { colId ->
-                        dispatch(MainAction.OpenCompanionSection(CompanionSubTab.LISTS, colId))
-                    },
+                    onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
                 )
             is MainAction.EnrichAndLaunchMusicDraw ->
                 drawLauncherFeature.enrichAndLaunchMusicDraw(action.draw)
+            is MainAction.PlayMusicTrack -> drawLauncherFeature.launchMusicTrack(action.track)
             else -> Unit
         }
     }
@@ -575,6 +574,10 @@ class MainViewModel(
 
     fun triggerStartupSyncIfConfigured() {
         dispatch(MainAction.StartupSyncIfConfigured)
+    }
+
+    fun cancelPendingMusicLaunch() {
+        drawLauncherFeature.cancelPendingResolve()
     }
 
     internal fun refreshLocalNetworkTier() {

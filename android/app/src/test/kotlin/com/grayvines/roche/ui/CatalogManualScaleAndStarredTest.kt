@@ -102,9 +102,7 @@ class CatalogManualScaleAndStarredTest {
     }
 
     private suspend fun verifyStarredListDetailAndSettlement(catalog: CatalogStore) {
-        viewModel.dispatch(
-            MainAction.OpenCompanionSection(CompanionSubTab.LISTS, STARRED_COLLECTION_ID)
-        )
+        viewModel.dispatch(MainAction.OpenCatalogCollection(STARRED_COLLECTION_ID))
         val listPage =
             viewModel.uiState.first {
                 it.activeCollection.collectionId == STARRED_COLLECTION_ID &&

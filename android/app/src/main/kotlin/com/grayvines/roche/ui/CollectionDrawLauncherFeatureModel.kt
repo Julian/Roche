@@ -3,25 +3,27 @@ package com.grayvines.roche.ui
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-sealed interface CollectionDrawLaunchEffect {
-    data class ProbeOrLaunchMusicAlbum(val draw: CollectionDrawSnapshot) :
-        CollectionDrawLaunchEffect
+sealed interface MusicLaunchEffect {
+    data class ProbeOrLaunchMusicAlbum(val draw: CollectionDrawSnapshot) : MusicLaunchEffect
 
-    data class LaunchEnrichedMusicAlbum(val draw: CollectionDrawSnapshot) :
-        CollectionDrawLaunchEffect
+    data class LaunchEnrichedMusicAlbum(val draw: CollectionDrawSnapshot) : MusicLaunchEffect
 
-    data class OpenExternalUrl(val url: String) : CollectionDrawLaunchEffect
+    data class LaunchMusicTrack(val track: MusicTrackLaunchRequest) : MusicLaunchEffect
+
+    data class OpenExternalUrl(val url: String) : MusicLaunchEffect
 }
 
 internal fun CollectionDrawSnapshot.musicResolveKey(): String = entryId.ifBlank {
@@ -39,8 +41,13 @@ internal class CollectionDrawLauncherFeatureModel(
     private val _resolvingMusicEntryId = MutableStateFlow<String?>(null)
     val resolvingMusicEntryId: StateFlow<String?> = _resolvingMusicEntryId.asStateFlow()
 
-    private val _drawLaunchEffects = Channel<CollectionDrawLaunchEffect>(Channel.BUFFERED)
-    val drawLaunchEffects: Flow<CollectionDrawLaunchEffect> = _drawLaunchEffects.receiveAsFlow()
+    private val _musicLaunchEffects =
+        MutableSharedFlow<MusicLaunchEffect>(
+            replay = 0,
+            extraBufferCapacity = EFFECT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    val musicLaunchEffects: Flow<MusicLaunchEffect> = _musicLaunchEffects.asSharedFlow()
 
     fun launchCollectionDraw(
         draw: CollectionDrawSnapshot,
@@ -52,16 +59,23 @@ internal class CollectionDrawLauncherFeatureModel(
         if (draw.isMusicKind && activeResolveKey == draw.musicResolveKey()) return
         if (activeResolveKey != null) cancelPendingResolve()
         if (draw.isMusicKind) {
-            _drawLaunchEffects.trySend(CollectionDrawLaunchEffect.ProbeOrLaunchMusicAlbum(draw))
+            _musicLaunchEffects.tryEmit(MusicLaunchEffect.ProbeOrLaunchMusicAlbum(draw))
             return
         }
         val extUrl = draw.primaryExternalUrl
         when {
             draw.entryId in readableEntryIds -> onOpenReader(draw.entryId)
             !extUrl.isNullOrBlank() ->
-                _drawLaunchEffects.trySend(CollectionDrawLaunchEffect.OpenExternalUrl(extUrl))
+                _musicLaunchEffects.tryEmit(MusicLaunchEffect.OpenExternalUrl(extUrl))
             draw.collectionId.isNotBlank() -> onOpenList(draw.collectionId)
         }
+    }
+
+    fun launchMusicTrack(track: MusicTrackLaunchRequest) {
+        if (_resolvingMusicEntryId.value != null) {
+            cancelPendingResolve()
+        }
+        _musicLaunchEffects.tryEmit(MusicLaunchEffect.LaunchMusicTrack(track))
     }
 
     fun enrichAndLaunchMusicDraw(draw: CollectionDrawSnapshot) {
@@ -76,9 +90,7 @@ internal class CollectionDrawLauncherFeatureModel(
                     withTimeoutOrNull(ALBUM_RESOLVE_TIMEOUT_MS) { resolveStreaming(draw) }
                 }
                 val enriched = resolved.getOrNull() ?: draw
-                _drawLaunchEffects.trySend(
-                    CollectionDrawLaunchEffect.LaunchEnrichedMusicAlbum(enriched)
-                )
+                _musicLaunchEffects.tryEmit(MusicLaunchEffect.LaunchEnrichedMusicAlbum(enriched))
             } finally {
                 if (_resolvingMusicEntryId.value == entryKey) {
                     _resolvingMusicEntryId.value = null
@@ -95,6 +107,7 @@ internal class CollectionDrawLauncherFeatureModel(
 
     companion object {
         private const val ALBUM_RESOLVE_TIMEOUT_MS = 5_000L
+        private const val EFFECT_BUFFER_CAPACITY = 16
     }
 }
 
