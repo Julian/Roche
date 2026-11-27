@@ -39,6 +39,7 @@ import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.reader.sanitizeRocheHtml
+import com.grayvines.roche.ui.reader.resolveReaderHorizontalPadding
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
