@@ -1,0 +1,429 @@
+package com.grayvines.roche.ui.queue
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
+import com.grayvines.roche.ui.inbox.InboxEntryRowItem
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.isUnpinnedDestination
+import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
+import com.grayvines.roche.ui.theme.LocalRocheColors
+
+private data class StarredTabPresentation(
+    val totalCount: Int,
+    val filterChips: List<StarredFilterChipSpec>,
+    val activeChip: StarredFilterChipSpec,
+    val visibleRows: List<StarredDisplayRow>,
+)
+
+@Composable
+private fun rememberStarredTabPresentation(state: MainUiState): StarredTabPresentation {
+    val orderedRows =
+        remember(
+            state.starredEntries,
+            state.starredCollection.entries,
+            state.starredCollection.hasMore,
+            state.catalog.starredEntryIds,
+        ) {
+            buildOrderedStarredRows(
+                state.starredEntries,
+                state.starredCollection,
+                state.catalog.starredEntryIds,
+            )
+        }
+    val totalCount =
+        resolveStarredTotalCount(
+            state.starredCollection,
+            state.catalog.starredEntryIds,
+            orderedRows.size,
+        )
+    val filterChips =
+        remember(totalCount, state.starredCollection.kindCounts) {
+            buildStarredFilterChips(totalCount, state.starredCollection.kindCounts)
+        }
+    val selectedFilterKey =
+        state.starredCollection.requestedFilterKey
+            ?: state.starredCollection.selectedFilterKey
+            ?: StarredFilterTab.ALL.key
+    val activeChip =
+        remember(filterChips, selectedFilterKey) {
+            filterChips.firstOrNull { it.key == selectedFilterKey } ?: filterChips.first()
+        }
+    val visibleRows =
+        remember(orderedRows, activeChip) {
+            orderedRows.filter { matchesStarredChip(it, activeChip) }
+        }
+    return StarredTabPresentation(totalCount, filterChips, activeChip, visibleRows)
+}
+
+@Composable
+fun StarredTabContent(
+    state: MainUiState,
+    onAction: (MainAction) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    activeAudioEntryId: String? = null,
+    onOpenExternalUrl: (String) -> Unit = {},
+) {
+    val presentation = rememberStarredTabPresentation(state)
+    RocheRefreshableTabScaffold(
+        isRefreshing = state.isManualRefreshing,
+        onRefresh = { onAction(MainAction.ManualRefresh) },
+        pullToRefreshTestTag = "starred_pull_to_refresh",
+        header = {
+            StarredListHeaderBar(
+                totalCount = presentation.totalCount,
+                showBackToHome = state.isUnpinnedDestination(AppTab.STARRED),
+                onAction = onAction,
+            )
+            StarredTypeFilterStrip(
+                chips = presentation.filterChips,
+                selectedKey = presentation.activeChip.key,
+                onSelectChip = { dispatchStarredChipAction(it, onAction) },
+            )
+        },
+    ) {
+        StarredTabBody(
+            visibleRows = presentation.visibleRows,
+            activeChip = presentation.activeChip,
+            state = state,
+            activeAudioEntryId = activeAudioEntryId,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            listState = listState,
+        )
+    }
+}
+
+private fun dispatchStarredChipAction(chip: StarredFilterChipSpec, onAction: (MainAction) -> Unit) {
+    onAction(
+        MainAction.SetStarredKindFilter(
+            kind = chip.sqlKinds.singleOrNull(),
+            filterKey = chip.key,
+            kinds = chip.sqlKinds,
+        )
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun StarredTabBody(
+    visibleRows: List<StarredDisplayRow>,
+    activeChip: StarredFilterChipSpec,
+    state: MainUiState,
+    activeAudioEntryId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    listState: LazyListState,
+) {
+    val loadedKey = state.starredCollection.selectedFilterKey ?: StarredFilterTab.ALL.key
+    val isFilterSettled = state.starredCollection.isLoaded && loadedKey == activeChip.key
+    val remainingToLoad =
+        (state.starredCollection.filteredTotalCount - state.starredCollection.entries.size)
+            .coerceAtLeast(0)
+    if (visibleRows.isEmpty()) {
+        if (isFilterSettled && state.starredCollection.hasMore) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                RocheLoadMoreFooter(
+                    remaining = remainingToLoad,
+                    isLoadingMore = state.starredCollection.isLoadingMore,
+                    onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
+                    buttonTestTag = "starred_load_more_btn",
+                    topSpacerHeight = 0.dp,
+                )
+            }
+        } else if (isFilterSettled || state.catalog.starredEntryIds.isEmpty()) {
+            StarredEmptyPlaceholder(activeChip = activeChip)
+        }
+        return
+    }
+    StarredEntriesList(
+        rows = visibleRows,
+        state = state,
+        activeAudioEntryId = activeAudioEntryId,
+        hasMore = state.starredCollection.hasMore,
+        isLoadingMore = state.starredCollection.isLoadingMore,
+        remainingCount = remainingToLoad,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+        listState = listState,
+    )
+}
+
+@Composable
+private fun StarredEmptyPlaceholder(activeChip: StarredFilterChipSpec) {
+    val colors = LocalRocheColors.current
+    val message =
+        if (activeChip.fixedTab == StarredFilterTab.ALL) {
+            "No starred entries yet. Tap ★ on any post or catalog item to collect favorites here."
+        } else {
+            "No starred ${activeChip.emptyPluralLabel} yet."
+        }
+    Box(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = message, color = colors.textMuted, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun StarredListHeaderBar(
+    totalCount: Int,
+    showBackToHome: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    RocheTabTopHeader(
+        title = "Stars",
+        badgeText = totalCount.toString(),
+        onBackToHome =
+            if (showBackToHome) {
+                { onAction(MainAction.SelectTab(AppTab.HOME)) }
+            } else {
+                null
+            },
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        searchButtonTestTag = "starred_search_btn",
+    ) {
+        if (totalCount >= 2) {
+            HeaderActionButton(
+                label = "Rank",
+                style = RocheButtonStyle.PRIMARY,
+                horizontalPadding = 12.dp,
+                onClick = { onAction(MainAction.StartRankingSession(STARRED_COLLECTION_ID)) },
+                modifier = Modifier.testTag("starred_rank_btn"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StarredTypeFilterStrip(
+    chips: List<StarredFilterChipSpec>,
+    selectedKey: String,
+    onSelectChip: (StarredFilterChipSpec) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        chips.forEach { chip ->
+            RocheStripTab(
+                label = chip.label,
+                selected = selectedKey == chip.key,
+                onClick = { onSelectChip(chip) },
+                modifier = Modifier.testTag(chip.testTag),
+            )
+        }
+    }
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Suppress("LongMethod", "LongParameterList")
+@Composable
+private fun StarredEntriesList(
+    rows: List<StarredDisplayRow>,
+    state: MainUiState,
+    activeAudioEntryId: String?,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    remainingCount: Int,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    listState: LazyListState,
+) {
+    val colors = LocalRocheColors.current
+    val nextQueuedAudioId = state.resolveNextQueuedAudioEntry(activeAudioEntryId)?.id
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().testTag("starred_list"),
+            contentPadding = PaddingValues(bottom = 88.dp),
+        ) {
+            items(items = rows, key = { it.stableKey }) { row ->
+                when (row) {
+                    is StarredDisplayRow.ReaderRow -> {
+                        val entry = row.entry
+                        InboxEntryRowItem(
+                            entry = entry,
+                            ultraDense = state.settings.ultraDenseRows,
+                            swipeToArchiveEnabled = state.settings.swipeToArchive,
+                            isCompactWidth = isCompactWidth,
+                            isPlayingAudio = entry.id == activeAudioEntryId,
+                            isQueuedNextAudio = entry.id == nextQueuedAudioId,
+                            isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+                            onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+                            onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
+                            onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
+                            onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
+                            onPlayAudio = {
+                                onAction(
+                                    MainAction.PlayAudioEntry(entry.id, openFullscreen = false)
+                                )
+                            },
+                            onDownloadOffline = {
+                                onAction(MainAction.ToggleOfflineCache(entry.id))
+                            },
+                        )
+                    }
+                    is StarredDisplayRow.CatalogRow -> {
+                        val catItem = row.item
+                        val onOpen =
+                            resolveCatalogEntryOpenAction(
+                                entryId = catItem.entry.id,
+                                externalUrl = catItem.entry.url,
+                                readableIds = state.readableEntryIds,
+                                onOpenReader = { entryId ->
+                                    onAction(MainAction.OpenReader(entryId))
+                                },
+                                onOpenExternalUrl = onOpenExternalUrl,
+                                entryKind = catItem.entry.kind,
+                                onOpenCatalogDetail = { entryId ->
+                                    onAction(MainAction.OpenCatalogDetailSheet(entryId))
+                                },
+                            )
+                        StarredCatalogEntryRow(
+                            item = catItem,
+                            onOpen = onOpen,
+                            onUnstar = {
+                                onAction(
+                                    MainAction.RemoveWantEntry(
+                                        STARRED_COLLECTION_ID,
+                                        catItem.entry.id,
+                                    )
+                                )
+                            },
+                            onRank = {
+                                onAction(
+                                    MainAction.StartRankingSession(
+                                        STARRED_COLLECTION_ID,
+                                        catItem.entry.id,
+                                    )
+                                )
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+            }
+            if (hasMore) {
+                item(key = "starred_load_more") {
+                    RocheLoadMoreFooter(
+                        remaining = remainingCount,
+                        isLoadingMore = isLoadingMore,
+                        onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
+                        buttonTestTag = "starred_load_more_btn",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StarredCatalogEntryRow(
+    item: RankedCatalogEntry,
+    onOpen: (() -> Unit)?,
+    onUnstar: () -> Unit,
+    onRank: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheCatalogEntryRow(
+        title = item.entry.title,
+        onClick = onOpen ?: onRank,
+        onLongClick = onRank,
+        titleMaxLines = 2,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        horizontalSpacing = 8.dp,
+        metaSpacing = 3.dp,
+        modifier = Modifier.testTag("starred_catalog_row_${item.entry.id}"),
+        leadingContent = {
+            RocheIconActionButton(
+                contentDescription = "Unstar ${item.entry.title}",
+                onClick = onUnstar,
+                outlined = false,
+            ) {
+                StarIcon(tint = colors.accentEcru, isStarred = true, size = 17.dp)
+            }
+            if (!item.entry.thumbnailUrl.isNullOrBlank()) {
+                CatalogCoverThumbnail(
+                    thumbnailUrl = item.entry.thumbnailUrl,
+                    kind = item.entry.kind,
+                    size = 38.dp,
+                )
+            }
+        },
+        subtitleContent = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RocheMetaPill(
+                    text = item.entry.kind.displayLabel,
+                    textColor = colors.textSecondary,
+                    backgroundColor = colors.surfaceElevated,
+                    borderColor = colors.border,
+                )
+                if (item.entry.subtitleLine.isNotBlank()) {
+                    Text(
+                        text = item.entry.subtitleLine,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        },
+        trailingContent = item.tier?.let { tier -> { TierBadgePill(tier = tier) } },
+    )
+}
