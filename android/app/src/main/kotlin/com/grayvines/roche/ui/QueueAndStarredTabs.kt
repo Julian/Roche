@@ -58,9 +58,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
-import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
-import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -78,207 +76,15 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
-private sealed interface StarredDisplayRow {
-    val stableKey: String
-
-    data class ReaderRow(val entry: InboxEntry) : StarredDisplayRow {
-        override val stableKey: String = entry.id
-    }
-
-    data class CatalogRow(val item: RankedCatalogEntry) : StarredDisplayRow {
-        override val stableKey: String = "cat_${item.entry.id}"
-    }
-}
-
-private fun buildOrderedStarredRows(state: MainUiState): List<StarredDisplayRow> {
-    val readerById = state.starredEntries.associateBy { it.id }
-    val catalogRanked = state.starredCollection.entries
-    val seenIds = HashSet<String>(readerById.size + catalogRanked.size)
-    val includeRemainingReaders = !state.starredCollection.hasMore
-    val starredIds = state.catalog.starredEntryIds
-    return buildList {
-        catalogRanked.forEach { catItem ->
-            if (seenIds.add(catItem.entry.id)) {
-                add(toStarredDisplayRow(catItem, readerById))
-            }
-        }
-        state.starredEntries
-            .filter { includeRemainingReaders || it.id !in starredIds }
-            .forEach { readerEntry ->
-                if (seenIds.add(readerEntry.id)) {
-                    add(StarredDisplayRow.ReaderRow(readerEntry))
-                }
-            }
-    }
-}
-
-private fun toStarredDisplayRow(
-    catItem: RankedCatalogEntry,
-    readerById: Map<String, InboxEntry>,
-): StarredDisplayRow =
-    readerById[catItem.entry.id]?.let(StarredDisplayRow::ReaderRow)
-        ?: StarredDisplayRow.CatalogRow(catItem)
-
-private val STARRED_INBOX_KINDS =
-    setOf(EntryKind.ARTICLE, EntryKind.PAPER, EntryKind.VIDEO, EntryKind.PODCAST_EPISODE)
-
-private val STARRED_CATALOG_KINDS: Set<EntryKind> =
-    EntryKind.entries.filterTo(LinkedHashSet()) { it !in STARRED_INBOX_KINDS }
-
-private enum class StarredFilterTab(
-    val key: String,
-    val label: String,
-    val emptyPluralLabel: String,
-    val testTag: String,
-    val sqlKinds: Set<EntryKind>,
-) {
-    ALL("all", "All", "items", "starred_filter_all", emptySet()),
-    ARTICLES(
-        "articles",
-        "Articles",
-        "articles",
-        "starred_filter_articles",
-        setOf(EntryKind.ARTICLE),
-    ),
-    PAPERS("papers", "Papers", "papers", "starred_filter_papers", setOf(EntryKind.PAPER)),
-    VIDEOS(
-        "videos",
-        "Videos",
-        "videos",
-        "starred_filter_videos",
-        setOf(EntryKind.VIDEO, EntryKind.CHANNEL),
-    ),
-    PODCASTS(
-        "podcasts",
-        "Podcasts",
-        "podcasts",
-        "starred_filter_podcasts",
-        setOf(EntryKind.PODCAST_EPISODE, EntryKind.PODCAST),
-    ),
-    AUDIO(
-        "audio",
-        "Audio",
-        "audio items",
-        "starred_filter_audio",
-        setOf(EntryKind.PODCAST_EPISODE, EntryKind.PODCAST),
-    ),
-    CATALOG(
-        "catalog",
-        "Catalog",
-        "catalog items",
-        "starred_filter_catalog",
-        STARRED_CATALOG_KINDS,
-    ),
-}
-
-private val STARRED_READER_FILTER_KINDS =
-    setOf(
-        EntryKind.ARTICLE,
-        EntryKind.PAPER,
-        EntryKind.VIDEO,
-        EntryKind.PODCAST_EPISODE,
-        EntryKind.PODCAST,
-        EntryKind.CHANNEL,
-    )
-
-private data class StarredFilterChipSpec(
-    val key: String,
-    val label: String,
-    val emptyPluralLabel: String,
-    val testTag: String,
-    val sqlKinds: Set<EntryKind>,
-    val fixedTab: StarredFilterTab? = null,
-    val catalogKind: EntryKind? = null,
+private data class StarredTabPresentation(
+    val totalCount: Int,
+    val filterChips: List<StarredFilterChipSpec>,
+    val activeChip: StarredFilterChipSpec,
+    val visibleRows: List<StarredDisplayRow>,
 )
 
-private fun buildStarredFilterChips(
-    allCount: Int,
-    kindCounts: List<Pair<EntryKind, Int>>,
-): List<StarredFilterChipSpec> = buildList {
-    StarredFilterTab.entries.forEach { tab ->
-        add(
-            StarredFilterChipSpec(
-                key = tab.key,
-                label = if (tab == StarredFilterTab.ALL) "All ($allCount)" else tab.label,
-                emptyPluralLabel = tab.emptyPluralLabel,
-                testTag = tab.testTag,
-                sqlKinds = tab.sqlKinds,
-                fixedTab = tab,
-            )
-        )
-    }
-    kindCounts.forEach { (kind, count) ->
-        if (kind !in STARRED_READER_FILTER_KINDS && count > 0) {
-            add(
-                StarredFilterChipSpec(
-                    key = "kind_${kind.wireValue}",
-                    label = "${kind.systemListTitle} ($count)",
-                    emptyPluralLabel = kind.systemListTitle.lowercase(),
-                    testTag = "starred_filter_${kind.wireValue}",
-                    sqlKinds = setOf(kind),
-                    catalogKind = kind,
-                )
-            )
-        }
-    }
-}
-
-private fun matchesStarredChip(row: StarredDisplayRow, chip: StarredFilterChipSpec): Boolean {
-    val fixed = chip.fixedTab
-    if (fixed != null) return matchesStarredFilter(row, fixed)
-    val targetKind = chip.catalogKind ?: return true
-    return when (row) {
-        is StarredDisplayRow.ReaderRow -> row.entry.entryKind == targetKind
-        is StarredDisplayRow.CatalogRow -> row.item.entry.kind == targetKind
-    }
-}
-
-private fun matchesStarredFilter(row: StarredDisplayRow, filter: StarredFilterTab): Boolean =
-    when (filter) {
-        StarredFilterTab.ALL -> true
-        StarredFilterTab.CATALOG -> row is StarredDisplayRow.CatalogRow
-        StarredFilterTab.ARTICLES -> matchesStarredContentType(row, ContentType.ARTICLE)
-        StarredFilterTab.PAPERS -> matchesStarredContentType(row, ContentType.PDF)
-        StarredFilterTab.VIDEOS -> matchesStarredContentType(row, ContentType.VIDEO)
-        StarredFilterTab.PODCASTS ->
-            when (row) {
-                is StarredDisplayRow.ReaderRow -> row.entry.isPodcastEpisode
-                is StarredDisplayRow.CatalogRow ->
-                    row.item.entry.kind == EntryKind.PODCAST_EPISODE ||
-                        row.item.entry.kind == EntryKind.PODCAST
-            }
-        StarredFilterTab.AUDIO ->
-            when (row) {
-                is StarredDisplayRow.ReaderRow -> row.entry.isPlayableAudio
-                is StarredDisplayRow.CatalogRow ->
-                    row.item.entry.kind == EntryKind.PODCAST_EPISODE ||
-                        row.item.entry.kind == EntryKind.PODCAST
-            }
-    }
-
-private fun matchesStarredContentType(row: StarredDisplayRow, target: ContentType): Boolean =
-    when (row) {
-        is StarredDisplayRow.ReaderRow -> row.entry.contentType == target
-        is StarredDisplayRow.CatalogRow ->
-            when (row.item.entry.kind) {
-                EntryKind.PODCAST_EPISODE,
-                EntryKind.PODCAST -> target == ContentType.AUDIO
-                EntryKind.ARTICLE -> target == ContentType.ARTICLE
-                EntryKind.PAPER -> target == ContentType.PDF
-                EntryKind.VIDEO,
-                EntryKind.CHANNEL -> target == ContentType.VIDEO
-                else -> false
-            }
-    }
-
 @Composable
-fun StarredTabContent(
-    state: MainUiState,
-    onAction: (MainAction) -> Unit,
-    listState: LazyListState = rememberLazyListState(),
-    activeAudioEntryId: String? = null,
-    onOpenExternalUrl: (String) -> Unit = {},
-) {
+private fun rememberStarredTabPresentation(state: MainUiState): StarredTabPresentation {
     val orderedRows =
         remember(
             state.starredEntries,
@@ -286,9 +92,18 @@ fun StarredTabContent(
             state.starredCollection.hasMore,
             state.catalog.starredEntryIds,
         ) {
-            buildOrderedStarredRows(state)
+            buildOrderedStarredRows(
+                state.starredEntries,
+                state.starredCollection,
+                state.catalog.starredEntryIds,
+            )
         }
-    val totalCount = resolveStarredTotalCount(state, orderedRows.size)
+    val totalCount =
+        resolveStarredTotalCount(
+            state.starredCollection,
+            state.catalog.starredEntryIds,
+            orderedRows.size,
+        )
     val filterChips =
         remember(totalCount, state.starredCollection.kindCounts) {
             buildStarredFilterChips(totalCount, state.starredCollection.kindCounts)
@@ -305,26 +120,38 @@ fun StarredTabContent(
         remember(orderedRows, activeChip) {
             orderedRows.filter { matchesStarredChip(it, activeChip) }
         }
+    return StarredTabPresentation(totalCount, filterChips, activeChip, visibleRows)
+}
+
+@Composable
+fun StarredTabContent(
+    state: MainUiState,
+    onAction: (MainAction) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    activeAudioEntryId: String? = null,
+    onOpenExternalUrl: (String) -> Unit = {},
+) {
+    val presentation = rememberStarredTabPresentation(state)
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "starred_pull_to_refresh",
         header = {
             StarredListHeaderBar(
-                totalCount = totalCount,
+                totalCount = presentation.totalCount,
                 showBackToHome = state.isUnpinnedDestination(AppTab.STARRED),
                 onAction = onAction,
             )
             StarredTypeFilterStrip(
-                chips = filterChips,
-                selectedKey = activeChip.key,
+                chips = presentation.filterChips,
+                selectedKey = presentation.activeChip.key,
                 onSelectChip = { dispatchStarredChipAction(it, onAction) },
             )
         },
     ) {
         StarredTabBody(
-            visibleRows = visibleRows,
-            activeChip = activeChip,
+            visibleRows = presentation.visibleRows,
+            activeChip = presentation.activeChip,
             state = state,
             activeAudioEntryId = activeAudioEntryId,
             onAction = onAction,
@@ -333,13 +160,6 @@ fun StarredTabContent(
         )
     }
 }
-
-private fun resolveStarredTotalCount(state: MainUiState, orderedCount: Int): Int =
-    if (state.starredCollection.isLoaded) {
-        maxOf(state.starredCollection.totalCount, orderedCount)
-    } else {
-        maxOf(orderedCount, state.catalog.starredEntryIds.size)
-    }
 
 private fun dispatchStarredChipAction(chip: StarredFilterChipSpec, onAction: (MainAction) -> Unit) {
     onAction(

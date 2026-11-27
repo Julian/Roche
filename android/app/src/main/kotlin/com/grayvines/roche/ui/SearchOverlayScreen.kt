@@ -64,10 +64,8 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
-import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.extractSearchMatchSnippet
-import com.grayvines.roche.data.matchesSearchScopeFilter
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -79,17 +77,6 @@ import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-
-private data class SearchOverlayComputed(
-    val visibleResults: List<InboxEntry>,
-    val shownCatalogMatches: List<CatalogSearchEntryMatch>,
-    val catalogTotalCount: Int,
-    val shownListMatches: List<CatalogListSummary>,
-    val listTotalCount: Int,
-    val shownDiaryMatches: List<DiaryEntryItem>,
-    val diaryTotalCount: Int,
-    val scopeCounts: Map<SearchScopeFilter, Int>,
-)
 
 @Composable
 private fun rememberSearchOverlayComputed(
@@ -104,99 +91,15 @@ private fun rememberSearchOverlayComputed(
         displayState.searchQuery,
         scopeFilter,
     ) {
-        val visibleResults =
-            displayState.searchResults.filter { matchesSearchScopeFilter(it, scopeFilter) }
-        val catalogResult = resolveSearchCatalogResult(displayState, scopeFilter)
-        val allListMatches =
-            resolveSearchListMatches(
-                state = displayState,
-                includeWhenBlank = scopeFilter == SearchScopeFilter.LISTS,
-            )
-        val allDiaryMatches =
-            resolveSearchDiaryMatches(
-                state = displayState,
-                includeWhenBlank = scopeFilter == SearchScopeFilter.DIARY,
-            )
-        val shownCatalogMatches =
-            if (scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.CATALOG) {
-                catalogResult.matches
-            } else {
-                emptyList()
-            }
-        val shownListMatches =
-            if (scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.LISTS) {
-                allListMatches
-            } else {
-                emptyList()
-            }
-        val shownDiaryMatches =
-            if (scopeFilter == SearchScopeFilter.ALL || scopeFilter == SearchScopeFilter.DIARY) {
-                allDiaryMatches
-            } else {
-                emptyList()
-            }
-        val effectiveDiaryTotalCount =
-            resolveDiarySearchTotalCount(displayState, scopeFilter, allDiaryMatches.size)
-        val scopeCounts =
-            computeSearchScopeCounts(
-                searchResults = displayState.searchResults,
-                catalogTotalCount = catalogResult.totalCount,
-                listTotalCount = allListMatches.size,
-                diaryTotalCount = effectiveDiaryTotalCount,
-                hasQuery = displayState.searchQuery.isNotBlank(),
-            )
-        SearchOverlayComputed(
-            visibleResults = visibleResults,
-            shownCatalogMatches = shownCatalogMatches,
-            catalogTotalCount = catalogResult.totalCount,
-            shownListMatches = shownListMatches,
-            listTotalCount = allListMatches.size,
-            shownDiaryMatches = shownDiaryMatches,
-            diaryTotalCount = effectiveDiaryTotalCount,
-            scopeCounts = scopeCounts,
+        buildSearchOverlayComputed(
+            searchQuery = displayState.searchQuery,
+            searchResults = displayState.searchResults,
+            workspaceSearch = displayState.workspaceSearch,
+            catalogBrowseSearch = displayState.catalogBrowseSearch,
+            catalog = displayState.catalog,
+            scopeFilter = scopeFilter,
         )
     }
-
-private fun resolveDiarySearchTotalCount(
-    displayState: MainUiState,
-    scopeFilter: SearchScopeFilter,
-    matchedCount: Int,
-): Int =
-    if (displayState.searchQuery.isBlank() && scopeFilter == SearchScopeFilter.DIARY) {
-        maxOf(displayState.catalog.totalDiaryCount, matchedCount)
-    } else {
-        matchedCount
-    }
-
-private fun resolveSearchListMatches(
-    state: MainUiState,
-    includeWhenBlank: Boolean,
-): List<CatalogListSummary> {
-    val cleanQuery = state.searchQuery.trim().trimStart('#').trim()
-    val allCollections = state.catalog.lists + state.catalog.wantQueues
-    val seen = HashSet<String>()
-    val deduped = allCollections.filter { seen.add(it.collectionId) }
-    if (cleanQuery.isEmpty()) {
-        return if (includeWhenBlank) deduped else emptyList()
-    }
-    val ftsIds = state.workspaceSearch.matchedCollectionIds.toHashSet()
-    return deduped.filter { col ->
-        col.collectionId in ftsIds ||
-            col.title.contains(cleanQuery, ignoreCase = true) ||
-            col.slug.contains(cleanQuery, ignoreCase = true)
-    }
-}
-
-private fun resolveSearchDiaryMatches(
-    state: MainUiState,
-    includeWhenBlank: Boolean,
-): List<DiaryEntryItem> {
-    val cleanQuery = state.searchQuery.trim().trimStart('#').trim()
-    if (cleanQuery.isEmpty()) {
-        return if (includeWhenBlank) state.catalog.recentDiaryEntries else emptyList()
-    }
-    return state.workspaceSearch.matchedDiaryLogs
-}
 
 @Composable
 fun SearchOverlay(
@@ -259,70 +162,6 @@ fun SearchOverlay(
         )
     }
 }
-
-private fun resolveSearchCatalogResult(
-    state: MainUiState,
-    scopeFilter: SearchScopeFilter,
-): CatalogSearchPageResult {
-    val cleanQuery = state.searchQuery.trim().trimStart('#').trim()
-    if (cleanQuery.isEmpty()) {
-        return if (scopeFilter == SearchScopeFilter.CATALOG) {
-            state.catalogBrowseSearch
-        } else {
-            CatalogSearchPageResult()
-        }
-    }
-    return CatalogSearchPageResult(
-        matches = state.workspaceSearch.matchedCatalogEntries,
-        totalCount = state.workspaceSearch.catalogTotalCount,
-        hasMore =
-            state.workspaceSearch.matchedCatalogEntries.size <
-                state.workspaceSearch.catalogTotalCount,
-    )
-}
-
-private fun computeSearchScopeCounts(
-    searchResults: List<InboxEntry>,
-    catalogTotalCount: Int,
-    listTotalCount: Int,
-    diaryTotalCount: Int,
-    hasQuery: Boolean,
-): Map<SearchScopeFilter, Int> {
-    if (!hasQuery) {
-        return buildMap {
-            if (catalogTotalCount > 0) put(SearchScopeFilter.CATALOG, catalogTotalCount)
-            if (listTotalCount > 0) put(SearchScopeFilter.LISTS, listTotalCount)
-            if (diaryTotalCount > 0) put(SearchScopeFilter.DIARY, diaryTotalCount)
-        }
-    }
-    return SearchScopeFilter.entries
-        .associateWith { scope ->
-            countForSearchScope(
-                scope = scope,
-                searchResults = searchResults,
-                catalogTotalCount = catalogTotalCount,
-                listTotalCount = listTotalCount,
-                diaryTotalCount = diaryTotalCount,
-            )
-        }
-        .filterValues { it > 0 }
-}
-
-private fun countForSearchScope(
-    scope: SearchScopeFilter,
-    searchResults: List<InboxEntry>,
-    catalogTotalCount: Int,
-    listTotalCount: Int,
-    diaryTotalCount: Int,
-): Int =
-    when (scope) {
-        SearchScopeFilter.CATALOG -> catalogTotalCount
-        SearchScopeFilter.LISTS -> listTotalCount
-        SearchScopeFilter.DIARY -> diaryTotalCount
-        SearchScopeFilter.ALL ->
-            searchResults.size + catalogTotalCount + listTotalCount + diaryTotalCount
-        else -> searchResults.count { matchesSearchScopeFilter(it, scope) }
-    }
 
 @Composable
 private fun SearchIntegratedTopBar(

@@ -197,7 +197,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         val noun = entryCountNoun(count)
         host.updateTransient {
             it.copy(
-                feedContextSheetId = null,
+                activeModal = it.activeModal.clearFeedContext(),
                 statusBanner = null,
                 messageSequence = it.messageSequence + 1,
                 undoEvent =
@@ -216,12 +216,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 val verb = if (isArchived) "Paused feed" else "Resumed feed"
                 host.updateTransient { current ->
                     current.copy(
-                        feedContextSheetId =
-                            if (current.feedContextSheetId == feedId) {
-                                null
-                            } else {
-                                current.feedContextSheetId
-                            },
+                        activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
                         undoEvent = null,
                         statusBanner = "$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
                         messageSequence = current.messageSequence + 1,
@@ -265,8 +260,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 },
             selectedFeedId = if (deletingScopedFeed) null else current.selectedFeedId,
             scopeOriginTab = if (deletingScopedFeed) null else current.scopeOriginTab,
-            feedContextSheetId =
-                if (current.feedContextSheetId == feedId) null else current.feedContextSheetId,
+            activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
             undoEvent = null,
             statusBanner = "Unsubscribed from \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
             messageSequence = current.messageSequence + 1,

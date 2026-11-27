@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui
 
-import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.InboxEntry
@@ -27,10 +26,6 @@ internal interface MainDelegateHost {
 internal interface InboxReaderHost : MainDelegateHost {
     val playerController: PodcastPlayerController
     val playbackOrchestrator: PodcastPlaybackOrchestrator
-
-    fun cancelDeepSearch()
-
-    fun applyReaderContentIfActive(entryId: String, content: ReaderItemContent)
 
     fun refreshOfflineSizes()
 }

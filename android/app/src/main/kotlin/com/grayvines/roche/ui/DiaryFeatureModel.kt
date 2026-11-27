@@ -2,7 +2,7 @@ package com.grayvines.roche.ui
 
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_DIARY_PAGE_SIZE
 import com.grayvines.roche.data.catalog.DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
 import com.grayvines.roche.data.catalog.DiaryEntryItem
@@ -71,7 +71,7 @@ private data class LoadedDetailCacheKey(
 
 internal class DiaryFeatureModel(
     private val scope: CoroutineScope,
-    private val repository: RocheRepository,
+    private val catalog: CatalogStore,
 ) {
     private val diaryQuery = MutableStateFlow(DiaryQueryParams())
     private val detailLogsLimitOverride = MutableStateFlow<Pair<String, Int>?>(null)
@@ -222,7 +222,7 @@ internal class DiaryFeatureModel(
     ): Boolean {
         val delta = (query.pageLimit - prevState.entries.size).coerceAtLeast(1)
         val result = runSuspendCatching {
-            repository.catalog.loadDiaryLogSlice(
+            catalog.loadDiaryLogSlice(
                 status = query.statusFilter,
                 year = prevState.yearFilter,
                 kindFilter = query.kindFilter,
@@ -249,7 +249,7 @@ internal class DiaryFeatureModel(
         query: DiaryQueryParams,
     ) {
         val result = runSuspendCatching {
-            repository.catalog.loadDiaryPage(
+            catalog.loadDiaryPage(
                 status = query.statusFilter,
                 year = query.yearFilter,
                 kindFilter = query.kindFilter,
@@ -313,7 +313,7 @@ internal class DiaryFeatureModel(
         val offset = if (canAppend) prev.logs.size else 0
         val limit = if (canAppend) params.limit - prev.logs.size else params.limit
         val result = runSuspendCatching {
-            repository.catalog.loadEntryDiaryLogs(
+            catalog.loadEntryDiaryLogs(
                 entryId = entryId,
                 limit = limit,
                 offset = offset,

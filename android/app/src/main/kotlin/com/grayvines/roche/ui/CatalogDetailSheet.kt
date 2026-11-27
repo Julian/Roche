@@ -68,7 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.catalog.AlbumTrackItem
@@ -80,10 +79,6 @@ import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
-import com.grayvines.roche.data.catalog.extractAlbumTracks
-import com.grayvines.roche.data.catalog.extractArtistDiscography
-import com.grayvines.roche.data.catalog.extractMetadataGenres
-import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
@@ -101,25 +96,6 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-private data class CatalogDetailModel(
-    val entry: CatalogEntryItem,
-    val appearances: List<CatalogListAppearance>,
-    val primaryAppearance: CatalogListAppearance?,
-    val matchingArtistId: String?,
-    val diaryLogs: List<DiaryEntryItem>,
-    val diaryLogsTotalCount: Int,
-    val hasMoreDiaryLogs: Boolean,
-    val isLoadingDiaryLogs: Boolean,
-    val genres: List<String>,
-    val tracks: List<AlbumTrackItem>,
-    val wikiUrl: String?,
-    val artistLibraryAlbums: List<ArtistLibraryAlbum>,
-    val artistExternalDiscography: List<DiscographyAlbumItem>,
-    val isStarred: Boolean,
-    val isInWantQueue: Boolean,
-    val addableManualLists: List<CatalogListSummary>,
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -178,6 +154,7 @@ private fun rememberCatalogDetailModel(entryId: String, state: MainUiState): Cat
         entryId,
         state.catalog,
         state.catalogDetail,
+        state.catalogDetailParsedMetadata,
         state.catalogDetailLogs,
         state.diary.entries,
         state.activeCollection.entries,
@@ -1865,89 +1842,6 @@ private fun startFocusedRank(
     if (appearance == null || appearance.totalCount < 2) return
     onAction(MainAction.StartRankingSession(appearance.collectionId, entryId))
 }
-
-private fun buildCatalogDetailModel(entryId: String, state: MainUiState): CatalogDetailModel? {
-    val catalog = state.catalog
-    val loadedDetail = state.catalogDetail?.takeIf { it.entry.id == entryId }
-    val entry = loadedDetail?.entry ?: resolveCatalogEntryById(entryId, state) ?: return null
-    val appearances = loadedDetail?.appearances.orEmpty()
-    val matchingArtistId = loadedDetail?.matchingArtistId
-    val artistAlbums = loadedDetail?.artistLibraryAlbums.orEmpty()
-    val inLibTitleKeys = artistAlbums.mapTo(HashSet()) { it.entry.title.trim().lowercase() }
-    val externalDiscog =
-        if (entry.kind == EntryKind.ARTIST) {
-            extractArtistDiscography(entry.metadataJson).filter {
-                it.title.trim().lowercase() !in inLibTitleKeys
-            }
-        } else {
-            emptyList()
-        }
-    val isStarred = loadedDetail?.isStarred ?: (entry.id in catalog.starredEntryIds)
-    val isInWantQueue = loadedDetail?.isInWantQueue ?: (entry.id in catalog.wantEntryIds)
-    val appearanceIds = appearances.mapTo(HashSet()) { it.collectionId }
-    val addableManualLists =
-        catalog.lists.filter { list ->
-            isEditableManualUserList(list) &&
-                list.collectionId != STARRED_COLLECTION_ID &&
-                list.collectionId !in appearanceIds
-        }
-    val loadedDetailLogs = state.catalogDetailLogs?.takeIf { it.entryId == entry.id }
-    val diaryLogs =
-        loadedDetailLogs?.logs ?: catalog.recentDiaryEntries.filter { it.entryId == entry.id }
-    val isLoadingDiaryLogs =
-        loadedDetailLogs == null &&
-            (entry.kind == EntryKind.SONG ||
-                catalog.totalDiaryCount > catalog.recentDiaryEntries.size) &&
-            state.catalogDetailStack.lastOrNull() == entry.id
-    return CatalogDetailModel(
-        entry = entry,
-        appearances = appearances,
-        primaryAppearance = appearances.firstOrNull(),
-        matchingArtistId = matchingArtistId,
-        diaryLogs = diaryLogs,
-        diaryLogsTotalCount = loadedDetailLogs?.totalCount ?: diaryLogs.size,
-        hasMoreDiaryLogs = loadedDetailLogs?.hasMore == true,
-        isLoadingDiaryLogs = isLoadingDiaryLogs,
-        genres = extractMetadataGenres(entry.metadataJson),
-        tracks =
-            if (entry.kind == EntryKind.ALBUM) {
-                extractAlbumTracks(entry.metadataJson)
-            } else {
-                emptyList()
-            },
-        wikiUrl = entry.resolveWikipediaUrl(),
-        artistLibraryAlbums = artistAlbums,
-        artistExternalDiscography = externalDiscog,
-        isStarred = isStarred,
-        isInWantQueue = isInWantQueue,
-        addableManualLists = addableManualLists,
-    )
-}
-
-private fun resolveCatalogEntryById(entryId: String, state: MainUiState): CatalogEntryItem? =
-    state.catalogDetail?.entry?.takeIf { it.id == entryId }
-        ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.catalog.wantToReadPreview.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.workspaceSearch.matchedCatalogEntries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.catalogBrowseSearch.matches.firstOrNull { it.entry.id == entryId }?.entry
-        ?: (state.catalog.recentDiaryEntries + state.diary.entries)
-            .firstOrNull { it.entryId == entryId }
-            ?.let { diary ->
-                CatalogEntryItem(
-                    id = diary.entryId,
-                    kind = diary.kind,
-                    title = diary.title,
-                    creators = diary.creators,
-                    url = diary.url,
-                    publishedAt = null,
-                    releaseYear = diary.releaseYear,
-                    summary = null,
-                    thumbnailUrl = diary.thumbnailUrl,
-                    identifiers = emptyList(),
-                )
-            }
 
 private fun formatTracklistSummary(tracks: List<AlbumTrackItem>): String {
     if (tracks.isEmpty()) return ""

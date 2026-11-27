@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui
 
-import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.model.AppTab
 
 internal fun reduceUiAction(
@@ -12,7 +11,7 @@ internal fun reduceUiAction(
         is MainAction.OverlayUi -> reduceOverlayUiAction(state, action)
         is MainAction.PlayerChromeUi -> reducePlayerChromeUiAction(state, action)
         is MainAction.CatalogUi -> reduceCatalogUiAction(state, action)
-        is MainAction.BoardUi -> reduceBoardUiAction(state, action)
+        is MainAction.BoardUi -> reduceBoardModalAction(state, action)
     }
 
 private fun reduceNavigationUiAction(
@@ -24,73 +23,44 @@ private fun reduceNavigationUiAction(
         MainAction.ResetSettingsToHub -> state
         is MainAction.SelectFilter -> state.copy(activeFilter = action.filter)
         is MainAction.FilterByTag ->
-            state
-                .clearSearch()
-                .clearBoardOverlayState()
-                .copy(
-                    activeTab = AppTab.INBOX,
-                    selectedTag = action.tagName,
-                    selectedFeedId = null,
-                    scopeOriginTab = resolveNextScopeOriginTab(state, action.tagName != null),
-                    selectedReaderEntryId = null,
-                    readerContent = null,
-                    contextSheetEntryId = null,
-                )
+            state.copy(
+                activeTab = AppTab.INBOX,
+                selectedTag = action.tagName,
+                selectedFeedId = null,
+                scopeOriginTab = resolveNextScopeOriginTab(state, action.tagName != null),
+                activeModal = state.activeModal.keepOnlyPlayerSheet(),
+            )
         is MainAction.FilterByFeed ->
-            state
-                .clearSearch()
-                .clearBoardOverlayState()
-                .copy(
-                    activeTab = AppTab.INBOX,
-                    selectedFeedId = action.feedId,
-                    selectedTag = null,
-                    scopeOriginTab = resolveNextScopeOriginTab(state, action.feedId != null),
-                    selectedReaderEntryId = null,
-                    readerContent = null,
-                    contextSheetEntryId = null,
-                    feedContextSheetId = null,
-                )
+            state.copy(
+                activeTab = AppTab.INBOX,
+                selectedFeedId = action.feedId,
+                selectedTag = null,
+                scopeOriginTab = resolveNextScopeOriginTab(state, action.feedId != null),
+                activeModal = state.activeModal.keepOnlyPlayerSheet(),
+            )
         MainAction.NavigateBackFromScope ->
-            state
-                .clearBoardOverlayState()
-                .copy(
-                    activeTab = state.scopeOriginTab ?: AppTab.HOME,
-                    selectedFeedId = null,
-                    selectedTag = null,
-                    scopeOriginTab = null,
-                    selectedReaderEntryId = null,
-                    readerContent = null,
-                    contextSheetEntryId = null,
-                    feedContextSheetId = null,
-                )
+            state.copy(
+                activeTab = state.scopeOriginTab ?: AppTab.HOME,
+                selectedFeedId = null,
+                selectedTag = null,
+                scopeOriginTab = null,
+                activeModal = state.activeModal.keepOnlyPlayerSheet(),
+            )
     }
 
 private fun reduceSelectTab(state: TransientUiState, tab: AppTab): TransientUiState =
-    state
-        .clearSearch()
-        .clearBoardOverlayState()
-        .copy(
-            activeTab = tab,
-            selectedCatalogCollectionId =
-                if (tab == AppTab.LISTS && state.activeTab == AppTab.LISTS) {
-                    null
-                } else {
-                    state.selectedCatalogCollectionId
-                },
-            selectedReaderEntryId = null,
-            readerContent = null,
-            catalogDetailStack = emptyList(),
-            selectedFeedId = null,
-            selectedTag = null,
-            scopeOriginTab = null,
-        )
-
-private fun TransientUiState.clearBoardOverlayState(): TransientUiState =
-    copy(
-        selectedBoardReaderBoardId = null,
-        selectedBoardReaderExternalId = null,
-        boardReaderState = null,
-        boardContextSheetTarget = null,
+    state.copy(
+        activeTab = tab,
+        selectedCatalogCollectionId =
+            if (tab == AppTab.LISTS && state.activeTab == AppTab.LISTS) {
+                null
+            } else {
+                state.selectedCatalogCollectionId
+            },
+        activeModal = state.activeModal.keepOnlyPlayerSheet(),
+        selectedFeedId = null,
+        selectedTag = null,
+        scopeOriginTab = null,
     )
 
 internal fun resolveNextScopeOriginTab(state: TransientUiState, hasNewScope: Boolean): AppTab? =
@@ -105,41 +75,29 @@ private fun reduceOverlayUiAction(
     action: MainAction.OverlayUi,
 ): TransientUiState =
     when (action) {
-        is MainAction.UpdateSearchQuery -> reduceUpdateSearchQuery(state, action.query)
-        MainAction.OpenSearch ->
-            state.copy(
-                isSearchOpen = true,
-                contextSheetEntryId = null,
-                feedContextSheetId = null,
-                catalogDetailStack = emptyList(),
-                isAddSheetOpen = false,
-                isAddBoardSheetOpen = false,
-                editBoardSheetId = null,
-                boardContextSheetTarget = null,
-            )
-        MainAction.CloseSearch -> state.clearSearch()
+        is MainAction.UpdateSearchQuery,
+        MainAction.CloseSearch,
+        MainAction.CloseReader -> state
+        MainAction.OpenSearch -> state.copy(activeModal = state.activeModal.keepOnlyPlayerSheet())
         is MainAction.OpenReader -> reduceOpenReader(state, action)
-        MainAction.CloseReader -> state.copy(selectedReaderEntryId = null, readerContent = null)
-        is MainAction.OpenContextSheet -> state.copy(contextSheetEntryId = action.entryId)
-        MainAction.CloseContextSheet -> state.copy(contextSheetEntryId = null)
-        is MainAction.OpenFeedContextSheet -> state.copy(feedContextSheetId = action.feedId)
-        MainAction.CloseFeedContextSheet -> state.copy(feedContextSheetId = null)
+        is MainAction.OpenContextSheet ->
+            state.copy(activeModal = ActiveModalSheet.EntryContext(action.entryId))
+        MainAction.CloseContextSheet ->
+            state.copy(activeModal = state.activeModal.clearEntryContext())
+        is MainAction.OpenFeedContextSheet ->
+            state.copy(activeModal = ActiveModalSheet.FeedContext(action.feedId))
+        MainAction.CloseFeedContextSheet ->
+            state.copy(activeModal = state.activeModal.clearFeedContext())
         is MainAction.OpenAddSheet ->
             state.copy(
-                isAddSheetOpen = true,
-                prefilledShareUrl = action.prefilledUrl,
-                prefilledShareTitle = action.prefilledTitle,
-                prefilledShareIsFeed = action.preferSubscribeFeed,
-                contextSheetEntryId = null,
-                feedContextSheetId = null,
+                activeModal =
+                    ActiveModalSheet.AddUrlOrFeed(
+                        prefilledUrl = action.prefilledUrl,
+                        prefilledTitle = action.prefilledTitle,
+                        preferSubscribeFeed = action.preferSubscribeFeed,
+                    )
             )
-        MainAction.CloseAddSheet ->
-            state.copy(
-                isAddSheetOpen = false,
-                prefilledShareUrl = "",
-                prefilledShareTitle = "",
-                prefilledShareIsFeed = false,
-            )
+        MainAction.CloseAddSheet -> state.copy(activeModal = state.activeModal.clearAddSheet())
         MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
     }
 
@@ -148,19 +106,14 @@ private fun reduceOpenReader(
     action: MainAction.OpenReader,
 ): TransientUiState =
     state.copy(
-        selectedReaderEntryId = action.entryId,
-        readerContent = state.readerContent?.takeIf { it.itemId == action.entryId },
-        selectedBoardReaderBoardId = null,
-        selectedBoardReaderExternalId = null,
-        boardReaderState = null,
-        hydratingEntryIds = state.hydratingEntryIds + action.entryId,
-        contextSheetEntryId = null,
-        catalogDetailStack = emptyList(),
         isPlayerFullscreenOpen =
             if (action.forceArticleView) false else state.isPlayerFullscreenOpen,
-        isPlayerSpeedSheetOpen =
-            if (action.forceArticleView) false else state.isPlayerSpeedSheetOpen,
-        activePlayerDrawerTab = if (action.forceArticleView) null else state.activePlayerDrawerTab,
+        activeModal =
+            if (action.forceArticleView) {
+                null
+            } else {
+                state.activeModal.keepOnlyPlayerSheet()
+            },
     )
 
 private fun reducePlayerChromeUiAction(
@@ -172,11 +125,29 @@ private fun reducePlayerChromeUiAction(
         MainAction.CloseFullscreenPlayer ->
             state.copy(
                 isPlayerFullscreenOpen = false,
-                isPlayerSpeedSheetOpen = false,
-                activePlayerDrawerTab = null,
+                activeModal = state.activeModal.clearIfPlayerSheet(),
             )
-        is MainAction.SetPlayerSpeedSheetOpen -> state.copy(isPlayerSpeedSheetOpen = action.open)
-        is MainAction.SelectPlayerDrawerTab -> state.copy(activePlayerDrawerTab = action.tab)
+        is MainAction.SetPlayerSpeedSheetOpen ->
+            state.copy(
+                activeModal =
+                    if (action.open) {
+                        ActiveModalSheet.PlayerSpeed
+                    } else if (state.activeModal is ActiveModalSheet.PlayerSpeed) {
+                        null
+                    } else {
+                        state.activeModal
+                    }
+            )
+        is MainAction.SelectPlayerDrawerTab ->
+            state.copy(
+                activeModal =
+                    action.tab?.let(ActiveModalSheet::PlayerDrawer)
+                        ?: if (state.activeModal is ActiveModalSheet.PlayerDrawer) {
+                            null
+                        } else {
+                            state.activeModal
+                        }
+            )
     }
 
 private fun reduceCatalogUiAction(
@@ -209,49 +180,67 @@ private fun reduceCatalogSheetUiAction(
 ): TransientUiState =
     when (action) {
         is MainAction.OpenCatalogDetailSheet ->
-            state.copy(
-                catalogDetailStack =
-                    pushCatalogDetailEntry(state.catalogDetailStack, action.entryId)
-            )
+            state.copy(activeModal = state.activeModal.openCatalogDetail(action.entryId))
         MainAction.PopCatalogDetailSheet ->
-            state.copy(catalogDetailStack = state.catalogDetailStack.dropLast(1))
-        MainAction.CloseCatalogDetailSheet -> state.copy(catalogDetailStack = emptyList())
+            state.copy(activeModal = state.activeModal.popCatalogDetail())
+        MainAction.CloseCatalogDetailSheet ->
+            state.copy(activeModal = state.activeModal.closeCatalogDetail())
         is MainAction.OpenEditEntrySheet ->
-            state.copy(
-                editingCatalogEntryId = action.entryId,
-                contextSheetEntryId = null,
-            )
-        MainAction.CloseEditEntrySheet -> state.copy(editingCatalogEntryId = null)
+            state.copy(activeModal = state.activeModal.openEditEntry(action.entryId))
+        MainAction.CloseEditEntrySheet ->
+            state.copy(activeModal = state.activeModal.closeEditEntry())
         is MainAction.OpenQuickLogSheet ->
             state.copy(
-                catalogDetailStack = emptyList(),
-                isQuickLogSheetOpen = true,
-                quickLogDefaultWant = action.defaultToWant,
-                quickLogTargetCollectionId = action.targetCollectionId,
-                quickLogTargetCollectionTitle = action.targetCollectionTitle,
-                quickLogPrefillKind = action.prefillKind,
-                quickLogPrefillTitle = action.prefillTitle,
-                quickLogPrefillCreators = action.prefillCreators,
-                quickLogPrefillReleaseYear = action.prefillReleaseYear,
-                quickLogExistingEntryId = action.existingEntryId,
+                activeModal =
+                    ActiveModalSheet.QuickLog(
+                        defaultWant = action.defaultToWant,
+                        targetCollectionId = action.targetCollectionId,
+                        targetCollectionTitle = action.targetCollectionTitle,
+                        prefillKind = action.prefillKind,
+                        prefillTitle = action.prefillTitle,
+                        prefillCreators = action.prefillCreators,
+                        prefillReleaseYear = action.prefillReleaseYear,
+                        existingEntryId = action.existingEntryId,
+                    )
             )
-        MainAction.CloseQuickLogSheet ->
-            state.copy(
-                isQuickLogSheetOpen = false,
-                quickLogTargetCollectionId = null,
-                quickLogTargetCollectionTitle = null,
-                quickLogPrefillKind = null,
-                quickLogPrefillTitle = "",
-                quickLogPrefillCreators = "",
-                quickLogPrefillReleaseYear = null,
-                quickLogExistingEntryId = null,
-            )
+        MainAction.CloseQuickLogSheet -> state.copy(activeModal = state.activeModal.clearQuickLog())
         is MainAction.OpenDrawNoteDialog ->
-            state.copy(drawNoteDialog = DrawNoteDialogState(action.collectionId, action.mode))
-        MainAction.CloseDrawNoteDialog -> state.copy(drawNoteDialog = null)
-        MainAction.CloseRankSession -> state.copy(rankSession = null)
-        MainAction.DismissRankInlineNotice ->
-            state.copy(rankSession = state.rankSession?.copy(inlineNotice = null))
+            state.copy(
+                activeModal =
+                    ActiveModalSheet.DrawNote(DrawNoteDialogState(action.collectionId, action.mode))
+            )
+        MainAction.CloseDrawNoteDialog ->
+            state.copy(activeModal = state.activeModal.clearDrawNote())
+        else -> state
+    }
+
+private fun reduceBoardModalAction(
+    state: TransientUiState,
+    action: MainAction.BoardUi,
+): TransientUiState =
+    when (action) {
+        is MainAction.SelectBoard -> state.copy(activeModal = state.activeModal.clearBoardContext())
+        MainAction.OpenAddBoardSheet -> state.copy(activeModal = ActiveModalSheet.AddBoard)
+        MainAction.CloseAddBoardSheet -> state.copy(activeModal = state.activeModal.clearAddBoard())
+        is MainAction.OpenEditBoardSheet ->
+            state.copy(activeModal = ActiveModalSheet.EditBoard(action.boardId))
+        MainAction.CloseEditBoardSheet ->
+            state.copy(activeModal = state.activeModal.clearEditBoard())
+        is MainAction.OpenBoardStoryContextSheet ->
+            state.copy(
+                activeModal =
+                    ActiveModalSheet.BoardStoryContext(
+                        BoardStoryContextTarget(
+                            boardId = action.boardId,
+                            externalId = action.externalId,
+                            item = action.item,
+                        )
+                    )
+            )
+        MainAction.CloseBoardStoryContextSheet ->
+            state.copy(activeModal = state.activeModal.clearBoardContext())
+        is MainAction.OpenBoardReader ->
+            state.copy(activeModal = state.activeModal.keepOnlyPlayerSheet())
         else -> state
     }
 
@@ -278,39 +267,25 @@ private fun reduceOpenCompanionSection(
             CompanionSubTab.DIARY -> AppTab.DIARY
             CompanionSubTab.WANT -> AppTab.QUEUE
         }
-    return state
-        .clearSearch()
-        .clearBoardOverlayState()
-        .copy(
-            activeTab = targetTab,
-            companionSubTab = action.subTab,
-            selectedCatalogCollectionId =
-                if (action.subTab == CompanionSubTab.LISTS) {
-                    action.collectionId
-                } else {
-                    state.selectedCatalogCollectionId
-                },
-            selectedWantCollectionId =
-                if (action.subTab == CompanionSubTab.WANT && action.collectionId != null) {
-                    action.collectionId
-                } else {
-                    state.selectedWantCollectionId
-                },
-            selectedReaderEntryId = null,
-            readerContent = null,
-            catalogDetailStack = emptyList(),
-            selectedFeedId = null,
-            selectedTag = null,
-            scopeOriginTab = null,
-        )
-}
-
-private fun reduceUpdateSearchQuery(state: TransientUiState, query: String): TransientUiState {
-    val clean = query.trim()
     return state.copy(
-        searchQuery = query,
-        deepSearchQuery = if (clean.isEmpty()) "" else state.deepSearchQuery,
-        workspaceSearch = if (clean.isEmpty()) WorkspaceSearchResult() else state.workspaceSearch,
+        activeTab = targetTab,
+        companionSubTab = action.subTab,
+        selectedCatalogCollectionId =
+            if (action.subTab == CompanionSubTab.LISTS) {
+                action.collectionId
+            } else {
+                state.selectedCatalogCollectionId
+            },
+        selectedWantCollectionId =
+            if (action.subTab == CompanionSubTab.WANT && action.collectionId != null) {
+                action.collectionId
+            } else {
+                state.selectedWantCollectionId
+            },
+        activeModal = state.activeModal.keepOnlyPlayerSheet(),
+        selectedFeedId = null,
+        selectedTag = null,
+        scopeOriginTab = null,
     )
 }
 

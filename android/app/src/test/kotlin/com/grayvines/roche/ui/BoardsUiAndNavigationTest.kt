@@ -120,55 +120,96 @@ class BoardsUiAndNavigationTest {
     }
 
     @Test
-    fun `MainUiReducers handle board selection reader sheets and saved navigation round-trip`() {
-        val item = sampleBoardItem(boardId = "b-1", externalId = "101", rank = 1)
-        var state = reduceUiAction(TransientUiState(), MainAction.SelectTab(AppTab.BOARDS))
-        state = reduceUiAction(state, MainAction.SelectBoard("b-1"))
-        state =
-            reduceUiAction(state, MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
-        state = reduceUiAction(state, MainAction.UpdateBoardFilterQuery("sqlite"))
-        assertEquals("b-1", state.selectedBoardId)
-        assertEquals(BoardStreamFilter.DISMISSED, state.boardStreamFilter)
-        assertEquals("sqlite", state.boardFilterQuery)
-
-        state = reduceUiAction(state, MainAction.OpenAddBoardSheet)
-        assertTrue(state.isAddBoardSheetOpen)
-        state = reduceUiAction(state, MainAction.OpenEditBoardSheet("b-1"))
-        assertFalse(state.isAddBoardSheetOpen)
-        assertEquals("b-1", state.editBoardSheetId)
-
-        state = reduceUiAction(state, MainAction.OpenBoardReader("b-1", "101", item))
-        assertNull(state.editBoardSheetId)
-        assertEquals("b-1", state.selectedBoardReaderBoardId)
-        assertEquals("101", state.selectedBoardReaderExternalId)
-        assertTrue(state.boardReaderState?.isLoading == true)
-
-        val savedJson =
-            Json.encodeToString(
-                SavedNavigationUiState.serializer(),
-                state.toSavedNavigationUiState(),
+    fun `BoardsFeatureModel and reducers handle selection and modal sheets`(
+        @TempDir tempDir: File
+    ) = runTest {
+        val env = TestRocheEnv(tempDir)
+        try {
+            val boardsFeature =
+                BoardsFeatureModel(
+                    scope = backgroundScope,
+                    boardRepository = env.repository.boards,
+                    catalog = env.repository.catalog,
+                    latestSnapshot = { env.repository.latestSnapshot },
+                )
+            val item = sampleBoardItem(boardId = "b-1", externalId = "101", rank = 1)
+            var state = reduceUiAction(TransientUiState(), MainAction.SelectTab(AppTab.BOARDS))
+            boardsFeature.handleUiAction(MainAction.SelectBoard("b-1"))
+            boardsFeature.handleUiAction(
+                MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED)
             )
-        val restored =
-            Json.decodeFromString(SavedNavigationUiState.serializer(), savedJson)
-                .toInitialTransientUiState(NetworkTier.WIFI)
-        assertEquals(AppTab.BOARDS, restored.activeTab)
-        assertEquals("b-1", restored.selectedBoardId)
-        assertEquals("101", restored.selectedBoardReaderExternalId)
+            boardsFeature.handleUiAction(MainAction.UpdateBoardFilterQuery("sqlite"))
+            assertEquals("b-1", boardsFeature.state.value.selectedBoardId)
+            assertEquals(BoardStreamFilter.DISMISSED, boardsFeature.state.value.streamFilter)
+            assertEquals("sqlite", boardsFeature.state.value.filterQuery)
 
-        val pruned =
-            pruneMissingRestoredState(
-                current = restored,
-                missingReaderId = null,
-                missingFeedId = null,
+            state = reduceUiAction(state, MainAction.OpenAddBoardSheet)
+            assertTrue(state.activeModal.isAddBoardOpen)
+            state = reduceUiAction(state, MainAction.OpenEditBoardSheet("b-1"))
+            assertFalse(state.activeModal.isAddBoardOpen)
+            assertEquals("b-1", state.activeModal.editBoardId)
+
+            state = reduceUiAction(state, MainAction.OpenBoardReader("b-1", "101", item))
+            boardsFeature.handleUiAction(MainAction.OpenBoardReader("b-1", "101", item))
+            assertNull(state.activeModal.editBoardId)
+            assertEquals("b-1", boardsFeature.state.value.selectedReaderBoardId)
+            assertEquals("101", boardsFeature.state.value.selectedReaderExternalId)
+            assertTrue(boardsFeature.state.value.readerState?.isLoading == true)
+
+            boardsFeature.handleUiAction(MainAction.CloseBoardReader)
+            assertNull(boardsFeature.state.value.selectedReaderBoardId)
+        } finally {
+            env.close()
+        }
+    }
+
+    @Test
+    fun `saved board navigation state round-trips and prunes missing boards`(
+        @TempDir tempDir: File
+    ) = runTest {
+        val env = TestRocheEnv(tempDir)
+        try {
+            val savedJson =
+                Json.encodeToString(
+                    SavedNavigationUiState.serializer(),
+                    toSavedNavigationUiState(
+                        local = TransientUiState(activeTab = AppTab.BOARDS),
+                        boards =
+                            BoardsFeatureState(
+                                selectedBoardId = "b-1",
+                                streamFilter = BoardStreamFilter.DISMISSED,
+                                selectedReaderBoardId = "b-1",
+                                selectedReaderExternalId = "101",
+                            ),
+                    ),
+                )
+            val decoded = Json.decodeFromString(SavedNavigationUiState.serializer(), savedJson)
+            assertEquals(
+                AppTab.BOARDS,
+                decoded.toInitialTransientUiState(NetworkTier.WIFI).activeTab,
+            )
+            val restoredBoards = decoded.toInitialBoardsState()
+            assertEquals("b-1", restoredBoards.selectedBoardId)
+            assertEquals("101", restoredBoards.selectedReaderExternalId)
+
+            val restoredFeature =
+                BoardsFeatureModel(
+                    scope = backgroundScope,
+                    boardRepository = env.repository.boards,
+                    catalog = env.repository.catalog,
+                    latestSnapshot = { env.repository.latestSnapshot },
+                    initialState = restoredBoards,
+                )
+            restoredFeature.pruneMissingBoardSelection(
                 missingBoardId = "b-1",
                 missingBoardReaderId = "b-1",
             )
-        assertNull(pruned.selectedBoardId)
-        assertNull(pruned.selectedBoardReaderBoardId)
-        assertNull(pruned.boardReaderState)
-
-        val closed = reduceUiAction(state, MainAction.CloseBoardReader)
-        assertNull(closed.selectedBoardReaderBoardId)
+            assertNull(restoredFeature.state.value.selectedBoardId)
+            assertNull(restoredFeature.state.value.selectedReaderBoardId)
+            assertNull(restoredFeature.state.value.readerState)
+        } finally {
+            env.close()
+        }
     }
 
     @Test
@@ -406,33 +447,6 @@ class BoardsUiAndNavigationTest {
     }
 
     @Test
-    fun `MainUiReducers reset board filters on SelectBoard and clear overlays on jump actions`() {
-        val item = sampleBoardItem(boardId = "b-1", externalId = "101", rank = 1)
-        var state = reduceUiAction(TransientUiState(), MainAction.SelectTab(AppTab.BOARDS))
-        state = reduceUiAction(state, MainAction.SelectBoard("b-1"))
-        state =
-            reduceUiAction(state, MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
-        state = reduceUiAction(state, MainAction.UpdateBoardFilterQuery("rust"))
-        state = reduceUiAction(state, MainAction.OpenBoardStoryContextSheet("b-1", "101", item))
-        assertNotNull(state.boardContextSheetTarget)
-
-        val switched = reduceUiAction(state, MainAction.SelectBoard("b-2"))
-        assertEquals("b-2", switched.selectedBoardId)
-        assertEquals(BoardStreamFilter.ACTIVE, switched.boardStreamFilter)
-        assertEquals("", switched.boardFilterQuery)
-        assertNull(switched.boardContextSheetTarget)
-
-        val readerOpen = reduceUiAction(switched, MainAction.OpenBoardReader("b-2", "101", item))
-        assertNotNull(readerOpen.boardReaderState)
-        assertNull(reduceUiAction(readerOpen, MainAction.FilterByTag("ai")).boardReaderState)
-        assertNull(reduceUiAction(readerOpen, MainAction.FilterByFeed("f-1")).boardReaderState)
-        val companionJump =
-            reduceUiAction(readerOpen, MainAction.OpenCompanionSection(CompanionSubTab.DIARY))
-        assertNull(companionJump.selectedBoardReaderBoardId)
-        assertNull(companionJump.boardReaderState)
-    }
-
-    @Test
     fun `resolveBoardFallbackModel distinguishes fetchError bodyless Ask HN and external pages`() {
         val externalItem = sampleBoardItem(boardId = "b-1", externalId = "301", rank = 1)
         val errModel = resolveBoardFallbackModel(externalItem, fetchError = "HTTP 503")
@@ -573,6 +587,39 @@ class BoardsViewModelIntegrationTest {
         envOrNull = null
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `MainViewModel resets board filters on SelectBoard and clears overlays on jump actions`() =
+        runTest {
+            val vm = createSeededBoardViewModel("boards_filters_vm.preferences_pb", storyCount = 5)
+            val item = sampleBoardItem(boardId = "b-1", externalId = "101", rank = 1)
+            vm.dispatch(MainAction.SelectTab(AppTab.BOARDS))
+            vm.dispatch(MainAction.SelectBoard("b-1"))
+            vm.dispatch(MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
+            vm.dispatch(MainAction.UpdateBoardFilterQuery("rust"))
+            vm.dispatch(MainAction.OpenBoardStoryContextSheet("b-1", "101", item))
+            assertNotNull(vm.transientState.value.activeModal.boardContextTarget)
+
+            vm.dispatch(MainAction.SelectBoard("b-2"))
+            assertEquals("b-2", vm.boardsFeature.state.value.selectedBoardId)
+            assertEquals(BoardStreamFilter.ACTIVE, vm.boardsFeature.state.value.streamFilter)
+            assertEquals("", vm.boardsFeature.state.value.filterQuery)
+            assertNull(vm.transientState.value.activeModal.boardContextTarget)
+
+            vm.dispatch(MainAction.OpenBoardReader("b-2", "101", item))
+            assertNotNull(vm.boardsFeature.state.value.readerState)
+            vm.dispatch(MainAction.FilterByTag("ai"))
+            assertNull(vm.boardsFeature.state.value.readerState)
+
+            vm.dispatch(MainAction.OpenBoardReader("b-2", "101", item))
+            vm.dispatch(MainAction.FilterByFeed("f-1"))
+            assertNull(vm.boardsFeature.state.value.readerState)
+
+            vm.dispatch(MainAction.OpenBoardReader("b-2", "101", item))
+            vm.dispatch(MainAction.OpenCompanionSection(CompanionSubTab.DIARY))
+            assertNull(vm.boardsFeature.state.value.selectedReaderBoardId)
+            assertNull(vm.boardsFeature.state.value.readerState)
+        }
 
     @Test
     fun `MainViewModel board dismiss undo backfill and local loadMore work end to end`() = runTest {
