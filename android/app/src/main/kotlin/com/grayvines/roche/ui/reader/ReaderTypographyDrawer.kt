@@ -37,10 +37,10 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
-import com.grayvines.roche.ui.MainAction
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RocheCompactSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
+import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch

@@ -4,13 +4,13 @@ import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxFilter
-import com.grayvines.roche.ui.BoardStreamFilter
-import com.grayvines.roche.ui.RocheNavKey
-import com.grayvines.roche.ui.SavedNavigationUiState
-import com.grayvines.roche.ui.SettingsNavKey
-import com.grayvines.roche.ui.TransientUiState
-import com.grayvines.roche.ui.resolveInitialBackStack
-import com.grayvines.roche.ui.toSavedNavigationUiState
+import com.grayvines.roche.ui.boards.BoardStreamFilter
+import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.SavedNavigationUiState
+import com.grayvines.roche.ui.shell.SettingsNavKey
+import com.grayvines.roche.ui.shell.TransientUiState
+import com.grayvines.roche.ui.shell.resolveInitialBackStack
+import com.grayvines.roche.ui.shell.toSavedNavigationUiState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

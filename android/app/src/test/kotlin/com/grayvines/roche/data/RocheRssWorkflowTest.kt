@@ -37,7 +37,7 @@ import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.extractInboxSnippet
 import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
-import com.grayvines.roche.ui.MainViewModel
+import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi

@@ -6,6 +6,12 @@ import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.settings.DockSlotBounds
+import com.grayvines.roche.ui.settings.resolveHoveredDockSlot
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.TransientUiState
+import com.grayvines.roche.ui.shell.quickLog
+import com.grayvines.roche.ui.shell.reduceUiAction
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals

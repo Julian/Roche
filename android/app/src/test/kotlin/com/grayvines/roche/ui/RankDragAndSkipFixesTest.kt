@@ -11,6 +11,11 @@ import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ranking.RankDropTarget
 import com.grayvines.roche.ranking.RankDropZone
+import com.grayvines.roche.ui.ranking.CardRootBounds
+import com.grayvines.roche.ui.ranking.RankBoardDragController
+import com.grayvines.roche.ui.ranking.computeEdgeAutoScrollVelocity
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
