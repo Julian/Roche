@@ -39,10 +39,11 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
-import com.grayvines.roche.ui.CatalogCollectionUiState
-import com.grayvines.roche.ui.MainAction
-import com.grayvines.roche.ui.MainScreen
-import com.grayvines.roche.ui.MainUiState
+import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.shell.DrawNoteDialogMode
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.MainScreen
+import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -358,7 +359,7 @@ class MainScreenTest {
                 wikipediaUrl = "https://en.wikipedia.org/wiki/Sample_Album",
             )
         val openedDraws = mutableListOf<CollectionDrawSnapshot>()
-        val actions = mutableListOf<com.grayvines.roche.ui.MainAction>()
+        val actions = mutableListOf<MainAction>()
 
         composeRule.setContent {
             RocheTheme {
@@ -428,14 +429,14 @@ class MainScreenTest {
         composeRule.onNodeWithTag("collection_draw_skip_btn").performScrollTo().performClick()
         org.junit.Assert.assertEquals(
             listOf(
-                com.grayvines.roche.ui.MainAction.OpenCatalogCollection("col-jazz-canon"),
-                com.grayvines.roche.ui.MainAction.OpenDrawNoteDialog(
+                MainAction.OpenCatalogCollection("col-jazz-canon"),
+                MainAction.OpenDrawNoteDialog(
                     "col-jazz-canon",
-                    com.grayvines.roche.ui.DrawNoteDialogMode.FINISH_AND_RANK,
+                    DrawNoteDialogMode.FINISH_AND_RANK,
                 ),
-                com.grayvines.roche.ui.MainAction.OpenDrawNoteDialog(
+                MainAction.OpenDrawNoteDialog(
                     "col-jazz-canon",
-                    com.grayvines.roche.ui.DrawNoteDialogMode.ABANDON,
+                    DrawNoteDialogMode.ABANDON,
                 ),
             ),
             actions,

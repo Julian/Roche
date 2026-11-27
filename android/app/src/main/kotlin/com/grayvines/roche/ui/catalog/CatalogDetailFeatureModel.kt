@@ -1,0 +1,298 @@
+package com.grayvines.roche.ui.catalog
+
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.RepositorySnapshot
+import com.grayvines.roche.data.catalog.AlbumTrackItem
+import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
+import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
+import com.grayvines.roche.data.catalog.CatalogEntryItem
+import com.grayvines.roche.data.catalog.CatalogListAppearance
+import com.grayvines.roche.data.catalog.CatalogListSummary
+import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.DiaryEntryItem
+import com.grayvines.roche.data.catalog.DiscographyAlbumItem
+import com.grayvines.roche.data.catalog.GlobalTierIndex
+import com.grayvines.roche.data.catalog.extractAlbumTracks
+import com.grayvines.roche.data.catalog.extractArtistDiscography
+import com.grayvines.roche.data.catalog.extractMetadataGenres
+import com.grayvines.roche.data.catalog.resolveWikipediaUrl
+import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.shell.MainUiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class CatalogDetailParsedMetadata(
+    val entryId: String,
+    val kind: EntryKind = EntryKind.ARTICLE,
+    val metadataJson: String?,
+    val identifiers: List<EntryIdentifierDto> = emptyList(),
+    val artistLibraryTitleKeys: Set<String> = emptySet(),
+    val genres: List<String> = emptyList(),
+    val tracks: List<AlbumTrackItem> = emptyList(),
+    val externalDiscography: List<DiscographyAlbumItem> = emptyList(),
+    val wikiUrl: String? = null,
+)
+
+internal data class CatalogDetailLoadedState(
+    val detail: CatalogEntryDetailResult? = null,
+    val parsedMetadata: CatalogDetailParsedMetadata? = null,
+)
+
+internal data class CatalogDetailModel(
+    val entry: CatalogEntryItem,
+    val appearances: List<CatalogListAppearance>,
+    val primaryAppearance: CatalogListAppearance?,
+    val matchingArtistId: String?,
+    val diaryLogs: List<DiaryEntryItem>,
+    val diaryLogsTotalCount: Int,
+    val hasMoreDiaryLogs: Boolean,
+    val isLoadingDiaryLogs: Boolean,
+    val genres: List<String>,
+    val tracks: List<AlbumTrackItem>,
+    val wikiUrl: String?,
+    val artistLibraryAlbums: List<ArtistLibraryAlbum>,
+    val artistExternalDiscography: List<DiscographyAlbumItem>,
+    val isStarred: Boolean,
+    val isInWantQueue: Boolean,
+    val addableManualLists: List<CatalogListSummary>,
+)
+
+private data class DetailInvalidationKey(
+    val revisionStamp: String,
+    val globalTiers: GlobalTierIndex,
+)
+
+private data class DetailStackTarget(
+    val entryId: String? = null,
+    val previousEntryId: String? = null,
+)
+
+internal class CatalogDetailFeatureModel(
+    private val scope: CoroutineScope,
+    private val catalog: CatalogStore,
+) {
+    private val _loadedState = MutableStateFlow(CatalogDetailLoadedState())
+    val loadedState: StateFlow<CatalogDetailLoadedState> = _loadedState.asStateFlow()
+
+    private val _editingEntryState = MutableStateFlow<CatalogEntryItem?>(null)
+    val editingEntryState: StateFlow<CatalogEntryItem?> = _editingEntryState.asStateFlow()
+
+    fun startObserving(
+        snapshotFlow: Flow<RepositorySnapshot>,
+        detailStackFlow: Flow<List<String>>,
+        editingEntryIdFlow: Flow<String?>,
+    ) {
+        observeDetailSheet(snapshotFlow, detailStackFlow)
+        observeEditingEntry(snapshotFlow, editingEntryIdFlow)
+    }
+
+    private fun observeDetailSheet(
+        snapshotFlow: Flow<RepositorySnapshot>,
+        detailStackFlow: Flow<List<String>>,
+    ) {
+        val invalidationFlow =
+            snapshotFlow
+                .map { snap ->
+                    DetailInvalidationKey(
+                        revisionStamp = snap.catalogRevisionStamp,
+                        globalTiers = snap.catalog.globalTiers,
+                    )
+                }
+                .distinctUntilChanged()
+        val detailTargetFlow =
+            detailStackFlow
+                .map { stack ->
+                    DetailStackTarget(
+                        entryId = stack.lastOrNull(),
+                        previousEntryId = stack.dropLast(1).lastOrNull(),
+                    )
+                }
+                .distinctUntilChanged()
+        scope.launch {
+            combine(invalidationFlow, detailTargetFlow) { inv, target -> inv to target }
+                .collectLatest { (inv, target) -> refreshDetailSheet(inv, target) }
+        }
+    }
+
+    private suspend fun refreshDetailSheet(
+        inv: DetailInvalidationKey,
+        target: DetailStackTarget,
+    ) {
+        val entryId = target.entryId?.trim()?.takeIf { it.isNotEmpty() }
+        if (entryId == null) {
+            _loadedState.value = CatalogDetailLoadedState()
+            return
+        }
+        val loaded = runSuspendCatching {
+            catalog.loadEntryDetail(
+                entryId = entryId,
+                previousEntryId = target.previousEntryId,
+                globalTiers = inv.globalTiers,
+            )
+        }
+            .getOrNull()
+        if (loaded != null) {
+            val parsed =
+                withContext(Dispatchers.Default) {
+                    parseCatalogDetailMetadata(loaded.entry, loaded.artistLibraryAlbums)
+                }
+            _loadedState.value = CatalogDetailLoadedState(detail = loaded, parsedMetadata = parsed)
+        } else if (_loadedState.value.detail?.entry?.id != entryId) {
+            _loadedState.value = CatalogDetailLoadedState()
+        }
+    }
+
+    private fun observeEditingEntry(
+        snapshotFlow: Flow<RepositorySnapshot>,
+        editingEntryIdFlow: Flow<String?>,
+    ) {
+        val editIdFlow = editingEntryIdFlow.distinctUntilChanged()
+        scope.launch {
+            combine(
+                    snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged(),
+                    editIdFlow,
+                ) { rev, entryId ->
+                    rev to entryId
+                }
+                .collectLatest { (_, rawId) -> refreshEditingEntry(rawId) }
+        }
+    }
+
+    private suspend fun refreshEditingEntry(rawId: String?) {
+        val entryId = rawId?.trim()?.takeIf { it.isNotEmpty() }
+        if (entryId == null) {
+            _editingEntryState.value = null
+            return
+        }
+        val loaded = runSuspendCatching { catalog.loadCatalogEntry(entryId) }.getOrNull()
+        _editingEntryState.value = loaded
+    }
+}
+
+internal fun parseCatalogDetailMetadata(
+    entry: CatalogEntryItem,
+    artistLibraryAlbums: List<ArtistLibraryAlbum>,
+): CatalogDetailParsedMetadata {
+    val inLibTitleKeys = artistLibraryAlbums.mapTo(HashSet()) { it.entry.title.trim().lowercase() }
+    val externalDiscog =
+        if (entry.kind == EntryKind.ARTIST) {
+            extractArtistDiscography(entry.metadataJson).filter {
+                it.title.trim().lowercase() !in inLibTitleKeys
+            }
+        } else {
+            emptyList()
+        }
+    val tracks =
+        if (entry.kind == EntryKind.ALBUM) {
+            extractAlbumTracks(entry.metadataJson)
+        } else {
+            emptyList()
+        }
+    return CatalogDetailParsedMetadata(
+        entryId = entry.id,
+        kind = entry.kind,
+        metadataJson = entry.metadataJson,
+        identifiers = entry.identifiers,
+        artistLibraryTitleKeys = inLibTitleKeys,
+        genres = extractMetadataGenres(entry.metadataJson),
+        tracks = tracks,
+        externalDiscography = externalDiscog,
+        wikiUrl = entry.resolveWikipediaUrl(),
+    )
+}
+
+internal fun CatalogDetailParsedMetadata.matches(
+    entry: CatalogEntryItem,
+    artistLibraryAlbums: List<ArtistLibraryAlbum>,
+): Boolean {
+    if (entryId != entry.id || kind != entry.kind || metadataJson != entry.metadataJson) {
+        return false
+    }
+    if (identifiers != entry.identifiers) return false
+    if (entry.kind != EntryKind.ARTIST) return true
+    val titleKeys = artistLibraryAlbums.mapTo(HashSet()) { it.entry.title.trim().lowercase() }
+    return artistLibraryTitleKeys == titleKeys
+}
+
+internal fun buildCatalogDetailModel(entryId: String, state: MainUiState): CatalogDetailModel? {
+    val catalog = state.catalog
+    val loadedDetail = state.catalogDetail?.takeIf { it.entry.id == entryId }
+    val entry = loadedDetail?.entry ?: resolveCatalogEntryById(entryId, state) ?: return null
+    val appearances = loadedDetail?.appearances.orEmpty()
+    val artistAlbums = loadedDetail?.artistLibraryAlbums.orEmpty()
+    val parsedMeta =
+        state.catalogDetailParsedMetadata?.takeIf { it.matches(entry, artistAlbums) }
+            ?: parseCatalogDetailMetadata(entry, artistAlbums)
+    val isStarred = loadedDetail?.isStarred ?: (entry.id in catalog.starredEntryIds)
+    val isInWantQueue = loadedDetail?.isInWantQueue ?: (entry.id in catalog.wantEntryIds)
+    val appearanceIds = appearances.mapTo(HashSet()) { it.collectionId }
+    val addableManualLists =
+        catalog.lists.filter { list ->
+            isEditableManualUserList(list) &&
+                list.collectionId != STARRED_COLLECTION_ID &&
+                list.collectionId !in appearanceIds
+        }
+    val loadedDetailLogs = state.catalogDetailLogs?.takeIf { it.entryId == entry.id }
+    val diaryLogs =
+        loadedDetailLogs?.logs ?: catalog.recentDiaryEntries.filter { it.entryId == entry.id }
+    val isLoadingDiaryLogs =
+        loadedDetailLogs == null &&
+            (entry.kind == EntryKind.SONG ||
+                catalog.totalDiaryCount > catalog.recentDiaryEntries.size) &&
+            state.catalogDetailStack.lastOrNull() == entry.id
+    return CatalogDetailModel(
+        entry = entry,
+        appearances = appearances,
+        primaryAppearance = appearances.firstOrNull(),
+        matchingArtistId = loadedDetail?.matchingArtistId,
+        diaryLogs = diaryLogs,
+        diaryLogsTotalCount = loadedDetailLogs?.totalCount ?: diaryLogs.size,
+        hasMoreDiaryLogs = loadedDetailLogs?.hasMore == true,
+        isLoadingDiaryLogs = isLoadingDiaryLogs,
+        genres = parsedMeta.genres,
+        tracks = parsedMeta.tracks,
+        wikiUrl = parsedMeta.wikiUrl,
+        artistLibraryAlbums = artistAlbums,
+        artistExternalDiscography = parsedMeta.externalDiscography,
+        isStarred = isStarred,
+        isInWantQueue = isInWantQueue,
+        addableManualLists = addableManualLists,
+    )
+}
+
+internal fun resolveCatalogEntryById(entryId: String, state: MainUiState): CatalogEntryItem? =
+    state.catalogDetail?.entry?.takeIf { it.id == entryId }
+        ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.catalog.wantToReadPreview.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.workspaceSearch.matchedCatalogEntries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.catalogBrowseSearch.matches.firstOrNull { it.entry.id == entryId }?.entry
+        ?: (state.catalog.recentDiaryEntries + state.diary.entries)
+            .firstOrNull { it.entryId == entryId }
+            ?.let { diary ->
+                CatalogEntryItem(
+                    id = diary.entryId,
+                    kind = diary.kind,
+                    title = diary.title,
+                    creators = diary.creators,
+                    url = diary.url,
+                    publishedAt = null,
+                    releaseYear = diary.releaseYear,
+                    summary = null,
+                    thumbnailUrl = diary.thumbnailUrl,
+                    identifiers = emptyList(),
+                )
+            }

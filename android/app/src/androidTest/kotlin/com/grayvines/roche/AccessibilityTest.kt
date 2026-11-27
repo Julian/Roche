@@ -30,8 +30,8 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
-import com.grayvines.roche.ui.MainScreen
-import com.grayvines.roche.ui.MainUiState
+import com.grayvines.roche.ui.shell.MainScreen
+import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Before
 import org.junit.Rule

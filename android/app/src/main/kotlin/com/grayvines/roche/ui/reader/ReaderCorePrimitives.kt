@@ -29,8 +29,6 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.stripInlineHtmlToPlainText
-import com.grayvines.roche.ui.ReaderLightboxTarget
-import com.grayvines.roche.ui.RenderArticleBlock
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors

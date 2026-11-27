@@ -2,6 +2,8 @@ package com.grayvines.roche.ui
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.grayvines.roche.ui.home.computeHomeInboxMaxItems
+import com.grayvines.roche.ui.home.resolveHomeBottomLayout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue

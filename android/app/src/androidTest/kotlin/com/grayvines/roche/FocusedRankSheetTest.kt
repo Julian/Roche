@@ -19,10 +19,10 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.ActiveClusterRankBody
-import com.grayvines.roche.ui.ActiveRankSessionUiState
-import com.grayvines.roche.ui.FocusedRankBottomSheet
-import com.grayvines.roche.ui.MainAction
+import com.grayvines.roche.ui.ranking.ActiveClusterRankBody
+import com.grayvines.roche.ui.ranking.FocusedRankBottomSheet
+import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
+import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

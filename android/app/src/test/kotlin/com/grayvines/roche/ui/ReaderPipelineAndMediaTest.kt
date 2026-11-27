@@ -39,7 +39,15 @@ import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.reader.sanitizeRocheHtml
+import com.grayvines.roche.ui.reader.LightboxZoomTransform
+import com.grayvines.roche.ui.reader.applyLightboxGesture
+import com.grayvines.roche.ui.reader.applyRichInlineSpanStyles
+import com.grayvines.roche.ui.reader.computeReaderBodyItemCount
+import com.grayvines.roche.ui.reader.computeTableColumnWidthsDp
+import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.reader.resolveReaderHorizontalPadding
+import com.grayvines.roche.ui.reader.toggleLightboxDoubleTapZoom
+import com.grayvines.roche.ui.reader.youtubeFallbackThumbnailUrl
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch

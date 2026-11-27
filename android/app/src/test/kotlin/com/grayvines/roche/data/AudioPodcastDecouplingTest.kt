@@ -35,10 +35,10 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.playback.hasNextQueuedAudio
-import com.grayvines.roche.ui.MainAction
-import com.grayvines.roche.ui.MainUiState
-import com.grayvines.roche.ui.MainViewModel
-import com.grayvines.roche.ui.resolveInboxStripFilters
+import com.grayvines.roche.ui.inbox.resolveInboxStripFilters
+import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
