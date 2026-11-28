@@ -1,0 +1,395 @@
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+use figment::{
+    Figment, Metadata, Profile, Provider,
+    value::{Dict, Map},
+};
+
+use crate::{db::UpsertEntryInput, domain::EntryKind, service::CatalogService};
+
+/// Command-line configuration overrides (highest precedence: CLI > env > config.toml > defaults).
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct CliOverrides {
+    /// Interface/host address to listen on [env: `ROCHE_HOST`]
+    #[arg(
+        short = 'H',
+        long,
+        visible_alias = "interface",
+        alias = "bind",
+        global = true,
+        value_name = "HOST"
+    )]
+    pub host: Option<String>,
+
+    /// TCP port to listen on [env: `ROCHE_PORT`]
+    #[arg(short, long, global = true, value_name = "PORT")]
+    pub port: Option<u16>,
+
+    /// Base directory for data, database, and media storage [env: `ROCHE_DATA_DIR`]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Tailscale Service name to auto-advertise via `tailscale serve` (e.g. `svc:roche`) [env: `ROCHE_TAILSCALE_ADVERTISE_SERVICE`]
+    #[arg(long, global = true, value_name = "SERVICE")]
+    pub advertise_service: Option<String>,
+}
+
+impl Provider for CliOverrides {
+    fn metadata(&self) -> Metadata {
+        Metadata::named("CLI options")
+    }
+
+    fn data(&self) -> Result<Map<Profile, Dict>, figment::Error> {
+        let mut figment = Figment::new();
+        if let Some(host) = &self.host {
+            figment = figment.merge(("server.host", host.as_str()));
+        }
+        if let Some(port) = self.port {
+            figment = figment.merge(("server.port", port));
+        }
+        if let Some(data_dir) = &self.data_dir {
+            figment = figment.merge(("storage.data_dir", data_dir.as_path()));
+        }
+        if let Some(svc) = &self.advertise_service {
+            figment = figment.merge(("tailscale.advertise_service", svc.as_str()));
+        }
+        figment.data()
+    }
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Run the HTTP server (default)
+    Serve,
+    /// Generate a short-lived pairing code on demand
+    Pair,
+    /// Auto-discover running Roche servers on the local Tailnet
+    Discover,
+    /// Manage paired devices and tokens
+    Devices {
+        #[command(subcommand)]
+        action: DeviceCommand,
+    },
+    /// Import feeds from an OPML file into the local database
+    Import {
+        /// Path to the OPML file to import
+        file: PathBuf,
+        /// Immediately poll newly imported feeds
+        #[arg(long)]
+        poll: bool,
+    },
+    /// Export subscribed feeds as OPML XML
+    Export {
+        /// Optional output file path (defaults to stdout)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Create, list, verify, prune, or restore verified SQLite backups
+    Backup {
+        #[command(flatten)]
+        args: BackupRunArgs,
+        #[command(subcommand)]
+        action: Option<BackupCommand>,
+    },
+    /// List ranked collections and want queues
+    Lists {
+        /// Include want queues
+        #[arg(long)]
+        want: bool,
+        /// Include all system collections
+        #[arg(long)]
+        all: bool,
+    },
+    /// Display the inferred ranking for a collection or want queue
+    Show {
+        /// Collection slug, kind name (e.g. `movies`, `albums`), or UUID
+        target: String,
+        /// Show the want-queue priority ranking for `target`
+        #[arg(long)]
+        want: bool,
+    },
+    /// Display the chronological consumption diary
+    Diary {
+        /// Filter to a specific calendar year
+        #[arg(long)]
+        year: Option<i32>,
+        /// Filter by status (`consumed`, `started`, `abandoned`)
+        #[arg(long)]
+        status: Option<String>,
+        /// Filter by media kind (`song`, `album`, `book`, `movie`, `all`, ...; hides songs by default)
+        #[arg(long)]
+        kind: Option<String>,
+        /// Maximum entries to display
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Log a piece of media as consumed (auto-promoting out of Want queues)
+    Consumed {
+        #[command(flatten)]
+        args: MediaEntryArgs,
+        /// Immediately launch a focused interactive ranking session for this item
+        #[arg(long)]
+        rank: bool,
+    },
+    /// Log a piece of media as started
+    Started {
+        #[command(flatten)]
+        args: MediaEntryArgs,
+    },
+    /// Log a piece of media as abandoned
+    Abandoned {
+        #[command(flatten)]
+        args: MediaEntryArgs,
+    },
+    /// Add an item to a Want queue
+    Want {
+        #[command(flatten)]
+        args: MediaEntryArgs,
+        /// Optional custom want-queue slug
+        #[arg(long)]
+        queue: Option<String>,
+    },
+    /// Remove an item from a Want queue
+    Unwant {
+        /// Kind or want-queue slug (e.g. `movies` or `want:movies`)
+        target: String,
+        /// Item title, UUID, or external identifier
+        query: String,
+    },
+    /// Run an interactive k-way terminal ranking session
+    Rank(RankArgs),
+    /// Manage random active draws across manual lists (status, enable, finish, abandon)
+    Draw {
+        #[command(subcommand)]
+        action: Option<DrawCommand>,
+    },
+    /// Apply declarative operations against the unified media catalog
+    Catalog {
+        #[command(subcommand)]
+        action: CatalogCommand,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum CatalogCommand {
+    /// Apply a JSON (or streaming NDJSON) batch of catalog entries, logs, comparisons, and generators
+    Apply {
+        /// Path to the JSON batch file (or `-` to read from stdin)
+        #[arg(default_value = "-")]
+        file: PathBuf,
+        /// Stream newline-delimited JSON (`CatalogBatchInput` per non-empty line)
+        #[arg(long)]
+        ndjson: bool,
+        /// Validate and simulate inside a rolled-back transaction without modifying disk
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit machine-readable JSON result to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import local PDF and HTML documents from a JSON manifest into the catalog, reader, and media store
+    ImportDocs {
+        /// Path to the JSON manifest file (or `-` to read from stdin)
+        #[arg(default_value = "-")]
+        file: PathBuf,
+        /// Override base directory for resolving relative document paths in the manifest
+        #[arg(long, value_name = "DIR")]
+        base_dir: Option<PathBuf>,
+        /// Query Crossref and arXiv APIs to verify DOIs/arXiv IDs and backfill bibliographic metadata
+        #[arg(long)]
+        enrich: bool,
+        /// Skip extracting reflowed HTML reader text from PDF files
+        #[arg(long)]
+        no_reflow: bool,
+        /// Maximum parallel document extraction/enrichment tasks (1..=16)
+        #[arg(short = 'j', long, default_value_t = 4)]
+        concurrency: usize,
+        /// Validate, extract, and simulate inside a rolled-back transaction without modifying DB or media
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit machine-readable JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum DeviceCommand {
+    /// List all paired devices
+    List,
+    /// Revoke a paired device token by ID
+    Revoke {
+        /// Device token ID to revoke
+        id: String,
+    },
+}
+
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct BackupRunArgs {
+    /// Write the backup directly to an explicit file path (skips retention pruning)
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+    /// Override the managed backup directory for this run
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+    /// Write an uncompressed `.db` snapshot instead of Zstandard `.db.zst`
+    #[arg(long)]
+    pub no_compress: bool,
+    /// Skip GFS retention pruning after creating the backup
+    #[arg(long)]
+    pub no_prune: bool,
+    /// Also incrementally mirror `storage.media_dir` into `<backup_dir>/media`
+    #[arg(long)]
+    pub include_media: bool,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum BackupCommand {
+    /// List managed backups and their GFS retention tiers
+    List {
+        /// Override the managed backup directory to inspect
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Apply GFS retention pruning to managed backups
+    Prune {
+        /// Override the managed backup directory to prune
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Show which backups would be kept or pruned without deleting any files
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Verify a `.db.zst` or `.db` backup archive's checksum, SQLite integrity, and foreign keys
+    Verify {
+        /// Path to the backup file to verify
+        file: PathBuf,
+    },
+    /// Verify and restore a `.db.zst` or `.db` backup into `storage.database_path`
+    Restore {
+        /// Path to the backup file to restore
+        file: PathBuf,
+        /// Overwrite an existing database file (stop `roche serve` first!)
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct MediaEntryArgs {
+    /// Entry kind (`movie`, `album`, `book`, `tv`, `game`, `song`, `article`, `paper`, `video`, ...)
+    pub kind: String,
+    /// Title, UUID, or external identifier
+    pub title: String,
+    /// Release year
+    #[arg(short, long)]
+    pub year: Option<i32>,
+    /// Creator(s) (repeatable: `--creator "Frank Sinatra"`)
+    #[arg(long = "creator", visible_alias = "by")]
+    pub creators: Vec<String>,
+    /// Primary web/consumption URL
+    #[arg(long)]
+    pub url: Option<String>,
+    /// External identifiers as `scheme=value` (e.g. `--id spotify=3GmwKB1tgPZgXeRJZSm9WX`)
+    #[arg(long = "id", value_name = "SCHEME=VALUE")]
+    pub identifiers: Vec<String>,
+    /// Optional diary notes
+    #[arg(long)]
+    pub notes: Option<String>,
+}
+
+impl MediaEntryArgs {
+    pub(super) fn to_upsert_input(&self) -> anyhow::Result<UpsertEntryInput> {
+        let parsed_kind = EntryKind::parse_flexible(&self.kind)?;
+        let mut idents = Vec::with_capacity(self.identifiers.len());
+        for raw in &self.identifiers {
+            idents.push(CatalogService::parse_cli_identifier(raw)?);
+        }
+        Ok(UpsertEntryInput {
+            id: None,
+            kind: Some(parsed_kind),
+            title: self.title.clone(),
+            creators: self.creators.clone(),
+            url: self.url.clone(),
+            published_at: None,
+            release_year: self.year,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: idents,
+            parent_collection_id: None,
+            parent_position: None,
+        })
+    }
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct RankArgs {
+    /// Target collection slug or kind (e.g. `albums`, `movies`, `sci_fi_canon`)
+    pub target: String,
+    /// Rank the want-queue priority order for `target`
+    #[arg(long)]
+    pub want: bool,
+    /// Maximum cluster size per round (2..=5)
+    #[arg(short = 'k', long = "max-k", default_value_t = 5)]
+    pub max_k: usize,
+    /// Maximum comparison rounds in this session
+    #[arg(short = 'n', long = "max-iters", default_value_t = 50)]
+    pub max_iters: usize,
+    /// Seed clusters around a specific item (title, UUID, or external ID) until settled
+    #[arg(long)]
+    pub focus: Option<String>,
+    /// Seed clusters from the N most recently consumed items
+    #[arg(long)]
+    pub recent: Option<usize>,
+    /// Restrict universe to items matching creator substring
+    #[arg(long)]
+    pub by: Option<String>,
+    /// Restrict universe to children of a parent collection (title or UUID)
+    #[arg(long)]
+    pub from: Option<String>,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum DrawCommand {
+    /// Display active collection draws (or a specific list's generator status)
+    Status {
+        /// Optional manual list slug or ID
+        collection: Option<String>,
+    },
+    /// Enable random draws on a manual list (drawing an initial item if none is active)
+    Enable {
+        /// Manual list slug or ID
+        collection: String,
+    },
+    /// Pause random draws on a manual list (preserving any active draw)
+    Disable {
+        /// Manual list slug or ID
+        collection: String,
+    },
+    /// Open the active drawn item in the system browser
+    Open {
+        /// Optional manual list slug or ID (auto-selected if exactly one draw is active)
+        collection: Option<String>,
+    },
+    /// Finish the active drawn item, run focused ranking, and draw the next item
+    Finish {
+        /// Optional manual list slug or ID (auto-selected if exactly one draw is active)
+        collection: Option<String>,
+        /// Optional notes
+        #[arg(long)]
+        notes: Option<String>,
+        /// Skip the interactive ranking prompt after finishing
+        #[arg(long)]
+        no_rank: bool,
+    },
+    /// Abandon the active drawn item without ranking it and draw the next item
+    Abandon {
+        /// Optional manual list slug or ID (auto-selected if exactly one draw is active)
+        collection: Option<String>,
+        /// Optional notes on why it was abandoned
+        #[arg(long)]
+        notes: Option<String>,
+    },
+}

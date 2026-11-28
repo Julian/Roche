@@ -18,10 +18,10 @@ pub use self::{
 use super::AppError;
 use crate::{
     db::{
-        ActiveStartedEntry, CatalogBatchInput, CatalogBatchResult, CatalogEntry, CatalogRepo,
-        CollectionGeneratorState, CollectionSummary, ComparisonRecord, ConsumptionLogView, Db,
-        DiaryKindFilter, EntryDetailView, UpdateEntryInput, UpsertEntryInput, WANT_TO_READ_SLUG,
-        WantSearchMatch,
+        ActiveStartedEntry, CatalogBatchInput, CatalogBatchResult, CatalogBatchStreamResult,
+        CatalogEntry, CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparisonRecord,
+        ConsumptionLogView, Db, DiaryKindFilter, EntryDetailView, UpdateEntryInput,
+        UpsertEntryInput, WANT_TO_READ_SLUG, WantSearchMatch,
     },
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
 };
@@ -599,6 +599,19 @@ impl<'a> CatalogService<'a> {
         batch: &CatalogBatchInput,
     ) -> Result<CatalogBatchResult, AppError> {
         Ok(self.repo.apply_batch(batch).await?)
+    }
+
+    pub async fn apply_batch_ndjson<R, F>(
+        &self,
+        reader: R,
+        dry_run: bool,
+        on_batch: F,
+    ) -> Result<CatalogBatchStreamResult, AppError>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+        F: FnMut(usize, &CatalogBatchResult),
+    {
+        Ok(self.repo.apply_batch_ndjson(reader, dry_run, on_batch).await?)
     }
 
     pub async fn list_collection_generators(

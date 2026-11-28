@@ -209,6 +209,40 @@ pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {
     }
 }
 
+/// Reclassifies RSS feed entries previously stamped as `podcast_episode` / `audio` back to
+/// URL-derived `ContentType` and `EntryKind::for_feed_item(Some(FeedType::Rss), target_ct)`.
+pub(super) async fn reclassify_rss_audio_rows_in_tx(
+    tx: &mut WriteTx<'_>,
+    rows: Vec<(String, EntryKind, ContentType, Option<String>)>,
+    now: DateTime<Utc>,
+) -> std::result::Result<(), sqlx::Error> {
+    for (entry_id, existing_kind, existing_ct, entry_url) in rows {
+        let target_ct = entry_url
+            .as_deref()
+            .and_then(|raw| Url::parse(raw.trim()).ok())
+            .map_or(ContentType::Article, |parsed| roche_core::classify::classify_url(&parsed));
+        let target_kind = EntryKind::for_feed_item(Some(FeedType::Rss), target_ct);
+        if existing_ct != target_ct {
+            sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
+                .bind(target_ct)
+                .bind(&entry_id)
+                .execute(tx.conn())
+                .await?;
+        }
+        if existing_kind != target_kind || existing_ct != target_ct {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
+                .bind(target_kind)
+                .bind(now)
+                .bind(&entry_hlc)
+                .bind(&entry_id)
+                .execute(tx.conn())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct NewFeedRow<'a> {
     pub id: &'a str,
     pub feed_url: &'a str,
@@ -1015,31 +1049,7 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .fetch_all(tx.conn())
         .await?;
-        for (entry_id, existing_kind, existing_ct, entry_url) in rows {
-            let target_ct = entry_url
-                .as_deref()
-                .and_then(|raw| Url::parse(raw.trim()).ok())
-                .map_or(ContentType::Article, |parsed| roche_core::classify::classify_url(&parsed));
-            let target_kind = EntryKind::for_feed_item(Some(FeedType::Rss), target_ct);
-            if existing_ct != target_ct {
-                sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
-                    .bind(target_ct)
-                    .bind(&entry_id)
-                    .execute(tx.conn())
-                    .await?;
-            }
-            if existing_kind != target_kind || existing_ct != target_ct {
-                let entry_hlc = tx.next_hlc().await?;
-                sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
-                    .bind(target_kind)
-                    .bind(now)
-                    .bind(&entry_hlc)
-                    .bind(&entry_id)
-                    .execute(tx.conn())
-                    .await?;
-            }
-        }
-        Ok(())
+        reclassify_rss_audio_rows_in_tx(tx, rows, now).await
     }
 
     pub async fn archive(&self, id: &str) -> Result<bool> {
