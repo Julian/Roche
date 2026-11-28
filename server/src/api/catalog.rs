@@ -315,54 +315,34 @@ pub(super) struct UpdateEntryRequest {
     #[serde(default)]
     creators: Option<Vec<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     url: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_datetime")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     published_at: Option<Option<DateTime<Utc>>>,
     /// Optional human-friendly date string (e.g. `"2026-10-20"`, `"2026-10"`, `"2026"`) when callers
     /// prefer date strings over RFC3339 `published_at`.
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     published_date: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_i32")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     release_year: Option<Option<i32>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     summary: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     thumbnail_url: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     doi: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     isbn: Option<Option<String>>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     arxiv_id: Option<Option<String>>,
-}
-
-#[allow(clippy::option_option)]
-fn deserialize_optional_nullable_i32<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<i32>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<i32>::deserialize(deserializer).map(Some)
-}
-
-#[allow(clippy::option_option)]
-fn deserialize_optional_nullable_datetime<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<DateTime<Utc>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<DateTime<Utc>>::deserialize(deserializer).map(Some)
 }
 
 pub(super) async fn catalog_entry_update(
@@ -428,19 +408,9 @@ pub(super) async fn catalog_entry_update(
 pub(super) struct UpdateDiaryLogRequest {
     status: Option<ConsumptionStatus>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     notes: Option<Option<String>>,
     ts: Option<DateTime<Utc>>,
-}
-
-#[allow(clippy::option_option)]
-fn deserialize_optional_nullable_string<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 pub(super) async fn catalog_entry_enrich(

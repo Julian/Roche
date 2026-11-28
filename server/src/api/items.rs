@@ -127,19 +127,9 @@ pub(super) struct UpdateItemRequest {
     #[serde(default)]
     progress_source: Option<ProgressSource>,
     #[allow(clippy::option_option)]
-    #[serde(default, deserialize_with = "deserialize_optional_nullable_datetime")]
+    #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
     read_at: Option<Option<DateTime<Utc>>>,
     is_read: Option<bool>,
-}
-
-#[allow(clippy::option_option)]
-fn deserialize_optional_nullable_datetime<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<DateTime<Utc>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<DateTime<Utc>>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]

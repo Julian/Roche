@@ -26,8 +26,9 @@ const PAIR_RATE_LIMIT_MAX_FAILURES: usize = 4;
 const PAIR_PRE_DB_MAX_ATTEMPTS: usize = 12;
 const MAX_TRACKED_PAIRING_IPS: usize = 4_096;
 const MAX_TAILSCALE_WEB_TOKENS_PER_USER: i64 = 3;
-const WEB_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_TRACKED_WEB_SESSION_TOUCHES: usize = 1_024;
+pub(super) const MAX_CACHED_TAILSCALE_WEB_SESSIONS: usize = 256;
+pub(super) const WEB_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+pub(super) const MAX_TRACKED_WEB_SESSION_TOUCHES: usize = 1_024;
 pub const WEB_SESSION_TTL_DAYS: i64 = 30;
 pub const WEB_SESSION_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 
@@ -298,30 +299,14 @@ impl AuthService<'_> {
 
         if db_needs_touch {
             let now = Instant::now();
-            let should_spawn = {
-                let mut map = self
-                    .service
-                    .web_session_last_touch
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let recently_queued = map
-                    .get(&session_id)
-                    .is_some_and(|last| now.duration_since(*last) < WEB_SESSION_TOUCH_INTERVAL);
-                if recently_queued {
+            let should_spawn = self.service.web_session_last_touch.with_lock(|cache| {
+                if cache.get_at(&session_id, now).is_some() {
                     false
                 } else {
-                    if map.len() >= MAX_TRACKED_WEB_SESSION_TOUCHES
-                        && !map.contains_key(&session_id)
-                    {
-                        map.retain(|_, ts| now.duration_since(*ts) < WEB_SESSION_TOUCH_INTERVAL);
-                        if map.len() >= MAX_TRACKED_WEB_SESSION_TOUCHES {
-                            map.clear();
-                        }
-                    }
-                    map.insert(session_id.clone(), now);
+                    cache.insert_at(session_id.clone(), (), now);
                     true
                 }
-            };
+            });
             if should_spawn {
                 let db = self.service.db.clone();
                 let sid = session_id.clone();
@@ -409,14 +394,7 @@ impl AuthService<'_> {
 
     pub async fn mint_tailscale_web_session(&self, login: &str) -> Result<String, AppError> {
         let clean_login = login.trim().to_ascii_lowercase();
-        let cached = self
-            .service
-            .tailscale_web_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&clean_login)
-            .cloned();
-        if let Some(existing) = cached
+        if let Some(existing) = self.service.tailscale_web_sessions.get(&clean_login)
             && self.authenticate_web_session(&existing).await.is_ok()
         {
             return Ok(existing);
@@ -430,23 +408,12 @@ impl AuthService<'_> {
         let _ = auth_repo
             .prune_excess_web_sessions(&safe_name, MAX_TAILSCALE_WEB_TOKENS_PER_USER)
             .await;
-        self.service
-            .tailscale_web_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(clean_login, minted.clone());
+        self.service.tailscale_web_sessions.insert(clean_login, minted.clone());
         Ok(minted)
     }
 
     pub async fn revoke_session_token(&self, raw_session_token: &str) -> Result<bool, AppError> {
-        {
-            let mut guard = self
-                .service
-                .tailscale_web_sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.retain(|_, tok| tok != raw_session_token);
-        }
+        self.service.tailscale_web_sessions.retain(|_, tok| tok != raw_session_token);
         let token_hash = TokenManager::hash_token(raw_session_token);
         Ok(self.service.db.auth().revoke_web_session_by_token_hash(&token_hash).await?)
     }

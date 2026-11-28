@@ -4,7 +4,6 @@ mod spotify;
 mod wikipedia;
 
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -45,30 +44,33 @@ pub const MAX_CONCURRENT_ENRICH_TASKS: usize = 4;
 const ON_DEMAND_ENRICH_COOLDOWN: Duration = Duration::from_secs(60);
 const LAZY_PDF_REFLOW_COOLDOWN: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EnrichAttemptCache {
-    entries: HashMap<String, Instant>,
+    entries: crate::util::cache::BoundedLruCache<String, Instant>,
+}
+
+impl Default for EnrichAttemptCache {
+    fn default() -> Self {
+        Self { entries: crate::util::cache::BoundedLruCache::new(MAX_ENRICH_ATTEMPT_CACHE) }
+    }
 }
 
 impl EnrichAttemptCache {
     #[must_use]
     pub fn has_recent_attempt(&self, key: &str, now: Instant, ttl: Duration) -> bool {
-        self.entries.get(key).is_some_and(|&prev| now.saturating_duration_since(prev) < ttl)
+        self.entries
+            .peek_at(key, now)
+            .is_some_and(|&prev| now.saturating_duration_since(prev) < ttl)
     }
 
     pub fn should_attempt_and_mark(&mut self, key: String, now: Instant, ttl: Duration) -> bool {
-        if let Some(&prev) = self.entries.get(&key)
-            && now.saturating_duration_since(prev) < ttl
-        {
+        if self.has_recent_attempt(&key, now, ttl) {
             return false;
         }
         if self.entries.len() >= MAX_ENRICH_ATTEMPT_CACHE {
-            self.entries.retain(|_, ts| now.saturating_duration_since(*ts) < ttl);
-            if self.entries.len() >= MAX_ENRICH_ATTEMPT_CACHE {
-                self.entries.clear();
-            }
+            self.entries.retain(|_, &ts| now.saturating_duration_since(ts) < ttl);
         }
-        self.entries.insert(key, now);
+        self.entries.insert_at(key, now, now);
         true
     }
 }
