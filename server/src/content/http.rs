@@ -1,11 +1,89 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{error::Error as _, net::SocketAddr, sync::Arc, time::Duration};
 
-use anyhow::Result;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use thiserror::Error;
 use url::Url;
 
 use super::classify::is_valid_pdf_bytes;
-use crate::util::url_guard::{is_global_ip, validate_public_url};
+use crate::util::url_guard::{SsrfBlockedError, is_global_ip, validate_public_url};
+
+/// Typed error returned by [`SafeHttpClient`] operations so callers can classify retryability,
+/// SSRF rejections, and disallowed content types without string-matching error messages.
+#[derive(Debug, Error)]
+pub enum HttpFetchError {
+    #[error("{0}")]
+    BlockedUrl(#[from] SsrfBlockedError),
+
+    #[error("{0}")]
+    Transport(#[from] reqwest::Error),
+
+    #[error("Upstream server returned HTTP {status}")]
+    HttpStatus { status: reqwest::StatusCode },
+
+    #[error("Disallowed HTML Content-Type '{mime}' from {url}")]
+    DisallowedContentType { url: String, mime: String },
+
+    #[error("Response content-length ({actual} bytes) exceeds limit ({max_bytes} bytes)")]
+    ContentLengthExceeded { actual: u64, max_bytes: usize },
+
+    #[error("Response body exceeded maximum size of {max_bytes} bytes")]
+    BodyLimitExceeded { max_bytes: usize },
+
+    #[error("Upstream response from {url} does not start with %PDF- magic header")]
+    InvalidPdfMagic { url: String },
+
+    #[error("Upstream response from {url} is binary, not HTML")]
+    BinaryHtmlResponse { url: String },
+}
+
+impl HttpFetchError {
+    /// Returns `true` when retrying the request after backoff is likely to succeed (e.g. HTTP 429,
+    /// HTTP 408, 5xx responses, or transient transport errors that are not redirect/DNS-SSRF blocks).
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::HttpStatus { status } => {
+                status.is_server_error()
+                    || matches!(
+                        *status,
+                        reqwest::StatusCode::TOO_MANY_REQUESTS
+                            | reqwest::StatusCode::REQUEST_TIMEOUT
+                    )
+            }
+            Self::Transport(err) => {
+                if err.is_redirect() || err.is_builder() {
+                    return false;
+                }
+                let mut cur: Option<&(dyn std::error::Error + 'static)> = err.source();
+                while let Some(source) = cur {
+                    if source.is::<SsrfBlockedError>() {
+                        return false;
+                    }
+                    if let Some(io_err) = source.downcast_ref::<std::io::Error>()
+                        && io_err.kind() == std::io::ErrorKind::PermissionDenied
+                    {
+                        return false;
+                    }
+                    cur = source.source();
+                }
+                true
+            }
+            Self::BlockedUrl(_)
+            | Self::DisallowedContentType { .. }
+            | Self::ContentLengthExceeded { .. }
+            | Self::BodyLimitExceeded { .. }
+            | Self::InvalidPdfMagic { .. }
+            | Self::BinaryHtmlResponse { .. } => false,
+        }
+    }
+
+    /// Returns `true` when an HTML fetch was rejected specifically because the upstream responded
+    /// with `application/pdf`.
+    #[must_use]
+    pub fn is_pdf_content_type(&self) -> bool {
+        matches!(self, Self::DisallowedContentType { mime, .. } if mime.eq_ignore_ascii_case("application/pdf"))
+    }
+}
 
 /// Custom DNS resolver for `reqwest` that validates every resolved IP address against
 /// [`is_global_ip`] at socket connection time.
@@ -68,7 +146,7 @@ enum Utf16Endian {
 }
 
 impl SafeHttpClient {
-    pub fn new(timeout: Duration) -> Result<Self> {
+    pub fn new(timeout: Duration) -> Result<Self, HttpFetchError> {
         let mut default_headers = reqwest::header::HeaderMap::new();
         default_headers.insert(
             reqwest::header::ACCEPT,
@@ -92,15 +170,23 @@ impl SafeHttpClient {
         Ok(Self { client })
     }
 
-    pub async fn fetch_bytes(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>> {
+    pub async fn fetch_bytes(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HttpFetchError> {
         self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::Raw).await
     }
 
-    pub async fn fetch_pdf_bytes(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>> {
+    pub async fn fetch_pdf_bytes(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HttpFetchError> {
         self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::PdfMagic).await
     }
 
-    pub async fn fetch_text(&self, url: &Url, max_bytes: usize) -> Result<String> {
+    pub async fn fetch_text(&self, url: &Url, max_bytes: usize) -> Result<String, HttpFetchError> {
         let bytes = self.fetch_bytes(url, max_bytes).await?;
         Ok(Self::decode_xml_or_text_bytes(&bytes))
     }
@@ -111,7 +197,7 @@ impl SafeHttpClient {
         max_bytes: usize,
         etag: Option<&str>,
         last_modified: Option<&str>,
-    ) -> Result<ConditionalTextResponse> {
+    ) -> Result<ConditionalTextResponse, HttpFetchError> {
         validate_public_url(url)?;
         let mut req = self.client.get(url.clone());
         let mut sent_conditional = false;
@@ -202,11 +288,15 @@ impl SafeHttpClient {
         prolog.to_owned()
     }
 
-    pub async fn fetch_html_text(&self, url: &Url, max_bytes: usize) -> Result<String> {
+    pub async fn fetch_html_text(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<String, HttpFetchError> {
         let bytes =
             self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::HtmlText).await?;
         if is_valid_pdf_bytes(&bytes) || bytes.contains(&0) {
-            anyhow::bail!("Upstream response from {url} is binary, not HTML");
+            return Err(HttpFetchError::BinaryHtmlResponse { url: url.to_string() });
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -216,7 +306,7 @@ impl SafeHttpClient {
         url: &Url,
         max_bytes: usize,
         validation: FetchValidation,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, HttpFetchError> {
         validate_public_url(url)?;
         let response = self.client.get(url.clone()).send().await?;
         Self::read_validated_response_bytes(url, response, max_bytes, validation).await
@@ -227,10 +317,10 @@ impl SafeHttpClient {
         mut response: reqwest::Response,
         max_bytes: usize,
         validation: FetchValidation,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, HttpFetchError> {
         let response_status = response.status();
         if !response_status.is_success() {
-            anyhow::bail!("Upstream server returned HTTP {response_status}");
+            return Err(HttpFetchError::HttpStatus { status: response_status });
         }
         if validation == FetchValidation::HtmlText
             && let Some(ct_header) = response.headers().get(reqwest::header::CONTENT_TYPE)
@@ -240,15 +330,13 @@ impl SafeHttpClient {
             if !mime.is_empty()
                 && !matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "text/plain")
             {
-                anyhow::bail!("Disallowed HTML Content-Type '{mime}' from {url}");
+                return Err(HttpFetchError::DisallowedContentType { url: url.to_string(), mime });
             }
         }
         if let Some(len) = response.content_length()
             && usize::try_from(len).unwrap_or(usize::MAX) > max_bytes
         {
-            anyhow::bail!(
-                "Response content-length ({len} bytes) exceeds limit ({max_bytes} bytes)"
-            );
+            return Err(HttpFetchError::ContentLengthExceeded { actual: len, max_bytes });
         }
 
         let require_pdf_magic = validation == FetchValidation::PdfMagic;
@@ -256,20 +344,18 @@ impl SafeHttpClient {
         let mut checked_pdf_magic = false;
         while let Some(chunk) = response.chunk().await? {
             if buffer.len().saturating_add(chunk.len()) > max_bytes {
-                anyhow::bail!("Response body exceeded maximum size of {max_bytes} bytes");
+                return Err(HttpFetchError::BodyLimitExceeded { max_bytes });
             }
             buffer.extend_from_slice(&chunk);
             if require_pdf_magic && !checked_pdf_magic && buffer.len() >= 5 {
                 if !is_valid_pdf_bytes(&buffer) {
-                    anyhow::bail!(
-                        "Upstream response from {url} does not start with %PDF- magic header"
-                    );
+                    return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
                 }
                 checked_pdf_magic = true;
             }
         }
         if require_pdf_magic && !is_valid_pdf_bytes(&buffer) {
-            anyhow::bail!("Upstream response from {url} does not start with %PDF- magic header");
+            return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
         }
         Ok(buffer)
     }
@@ -290,6 +376,8 @@ impl SafeHttpClient {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use reqwest::StatusCode;
+
     use super::*;
 
     #[test]
@@ -302,5 +390,154 @@ mod tests {
         let decoded = SafeHttpClient::decode_xml_or_text_bytes(&utf16le);
         assert!(decoded.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(decoded.contains("<title>Petzold</title>"));
+    }
+
+    #[test]
+    fn test_http_fetch_error_retryability_and_pdf_classification() {
+        assert!(
+            HttpFetchError::HttpStatus { status: StatusCode::TOO_MANY_REQUESTS }.is_retryable()
+        );
+        assert!(HttpFetchError::HttpStatus { status: StatusCode::REQUEST_TIMEOUT }.is_retryable());
+        assert!(
+            HttpFetchError::HttpStatus { status: StatusCode::SERVICE_UNAVAILABLE }.is_retryable()
+        );
+        assert!(!HttpFetchError::HttpStatus { status: StatusCode::NOT_FOUND }.is_retryable());
+        assert!(!HttpFetchError::HttpStatus { status: StatusCode::FORBIDDEN }.is_retryable());
+        assert!(!HttpFetchError::HttpStatus { status: StatusCode::BAD_REQUEST }.is_retryable());
+        assert!(
+            !HttpFetchError::BlockedUrl(SsrfBlockedError("disallowed IP".to_owned()))
+                .is_retryable()
+        );
+        assert!(!HttpFetchError::BodyLimitExceeded { max_bytes: 1024 }.is_retryable());
+        assert!(
+            !HttpFetchError::ContentLengthExceeded { actual: 2048, max_bytes: 1024 }.is_retryable()
+        );
+
+        let pdf_err = HttpFetchError::DisallowedContentType {
+            url: "https://example.org/paper.pdf".to_owned(),
+            mime: "application/pdf".to_owned(),
+        };
+        assert!(!pdf_err.is_retryable());
+        assert!(pdf_err.is_pdf_content_type());
+
+        let img_err = HttpFetchError::DisallowedContentType {
+            url: "https://example.org/pic.png".to_owned(),
+            mime: "image/png".to_owned(),
+        };
+        assert!(!img_err.is_pdf_content_type());
+    }
+
+    #[tokio::test]
+    async fn test_http_fetch_error_transport_retryability_and_error_sanitization() {
+        use tokio::io::AsyncWriteExt as _;
+
+        use crate::util::url_guard::sanitize_upstream_error;
+
+        struct FailingDnsResolver {
+            kind: std::io::ErrorKind,
+            msg: &'static str,
+        }
+
+        impl Resolve for FailingDnsResolver {
+            fn resolve(&self, _name: Name) -> Resolving {
+                let kind = self.kind;
+                let msg = self.msg;
+                Box::pin(async move {
+                    Err(Box::new(std::io::Error::new(kind, msg))
+                        as Box<dyn std::error::Error + Send + Sync>)
+                })
+            }
+        }
+
+        // 1. BlockedUrl preserves SsrfBlockedError in anyhow::Error::chain()
+        let blocked = HttpFetchError::BlockedUrl(SsrfBlockedError("Private IP blocked".to_owned()));
+        assert!(!blocked.is_retryable());
+        assert_eq!(sanitize_upstream_error(&anyhow::Error::from(blocked)), "Private IP blocked");
+
+        // 2. DNS PermissionDenied (SafeDnsResolver disallowed IP) is non-retryable and scrubbed
+        let ssrf_dns_client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(Arc::new(FailingDnsResolver {
+                kind: std::io::ErrorKind::PermissionDenied,
+                msg: "Host 'rebind.example' resolved to disallowed IP address 100.64.0.42",
+            }))
+            .build()
+            .unwrap();
+        let ssrf_dns_err = HttpFetchError::from(
+            ssrf_dns_client.get("http://rebind.example/feed").send().await.unwrap_err(),
+        );
+        assert!(!ssrf_dns_err.is_retryable());
+        let scrubbed_dns = sanitize_upstream_error(&anyhow::Error::from(ssrf_dns_err));
+        assert!(!scrubbed_dns.contains("100.64.0.42"), "raw IP leaked: {scrubbed_dns}");
+        assert_eq!(scrubbed_dns, "Upstream host resolved to a disallowed network address");
+
+        // 3. Transient connect failure is retryable and sanitized via reqwest::Error source
+        let conn_client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(Arc::new(FailingDnsResolver {
+                kind: std::io::ErrorKind::ConnectionRefused,
+                msg: "temporary resolver connection refused",
+            }))
+            .build()
+            .unwrap();
+        let conn_err = HttpFetchError::from(
+            conn_client.get("http://transient.example/feed").send().await.unwrap_err(),
+        );
+        assert!(conn_err.is_retryable());
+        assert_eq!(
+            sanitize_upstream_error(&anyhow::Error::from(conn_err)),
+            "Unable to connect to upstream host"
+        );
+
+        // 4. Request timeout is retryable and sanitized as timeout
+        let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let slow_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = slow_listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let timeout_client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(60))
+            .build()
+            .unwrap();
+        let timeout_err = HttpFetchError::from(
+            timeout_client.get(format!("http://{slow_addr}/slow")).send().await.unwrap_err(),
+        );
+        slow_task.abort();
+        assert!(timeout_err.is_retryable());
+        assert_eq!(
+            sanitize_upstream_error(&anyhow::Error::from(timeout_err)),
+            "Upstream request timed out"
+        );
+
+        // 5. Blocked redirect to private IP is non-retryable and never leaks redirect target URL
+        let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = redir_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9999/internal-secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let redir_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(SafeHttpClient::redirect_policy())
+            .build()
+            .unwrap();
+        let redir_err = HttpFetchError::from(
+            redir_client.get(format!("http://{redir_addr}/start")).send().await.unwrap_err(),
+        );
+        let _ = redir_task.await;
+        assert!(!redir_err.is_retryable());
+        let scrubbed_redir = sanitize_upstream_error(&anyhow::Error::from(redir_err));
+        assert!(
+            !scrubbed_redir.contains("internal-secret") && !scrubbed_redir.contains("9999"),
+            "redirect target URL leaked: {scrubbed_redir}"
+        );
+        assert_eq!(scrubbed_redir, "Upstream redirect blocked or exceeded redirect limit");
     }
 }

@@ -25,14 +25,11 @@ use serde::Deserialize;
 
 use self::auth::{
     HOST_SESSION_COOKIE_NAME, append_session_set_cookies, authenticate_request_session,
-    extract_named_cookie, extract_theme_cookie, has_logged_out_cookie,
+    extract_named_cookie, extract_theme_cookie, has_logged_out_cookie, is_forwarded_https,
     is_navigational_tailscale_auto_login, redirect_see_other, safe_login_return_to, urlencode,
     verified_tailscale_login,
 };
-use crate::{
-    service::RocheService,
-    util::{hash::sha256_bytes_hex, http_security::is_forwarded_https},
-};
+use crate::{service::RocheService, util::hash::sha256_bytes_hex};
 
 mod spa_assets {
     include!(concat!(env!("OUT_DIR"), "/spa_assets.rs"));

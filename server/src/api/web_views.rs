@@ -42,7 +42,6 @@ use crate::{
             extract_artist_discography, normalize_album_match_key,
         },
     },
-    util::http_security::is_forwarded_https,
     web::{
         auth::{append_rank_k_set_cookie, extract_rank_k_cookie},
         links::{
@@ -556,7 +555,7 @@ pub(super) async fn item_audio_get(
     let detail = service.items().get(&id).await?;
     if let Some(local_audio) = detail.media.iter().find(|m| m.media_type == MediaType::Audio)
         && let Ok(resp) =
-            crate::util::http_media::serve_media_stream(&service, &local_audio.id, &headers).await
+            super::http_media::serve_media_stream(&service, &local_audio.id, &headers).await
     {
         return Ok(resp);
     }
@@ -1449,7 +1448,7 @@ pub(super) async fn diary_page_get(
 
     let cadence_year = q.year.or_else(|| year_counts_map.keys().next_back().copied());
     let cadence_months: Vec<(String, usize)> = if let Some(target_yr) = cadence_year {
-        service
+        catalog
             .diary_month_counts_for_year(target_yr, status_filter, kind_filter)
             .await?
             .into_iter()
@@ -1967,7 +1966,7 @@ pub(super) async fn rank_session_submit(
     ProblemJson(req): ProblemJson<RankSubmitRequest>,
 ) -> Result<Response, ApiError> {
     let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    let secure = is_forwarded_https(peer_addr, &headers);
+    let secure = crate::web::auth::is_forwarded_https(peer_addr, &headers);
     let total_cards: usize = req.ordering.iter().map(Vec::len).sum();
     if total_cards < MIN_K {
         return Err(ApiError::bad_request("Invalid comparison ordering"));

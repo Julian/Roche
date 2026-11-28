@@ -1253,6 +1253,64 @@ impl CatalogRepo<'_> {
         }
         Ok(log_ids.len())
     }
+
+    /// Computes exact per-month diary counts (`(month_1_to_12, count)`) for `year` in SQL so
+    /// monthly cadence charts remain exact even across multi-page (>200 entry) diary years.
+    pub async fn diary_month_counts_for_year(
+        &self,
+        year: i32,
+        status: Option<ConsumptionStatus>,
+        kind_filter: super::models::DiaryKindFilter,
+    ) -> CatalogResult<Vec<(u32, usize)>> {
+        use super::models::DiaryKindFilter;
+
+        validate_diary_year(Some(year))?;
+        let drive_from_entries = match kind_filter {
+            DiaryKindFilter::DefaultNonSong => true,
+            DiaryKindFilter::Only(k) => k != EntryKind::Song,
+            DiaryKindFilter::All => false,
+        };
+        let mut qb = if drive_from_entries {
+            QueryBuilder::<Sqlite>::new(
+                "SELECT CAST(strftime('%m', cl.ts) AS INTEGER) AS mo, COUNT(*) AS cnt
+                 FROM entries e
+                 CROSS JOIN consumption_log cl ON cl.entry_id = e.id
+                 WHERE e.merged_into_id IS NULL",
+            )
+        } else {
+            QueryBuilder::<Sqlite>::new(
+                "SELECT CAST(strftime('%m', cl.ts) AS INTEGER) AS mo, COUNT(*) AS cnt
+                 FROM consumption_log cl
+                 CROSS JOIN entries e ON e.id = cl.entry_id
+                 WHERE e.merged_into_id IS NULL",
+            )
+        };
+        qb.push(" AND strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) >= ")
+            .push_bind(format!("{year:04}-01-01T00:00:00.000Z"))
+            .push(" AND strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) < ")
+            .push_bind(format!("{:04}-01-01T00:00:00.000Z", year + 1));
+        append_diary_kind_filter_sql(&mut qb, kind_filter);
+        if let Some(st) = status {
+            // Matching `list_diary_page_with_kind` with a year range: when driving from `entries`,
+            // suppress `idx_consumption_log_status_ts_iso` in the inner loop so SQLite probes
+            // `consumption_log` by `entry_id`; when driving from `consumption_log`, keep `cl.status`
+            // sargable so the composite `(status, ts_iso)` index range-seeks the target year.
+            if drive_from_entries {
+                qb.push(" AND +cl.status = ").push_bind(st);
+            } else {
+                qb.push(" AND cl.status = ").push_bind(st);
+            }
+        }
+        qb.push(" AND strftime('%m', cl.ts) IS NOT NULL GROUP BY mo ORDER BY mo ASC");
+        let rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(mo, cnt)| {
+                let m = u32::try_from(mo).ok()?;
+                (1..=12).contains(&m).then(|| (m, usize::try_from(cnt).unwrap_or(0)))
+            })
+            .collect())
+    }
 }
 
 fn validate_diary_year(year: Option<i32>) -> CatalogResult<()> {

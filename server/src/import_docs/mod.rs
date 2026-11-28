@@ -24,11 +24,14 @@ use self::{
         DocFormat, MAX_LOCAL_HTML_BYTES, MAX_LOCAL_PDF_BYTES, ValidatedDocJob,
         validate_document_url, validate_manifest_jobs,
     },
-    media::{PdfMediaOutcome, ensure_pdf_media_stored, read_file_bounded, sha256_hex},
+    media::{PdfMediaOutcome, ensure_pdf_media_stored, read_file_bounded},
 };
 use crate::{
     content::{
-        HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, extract_reflowed_pdf_html,
+        HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetcher,
+        document::{
+            DocumentIdentifierHint, discover_verified_pdf_metadata, resolve_paper_reader_html,
+        },
         is_valid_pdf_bytes,
     },
     db::{
@@ -37,11 +40,10 @@ use crate::{
     },
     domain::EntryKind,
     media::MediaStore,
-    service::enrich::{
-        ArtistMetadataFetcher, DocumentIdentifierHint, discover_verified_pdf_metadata,
-        fetch_arxiv_html5,
+    util::{
+        hash::sha256_bytes_hex,
+        media_urls::{extract_arxiv_id, strip_arxiv_version},
     },
-    util::media_urls::{extract_arxiv_id, strip_arxiv_version},
 };
 
 const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
@@ -101,24 +103,7 @@ impl PoliteEnrichmentFetcher {
     }
 }
 
-pub(crate) fn is_retryable_fetch_error(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    if lower.contains("disallowed")
-        || lower.contains("not a valid public")
-        || lower.contains("exceeded maximum")
-        || lower.contains("exceeds limit")
-        || lower.contains("too many redirects")
-        || lower.contains("invalid")
-    {
-        return false;
-    }
-    if lower.contains("http 4") {
-        return lower.contains("http 429") || lower.contains("http 408");
-    }
-    true
-}
-
-impl ArtistMetadataFetcher for PoliteEnrichmentFetcher {
+impl TextFetcher for PoliteEnrichmentFetcher {
     fn fetch_text<'a>(
         &'a self,
         url: &'a Url,
@@ -133,10 +118,7 @@ impl ArtistMetadataFetcher for PoliteEnrichmentFetcher {
                 match self.client.fetch_text(url, max_bytes).await {
                     Ok(body) => return Some(body),
                     Err(err) => {
-                        let msg = err.to_string();
-                        if attempt + 1 >= MAX_ENRICH_FETCH_ATTEMPTS
-                            || !is_retryable_fetch_error(&msg)
-                        {
+                        if attempt + 1 >= MAX_ENRICH_FETCH_ATTEMPTS || !err.is_retryable() {
                             return None;
                         }
                         let backoff =
@@ -246,7 +228,7 @@ pub async fn import_local_documents(
 }
 
 /// Generic variant of [`import_local_documents`] allowing deterministic test fetchers.
-pub async fn import_local_documents_with_fetcher<M: ArtistMetadataFetcher + 'static>(
+pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     db: &Db,
     media_store: &MediaStore,
     manifest: &LocalDocsImportManifest,
@@ -399,7 +381,7 @@ async fn finalize_import_report_and_media(
     Ok(report)
 }
 
-async fn prepare_documents_concurrently<M: ArtistMetadataFetcher + 'static>(
+async fn prepare_documents_concurrently<M: TextFetcher + 'static>(
     jobs: Vec<ValidatedDocJob>,
     reflow_pdfs: bool,
     concurrency: usize,
@@ -429,7 +411,7 @@ async fn prepare_documents_concurrently<M: ArtistMetadataFetcher + 'static>(
     Ok(prepared)
 }
 
-async fn prepare_single_document<M: ArtistMetadataFetcher>(
+async fn prepare_single_document<M: TextFetcher>(
     job: ValidatedDocJob,
     reflow_pdfs: bool,
     fetcher: Option<&M>,
@@ -440,7 +422,7 @@ async fn prepare_single_document<M: ArtistMetadataFetcher>(
     }
 }
 
-async fn prepare_pdf_document<M: ArtistMetadataFetcher>(
+async fn prepare_pdf_document<M: TextFetcher>(
     job: ValidatedDocJob,
     reflow_pdfs: bool,
     fetcher: Option<&M>,
@@ -452,7 +434,7 @@ async fn prepare_pdf_document<M: ArtistMetadataFetcher>(
         bail!("File '{}' is not a valid PDF (missing %PDF- header)", job.display_path);
     }
     let expected_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    let expected_sha256 = sha256_hex(&bytes);
+    let expected_sha256 = sha256_bytes_hex(&bytes);
 
     let discovered = discover_verified_pdf_metadata(
         bytes,
@@ -494,15 +476,14 @@ async fn prepare_pdf_document<M: ArtistMetadataFetcher>(
     );
 
     let content_html = if reflow_pdfs {
-        let arxiv_html = match (final_arxiv_id.as_deref(), fetcher) {
-            (Some(aid), Some(f)) => fetch_arxiv_html5(aid, f).await,
-            _ => None,
-        };
-        if let Some(html) = arxiv_html {
-            Some(html)
-        } else {
-            extract_reflowed_pdf_html(Some(&job.source_path), None, Some(&final_title)).await
-        }
+        resolve_paper_reader_html(
+            final_arxiv_id.as_deref(),
+            Some(&job.source_path),
+            None,
+            Some(&final_title),
+            fetcher,
+        )
+        .await
     } else {
         None
     };

@@ -8,14 +8,19 @@ pub use roche_core::url_guard::{
 /// `reqwest` socket errors while leaving full details in server `tracing` logs.
 #[must_use]
 pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
+    // Check the entire error chain for `SafeDnsResolver` `PermissionDenied` rejections first,
+    // because `reqwest::Error` wraps DNS failures as inner causes that would otherwise be
+    // classified as generic `is_connect()` errors.
     for cause in err.chain() {
-        if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
-            return ssrf.0.clone();
-        }
         if let Some(io_err) = cause.downcast_ref::<std::io::Error>()
             && io_err.kind() == std::io::ErrorKind::PermissionDenied
         {
             return "Upstream host resolved to a disallowed network address".to_owned();
+        }
+    }
+    for cause in err.chain() {
+        if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
+            return ssrf.0.clone();
         }
         if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
             if req_err.is_timeout() {

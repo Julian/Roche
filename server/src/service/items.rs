@@ -1,17 +1,18 @@
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use serde::Serialize;
 use url::Url;
 
-use super::{ActiveRefreshGuard, AppError, RocheService};
+use super::{
+    ActiveRefreshGuard, AppError, RocheService,
+    enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+};
 use crate::{
-    content::{HtmlSanitizer, MAX_SUMMARY_CHARS, classify_url},
+    content::classify_url,
     db::{ConsumptionLogView, Db, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
     domain::{ArchiveBatchScope, ContentType, ItemStatus, ProgressSource, ReadAtPatch},
-    feeds::ArxivParser,
-    ingest::{FeedFetcher, FeedIngester},
     util::{
-        media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
+        media_urls::{extract_arxiv_id, youtube_thumbnail_url},
         url_guard::validate_public_url,
     },
 };
@@ -132,101 +133,31 @@ impl<'a> ItemService<'a> {
         arxiv_id: Option<&str>,
         has_explicit_title: bool,
     ) {
-        if let Some(aid) = arxiv_id
-            && is_valid_arxiv_id(aid)
-            && let Ok(api_url) =
-                Url::parse_with_params("https://export.arxiv.org/api/query", &[("id_list", aid)])
-            && validate_public_url(&api_url).is_ok()
-            && let Ok(Ok(xml)) =
-                tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_feed(&api_url))
-                    .await
-            && let Ok(Ok(parsed)) =
-                tokio::task::spawn_blocking(move || ArxivParser::parse(&xml)).await
-            && let Some(paper) = parsed.items.into_iter().next()
+        let html_policy = if arxiv_id.is_some() {
+            HtmlEnrichPolicy::Skip
+        } else if content_type == ContentType::Article {
+            HtmlEnrichPolicy::FullSnapshot
+        } else if !has_explicit_title
+            && !matches!(content_type, ContentType::Pdf | ContentType::Audio)
         {
-            let clean_title = paper.title.split_whitespace().collect::<Vec<_>>().join(" ");
-            let clean_summary =
-                HtmlSanitizer::plain_text_truncate(&paper.summary, MAX_SUMMARY_CHARS);
-            let _ = service
-                .db
-                .items()
-                .apply_background_enrichment(
-                    item_id,
-                    (!clean_title.is_empty()).then_some(clean_title.as_str()),
-                    &paper.authors,
-                    paper.published_at,
-                    (!clean_summary.is_empty()).then_some(clean_summary.as_str()),
-                    None,
-                    None,
-                )
-                .await;
-        }
+            HtmlEnrichPolicy::MetadataOnly
+        } else {
+            HtmlEnrichPolicy::Skip
+        };
 
-        let should_fetch_html = arxiv_id.is_none()
-            && (content_type == ContentType::Article
-                || (!has_explicit_title
-                    && !matches!(content_type, ContentType::Pdf | ContentType::Audio)));
-        if should_fetch_html {
-            match tokio::time::timeout(
-                Duration::from_secs(10),
-                service.fetcher.fetch_html(item_url),
-            )
-            .await
-            {
-                Ok(Ok(Some(raw_html))) => {
-                    let base_url = item_url.clone();
-                    if let Ok(snapshot) = tokio::task::spawn_blocking(move || {
-                        HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
-                    })
-                    .await
-                    {
-                        let body_html = (content_type == ContentType::Article)
-                            .then_some(snapshot.content_html.as_str())
-                            .filter(|h| !h.trim().is_empty());
-                        let mut doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
-                            title: snapshot.title,
-                            authors: snapshot.authors,
-                            published_at: snapshot.published_at,
-                            release_year: snapshot.release_year,
-                            summary: snapshot.summary,
-                            doi: snapshot.doi,
-                            arxiv_id: None,
-                            isbn: snapshot.isbn,
-                        };
-                        if doc_meta.doi.is_some()
-                            && let Some(client) = service.artist_enricher.active_http_client()
-                        {
-                            crate::service::enrich::lookup_external_document_metadata(
-                                &mut doc_meta,
-                                client,
-                            )
-                            .await;
-                        }
-                        let _ = service
-                            .db
-                            .items()
-                            .apply_document_enrichment(
-                                item_id,
-                                &doc_meta,
-                                snapshot.thumbnail_url.as_deref(),
-                                body_html,
-                                false,
-                            )
-                            .await;
-                    }
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(e)) => {
-                    tracing::warn!(url = %item_url, error = %e, "Failed to fetch HTML snapshot in background");
-                }
-                Err(_) => {
-                    tracing::warn!(url = %item_url, "Timed out fetching HTML snapshot in background");
-                }
-            }
-        }
-
-        let ctx = service.media_ingest_context();
-        FeedIngester::ingest_item_media(&ctx, item_id, content_type, item_url).await;
+        enrich_saved_item_in_background(
+            service,
+            SavedItemBackgroundEnrichSpec {
+                item_id,
+                item_url,
+                content_type,
+                arxiv_id,
+                html_policy,
+                lookup_doi_via_enricher: true,
+                run_media_ingest: true,
+            },
+        )
+        .await;
     }
 
     pub async fn update_with_source(
@@ -407,7 +338,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::config::Config;
+    use crate::{config::Config, ingest::FeedFetcher};
 
     struct DummyItemFetcher;
 

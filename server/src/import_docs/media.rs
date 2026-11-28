@@ -1,10 +1,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
-use crate::{db::Db, domain::MediaType, media::MediaStore};
+use crate::{db::Db, domain::MediaType, media::MediaStore, util::hash::sha256_bytes_hex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PdfMediaOutcome {
@@ -42,12 +41,6 @@ pub(super) async fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec
     Ok(buf)
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
-}
-
 pub(super) async fn ensure_pdf_media_stored(
     db: &Db,
     media_store: &MediaStore,
@@ -70,7 +63,7 @@ pub(super) async fn ensure_pdf_media_stored(
         had_existing_file = true;
         if i64::try_from(existing_meta.len()).ok() == Some(expected_size)
             && let Ok(existing_bytes) = read_file_bounded(&safe_target, max_pdf_bytes).await
-            && sha256_hex(&existing_bytes) == expected_sha256
+            && sha256_bytes_hex(&existing_bytes) == expected_sha256
         {
             if existing_row.is_none_or(|row| row.file_size != Some(expected_size)) {
                 db.media()
@@ -84,7 +77,7 @@ pub(super) async fn ensure_pdf_media_stored(
     let bytes = read_file_bounded(source_path, max_pdf_bytes)
         .await
         .with_context(|| format!("Failed re-reading source PDF '{}'", source_path.display()))?;
-    if sha256_hex(&bytes) != expected_sha256 {
+    if sha256_bytes_hex(&bytes) != expected_sha256 {
         bail!(
             "Source PDF '{}' changed on disk during import; aborting media copy",
             source_path.display()

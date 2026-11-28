@@ -837,15 +837,3 @@ async fn test_import_local_documents_validation_rejects_bad_inputs() {
 
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 }
-
-#[test]
-fn test_is_retryable_fetch_error_retries_rate_limits_and_skips_4xx() {
-    assert!(is_retryable_fetch_error("Upstream server returned HTTP 429 Too Many Requests"));
-    assert!(is_retryable_fetch_error("Upstream server returned HTTP 408 Request Timeout"));
-    assert!(is_retryable_fetch_error("Upstream server returned HTTP 503 Service Unavailable"));
-    assert!(is_retryable_fetch_error("error sending request: operation timed out"));
-    assert!(!is_retryable_fetch_error("Upstream server returned HTTP 404 Not Found"));
-    assert!(!is_retryable_fetch_error("Upstream server returned HTTP 403 Forbidden"));
-    assert!(!is_retryable_fetch_error("Upstream server returned HTTP 400 Bad Request"));
-    assert!(!is_retryable_fetch_error("Host resolved to disallowed IP address"));
-}

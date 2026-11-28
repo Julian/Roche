@@ -5,8 +5,6 @@ mod wikipedia;
 
 use std::{
     collections::HashMap,
-    future::Future,
-    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -15,10 +13,9 @@ use serde_json::Value;
 use url::Url;
 
 pub use self::document::{
-    DocumentIdentifierHint, FeedFetcherTextAdapter, can_refresh_document_metadata,
-    discover_pdf_metadata_from_bytes, discover_verified_pdf_metadata,
-    enrich_document_detail_with_fetcher, extract_paper_reader_html, fetch_arxiv_html5,
-    lookup_external_document_metadata, should_auto_enrich_document,
+    HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, can_refresh_document_metadata,
+    enrich_document_detail_with_fetcher, enrich_saved_item_in_background,
+    extract_paper_reader_html, should_auto_enrich_document,
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,
@@ -34,6 +31,7 @@ pub use self::{
     },
 };
 use super::{AppError, RocheService};
+pub use crate::content::TextFetcher as ArtistMetadataFetcher;
 use crate::{
     content::http::SafeHttpClient,
     db::{EntryDetailView, EntryIdentifier, UpsertEntryInput},
@@ -46,39 +44,6 @@ const MAX_ENRICH_ATTEMPT_CACHE: usize = 4_096;
 pub const MAX_CONCURRENT_ENRICH_TASKS: usize = 4;
 const ON_DEMAND_ENRICH_COOLDOWN: Duration = Duration::from_secs(60);
 const LAZY_PDF_REFLOW_COOLDOWN: Duration = Duration::from_secs(300);
-
-pub trait ArtistMetadataFetcher: Send + Sync {
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
-}
-
-impl ArtistMetadataFetcher for SafeHttpClient {
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { self.fetch_text(url, max_bytes).await.ok() })
-    }
-}
-
-#[cfg(test)]
-impl<T> ArtistMetadataFetcher for T
-where
-    T: Fn(&Url) -> Option<String> + Send + Sync,
-{
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        _max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        let res = self(url);
-        Box::pin(async move { res })
-    }
-}
 
 #[derive(Debug, Default)]
 pub struct EnrichAttemptCache {

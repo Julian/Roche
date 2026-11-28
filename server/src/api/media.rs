@@ -6,8 +6,11 @@ use axum::{
     response::Response,
 };
 
-use super::error::{ApiError, ProblemPath};
-use crate::{service::RocheService, util::http_media::serve_media_stream};
+use super::{
+    error::{ApiError, ProblemPath},
+    http_media::serve_media_stream,
+};
+use crate::service::RocheService;
 
 pub(super) async fn media_get(
     State(service): State<Arc<RocheService>>,
