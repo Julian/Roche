@@ -1,7 +1,9 @@
-use anyhow::Result;
 use rand::{RngExt, seq::IndexedRandom};
 
-use crate::{db::AuthRepo, util::clock::now_utc};
+use crate::{
+    db::{AuthRepo, DbResult as Result},
+    util::clock::now_utc,
+};
 
 pub struct PairingManager<'a> {
     repo: AuthRepo<'a>,

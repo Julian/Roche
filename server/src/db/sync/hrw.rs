@@ -1,4 +1,3 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 #[allow(unused_imports)]
 pub use roche_core::hrw::{
@@ -13,7 +12,7 @@ pub use roche_core::hrw::{
 use sqlx::SqliteConnection;
 
 use super::SyncRepo;
-use crate::db::{Board, Feed};
+use crate::db::{Board, DbResult as Result, Feed};
 
 impl PollableFeed for Board {
     fn url_str(&self) -> &str {

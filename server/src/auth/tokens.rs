@@ -1,9 +1,11 @@
-use anyhow::Result;
 use rand::Rng;
 use uuid::Uuid;
 
 use super::MIN_TOKEN_BYTES;
-use crate::{db::AuthRepo, util::hash::sha256_hex};
+use crate::{
+    db::{AuthRepo, DbResult as Result},
+    util::hash::sha256_hex,
+};
 
 pub struct TokenManager<'a> {
     repo: AuthRepo<'a>,

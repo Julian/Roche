@@ -1,4 +1,3 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
@@ -13,7 +12,9 @@ use super::super::{
     },
 };
 use super::MergeContext;
-use crate::db::{ActivityAction, ActivityEntityType, FeedRepo, ItemRepo, WriteTx};
+use crate::db::{
+    ActivityAction, ActivityEntityType, DbResult as Result, FeedRepo, ItemRepo, WriteTx,
+};
 
 #[derive(sqlx::FromRow)]
 struct FeedTombstoneTarget {

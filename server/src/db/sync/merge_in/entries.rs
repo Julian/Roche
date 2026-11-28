@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
 use chrono::{DateTime, Datelike, SubsecRound, Utc};
 use sqlx::SqliteConnection;
 
@@ -23,9 +22,9 @@ use super::super::{
 };
 use super::{IndexedTag, MergeContext};
 use crate::db::{
-    ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ContentType, EntryIdentifier,
-    EntryKind, FeedRepo, FeedType, HexColor, InboxState, MediaRepo, PollItemCandidate,
-    UpsertEntryInput, WriteTx, entries_core,
+    ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ContentType,
+    DbResult as Result, EntryIdentifier, EntryKind, FeedRepo, FeedType, HexColor, InboxState,
+    MediaRepo, PollItemCandidate, UpsertEntryInput, WriteTx, entries_core,
     feeds::{NewFeedRow, entry_kind_for_feed_type, resolve_dedup_entry_id},
 };
 

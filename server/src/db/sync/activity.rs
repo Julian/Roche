@@ -1,10 +1,9 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::SyncRepo;
-use crate::db::{ActivityAction, ActivityEntityType, WriteTx};
+use crate::db::{ActivityAction, ActivityEntityType, DbResult as Result, WriteTx};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct SyncTombstone {

@@ -1,9 +1,8 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use super::WriteLock;
+use super::{DbResult as Result, WriteLock};
 use crate::util::{clock::now_utc, hash::sha256_hex};
 
 const MAX_PAIRING_ATTEMPTS: i64 = 25;

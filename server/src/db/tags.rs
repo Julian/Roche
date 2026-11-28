@@ -1,11 +1,10 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use super::{
-    ActivityAction, ActivityEntityType, EntryKind, HexColor, SyncRepo, WANT_TO_READ_COLLECTION_ID,
-    WriteLock, WriteTx,
+    ActivityAction, ActivityEntityType, DbError, DbResult as Result, EntryKind, HexColor, SyncRepo,
+    WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams},
     sync::{deterministic_tag_id, tag_natural_key},
 };
@@ -119,7 +118,7 @@ impl<'a> TagRepo<'a> {
         .fetch_optional(tx.conn())
         .await?;
         if existing.is_some() {
-            return Err(super::ConflictError(format!("Tag '{name}' already exists")).into());
+            return Err(DbError::Conflict(format!("Tag '{name}' already exists")));
         }
 
         let id = Self::get_or_create_in_tx(&mut tx, name, color, now, now).await?;
@@ -210,7 +209,7 @@ impl<'a> TagRepo<'a> {
             .fetch_optional(tx.conn())
             .await?;
             if duplicate.is_some() {
-                return Err(super::ConflictError(format!("Tag '{n}' already exists")).into());
+                return Err(DbError::Conflict(format!("Tag '{n}' already exists")));
             }
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")

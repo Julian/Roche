@@ -9,6 +9,7 @@ mod auth;
 mod boards;
 mod catalog;
 pub(crate) mod entries_core;
+mod error;
 mod feeds;
 mod items;
 mod media;
@@ -37,6 +38,7 @@ pub use catalog::{
     matches_dynamic_collection_rule, normalize_identifier_scheme, normalize_identifier_value,
     parse_dynamic_collection_rule, strip_album_edition_suffix,
 };
+pub use error::{DbError, DbResult};
 pub use feeds::{Feed, FeedRepo, PollBatch, PollItemCandidate};
 #[cfg(test)]
 pub use items::NewItem;
@@ -65,11 +67,6 @@ pub use types::{
     InboxState, ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
     ReadAtPatch, SortOrder,
 };
-
-/// Domain conflict error mapped to `409 Conflict` by `ApiError`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct ConflictError(pub String);
 
 /// Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.
 pub(crate) fn escape_like_literal(value: &str) -> String {
@@ -524,9 +521,10 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) async fn run_maintenance_task_once<Fut>(&self, task_name: &str, task: Fut)
+    pub(crate) async fn run_maintenance_task_once<Fut, E>(&self, task_name: &str, task: Fut)
     where
-        Fut: std::future::Future<Output = Result<()>>,
+        Fut: std::future::Future<Output = std::result::Result<(), E>>,
+        E: std::fmt::Display,
     {
         match self.is_maintenance_completed(task_name).await {
             Ok(true) => return,
@@ -568,13 +566,15 @@ impl Db {
 
     async fn record_maintenance_completed(&self, task_name: &str) -> Result<()> {
         let completed_at = crate::util::clock::now_utc().to_rfc3339();
+        let mut tx = begin_write(&self.pool, &self.write_lock).await?;
         sqlx::query!(
             "INSERT OR REPLACE INTO maintenance_runs (task_name, completed_at) VALUES (?, ?)",
             task_name,
             completed_at,
         )
-        .execute(&self.pool)
+        .execute(tx.conn())
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -180,7 +180,7 @@ pub(super) async fn import_opml(
         }
     })
     .await
-    .map_err(|e| ApiError::Internal(anyhow::anyhow!("OPML request decode task failed: {e}")))??;
+    .map_err(|e| ApiError::internal(anyhow::anyhow!("OPML request decode task failed: {e}")))??;
 
     let imported = service.feeds().import_opml(opml_str).await?;
     if q.background && !imported.is_empty() {

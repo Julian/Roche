@@ -328,7 +328,7 @@ impl BoardService<'_> {
                 let safe_msg = crate::util::url_guard::sanitize_upstream_error(&upstream);
                 Err(AppError::bad_gateway(format!("Failed to refresh board: {safe_msg}")))
             }
-            Err(PollError::Database(db_err)) => Err(AppError::Database(db_err)),
+            Err(PollError::Database(db_err)) => Err(AppError::from(db_err)),
         }
     }
 

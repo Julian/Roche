@@ -5,7 +5,6 @@ mod tombstones;
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
@@ -17,7 +16,7 @@ use super::{
         PreparedSyncEntry,
     },
 };
-use crate::db::{ActivityEntityType, CatalogRepo, WriteTx};
+use crate::db::{ActivityEntityType, CatalogRepo, DbResult as Result, WriteTx};
 
 pub(super) struct MergeContext<'a> {
     pub peer_id: &'a str,

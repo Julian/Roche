@@ -27,7 +27,7 @@ use crate::{
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url,
     },
-    db::{Db, Feed, FeedRepo, PollBatch, PollItemCandidate},
+    db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
     domain::{ContentType, FeedType, MediaType},
     feeds::{ArxivParser, RssParser, YouTubeParser},
     media::{MediaStore, ytdlp::YtDlpWorker},
@@ -82,8 +82,8 @@ pub enum PollError {
     #[error("Upstream feed error: {0}")]
     Upstream(anyhow::Error),
 
-    #[error("Database error: {0}")]
-    Database(#[from] sqlx::Error),
+    #[error("{0}")]
+    Database(#[from] DbError),
 }
 
 /// Optional HTTP conditional-GET validators for scheduled feed polling.
@@ -459,7 +459,9 @@ impl FeedIngester {
                         PollError::Upstream(upstream) => {
                             crate::util::url_guard::sanitize_upstream_error(upstream)
                         }
-                        PollError::Database(db_err) => db_err.to_string(),
+                        PollError::Database(_) => {
+                            "An unexpected database error occurred".to_owned()
+                        }
                     };
                     let _ = feed_repo.mark_error(&feed.id, &stored_err).await;
                 }
@@ -1516,5 +1518,90 @@ mod tests {
         .err()
         .expect("unexpected 304 on unconditional poll must fail");
         assert!(matches!(err, PollError::Upstream(_)));
+    }
+
+    #[tokio::test]
+    async fn test_poll_db_errors_classified_and_scrubbed_in_last_error() {
+        use roche_core::boards::{BoardSourceSpec, HackerNewsSection};
+
+        struct SingleItemFetcher;
+        impl FeedFetcher for SingleItemFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                async move {
+                    if s.contains("topstories.json") {
+                        Ok("[101]".to_owned())
+                    } else if s.contains("/item/101.json") {
+                        Ok(r#"{"id":101,"type":"story","title":"Board Story","url":"https://example.org/story","by":"alice","score":10,"descendants":1,"time":1732300000}"#.to_owned())
+                    } else {
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                            <rss version="2.0"><channel>
+                              <title>DB Error Feed</title>
+                              <link>https://example.org/</link>
+                              <item>
+                                <title>Item 1</title>
+                                <link>https://example.org/item-1</link>
+                              </item>
+                            </channel></rss>"#
+                            .to_owned())
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+        let feed_url = Url::parse("https://example.org/feed.xml").unwrap();
+        let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Feed"), None).await.unwrap();
+
+        // Force SQLite errors with sensitive internal detail during batch persistence while
+        // allowing `boards.last_error` / `feed_sources.last_error` updates to succeed.
+        sqlx::query(
+            "CREATE TRIGGER fail_board_item_insert BEFORE INSERT ON board_items
+             BEGIN SELECT RAISE(ABORT, 'internal path /var/lib/roche/secret.sqlite'); END",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_feed_item_insert BEFORE INSERT ON collection_entries
+             BEGIN SELECT RAISE(ABORT, 'internal path /var/lib/roche/secret.sqlite'); END",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let board_err =
+            BoardIngester::poll_and_record(&db, &SingleItemFetcher, &board, "manual_refresh", true)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(board_err, PollError::Database(_)),
+            "DB write failure must be classified as PollError::Database, got: {board_err}"
+        );
+        let board_after = db.boards().get(&board.id).await.unwrap().unwrap();
+        let board_last_err = board_after.last_error.as_deref().unwrap_or("");
+        assert_eq!(board_last_err, "An unexpected database error occurred");
+        assert!(!board_last_err.contains("secret.sqlite"));
+
+        let feed_err = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &SingleItemFetcher,
+            &feed,
+            "manual_refresh",
+            true,
+        )
+        .await
+        .err()
+        .expect("feed poll must fail on DB trigger error");
+        assert!(
+            matches!(feed_err, PollError::Database(_)),
+            "DB write failure must be classified as PollError::Database, got: {feed_err}"
+        );
+        let feed_after = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        let feed_last_err = feed_after.last_error.as_deref().unwrap_or("");
+        assert_eq!(feed_last_err, "An unexpected database error occurred");
+        assert!(!feed_last_err.contains("secret.sqlite"));
     }
 }

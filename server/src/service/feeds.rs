@@ -334,7 +334,7 @@ impl FeedService<'_> {
                         let safe_msg = crate::util::url_guard::sanitize_upstream_error(&upstream);
                         Err(AppError::bad_gateway(format!("Failed to refresh feed: {safe_msg}")))
                     }
-                    PollError::Database(db_err) => Err(AppError::Database(db_err)),
+                    PollError::Database(db_err) => Err(AppError::from(db_err)),
                 };
             }
         }
