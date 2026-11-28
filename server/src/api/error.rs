@@ -99,46 +99,19 @@ impl ProblemDetails {
 }
 
 /// Structured HTTP API errors backed by `thiserror` and rendered as RFC 9457 Problem Details.
+///
+/// Domain and service errors delegate directly to [`AppError`] via [`ApiError::App`], leaving
+/// only HTTP-transport-layer errors as dedicated variants.
 #[derive(Debug, Error)]
 pub enum ApiError {
-    #[error("Bad request: {0}")]
-    BadRequest(String),
+    #[error("{0}")]
+    App(#[from] AppError),
 
     #[error("Unauthorized: {0}")]
     Unauthorized(String),
 
-    #[error("Forbidden: {0}")]
-    Forbidden(String),
-
-    #[error("Invalid bearer token: {0}")]
-    TokenInvalid(String),
-
-    #[error("Invalid pairing code: {0}")]
-    PairingCodeInvalid(String),
-
-    #[error("Pairing rate limited: {detail}")]
-    PairingRateLimited { detail: String, retry_after_seconds: u64 },
-
-    #[error("Not found: {0}")]
-    NotFound(String),
-
-    #[error("Conflict: {0}")]
-    Conflict(String),
-
-    #[error("Ambiguous lookup: {detail}")]
-    AmbiguousLookup { detail: String, candidates: Vec<String> },
-
-    #[error("Immutable collection: {0}")]
-    ImmutableCollection(String),
-
-    #[error("SSRF blocked: {0}")]
-    SsrfBlocked(String),
-
     #[error("Method not allowed: {0}")]
     MethodNotAllowed(String),
-
-    #[error("Payload too large: {detail}")]
-    PayloadTooLarge { detail: String, max_bytes: Option<u64> },
 
     #[error("Unsupported media type: {0}")]
     UnsupportedMediaType(String),
@@ -148,20 +121,11 @@ pub enum ApiError {
 
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
-
-    #[error("Upstream fetch failed: {0}")]
-    BadGateway(String),
-
-    #[error("Database error: {0}")]
-    Database(sqlx::Error),
-
-    #[error("Internal error: {0}")]
-    Internal(anyhow::Error),
 }
 
 impl ApiError {
     pub fn bad_request(message: impl Into<String>) -> Self {
-        Self::BadRequest(message.into())
+        Self::App(AppError::bad_request(message))
     }
 
     pub fn unauthorized(message: impl Into<String>) -> Self {
@@ -169,39 +133,11 @@ impl ApiError {
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::Forbidden(message.into())
-    }
-
-    pub fn token_invalid(message: impl Into<String>) -> Self {
-        Self::TokenInvalid(message.into())
-    }
-
-    pub fn pairing_code_invalid(message: impl Into<String>) -> Self {
-        Self::PairingCodeInvalid(message.into())
-    }
-
-    pub fn pairing_rate_limited(detail: impl Into<String>, retry_after_seconds: u64) -> Self {
-        Self::PairingRateLimited { detail: detail.into(), retry_after_seconds }
+        Self::App(AppError::forbidden(message))
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {
-        Self::NotFound(message.into())
-    }
-
-    pub fn conflict(message: impl Into<String>) -> Self {
-        Self::Conflict(message.into())
-    }
-
-    pub fn ambiguous_lookup(detail: impl Into<String>, candidates: Vec<String>) -> Self {
-        Self::AmbiguousLookup { detail: detail.into(), candidates }
-    }
-
-    pub fn immutable_collection(message: impl Into<String>) -> Self {
-        Self::ImmutableCollection(message.into())
-    }
-
-    pub fn ssrf_blocked(message: impl Into<String>) -> Self {
-        Self::SsrfBlocked(message.into())
+        Self::App(AppError::not_found(message))
     }
 
     pub fn method_not_allowed(message: impl Into<String>) -> Self {
@@ -209,11 +145,11 @@ impl ApiError {
     }
 
     pub fn payload_too_large(detail: impl Into<String>) -> Self {
-        Self::PayloadTooLarge { detail: detail.into(), max_bytes: None }
+        Self::App(AppError::payload_too_large(detail))
     }
 
     pub fn payload_too_large_with_limit(detail: impl Into<String>, max_bytes: u64) -> Self {
-        Self::PayloadTooLarge { detail: detail.into(), max_bytes: Some(max_bytes) }
+        Self::App(AppError::payload_too_large_with_limit(detail, max_bytes))
     }
 
     pub fn request_timeout(message: impl Into<String>) -> Self {
@@ -224,8 +160,8 @@ impl ApiError {
         Self::ServiceUnavailable(message.into())
     }
 
-    pub fn bad_gateway(message: impl Into<String>) -> Self {
-        Self::BadGateway(message.into())
+    pub fn internal(err: impl Into<anyhow::Error>) -> Self {
+        Self::App(AppError::Internal(err.into()))
     }
 
     fn problem(
@@ -238,69 +174,13 @@ impl ApiError {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn to_problem_details(&self) -> (StatusCode, ProblemDetails) {
         match self {
-            Self::BadRequest(d) => {
-                Self::problem(StatusCode::BAD_REQUEST, PROBLEM_TYPE_BLANK, "Bad Request", d.clone())
-            }
+            Self::App(app_err) => Self::app_error_to_problem_details(app_err),
             Self::Unauthorized(d) => Self::problem(
                 StatusCode::UNAUTHORIZED,
                 PROBLEM_TYPE_BLANK,
                 "Unauthorized",
-                d.clone(),
-            ),
-            Self::Forbidden(d) => {
-                Self::problem(StatusCode::FORBIDDEN, PROBLEM_TYPE_BLANK, "Forbidden", d.clone())
-            }
-            Self::TokenInvalid(d) => Self::problem(
-                StatusCode::UNAUTHORIZED,
-                PROBLEM_TYPE_TOKEN_INVALID,
-                "Invalid Token",
-                d.clone(),
-            ),
-            Self::PairingCodeInvalid(d) => Self::problem(
-                StatusCode::UNAUTHORIZED,
-                PROBLEM_TYPE_PAIRING_CODE_INVALID,
-                "Invalid Pairing Code",
-                d.clone(),
-            ),
-            Self::PairingRateLimited { detail, retry_after_seconds } => (
-                StatusCode::TOO_MANY_REQUESTS,
-                ProblemDetails::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    PROBLEM_TYPE_PAIRING_RATE_LIMITED,
-                    "Pairing Rate Limited",
-                    detail.clone(),
-                )
-                .with_retry_after_seconds(*retry_after_seconds),
-            ),
-            Self::NotFound(d) => {
-                Self::problem(StatusCode::NOT_FOUND, PROBLEM_TYPE_BLANK, "Not Found", d.clone())
-            }
-            Self::Conflict(d) => {
-                Self::problem(StatusCode::CONFLICT, PROBLEM_TYPE_CONFLICT, "Conflict", d.clone())
-            }
-            Self::AmbiguousLookup { detail, candidates } => (
-                StatusCode::CONFLICT,
-                ProblemDetails::new(
-                    StatusCode::CONFLICT,
-                    PROBLEM_TYPE_AMBIGUOUS_LOOKUP,
-                    "Ambiguous Lookup",
-                    detail.clone(),
-                )
-                .with_candidates(candidates.clone()),
-            ),
-            Self::ImmutableCollection(d) => Self::problem(
-                StatusCode::BAD_REQUEST,
-                PROBLEM_TYPE_IMMUTABLE_COLLECTION,
-                "Immutable Collection",
-                d.clone(),
-            ),
-            Self::SsrfBlocked(d) => Self::problem(
-                StatusCode::BAD_REQUEST,
-                PROBLEM_TYPE_SSRF_BLOCKED,
-                "URL Target Blocked",
                 d.clone(),
             ),
             Self::MethodNotAllowed(d) => Self::problem(
@@ -308,16 +188,6 @@ impl ApiError {
                 PROBLEM_TYPE_BLANK,
                 "Method Not Allowed",
                 d.clone(),
-            ),
-            Self::PayloadTooLarge { detail, max_bytes } => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                ProblemDetails::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    PROBLEM_TYPE_PAYLOAD_TOO_LARGE,
-                    "Payload Too Large",
-                    detail.clone(),
-                )
-                .with_max_bytes(*max_bytes),
             ),
             Self::UnsupportedMediaType(d) => Self::problem(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -337,10 +207,82 @@ impl ApiError {
                 "Service Unavailable",
                 d.clone(),
             ),
-            Self::BadGateway(d) => {
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn app_error_to_problem_details(err: &AppError) -> (StatusCode, ProblemDetails) {
+        match err {
+            AppError::BadRequest(d) => {
+                Self::problem(StatusCode::BAD_REQUEST, PROBLEM_TYPE_BLANK, "Bad Request", d.clone())
+            }
+            AppError::Forbidden(d) => {
+                Self::problem(StatusCode::FORBIDDEN, PROBLEM_TYPE_BLANK, "Forbidden", d.clone())
+            }
+            AppError::TokenInvalid(d) => Self::problem(
+                StatusCode::UNAUTHORIZED,
+                PROBLEM_TYPE_TOKEN_INVALID,
+                "Invalid Token",
+                d.clone(),
+            ),
+            AppError::PairingCodeInvalid(d) => Self::problem(
+                StatusCode::UNAUTHORIZED,
+                PROBLEM_TYPE_PAIRING_CODE_INVALID,
+                "Invalid Pairing Code",
+                d.clone(),
+            ),
+            AppError::PairingRateLimited { detail, retry_after_seconds } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                ProblemDetails::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    PROBLEM_TYPE_PAIRING_RATE_LIMITED,
+                    "Pairing Rate Limited",
+                    detail.clone(),
+                )
+                .with_retry_after_seconds(*retry_after_seconds),
+            ),
+            AppError::NotFound(d) => {
+                Self::problem(StatusCode::NOT_FOUND, PROBLEM_TYPE_BLANK, "Not Found", d.clone())
+            }
+            AppError::Conflict(d) => {
+                Self::problem(StatusCode::CONFLICT, PROBLEM_TYPE_CONFLICT, "Conflict", d.clone())
+            }
+            AppError::AmbiguousLookup { detail, candidates } => (
+                StatusCode::CONFLICT,
+                ProblemDetails::new(
+                    StatusCode::CONFLICT,
+                    PROBLEM_TYPE_AMBIGUOUS_LOOKUP,
+                    "Ambiguous Lookup",
+                    detail.clone(),
+                )
+                .with_candidates(candidates.clone()),
+            ),
+            AppError::ImmutableCollection(d) => Self::problem(
+                StatusCode::BAD_REQUEST,
+                PROBLEM_TYPE_IMMUTABLE_COLLECTION,
+                "Immutable Collection",
+                d.clone(),
+            ),
+            AppError::SsrfBlocked(d) => Self::problem(
+                StatusCode::BAD_REQUEST,
+                PROBLEM_TYPE_SSRF_BLOCKED,
+                "URL Target Blocked",
+                d.clone(),
+            ),
+            AppError::PayloadTooLarge { detail, max_bytes } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ProblemDetails::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    PROBLEM_TYPE_PAYLOAD_TOO_LARGE,
+                    "Payload Too Large",
+                    detail.clone(),
+                )
+                .with_max_bytes(*max_bytes),
+            ),
+            AppError::BadGateway(d) => {
                 Self::problem(StatusCode::BAD_GATEWAY, PROBLEM_TYPE_BLANK, "Bad Gateway", d.clone())
             }
-            Self::Database(sqlx_err) => {
+            AppError::Database(sqlx_err) => {
                 tracing::error!(error = %sqlx_err, "Database error");
                 Self::problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -349,8 +291,8 @@ impl ApiError {
                     "An unexpected database error occurred",
                 )
             }
-            Self::Internal(err) => {
-                tracing::error!(error = %err, "Internal server error");
+            AppError::Internal(internal_err) => {
+                tracing::error!(error = %internal_err, "Internal server error");
                 Self::problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     PROBLEM_TYPE_BLANK,
@@ -402,40 +344,13 @@ impl From<StringRejection> for ApiError {
 
 impl From<QueryRejection> for ApiError {
     fn from(rejection: QueryRejection) -> Self {
-        Self::BadRequest(rejection.body_text())
+        Self::bad_request(rejection.body_text())
     }
 }
 
 impl From<PathRejection> for ApiError {
     fn from(rejection: PathRejection) -> Self {
-        Self::BadRequest(rejection.body_text())
-    }
-}
-
-impl From<AppError> for ApiError {
-    fn from(err: AppError) -> Self {
-        match err {
-            AppError::BadRequest(msg) => Self::bad_request(msg),
-            AppError::Forbidden(msg) => Self::forbidden(msg),
-            AppError::TokenInvalid(msg) => Self::token_invalid(msg),
-            AppError::PairingCodeInvalid(msg) => Self::pairing_code_invalid(msg),
-            AppError::PairingRateLimited { detail, retry_after_seconds } => {
-                Self::pairing_rate_limited(detail, retry_after_seconds)
-            }
-            AppError::NotFound(msg) => Self::not_found(msg),
-            AppError::Conflict(msg) => Self::conflict(msg),
-            AppError::AmbiguousLookup { detail, candidates } => {
-                Self::ambiguous_lookup(detail, candidates)
-            }
-            AppError::ImmutableCollection(msg) => Self::immutable_collection(msg),
-            AppError::SsrfBlocked(msg) => Self::ssrf_blocked(msg),
-            AppError::PayloadTooLarge { detail, max_bytes } => {
-                Self::PayloadTooLarge { detail, max_bytes }
-            }
-            AppError::BadGateway(msg) => Self::bad_gateway(msg),
-            AppError::Database(err) => Self::Database(err),
-            AppError::Internal(err) => Self::Internal(err),
-        }
+        Self::bad_request(rejection.body_text())
     }
 }
 
@@ -580,17 +495,17 @@ mod tests {
     };
 
     use super::{
-        ApiError, PROBLEM_TYPE_AMBIGUOUS_LOOKUP, PROBLEM_TYPE_BLANK,
+        ApiError, PROBLEM_TYPE_AMBIGUOUS_LOOKUP, PROBLEM_TYPE_BLANK, PROBLEM_TYPE_CONFLICT,
         PROBLEM_TYPE_IMMUTABLE_COLLECTION, PROBLEM_TYPE_PAIRING_CODE_INVALID,
         PROBLEM_TYPE_PAIRING_RATE_LIMITED, PROBLEM_TYPE_PAYLOAD_TOO_LARGE,
         PROBLEM_TYPE_SSRF_BLOCKED, PROBLEM_TYPE_TOKEN_INVALID,
     };
-    use crate::{db::CatalogError, service::AppError};
+    use crate::{db::DbError, service::AppError};
 
     #[test]
     fn test_catalog_internal_error_maps_to_http_500() {
         let direct: ApiError =
-            AppError::from(CatalogError::Internal("EP ranking worker failed: panicked".to_owned()))
+            AppError::from(DbError::Internal("EP ranking worker failed: panicked".to_owned()))
                 .into();
         let (status, problem) = direct.to_problem_details();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -599,7 +514,7 @@ mod tests {
         assert_eq!(problem.title, "Internal Server Error");
         assert_eq!(problem.detail.as_deref(), Some("An unexpected internal error occurred"));
 
-        let wrapped: ApiError = AppError::from(anyhow::Error::from(CatalogError::Internal(
+        let wrapped: ApiError = AppError::from(anyhow::Error::from(DbError::Internal(
             "EP ranking worker failed: cancelled".to_owned(),
         )))
         .into();
@@ -623,7 +538,7 @@ mod tests {
         assert!(blank_json.get("max_bytes").is_none());
         assert!(blank_json.get("candidates").is_none());
 
-        let tok_err = ApiError::token_invalid("Invalid or revoked bearer token");
+        let tok_err: ApiError = AppError::token_invalid("Invalid or revoked bearer token").into();
         let (tok_status, tok_problem) = tok_err.to_problem_details();
         assert_eq!(tok_status, StatusCode::UNAUTHORIZED);
         assert_eq!(tok_problem.problem_type, PROBLEM_TYPE_TOKEN_INVALID);
@@ -634,14 +549,15 @@ mod tests {
         );
         assert_eq!(tok_resp.headers().get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
 
-        let code_err = ApiError::pairing_code_invalid("Invalid or expired pairing code");
+        let code_err: ApiError =
+            AppError::pairing_code_invalid("Invalid or expired pairing code").into();
         let (code_status, code_problem) = code_err.to_problem_details();
         assert_eq!(code_status, StatusCode::UNAUTHORIZED);
         assert_eq!(code_problem.problem_type, PROBLEM_TYPE_PAIRING_CODE_INVALID);
         let code_resp = code_err.into_response();
         assert_eq!(code_resp.headers().get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
 
-        let rl_err = ApiError::pairing_rate_limited("Too many attempts", 42);
+        let rl_err: ApiError = AppError::pairing_rate_limited("Too many attempts", 42).into();
         let (rl_status, rl_problem) = rl_err.to_problem_details();
         assert_eq!(rl_status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(rl_problem.problem_type, PROBLEM_TYPE_PAIRING_RATE_LIMITED);
@@ -658,7 +574,7 @@ mod tests {
         assert_eq!(ptl.problem_type, PROBLEM_TYPE_PAYLOAD_TOO_LARGE);
         assert_eq!(ptl.max_bytes, Some(65_536));
 
-        let ambig: ApiError = AppError::from(CatalogError::AmbiguousLookup {
+        let ambig: ApiError = AppError::from(DbError::AmbiguousLookup {
             query: "Solaris".to_owned(),
             candidates: vec![
                 "'Solaris' (kind=movie, id=a)".to_owned(),
@@ -679,7 +595,7 @@ mod tests {
             )
         );
 
-        let immut: ApiError = AppError::from(CatalogError::ImmutableCollection {
+        let immut: ApiError = AppError::from(DbError::ImmutableCollection {
             title: "Movies".to_owned(),
             reason: "dynamic",
         })
@@ -688,9 +604,74 @@ mod tests {
         assert_eq!(immut_status, StatusCode::BAD_REQUEST);
         assert_eq!(immut_problem.problem_type, PROBLEM_TYPE_IMMUTABLE_COLLECTION);
 
-        let (ssrf_status, ssrf_problem) =
-            ApiError::ssrf_blocked("Loopback blocked").to_problem_details();
+        let ssrf_err: ApiError = AppError::ssrf_blocked("Loopback blocked").into();
+        let (ssrf_status, ssrf_problem) = ssrf_err.to_problem_details();
         assert_eq!(ssrf_status, StatusCode::BAD_REQUEST);
         assert_eq!(ssrf_problem.problem_type, PROBLEM_TYPE_SSRF_BLOCKED);
+    }
+
+    #[tokio::test]
+    async fn test_db_error_conversions_and_chain_mapping_to_problem_details() {
+        use crate::db::Db;
+
+        #[derive(Debug, thiserror::Error)]
+        #[error("wrapper error")]
+        struct SourceWrapper(#[from] DbError);
+
+        // 1. Direct DbError::Conflict -> 409 Conflict
+        let conflict_api: ApiError =
+            AppError::from(DbError::Conflict("Tag 'rust' already exists".to_owned())).into();
+        let (c_status, c_prob) = conflict_api.to_problem_details();
+        assert_eq!(c_status, StatusCode::CONFLICT);
+        assert_eq!(c_prob.problem_type, PROBLEM_TYPE_CONFLICT);
+        assert_eq!(c_prob.detail.as_deref(), Some("Tag 'rust' already exists"));
+
+        // 2. Real SQLite UNIQUE constraint violation -> 409 Conflict (direct, context-wrapped, and source-wrapped)
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE uniq_test (id TEXT PRIMARY KEY)")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO uniq_test (id) VALUES ('dup')").execute(db.pool()).await.unwrap();
+        let unique_sqlx_1 = sqlx::query("INSERT INTO uniq_test (id) VALUES ('dup')")
+            .execute(db.pool())
+            .await
+            .unwrap_err();
+        let (direct_status, direct_problem) =
+            ApiError::from(AppError::from(DbError::from(unique_sqlx_1))).to_problem_details();
+        assert_eq!(direct_status, StatusCode::CONFLICT);
+        assert_eq!(direct_problem.problem_type, PROBLEM_TYPE_CONFLICT);
+
+        let unique_sqlx_2 = sqlx::query("INSERT INTO uniq_test (id) VALUES ('dup')")
+            .execute(db.pool())
+            .await
+            .unwrap_err();
+        let ctx_wrapped = anyhow::Error::from(DbError::from(unique_sqlx_2)).context("insert");
+        let (ctx_status, ctx_problem) =
+            ApiError::from(AppError::from(ctx_wrapped)).to_problem_details();
+        assert_eq!(ctx_status, StatusCode::CONFLICT);
+        assert_eq!(ctx_problem.problem_type, PROBLEM_TYPE_CONFLICT);
+
+        let unique_sqlx_3 = sqlx::query("INSERT INTO uniq_test (id) VALUES ('dup')")
+            .execute(db.pool())
+            .await
+            .unwrap_err();
+        let src_wrapped = anyhow::Error::from(SourceWrapper(DbError::from(unique_sqlx_3)));
+        let (source_status, source_problem) =
+            ApiError::from(AppError::from(src_wrapped)).to_problem_details();
+        assert_eq!(source_status, StatusCode::CONFLICT);
+        assert_eq!(source_problem.problem_type, PROBLEM_TYPE_CONFLICT);
+
+        // 3. Non-unique SQLite error -> 500 with scrubbed detail (never leaks raw SQLite message)
+        let bad_sql_err = sqlx::query("SELECT * FROM nonexistent_secret_table_xyz")
+            .execute(db.pool())
+            .await
+            .unwrap_err();
+        let (db_status, db_prob) =
+            ApiError::from(AppError::from(DbError::from(bad_sql_err))).to_problem_details();
+        assert_eq!(db_status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(db_prob.problem_type, PROBLEM_TYPE_BLANK);
+        assert_eq!(db_prob.detail.as_deref(), Some("An unexpected database error occurred"));
+        assert!(!db_prob.detail.as_deref().unwrap_or("").contains("nonexistent_secret_table_xyz"));
     }
 }

@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
@@ -10,8 +9,8 @@ use super::{
     push_item_select_projection,
 };
 use crate::db::{
-    IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField, ItemStatus, ItemStatusFilter,
-    READER_AUTO_READ_THRESHOLD, SortOrder,
+    DbResult as Result, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField, ItemStatus,
+    ItemStatusFilter, READER_AUTO_READ_THRESHOLD, SortOrder,
 };
 
 impl ItemRepo<'_> {

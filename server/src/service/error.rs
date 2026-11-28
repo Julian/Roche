@@ -1,15 +1,12 @@
 use thiserror::Error;
 
-use crate::{
-    db::{CatalogError, ConflictError},
-    util::url_guard::SsrfBlockedError,
-};
+use crate::{db::DbError, util::url_guard::SsrfBlockedError};
 
 /// Transport-agnostic application error returned by all `service::*` operations.
 ///
-/// Normalizes `ConflictError`, `SsrfBlockedError`, `CatalogError`, and `sqlx` unique-constraint
-/// violations in one place so `api::error::ApiError` can map directly without re-downcasting
-/// inner error chains.
+/// Normalizes `DbError`, `SsrfBlockedError`, and `sqlx` unique-constraint violations in one place
+/// so `api::error::ApiError` can wrap [`AppError`] directly without re-downcasting inner error
+/// chains or mirroring domain variants.
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("Bad request: {0}")]
@@ -100,6 +97,10 @@ impl AppError {
         Self::PayloadTooLarge { detail: detail.into(), max_bytes: None }
     }
 
+    pub fn payload_too_large_with_limit(detail: impl Into<String>, max_bytes: u64) -> Self {
+        Self::PayloadTooLarge { detail: detail.into(), max_bytes: Some(max_bytes) }
+    }
+
     pub fn bad_gateway(message: impl Into<String>) -> Self {
         Self::BadGateway(message.into())
     }
@@ -113,9 +114,9 @@ impl AppError {
         )
     }
 
-    fn from_catalog_error_ref(err: &CatalogError) -> Option<Self> {
+    fn from_db_error_ref(err: &DbError) -> Option<Self> {
         match err {
-            CatalogError::Db(db_err) => {
+            DbError::Db(db_err) => {
                 if Self::is_unique_sqlx_error(db_err) {
                     Some(Self::conflict(
                         "A resource with the same unique identifier already exists",
@@ -124,16 +125,16 @@ impl AppError {
                     None
                 }
             }
-            CatalogError::NotFound(msg) => Some(Self::not_found(msg.clone())),
-            CatalogError::Conflict(msg) => Some(Self::conflict(msg.clone())),
-            CatalogError::AmbiguousLookup { candidates, .. } => {
+            DbError::NotFound(msg) => Some(Self::not_found(msg.clone())),
+            DbError::Conflict(msg) => Some(Self::conflict(msg.clone())),
+            DbError::AmbiguousLookup { candidates, .. } => {
                 Some(Self::ambiguous_lookup(err.to_string(), candidates.clone()))
             }
-            CatalogError::ImmutableCollection { .. } => {
+            DbError::ImmutableCollection { .. } => {
                 Some(Self::immutable_collection(err.to_string()))
             }
-            CatalogError::InvalidInput(_) => Some(Self::bad_request(err.to_string())),
-            CatalogError::Internal(_) => None,
+            DbError::InvalidInput(_) => Some(Self::bad_request(err.to_string())),
+            DbError::Internal(_) => None,
         }
     }
 }
@@ -148,18 +149,18 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
-impl From<CatalogError> for AppError {
-    fn from(err: CatalogError) -> Self {
+impl From<DbError> for AppError {
+    fn from(err: DbError) -> Self {
         match err {
-            CatalogError::Db(db_err) => Self::from(db_err),
-            CatalogError::NotFound(msg) => Self::not_found(msg),
-            CatalogError::Conflict(msg) => Self::conflict(msg),
-            CatalogError::AmbiguousLookup { ref candidates, .. } => {
+            DbError::Db(db_err) => Self::from(db_err),
+            DbError::NotFound(msg) => Self::not_found(msg),
+            DbError::Conflict(msg) => Self::conflict(msg),
+            DbError::AmbiguousLookup { ref candidates, .. } => {
                 Self::ambiguous_lookup(err.to_string(), candidates.clone())
             }
-            CatalogError::ImmutableCollection { .. } => Self::immutable_collection(err.to_string()),
-            CatalogError::InvalidInput(_) => Self::bad_request(err.to_string()),
-            CatalogError::Internal(msg) => Self::Internal(anyhow::anyhow!("{msg}")),
+            DbError::ImmutableCollection { .. } => Self::immutable_collection(err.to_string()),
+            DbError::InvalidInput(_) => Self::bad_request(err.to_string()),
+            DbError::Internal(msg) => Self::Internal(anyhow::anyhow!("{msg}")),
         }
     }
 }
@@ -170,29 +171,22 @@ impl From<SsrfBlockedError> for AppError {
     }
 }
 
-impl From<ConflictError> for AppError {
-    fn from(err: ConflictError) -> Self {
-        Self::conflict(err.0)
-    }
-}
-
 impl From<anyhow::Error> for AppError {
     fn from(err: anyhow::Error) -> Self {
-        if let Some(conflict) = err.downcast_ref::<ConflictError>() {
-            return Self::conflict(conflict.0.clone());
-        }
-        if let Some(ssrf) = err.downcast_ref::<SsrfBlockedError>() {
-            return Self::ssrf_blocked(ssrf.0.clone());
-        }
-        if let Some(cat_err) = err.downcast_ref::<CatalogError>()
-            && let Some(mapped) = Self::from_catalog_error_ref(cat_err)
-        {
-            return mapped;
-        }
-        if let Some(sqlx_err) = err.downcast_ref::<sqlx::Error>()
-            && Self::is_unique_sqlx_error(sqlx_err)
-        {
-            return Self::conflict("A resource with the same unique identifier already exists");
+        for cause in err.chain() {
+            if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
+                return Self::ssrf_blocked(ssrf.0.clone());
+            }
+            if let Some(db_err) = cause.downcast_ref::<DbError>()
+                && let Some(mapped) = Self::from_db_error_ref(db_err)
+            {
+                return mapped;
+            }
+            if let Some(sqlx_err) = cause.downcast_ref::<sqlx::Error>()
+                && Self::is_unique_sqlx_error(sqlx_err)
+            {
+                return Self::conflict("A resource with the same unique identifier already exists");
+            }
         }
         Self::Internal(err)
     }

@@ -91,7 +91,7 @@ pub(super) async fn ensure_pdf_media_stored(
         if !had_existing_file {
             let _ = media_store.delete_file(&rel_path).await;
         }
-        return Err(err);
+        return Err(err.into());
     }
 
     Ok(PdfMediaOutcome::Stored(rel_path))

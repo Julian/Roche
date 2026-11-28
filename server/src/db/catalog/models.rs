@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 pub use roche_core::domain::{DynamicCollectionRule, EntryIdentifier};
 use roche_core::external_links::EXTERNAL_ID_DISPLAY_ORDER;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
+pub use crate::db::error::{DbError as CatalogError, DbResult as CatalogResult};
 use crate::db::types::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor};
 
 #[must_use]
@@ -26,32 +26,6 @@ pub fn collection_immutable_reason(
         None
     }
 }
-
-#[derive(Debug, Error)]
-pub enum CatalogError {
-    #[error("Database error: {0}")]
-    Db(#[from] sqlx::Error),
-
-    #[error("{0} not found")]
-    NotFound(String),
-
-    #[error("Ambiguous lookup for '{query}': matches {}", .candidates.join(", "))]
-    AmbiguousLookup { query: String, candidates: Vec<String> },
-
-    #[error("Cannot manually modify entries of {reason} collection '{title}'")]
-    ImmutableCollection { title: String, reason: &'static str },
-
-    #[error("Invalid catalog input: {0}")]
-    InvalidInput(String),
-
-    #[error("Conflict: {0}")]
-    Conflict(String),
-
-    #[error("Internal catalog error: {0}")]
-    Internal(String),
-}
-
-pub type CatalogResult<T> = std::result::Result<T, CatalogError>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogEntry {

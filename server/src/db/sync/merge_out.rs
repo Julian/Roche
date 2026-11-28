@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use roche_core::boards::{BoardOrderMode, BoardType};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -18,7 +17,10 @@ use super::{
         SyncFeedSource,
     },
 };
-use crate::db::{CollectionRole, ContentType, EntryIdentifier, EntryKind, FeedType, InboxState};
+use crate::db::{
+    CollectionRole, ContentType, DbResult as Result, EntryIdentifier, EntryKind, FeedType,
+    InboxState,
+};
 
 const SQLITE_BIND_CHUNK: usize = 450;
 

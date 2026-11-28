@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use roche_core::{
     boards::{
@@ -19,9 +18,9 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogError, CatalogRepo, CatalogResult,
-    ConsumptionStatus, ContentType, EntryKind, InboxState, Item, STARRED_COLLECTION_ID, SyncRepo,
-    TagRepo, WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
+    ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
+    DbResult as Result, EntryKind, InboxState, Item, STARRED_COLLECTION_ID, SyncRepo, TagRepo,
+    WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, EntryStateUpsert},
     feeds::resolve_dedup_entry_id,
     items::{
@@ -383,11 +382,10 @@ impl<'a> BoardRepo<'a> {
 
         if let Some((existing_id, is_active)) = existing {
             if is_active {
-                return Err(super::ConflictError(format!(
+                return Err(DbError::Conflict(format!(
                     "Board '{}' ({}) already exists",
                     spec.default_title, spec.source_key
-                ))
-                .into());
+                )));
             }
             let board = Self::reactivate_archived_board_in_tx(
                 &mut tx,
@@ -436,7 +434,7 @@ impl<'a> BoardRepo<'a> {
 
         let board = Self::get_in_conn(tx.conn(), &det_id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Board disappeared after insert"))?;
+            .ok_or_else(|| DbError::Internal("Board disappeared after insert".to_owned()))?;
         tx.commit().await?;
         Ok(board)
     }
@@ -490,7 +488,7 @@ impl<'a> BoardRepo<'a> {
         .await?;
         Self::get_in_conn(tx.conn(), existing_id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Board disappeared after reactivation"))
+            .ok_or_else(|| DbError::Internal("Board disappeared after reactivation".to_owned()))
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Board>> {
@@ -1305,9 +1303,9 @@ impl<'a> BoardRepo<'a> {
         item: &BoardItem,
         content: &BoardPromoteContent,
         action: &BoardPromoteAction,
-    ) -> CatalogResult<BoardPromoteOutcome> {
+    ) -> Result<BoardPromoteOutcome> {
         let parsed_raw = Url::parse(item.url.trim())
-            .map_err(|e| CatalogError::InvalidInput(format!("Invalid board item URL: {e}")))?;
+            .map_err(|e| DbError::InvalidInput(format!("Invalid board item URL: {e}")))?;
         let canonical_url = canonical_arxiv_abstract_url(&parsed_raw).unwrap_or(parsed_raw);
         let url_str = canonical_url.as_str();
         let canon_url = canonicalize_sync_url(url_str);
@@ -1548,7 +1546,7 @@ impl<'a> BoardRepo<'a> {
         entry_id: &str,
         action: &BoardPromoteAction,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> Result<()> {
         match action {
             BoardPromoteAction::Queue => {
                 set_collection_flag_membership_in_tx(
@@ -1595,7 +1593,7 @@ impl<'a> BoardRepo<'a> {
         entry_id: &str,
         notes: Option<&str>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> Result<()> {
         let cur_inbox: Option<InboxState> =
             sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
                 .bind(entry_id)
@@ -1654,7 +1652,7 @@ impl<'a> BoardRepo<'a> {
         tag_id: Option<&str>,
         tag_name: Option<&str>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> Result<()> {
         if let Some(tid) = tag_id.map(str::trim).filter(|s| !s.is_empty()) {
             let exists: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag' LIMIT 1",
@@ -1663,7 +1661,7 @@ impl<'a> BoardRepo<'a> {
             .fetch_optional(tx.conn())
             .await?;
             if exists.is_none() {
-                return Err(CatalogError::NotFound(format!("Tag '{tid}'")));
+                return Err(DbError::NotFound(format!("Tag '{tid}'")));
             }
             TagRepo::attach_in_tx(tx, entry_id, tid, now).await?;
             Ok(())
@@ -1671,7 +1669,7 @@ impl<'a> BoardRepo<'a> {
             let _ = TagRepo::get_or_create_and_attach_in_tx(tx, entry_id, name, now).await?;
             Ok(())
         } else {
-            Err(CatalogError::InvalidInput(
+            Err(DbError::InvalidInput(
                 "Either tag_id or tag_name must be provided when promoting with action 'tag'"
                     .to_owned(),
             ))
@@ -1743,7 +1741,7 @@ mod tests {
 
         // Duplicate active creation conflicts
         let dup_err = db.boards().create(&spec, None, None, 30).await.unwrap_err();
-        assert!(dup_err.downcast_ref::<crate::db::ConflictError>().is_some());
+        assert!(matches!(dup_err, crate::db::DbError::Conflict(_)));
 
         // Update + archive + reactivate via create
         assert!(

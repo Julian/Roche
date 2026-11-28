@@ -1,11 +1,10 @@
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use super::{
-    ActivityAction, ActivityEntityType, MediaType, SyncRepo, WriteLock,
+    ActivityAction, ActivityEntityType, DbResult as Result, MediaType, SyncRepo, WriteLock,
     sync::deterministic_enclosure_media_id,
 };
 use crate::util::clock::now_utc;

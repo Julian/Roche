@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 
@@ -25,7 +24,7 @@ use super::MergeContext;
 use crate::{
     db::{
         ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ConsumptionStatus,
-        EntryKind, HexColor, WriteTx,
+        DbResult as Result, EntryKind, HexColor, WriteTx,
         entries_core::{self, EntryInsertParams},
     },
     ranking::validate_ordering,

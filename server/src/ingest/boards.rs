@@ -307,7 +307,7 @@ impl BoardIngester {
                 Ok(BoardPollOutcome { item_count })
             }
             Err(err) => {
-                let poll_err = PollError::Upstream(err);
+                let poll_err = PollError::Database(err);
                 Self::handle_poll_failure(&repo, board, context_label, record_db_errors, &poll_err)
                     .await;
                 Err(poll_err)
@@ -335,7 +335,7 @@ impl BoardIngester {
                 PollError::Upstream(upstream) => {
                     crate::util::url_guard::sanitize_upstream_error(upstream)
                 }
-                PollError::Database(db_err) => db_err.to_string(),
+                PollError::Database(_) => "An unexpected database error occurred".to_owned(),
             };
             let _ = repo.mark_error(&board.id, &stored_err).await;
         }

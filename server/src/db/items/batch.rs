@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 
-use anyhow::Result;
 use sqlx::QueryBuilder;
 use url::Url;
 
 use super::ItemRepo;
-use crate::domain::{ActivityAction, ActivityEntityType, ArchiveBatchScope};
+use crate::{
+    db::{DbError, DbResult as Result},
+    domain::{ActivityAction, ActivityEntityType, ArchiveBatchScope},
+};
 
 impl ItemRepo<'_> {
     #[allow(clippy::too_many_lines)]
@@ -199,7 +201,10 @@ impl ItemRepo<'_> {
                     })
                     .collect()
             })
-            .await?;
+            .await
+            .map_err(|e| {
+                DbError::Internal(format!("Summary normalization worker task failed: {e}"))
+            })?;
 
         if normalized.is_empty() {
             return Ok(0);
@@ -284,7 +289,8 @@ impl ItemRepo<'_> {
                 })
                 .collect()
         })
-        .await?;
+        .await
+        .map_err(|e| DbError::Internal(format!("Thumbnail backfill worker task failed: {e}")))?;
 
         if updates.is_empty() {
             return Ok(0);

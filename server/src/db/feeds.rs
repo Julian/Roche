@@ -1,12 +1,11 @@
-use anyhow::Result;
 use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, ContentType, EntryKind, FeedType, InboxState,
-    ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
+    ActivityAction, ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result,
+    EntryKind, FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams},
     sync::{
         MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, canonicalize_sync_url, deterministic_feed_id,
@@ -449,7 +448,7 @@ impl<'a> FeedRepo<'a> {
             return self
                 .get(&existing_id)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("Feed disappeared after unarchive"));
+                .ok_or_else(|| DbError::Internal("Feed disappeared after unarchive".to_owned()));
         }
 
         let active_feed_exists: Option<i64> =
@@ -459,7 +458,7 @@ impl<'a> FeedRepo<'a> {
                 .await?;
 
         if active_feed_exists.is_some() {
-            return Err(super::ConflictError(format!("Feed '{url_str}' already exists")).into());
+            return Err(DbError::Conflict(format!("Feed '{url_str}' already exists")));
         }
 
         // If a prior feed originally created at `url_str` moved to a different URL, its
@@ -790,10 +789,9 @@ impl<'a> FeedRepo<'a> {
                 .fetch_optional(tx.conn())
                 .await?;
                 if conflict.is_some() {
-                    return Err(super::ConflictError(format!(
+                    return Err(DbError::Conflict(format!(
                         "Another feed already uses '{new_url_str}'"
-                    ))
-                    .into());
+                    )));
                 }
 
                 let new_nat_key = feed_natural_key(new_url_str);
@@ -1195,18 +1193,11 @@ impl<'a> FeedRepo<'a> {
     /// Fast-path poll timestamp & health update for unchanged feeds (`304 Not Modified` or
     /// identical body hash) without touching `entries_fts`, `sync_clock.last_hlc`, or item rows
     /// (`feed_sources_sync_seq_au` still bumps `sync_seq` so poll metadata propagates to peers).
-    pub async fn record_unchanged_poll(
-        &self,
-        feed_id: &str,
-    ) -> std::result::Result<(), sqlx::Error> {
+    pub async fn record_unchanged_poll(&self, feed_id: &str) -> Result<()> {
         self.record_unchanged_poll_by_peer(feed_id, SERVER_PEER_ID).await
     }
 
-    pub async fn record_unchanged_poll_by_peer(
-        &self,
-        feed_id: &str,
-        peer_id: &str,
-    ) -> std::result::Result<(), sqlx::Error> {
+    pub async fn record_unchanged_poll_by_peer(&self, feed_id: &str, peer_id: &str) -> Result<()> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         sqlx::query(
@@ -1223,14 +1214,15 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .execute(tx.conn())
         .await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn record_poll_batch(
         &self,
         feed_id: &str,
         batch: &PollBatch,
-    ) -> std::result::Result<Vec<(String, PollItemCandidate)>, sqlx::Error> {
+    ) -> Result<Vec<(String, PollItemCandidate)>> {
         self.record_poll_batch_by_peer(feed_id, batch, SERVER_PEER_ID).await
     }
 
@@ -1240,7 +1232,7 @@ impl<'a> FeedRepo<'a> {
         feed_id: &str,
         batch: &PollBatch,
         peer_id: &str,
-    ) -> std::result::Result<Vec<(String, PollItemCandidate)>, sqlx::Error> {
+    ) -> Result<Vec<(String, PollItemCandidate)>> {
         let now = now_utc();
 
         let new_title = batch.title.as_deref().filter(|s| !s.is_empty());
@@ -2399,13 +2391,13 @@ mod tests {
         assert_ne!(other_feed.id, feed.id);
         assert_eq!(other_feed.url, old_url);
 
-        // Updating other_feed to new_url fails with ConflictError.
+        // Updating other_feed to new_url fails with DbError::Conflict.
         let conflict = db
             .feeds()
             .update(&other_feed.id, None, None, None, None, Some(&new_url))
             .await
             .unwrap_err();
-        assert!(conflict.downcast_ref::<crate::db::ConflictError>().is_some());
+        assert!(matches!(conflict, crate::db::DbError::Conflict(_)));
 
         // Case-sensitive paths remain distinct feeds, and deleting an unmoved feed emits both URL & ID tombstones.
         let case_upper = Url::parse("https://case.example.com/FeedA").unwrap();

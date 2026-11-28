@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use anyhow::Result;
 use chrono::{DateTime, Datelike, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 #[cfg(test)]
@@ -12,6 +11,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{NewItem, TagNames};
+use crate::db::DbResult as Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemDeleteOutcome {
@@ -67,9 +67,9 @@ struct EntryBackfillSnapshot {
 use crate::domain::FeedType;
 use crate::{
     db::{
-        ActivityAction, ActivityEntityType, CatalogError, CatalogRepo, CatalogResult,
-        ConsumptionLogView, ConsumptionStatus, ContentType, EntryKind, InboxState, ItemStatus,
-        MediaRepo, ReadAtPatch, SyncRepo, Tag, TagRepo, WriteTx,
+        ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionLogView, ConsumptionStatus,
+        ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, Tag,
+        TagRepo, WriteTx,
         entries_core::{self, EntryInsertParams, EntryStateUpsert},
         feeds::resolve_dedup_entry_id,
         sync::{
@@ -123,12 +123,10 @@ async fn ensure_auto_finished_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
     ts: DateTime<Utc>,
-) -> std::result::Result<(), sqlx::Error> {
-    match CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts).await {
-        Ok(_) => Ok(()),
-        Err(CatalogError::Db(e)) => Err(e),
-        Err(other) => Err(sqlx::Error::Protocol(other.to_string())),
-    }
+) -> Result<()> {
+    let _ =
+        CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts).await?;
+    Ok(())
 }
 
 pub async fn set_collection_flag_membership_in_tx(
@@ -299,7 +297,7 @@ impl ItemRepo<'_> {
         url: &Url,
         title: &str,
         tags: &[String],
-    ) -> std::result::Result<(Item, Vec<Tag>), sqlx::Error> {
+    ) -> Result<(Item, Vec<Tag>)> {
         self.save_manual_input_with_tags(&ManualItemInput {
             url,
             title,
@@ -317,7 +315,7 @@ impl ItemRepo<'_> {
     pub async fn save_manual_input_with_tags(
         &self,
         input: &ManualItemInput<'_>,
-    ) -> std::result::Result<(Item, Vec<Tag>), sqlx::Error> {
+    ) -> Result<(Item, Vec<Tag>)> {
         let url_str = input.url.as_str();
         let trimmed_title = input.title.trim();
         let det_item_id = deterministic_item_id(None, url_str);
@@ -591,7 +589,7 @@ impl ItemRepo<'_> {
         &self,
         id: &str,
         notes: Option<&str>,
-    ) -> CatalogResult<Option<(bool, ConsumptionLogView)>> {
+    ) -> Result<Option<(bool, ConsumptionLogView)>> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
@@ -642,7 +640,7 @@ impl ItemRepo<'_> {
     /// deletes `consumed` diary logs (recording sync tombstones), resets the item to
     /// `Unread` / `progress = 0.0` / `read_at = NULL`, and re-attaches saved non-feed items
     /// to `Want to Read`.
-    pub async fn unfinish_reader_item(&self, id: &str) -> CatalogResult<bool> {
+    pub async fn unfinish_reader_item(&self, id: &str) -> Result<bool> {
         self.unfinish_reader_item_with_options(id, true).await
     }
 
@@ -658,7 +656,7 @@ impl ItemRepo<'_> {
         &self,
         id: &str,
         requeue_non_feed: bool,
-    ) -> CatalogResult<bool> {
+    ) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
@@ -760,9 +758,8 @@ impl ItemRepo<'_> {
     pub async fn dismiss(&self, id: &str) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let deleted_logs = CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let deleted_logs =
+            CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
         let progress_patch = (deleted_logs > 0).then_some(0.0);
         let found = Self::update_in_tx(
             &mut tx,
@@ -794,7 +791,7 @@ impl ItemRepo<'_> {
         progress_source: Option<ProgressSource>,
         now: DateTime<Utc>,
         allow_auto_log: bool,
-    ) -> std::result::Result<bool, sqlx::Error> {
+    ) -> Result<bool> {
         let mut check_qb = QueryBuilder::<Sqlite>::new(
             "SELECT i.kind,
                     COALESCE(ec.content_type, CASE i.kind
@@ -1009,9 +1006,8 @@ impl ItemRepo<'_> {
     pub async fn unarchive(&self, id: &str) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let deleted_logs = CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let deleted_logs =
+            CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
         let progress_patch = (deleted_logs > 0).then_some(0.0);
         let found = Self::update_in_tx(
             &mut tx,

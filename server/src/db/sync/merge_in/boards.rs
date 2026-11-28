@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode, BoardSourceSpec, BoardType},
@@ -19,7 +18,7 @@ use super::{
     },
     MergeContext,
 };
-use crate::db::{ActivityAction, ActivityEntityType, BoardRepo};
+use crate::db::{ActivityAction, ActivityEntityType, BoardRepo, DbResult as Result};
 
 #[derive(sqlx::FromRow)]
 struct ExistingBoardRow {

@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use anyhow::Result;
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::sync::Semaphore;
 
 use super::{
-    ActivityEntry, CatalogExportSnapshot, CatalogRepo, CatalogResult, Feed, FeedRepo, HlcClock,
-    HlcTimestamp, Item, ItemRepo, ItemStatus, ItemTag, SERVER_PEER_ID, SyncRepo, Tag, TagRepo,
+    ActivityEntry, CatalogExportSnapshot, CatalogRepo, DbResult as Result, Feed, FeedRepo,
+    HlcClock, HlcTimestamp, Item, ItemRepo, ItemStatus, ItemTag, SERVER_PEER_ID, SyncRepo, Tag,
+    TagRepo,
 };
 
 /// RAII permit returned by [`WriteLock::acquire`]; releases its semaphore slot on drop.
@@ -201,7 +201,7 @@ impl<'a> ReadTx<'a> {
         SyncRepo::list_activity_in_tx(self.conn()).await
     }
 
-    pub(crate) async fn export_catalog_snapshot(&mut self) -> CatalogResult<CatalogExportSnapshot> {
+    pub(crate) async fn export_catalog_snapshot(&mut self) -> Result<CatalogExportSnapshot> {
         CatalogRepo::export_catalog_snapshot_in_tx(self.conn()).await
     }
 }

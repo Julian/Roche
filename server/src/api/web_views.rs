@@ -498,7 +498,7 @@ pub(super) async fn item_reader_get(
             sanitize_and_harden_reader_html(&raw_html, Some(&item_url), Some(&item_title))
         })
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("Reader HTML render task failed: {e}")))?;
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("Reader HTML render task failed: {e}")))?;
         (!rendered.trim().is_empty()).then_some(rendered)
     } else {
         None
@@ -681,7 +681,7 @@ pub(super) async fn board_reader_view_get(
             sanitize_and_harden_reader_html(&raw_html, parsed_url.as_ref(), Some(&item_title))
         })
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("Board reader HTML render failed: {e}")))?;
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("Board reader HTML render failed: {e}")))?;
         (!rendered.trim().is_empty()).then_some(rendered)
     } else {
         None
