@@ -396,6 +396,21 @@ impl EntryKind {
         }
     }
 
+    /// Default reader `ContentType` for unified `entries` projected into Reader Items.
+    ///
+    /// Unlike [`Self::default_content_type`], non-reader music/podcast catalog kinds (`Song`,
+    /// `Album`, `Podcast`) fall back to `Article` so sync/projection never fabricates audio reader
+    /// content for catalog-only works.
+    #[must_use]
+    pub const fn default_reader_content_type(self) -> ContentType {
+        match self {
+            Self::Video => ContentType::Video,
+            Self::Paper => ContentType::Paper,
+            Self::PodcastEpisode => ContentType::Audio,
+            _ => ContentType::Article,
+        }
+    }
+
     pub fn parse_flexible(raw: &str) -> Result<Self> {
         let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {

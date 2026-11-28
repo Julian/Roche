@@ -15,50 +15,12 @@ mod tests;
 #[allow(unused_imports)]
 pub use fts::SearchTerm;
 
+pub use super::entries_core::{IS_FEED_INBOX_ITEM_SQL, IS_LIVE_ITEM_SQL};
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
     ItemStatusFilter, STARRED_COLLECTION_ID, SortOrder, WANT_TO_READ_COLLECTION_ID, WriteLock,
+    entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
-
-/// Canonical SQL predicate defining the read-only `Item` projection boundary over unified `entries`.
-///
-/// `Item` (along with [`crate::db::Feed`]) is a read-only projection over `entries` plus its
-/// satellite tables (`entry_state`, `entry_content`, `entry_media`, `collection_entries`, and
-/// `feed_sources`), rather than a separate backing table. An `entries` row (aliased as `i`, joined
-/// to `entry_state es` and `entry_content ec`) is projected as a live reader `Item` when
-/// `i.merged_into_id IS NULL` and at least one of the following holds:
-/// - `es.inbox_state IN ('unread', 'dismissed')` (Feed Inbox emission),
-/// - `ec.entry_id IS NOT NULL` (saved/enriched reader body or media content), or
-/// - `i.kind` is reader-openable (`article`, `paper`, `video`, `podcast_episode`) and the entry
-///   belongs to a `want` or `list` collection.
-///
-/// Non-reader catalog works (such as `movie`, `book`, `album`, `game`, `artist`, or `collection`)
-/// without reader state/content are excluded from this projection.
-pub const IS_LIVE_ITEM_SQL: &str = "(
-    es.inbox_state IN ('unread', 'dismissed')
-    OR ec.entry_id IS NOT NULL
-    OR (
-        i.kind IN ('article', 'paper', 'video', 'podcast_episode')
-        AND EXISTS (
-            SELECT 1 FROM collection_entries ce_li
-            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
-            WHERE ce_li.entry_id = i.id
-              AND cs_li.collection_role IN ('want', 'list')
-        )
-    )
-)";
-
-/// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] strictly to Feed Inbox emissions:
-/// entries with `es.inbox_state IN ('unread', 'dismissed')` that belong to at least one subscribed
-/// `feed_sources` collection.
-pub const IS_FEED_INBOX_ITEM_SQL: &str = "(
-    es.inbox_state IN ('unread', 'dismissed')
-    AND EXISTS (
-        SELECT 1 FROM collection_entries ce_fi
-        JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
-        WHERE ce_fi.entry_id = i.id
-    )
-)";
 
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
 
@@ -104,13 +66,11 @@ pub(super) fn push_item_select_projection(
         FROM entry_media m
         WHERE m.entry_id = i.id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
         ORDER BY m.created_at DESC
-        LIMIT 1) AS audio_url,
-       COALESCE(ec.content_type, CASE i.kind
-           WHEN 'video' THEN 'video'
-           WHEN 'paper' THEN 'paper'
-           WHEN 'podcast_episode' THEN 'audio'
-           ELSE 'article'
-       END) AS content_type,
+        LIMIT 1) AS audio_url, ",
+    )
+    .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
+    .push(
+        " AS content_type,
        CASE
            WHEN es.inbox_state = 'dismissed' THEN 'archived'
            WHEN COALESCE(es.inbox_state, 'none') = 'none'

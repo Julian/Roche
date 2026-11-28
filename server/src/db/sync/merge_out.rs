@@ -20,9 +20,10 @@ use super::{
 use crate::db::{
     CollectionRole, ContentType, DbResult as Result, EntryIdentifier, EntryKind, FeedType,
     InboxState,
+    query_util::{
+        SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
+    },
 };
-
-const SQLITE_BIND_CHUNK: usize = 450;
 
 macro_rules! sync_entry_columns {
     () => {
@@ -606,24 +607,26 @@ impl SyncRepo<'_> {
                 future_board_ids.push(st.board_id.clone());
             }
         }
-        let mut stub_board_ids = HashSet::new();
-        for chunk in future_board_ids.chunks(SQLITE_BIND_CHUNK) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT id, adapter_type, source_key, source_url, source_config_json, title,
-                        order_mode, poll_interval, is_active, last_polled_at, last_polled_by,
-                        last_error, last_error_by, consecutive_failures, snapshot_fetched_at,
-                        snapshot_hlc, created_at, updated_at, hlc
-                 FROM boards
-                 WHERE sync_seq > ",
-            );
-            qb.push_bind(cutoff_seq).push(" AND id IN (");
-            push_bound_id_list(&mut qb, chunk);
-            qb.push(")");
-            let extra: Vec<RawSyncBoardRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for row in extra {
-                stub_board_ids.insert(row.id.clone());
-                raw_boards.push(row);
-            }
+        let extra: Vec<RawSyncBoardRow> =
+            fetch_chunked_with_builder(conn, &future_board_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT id, adapter_type, source_key, source_url, source_config_json, title,
+                            order_mode, poll_interval, is_active, last_polled_at, last_polled_by,
+                            last_error, last_error_by, consecutive_failures, snapshot_fetched_at,
+                            snapshot_hlc, created_at, updated_at, hlc
+                     FROM boards
+                     WHERE sync_seq > ",
+                );
+                qb.push_bind(cutoff_seq).push(" AND id IN (");
+                push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        let mut stub_board_ids = HashSet::with_capacity(extra.len());
+        for row in extra {
+            stub_board_ids.insert(row.id.clone());
+            raw_boards.push(row);
         }
         Ok(stub_board_ids)
     }
@@ -1182,33 +1185,6 @@ fn sum_candidate_bytes_up_to(candidates: &[SyncCandidateRow], cutoff_seq: i64) -
         total = total.saturating_add(usize::try_from(cand.est_bytes.max(0)).unwrap_or(0));
     }
     total
-}
-
-fn push_bound_id_list(qb: &mut QueryBuilder<Sqlite>, ids: &[String]) {
-    let mut sep = qb.separated(", ");
-    for id in ids {
-        sep.push_bind(id.clone());
-    }
-}
-
-async fn fetch_chunked_by_ids<T>(
-    conn: &mut SqliteConnection,
-    ids: &[String],
-    prefix: &str,
-    suffix: &str,
-) -> Result<Vec<T>>
-where
-    T: for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> + Send + Unpin,
-{
-    let mut out = Vec::new();
-    for chunk in ids.chunks(SQLITE_BIND_CHUNK) {
-        let mut qb = QueryBuilder::<Sqlite>::new(prefix);
-        push_bound_id_list(&mut qb, chunk);
-        qb.push(suffix);
-        let rows: Vec<T> = qb.build_query_as().fetch_all(&mut *conn).await?;
-        out.extend(rows);
-    }
-    Ok(out)
 }
 
 fn collect_missing_generator_entry_ids(

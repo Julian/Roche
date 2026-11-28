@@ -94,26 +94,21 @@ impl CatalogRepo<'_> {
             .collect();
         let mut want_orderings_by_col: HashMap<String, Vec<Vec<Vec<String>>>> = HashMap::new();
         let mut want_compared_ids: HashSet<String> = HashSet::new();
-        for chunk in want_ids.chunks(450) {
-            let mut cqb = QueryBuilder::<Sqlite>::new(
-                "SELECT scope_collection_id, ordering_json
-                 FROM comparisons
-                 WHERE scope_collection_id IN (",
-            );
-            let mut sep = cqb.separated(", ");
-            for id in chunk {
-                sep.push_bind(*id);
-            }
-            sep.push_unseparated(")");
-            let comp_rows: Vec<(String, String)> =
-                cqb.build_query_as().fetch_all(tx.conn()).await?;
-            for (cid, json_str) in comp_rows {
-                if let Ok(ord) = serde_json::from_str::<Vec<Vec<String>>>(&json_str) {
-                    for id in ord.iter().flat_map(|g| g.iter()) {
-                        want_compared_ids.insert(id.clone());
-                    }
-                    want_orderings_by_col.entry(cid).or_default().push(ord);
+        let comp_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            tx.conn(),
+            &want_ids,
+            "SELECT scope_collection_id, ordering_json
+             FROM comparisons
+             WHERE scope_collection_id IN (",
+            ")",
+        )
+        .await?;
+        for (cid, json_str) in comp_rows {
+            if let Ok(ord) = serde_json::from_str::<Vec<Vec<String>>>(&json_str) {
+                for id in ord.iter().flat_map(|g| g.iter()) {
+                    want_compared_ids.insert(id.clone());
                 }
+                want_orderings_by_col.entry(cid).or_default().push(ord);
             }
         }
         let want_compared_vec: Vec<String> = want_compared_ids.into_iter().collect();
@@ -882,34 +877,14 @@ impl CatalogRepo<'_> {
             let Some(rule) = parse_dynamic_collection_rule(col.rule_json.as_deref()) else {
                 return Ok(Vec::new());
             };
-            if let Some(creator_needle) =
-                rule.creator.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
-                let mut qb = QueryBuilder::<Sqlite>::new(
-                    "SELECT e.id, e.creators_json
-                     FROM entries e
-                     WHERE e.merged_into_id IS NULL",
-                );
-                append_dynamic_rule_sql_filters(&mut qb, &rule);
-                qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
-                let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(&mut *conn).await?;
-                let lower_needle = creator_needle.to_lowercase();
-                Ok(rows
-                    .into_iter()
-                    .filter_map(|(id, creators_json)| {
-                        creators_json_matches_needle(&creators_json, &lower_needle).then_some(id)
-                    })
-                    .collect())
-            } else {
-                let mut qb = QueryBuilder::<Sqlite>::new(
-                    "SELECT e.id
-                     FROM entries e
-                     WHERE e.merged_into_id IS NULL",
-                );
-                append_dynamic_rule_sql_filters(&mut qb, &rule);
-                qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
-                Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
-            }
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT e.id
+                 FROM entries e
+                 WHERE e.merged_into_id IS NULL",
+            );
+            append_dynamic_rule_sql_filters(&mut qb, &rule);
+            qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
+            Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
         } else if col.has_generator {
             Ok(sqlx::query_scalar!(
                 r#"SELECT e.id as "id!"
@@ -955,14 +930,7 @@ impl CatalogRepo<'_> {
             ));
             append_dynamic_rule_sql_filters(&mut qb, &rule);
             qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
-            let mut fetched: Vec<RawEntryRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            if let Some(creator_needle) =
-                rule.creator.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
-                let lower_needle = creator_needle.to_lowercase();
-                fetched.retain(|r| creators_json_matches_needle(&r.creators_json, &lower_needle));
-            }
-            fetched
+            qb.build_query_as().fetch_all(&mut *conn).await?
         } else {
             let sql = if col.has_generator {
                 concat!(
@@ -1016,13 +984,7 @@ impl CatalogRepo<'_> {
                 let Some(rule) = parse_dynamic_collection_rule(col.rule_json.as_deref()) else {
                     continue;
                 };
-                Self::load_dynamic_preview_thumbnails_in_tx(
-                    tx.conn(),
-                    &rule,
-                    per_collection_limit,
-                    limit_i64,
-                )
-                .await?
+                Self::load_dynamic_preview_thumbnails_in_tx(tx.conn(), &rule, limit_i64).await?
             } else {
                 let mut qb = QueryBuilder::<Sqlite>::new(
                     "SELECT e.title, e.thumbnail_url
@@ -1036,15 +998,11 @@ impl CatalogRepo<'_> {
                       AND TRIM(e.thumbnail_url) != ''",
                 );
                 if col.has_generator {
-                    qb.push(
-                        " AND EXISTS (
-                            SELECT 1 FROM consumption_log cl
-                            WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                          )
-                          ORDER BY (
-                            SELECT MAX(cl.ts) FROM consumption_log cl
-                            WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                          ) DESC, e.title ASC LIMIT ",
+                    qb.push(" AND ").push(crate::db::entries_core::IS_CONSUMED_ENTRY_SQL).push(
+                        " ORDER BY (
+                                SELECT MAX(cl.ts) FROM consumption_log cl
+                                WHERE cl.entry_id = e.id AND cl.status = 'consumed'
+                              ) DESC, e.title ASC LIMIT ",
                     );
                 } else {
                     qb.push(
@@ -1065,40 +1023,8 @@ impl CatalogRepo<'_> {
     async fn load_dynamic_preview_thumbnails_in_tx(
         conn: &mut SqliteConnection,
         rule: &DynamicCollectionRule,
-        per_collection_limit: usize,
         limit_i64: i64,
     ) -> CatalogResult<Vec<(String, String)>> {
-        if let Some(creator_needle) =
-            rule.creator.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        {
-            let lower_needle = creator_needle.to_lowercase();
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT e.title, e.thumbnail_url, e.creators_json
-                 FROM entries e
-                 WHERE e.merged_into_id IS NULL
-                   AND e.kind != 'collection'
-                   AND e.thumbnail_url IS NOT NULL
-                   AND TRIM(e.thumbnail_url) != ''",
-            );
-            append_dynamic_rule_sql_filters(&mut qb, rule);
-            qb.push(
-                " ORDER BY COALESCE(
-                    (SELECT MAX(cl.ts) FROM consumption_log cl WHERE cl.entry_id = e.id),
-                    e.updated_at
-                  ) DESC, e.title ASC",
-            );
-            let candidates: Vec<(String, String, String)> =
-                qb.build_query_as().fetch_all(&mut *conn).await?;
-            return Ok(candidates
-                .into_iter()
-                .filter(|(_, _, creators_json)| {
-                    creators_json_matches_needle(creators_json, &lower_needle)
-                })
-                .take(per_collection_limit)
-                .map(|(title, thumb, _)| (title, thumb))
-                .collect());
-        }
-
         // Fast indexed path for standard dynamic kind collections using
         // `idx_entries_kind_thumb_updated` so 30k songs stop after 5 rows instead of scanning
         // all `consumption_log` timestamps.
@@ -1106,6 +1032,7 @@ impl CatalogRepo<'_> {
             && rule.kinds.is_empty()
             && rule.release_year.is_none()
             && rule.status.is_none()
+            && rule.creator.as_deref().map(str::trim).is_none_or(str::is_empty)
         {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "SELECT e.title, e.thumbnail_url
@@ -1198,34 +1125,25 @@ impl CatalogRepo<'_> {
         col_ids: &[&str],
         require_consumed: bool,
     ) -> CatalogResult<HashMap<String, usize>> {
-        let mut out = HashMap::new();
-        for chunk in col_ids.chunks(450) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT ce.collection_id, COUNT(*)
-                 FROM collection_entries ce
-                 JOIN entries e ON e.id = ce.entry_id
-                 WHERE e.merged_into_id IS NULL AND ce.collection_id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(*id);
-            }
-            sep.push_unseparated(")");
-            if require_consumed {
-                qb.push(
-                    " AND EXISTS (
-                        SELECT 1 FROM consumption_log cl
-                        WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                      )",
-                );
-            }
-            qb.push(" GROUP BY ce.collection_id");
-            let rows: Vec<(String, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for (cid, cnt) in rows {
-                out.insert(cid, usize::try_from(cnt).unwrap_or(0));
-            }
-        }
-        Ok(out)
+        let suffix = if require_consumed {
+            format!(
+                ") AND {} GROUP BY ce.collection_id",
+                crate::db::entries_core::IS_CONSUMED_ENTRY_SQL
+            )
+        } else {
+            ") GROUP BY ce.collection_id".to_owned()
+        };
+        let rows: Vec<(String, i64)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut *conn,
+            col_ids,
+            "SELECT ce.collection_id, COUNT(*)
+             FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             WHERE e.merged_into_id IS NULL AND ce.collection_id IN (",
+            &suffix,
+        )
+        .await?;
+        Ok(rows.into_iter().map(|(cid, cnt)| (cid, usize::try_from(cnt).unwrap_or(0))).collect())
     }
 
     pub(super) async fn count_dynamic_members_in_tx(
@@ -1235,9 +1153,6 @@ impl CatalogRepo<'_> {
         let Some(rule) = parse_dynamic_collection_rule(raw.rule_json.as_deref()) else {
             return Ok(0);
         };
-        if rule.creator.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
-            return Ok(Self::resolve_rankable_member_ids_in_tx(conn, raw).await?.len());
-        }
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT COUNT(*) FROM entries e WHERE e.merged_into_id IS NULL",
         );
@@ -1262,57 +1177,47 @@ impl CatalogRepo<'_> {
         if entry_ids.is_empty() {
             return Ok((meta, statuses, by_col));
         }
-        for chunk in entry_ids.chunks(450) {
-            let mut eqb = QueryBuilder::<Sqlite>::new(
+        let rows: Vec<(String, EntryKind, String, Option<i32>)> =
+            crate::db::query_util::fetch_chunked_by_ids(
+                &mut *conn,
+                entry_ids,
                 "SELECT id, kind, creators_json, release_year
                  FROM entries
                  WHERE merged_into_id IS NULL AND id IN (",
-            );
-            let mut entry_sep = eqb.separated(", ");
-            for id in chunk {
-                entry_sep.push_bind(id);
-            }
-            entry_sep.push_unseparated(")");
-            let rows: Vec<(String, EntryKind, String, Option<i32>)> =
-                eqb.build_query_as().fetch_all(&mut *conn).await?;
-            let mut active_chunk_ids = Vec::with_capacity(rows.len());
-            for (id, kind, creators_json, release_year) in rows {
-                let creators: Vec<String> =
-                    serde_json::from_str(&creators_json).unwrap_or_default();
-                active_chunk_ids.push(id.clone());
-                meta.insert(id, (kind, creators, release_year));
-            }
-            if active_chunk_ids.is_empty() {
-                continue;
-            }
+                ")",
+            )
+            .await?;
+        let mut active_ids = Vec::with_capacity(rows.len());
+        for (id, kind, creators_json, release_year) in rows {
+            let creators: Vec<String> = serde_json::from_str(&creators_json).unwrap_or_default();
+            active_ids.push(id.clone());
+            meta.insert(id, (kind, creators, release_year));
+        }
+        if active_ids.is_empty() {
+            return Ok((meta, statuses, by_col));
+        }
 
-            let mut sqb = QueryBuilder::<Sqlite>::new(
+        let st_rows: Vec<(String, crate::db::types::ConsumptionStatus)> =
+            crate::db::query_util::fetch_chunked_by_ids(
+                &mut *conn,
+                &active_ids,
                 "SELECT DISTINCT entry_id, status FROM consumption_log WHERE entry_id IN (",
-            );
-            let mut status_sep = sqb.separated(", ");
-            for id in &active_chunk_ids {
-                status_sep.push_bind(id);
-            }
-            status_sep.push_unseparated(")");
-            let st_rows: Vec<(String, crate::db::types::ConsumptionStatus)> =
-                sqb.build_query_as().fetch_all(&mut *conn).await?;
-            for (eid, st) in st_rows {
-                statuses.entry(eid).or_default().push(st);
-            }
+                ")",
+            )
+            .await?;
+        for (eid, st) in st_rows {
+            statuses.entry(eid).or_default().push(st);
+        }
 
-            let mut mqb = QueryBuilder::<Sqlite>::new(
-                "SELECT collection_id, entry_id FROM collection_entries WHERE entry_id IN (",
-            );
-            let mut mem_sep = mqb.separated(", ");
-            for id in &active_chunk_ids {
-                mem_sep.push_bind(id);
-            }
-            mem_sep.push_unseparated(")");
-            let mem_rows: Vec<(String, String)> =
-                mqb.build_query_as().fetch_all(&mut *conn).await?;
-            for (cid, eid) in mem_rows {
-                by_col.entry(cid).or_default().push(eid);
-            }
+        let mem_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut *conn,
+            &active_ids,
+            "SELECT collection_id, entry_id FROM collection_entries WHERE entry_id IN (",
+            ")",
+        )
+        .await?;
+        for (cid, eid) in mem_rows {
+            by_col.entry(cid).or_default().push(eid);
         }
         Ok((meta, statuses, by_col))
     }
@@ -1321,23 +1226,17 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         entry_ids: &[String],
     ) -> CatalogResult<HashSet<(String, String)>> {
-        let mut pairs = HashSet::new();
-        for chunk in entry_ids.chunks(450) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT ce.collection_id, ce.entry_id
-                 FROM collection_entries ce
-                 JOIN entries e ON e.id = ce.entry_id
-                 WHERE e.merged_into_id IS NULL AND ce.entry_id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id);
-            }
-            sep.push_unseparated(")");
-            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            pairs.extend(rows);
-        }
-        Ok(pairs)
+        let rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut *conn,
+            entry_ids,
+            "SELECT ce.collection_id, ce.entry_id
+             FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             WHERE e.merged_into_id IS NULL AND ce.entry_id IN (",
+            ")",
+        )
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 }
 
@@ -1353,11 +1252,6 @@ fn extract_simple_consumed_kind_rule(rule_json: Option<&str>) -> Option<EntryKin
     } else {
         None
     }
-}
-
-pub(super) fn creators_json_matches_needle(creators_json: &str, lower_needle: &str) -> bool {
-    let creators: Vec<String> = serde_json::from_str(creators_json).unwrap_or_default();
-    creators.iter().any(|c| c.to_lowercase().contains(lower_needle))
 }
 
 fn with_want_notes(base: Option<serde_json::Value>, note_text: &str) -> serde_json::Value {
@@ -1435,9 +1329,9 @@ pub(super) fn append_dynamic_rule_sql_filters_opts(
     }
     if let Some(consumed_flag) = rule.consumed {
         if consumed_flag {
-            qb.push(" AND EXISTS (SELECT 1 FROM consumption_log cl WHERE cl.entry_id = e.id AND cl.status = 'consumed')");
+            qb.push(" AND ").push(crate::db::entries_core::IS_CONSUMED_ENTRY_SQL);
         } else {
-            qb.push(" AND NOT EXISTS (SELECT 1 FROM consumption_log cl WHERE cl.entry_id = e.id AND cl.status = 'consumed')");
+            qb.push(" AND NOT ").push(crate::db::entries_core::IS_CONSUMED_ENTRY_SQL);
         }
     }
     if let Some(st) = rule.status {
@@ -1448,6 +1342,64 @@ pub(super) fn append_dynamic_rule_sql_filters_opts(
     if let Some(yr) = rule.release_year {
         qb.push(" AND e.release_year = ").push_bind(yr);
     }
+    if let Some(creator_needle) = rule.creator.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM json_each(\
+             CASE WHEN json_valid(e.creators_json) THEN \
+             CASE WHEN json_type(e.creators_json) = 'array' THEN e.creators_json ELSE '[]' END \
+             ELSE '[]' END) jc WHERE jc.type = 'text' AND ",
+        );
+        if creator_needle.is_ascii() {
+            let lower_pat = format!(
+                "%{}%",
+                crate::db::escape_like_literal(&creator_needle.to_ascii_lowercase())
+            );
+            qb.push("LOWER(jc.value) LIKE ").push_bind(lower_pat).push(" ESCAPE '\\')");
+        } else {
+            let glob_pat = build_unicode_case_insensitive_glob_pattern(creator_needle);
+            qb.push("jc.value GLOB ").push_bind(glob_pat).push(")");
+        }
+    }
+}
+
+/// Builds a SQLite `GLOB` substring pattern (`*...*`) that matches `needle` case-insensitively
+/// across Unicode code points (SQLite's built-in `LOWER()` / `LIKE` only folds ASCII `A-Z`).
+///
+/// Escapes `GLOB` metacharacters (`*`, `?`, `[`) as `[*]`, `[?]`, `[[]` and emits `[<upper><lower>]`
+/// character classes for cased code points so SQLite's UTF-8-aware `GLOB` matches mixed-case
+/// Cyrillic, Greek, and multi-diacritic Latin names with the same semantics as
+/// [`roche_core::domain::matches_dynamic_collection_rule`].
+fn build_unicode_case_insensitive_glob_pattern(needle: &str) -> String {
+    let lower = needle.to_lowercase();
+    let mut pat = String::with_capacity(lower.len().saturating_mul(4).saturating_add(2));
+    pat.push('*');
+    for ch in lower.chars() {
+        match ch {
+            '*' => pat.push_str("[*]"),
+            '?' => pat.push_str("[?]"),
+            '[' => pat.push_str("[[]"),
+            'σ' | 'ς' => pat.push_str("[Σσς]"),
+            'ß' => pat.push_str("[ẞß]"),
+            _ => {
+                let mut upper_iter = ch.to_uppercase();
+                let first_upper = upper_iter.next();
+                let is_single_distinct_upper =
+                    first_upper.is_some_and(|u| u != ch) && upper_iter.next().is_none();
+                if let Some(u) = first_upper
+                    && is_single_distinct_upper
+                {
+                    pat.push('[');
+                    pat.push(u);
+                    pat.push(ch);
+                    pat.push(']');
+                } else {
+                    pat.push(ch);
+                }
+            }
+        }
+    }
+    pat.push('*');
+    pat
 }
 
 pub fn derive_manual_collection_slug_and_id(

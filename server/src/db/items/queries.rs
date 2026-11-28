@@ -56,29 +56,28 @@ impl ItemRepo<'_> {
             return Ok(HashSet::new());
         }
 
-        let mut existing = HashSet::with_capacity(unique_ids.len());
-        for chunk in unique_ids.chunks(500) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT i.id
-                 FROM entries i
-                 LEFT JOIN entry_state es ON es.entry_id = i.id
-                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
-                 WHERE i.id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(*id);
-            }
-            qb.push(") AND i.merged_into_id IS NULL AND ").push(IS_LIVE_ITEM_SQL);
-            if require_source_or_content {
-                qb.push(
-                    " AND (i.url IS NOT NULL OR NULLIF(TRIM(ec.content_html), '') IS NOT NULL OR EXISTS (SELECT 1 FROM entry_media em WHERE em.entry_id = i.id AND em.local_path IS NOT NULL))",
-                );
-            }
-            let found: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
-            existing.extend(found);
-        }
-        Ok(existing)
+        let mut conn = self.pool.acquire().await?;
+        let suffix = if require_source_or_content {
+            format!(
+                ") AND i.merged_into_id IS NULL AND {IS_LIVE_ITEM_SQL} \
+                 AND (i.url IS NOT NULL OR NULLIF(TRIM(ec.content_html), '') IS NOT NULL \
+                 OR EXISTS (SELECT 1 FROM entry_media em WHERE em.entry_id = i.id AND em.local_path IS NOT NULL))"
+            )
+        } else {
+            format!(") AND i.merged_into_id IS NULL AND {IS_LIVE_ITEM_SQL}")
+        };
+        let found: Vec<String> = crate::db::query_util::fetch_chunked_scalar_by_ids(
+            &mut conn,
+            &unique_ids,
+            "SELECT i.id
+             FROM entries i
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.id IN (",
+            &suffix,
+        )
+        .await?;
+        Ok(found.into_iter().collect())
     }
 
     pub async fn list(
@@ -261,10 +260,10 @@ impl ItemRepo<'_> {
             .push(")");
         }
         if let Some(ct) = filter.content_type {
-            qb.push(
-                " AND COALESCE(ec.content_type, CASE i.kind WHEN 'video' THEN 'video' WHEN 'paper' THEN 'paper' WHEN 'podcast_episode' THEN 'audio' ELSE 'article' END) = ",
-            )
-            .push_bind(ct);
+            qb.push(" AND ")
+                .push(crate::db::entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL)
+                .push(" = ")
+                .push_bind(ct);
         }
         if let Some(podcast_only) = filter.podcast_only {
             if podcast_only {

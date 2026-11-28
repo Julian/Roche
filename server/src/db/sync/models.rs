@@ -372,15 +372,10 @@ impl PreparedSyncEntry {
             .filter(|s| !s.is_empty());
         let arxiv_id = rec.url.as_deref().and_then(extract_arxiv_id);
 
-        let base_content_type = rec.content.as_ref().map_or_else(
-            || match rec.kind {
-                EntryKind::Video => ContentType::Video,
-                EntryKind::Paper => ContentType::Paper,
-                EntryKind::PodcastEpisode => ContentType::Audio,
-                _ => ContentType::Article,
-            },
-            |c| c.content_type,
-        );
+        let base_content_type = rec
+            .content
+            .as_ref()
+            .map_or_else(|| rec.kind.default_reader_content_type(), |c| c.content_type);
 
         let clean_audio_url = rec
             .content
@@ -438,5 +433,63 @@ impl PreparedSyncEntry {
             .filter(|s| !s.is_empty())
             .and_then(|u| crate::util::url_guard::parse_public_url(u).ok().map(String::from));
         Self::from_sanitized_fields(rec, parsed_url, clean_html, clean_summary, clean_thumb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    fn sample_record(kind: EntryKind, url: &str) -> SyncEntryRecord {
+        let now = Utc::now();
+        SyncEntryRecord {
+            id: "entry-1".to_owned(),
+            kind,
+            title: "Sample".to_owned(),
+            creators: Vec::new(),
+            url: Some(url.to_owned()),
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            merged_into_id: None,
+            created_at: Some(now),
+            updated_at: Some(now),
+            hlc: "000000000000001-0000-peer".to_owned(),
+            identifiers: Vec::new(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: None,
+        }
+    }
+
+    #[test]
+    fn non_reader_audio_catalog_kinds_do_not_synthesize_audio_content() {
+        for kind in [EntryKind::Song, EntryKind::Album, EntryKind::Podcast] {
+            let prepared = PreparedSyncEntry::from_pre_cleaned_record(sample_record(
+                kind,
+                "https://cdn.example.org/track.mp3",
+            ));
+            assert_eq!(
+                prepared.resolved_content_type,
+                ContentType::Article,
+                "{kind:?} without explicit content must not default to ContentType::Audio"
+            );
+            assert!(
+                prepared.clean_audio_url.is_none(),
+                "{kind:?} without explicit content must not synthesize clean_audio_url"
+            );
+        }
+
+        let episode = PreparedSyncEntry::from_pre_cleaned_record(sample_record(
+            EntryKind::PodcastEpisode,
+            "https://cdn.example.org/episode.mp3",
+        ));
+        assert_eq!(episode.resolved_content_type, ContentType::Audio);
+        assert_eq!(episode.clean_audio_url.as_deref(), Some("https://cdn.example.org/episode.mp3"));
     }
 }

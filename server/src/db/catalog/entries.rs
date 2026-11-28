@@ -258,24 +258,21 @@ impl CatalogRepo<'_> {
         }
 
         let mut out = HashMap::with_capacity(seen.len());
+        let mut conn = self.pool.acquire().await?;
 
         // Fast indexed lookup via `idx_entries_kind_lower_title_id` for ASCII/exact-case titles.
-        for chunk in ascii_lower_keys.chunks(450) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT title, id FROM entries
-                 WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for key in chunk {
-                sep.push_bind(key);
-            }
-            sep.push_unseparated(") ORDER BY updated_at DESC");
-            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(self.pool).await?;
-            for (title, id) in rows {
-                let lower_title = title.trim().to_lowercase();
-                if seen.contains(&lower_title) {
-                    out.entry(lower_title).or_insert(id);
-                }
+        let lower_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut conn,
+            &ascii_lower_keys,
+            "SELECT title, id FROM entries
+             WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) IN (",
+            ") ORDER BY updated_at DESC",
+        )
+        .await?;
+        for (title, id) in lower_rows {
+            let lower_title = title.trim().to_lowercase();
+            if seen.contains(&lower_title) {
+                out.entry(lower_title).or_insert(id);
             }
         }
 
@@ -286,22 +283,18 @@ impl CatalogRepo<'_> {
             .filter(|(lower, id)| !out.contains_key(lower.as_str()) && !id.is_empty())
             .map(|(_, id)| id.as_str())
             .collect();
-        for chunk in remaining_det_ids.chunks(450) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT title, id FROM entries
-                 WHERE kind = 'artist' AND merged_into_id IS NULL AND id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(*id);
-            }
-            sep.push_unseparated(")");
-            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(self.pool).await?;
-            for (title, id) in rows {
-                let lower_title = title.trim().to_lowercase();
-                if seen.contains(&lower_title) {
-                    out.entry(lower_title).or_insert(id);
-                }
+        let det_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut conn,
+            &remaining_det_ids,
+            "SELECT title, id FROM entries
+             WHERE kind = 'artist' AND merged_into_id IS NULL AND id IN (",
+            ")",
+        )
+        .await?;
+        for (title, id) in det_rows {
+            let lower_title = title.trim().to_lowercase();
+            if seen.contains(&lower_title) {
+                out.entry(lower_title).or_insert(id);
             }
         }
 
@@ -318,7 +311,7 @@ impl CatalogRepo<'_> {
                  WHERE kind = 'artist' AND merged_into_id IS NULL AND title GLOB '*[^ -~]*'
                  ORDER BY updated_at DESC",
             )
-            .fetch_all(self.pool)
+            .fetch_all(&mut *conn)
             .await?;
             for (title, id) in rows {
                 let lower_title = title.trim().to_lowercase();
@@ -1519,20 +1512,15 @@ impl CatalogRepo<'_> {
         }
         let ids: Vec<&str> = raw_rows.iter().map(|r| r.id.as_str()).collect();
         let mut ident_map: BTreeMap<String, Vec<EntryIdentifier>> = BTreeMap::new();
-        for chunk in ids.chunks(400) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT entry_id, scheme, value FROM entry_identifiers WHERE entry_id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(*id);
-            }
-            sep.push_unseparated(") ORDER BY scheme ASC, value ASC");
-            let rows: Vec<(String, String, String)> =
-                qb.build_query_as().fetch_all(&mut *conn).await?;
-            for (eid, scheme, value) in rows {
-                ident_map.entry(eid).or_default().push(EntryIdentifier { scheme, value });
-            }
+        let rows: Vec<(String, String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut *conn,
+            &ids,
+            "SELECT entry_id, scheme, value FROM entry_identifiers WHERE entry_id IN (",
+            ") ORDER BY scheme ASC, value ASC",
+        )
+        .await?;
+        for (eid, scheme, value) in rows {
+            ident_map.entry(eid).or_default().push(EntryIdentifier { scheme, value });
         }
 
         Ok(raw_rows
@@ -1551,21 +1539,13 @@ impl CatalogRepo<'_> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut raw_rows = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(400) {
-            let mut qb = QueryBuilder::<Sqlite>::new(concat!(
-                "SELECT ",
-                raw_entry_columns!(),
-                " FROM entries WHERE id IN ("
-            ));
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id);
-            }
-            sep.push_unseparated(")");
-            let rows: Vec<RawEntryRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            raw_rows.extend(rows);
-        }
+        let raw_rows: Vec<RawEntryRow> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut *conn,
+            ids,
+            concat!("SELECT ", raw_entry_columns!(), " FROM entries WHERE id IN ("),
+            ")",
+        )
+        .await?;
         let hydrated = Self::hydrate_entries_in_tx(&mut *conn, raw_rows).await?;
         Ok(hydrated.into_iter().map(|e| (e.id.clone(), e)).collect())
     }

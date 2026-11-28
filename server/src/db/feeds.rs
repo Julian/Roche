@@ -4,9 +4,9 @@ use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result,
-    EntryKind, FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams},
+    ActivityAction, ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind,
+    FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
+    entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
     sync::{
         MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, canonicalize_sync_url, deterministic_feed_id,
         deterministic_item_id, feed_natural_key, item_natural_key, normalize_consecutive_failures,
@@ -227,34 +227,6 @@ pub(super) struct NewFeedRow<'a> {
     pub updated_at: DateTime<Utc>,
     pub entry_hlc: Option<&'a str>,
     pub feed_hlc: Option<&'a str>,
-}
-
-pub(super) async fn resolve_dedup_entry_id(
-    conn: &mut SqliteConnection,
-    det_id: &str,
-    canon_url: &str,
-    arxiv_id: Option<&str>,
-) -> std::result::Result<Option<String>, sqlx::Error> {
-    if let Some(found) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, det_id).await? {
-        return Ok(Some(found));
-    }
-
-    if let Some(aid) = arxiv_id
-        && let Some(raw_id) =
-            entries_core::find_entry_id_by_identifier_in_tx(&mut *conn, "arxiv", aid).await?
-        && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
-    {
-        return Ok(Some(canon));
-    }
-
-    if let Some(raw_id) =
-        entries_core::find_entry_id_by_identifier_in_tx(&mut *conn, "url", canon_url).await?
-        && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
-    {
-        return Ok(Some(canon));
-    }
-
-    Ok(None)
 }
 
 #[derive(sqlx::FromRow)]
@@ -1614,7 +1586,6 @@ impl<'a> FeedRepo<'a> {
 
         let new_creators_json = crate::db::serialize_creators_json(&item.creators);
         let thumb_ref = item.thumbnail_url.as_deref();
-        let creators_ref = new_creators_json.as_deref();
         let podcast_audio_ref = if parent_feed_type == Some(FeedType::Podcast) {
             item.audio_url.as_deref()
         } else {
@@ -1624,16 +1595,20 @@ impl<'a> FeedRepo<'a> {
         let mut changed = false;
         let needs_entry_meta_backfill = snapshot.is_none_or(|s| {
             (thumb_ref.is_some() && !s.has_thumb)
-                || (creators_ref.is_some() && !s.has_creators)
+                || (new_creators_json.is_some() && !s.has_creators)
                 || (podcast_audio_ref.is_some() && s.kind == EntryKind::Article)
         });
         let entry_hlc_bumped = if needs_entry_meta_backfill {
-            Self::backfill_poll_entry_metadata_in_tx(
+            entries_core::backfill_entry_metadata_in_tx(
                 tx,
                 existing_id,
-                thumb_ref,
-                creators_ref,
-                podcast_audio_ref,
+                &EntryMetadataBackfill {
+                    creators_json: new_creators_json,
+                    thumbnail_url: thumb_ref,
+                    promote_article_to_kind: podcast_audio_ref.map(|_| EntryKind::PodcastEpisode),
+                    respect_user_edits: true,
+                    ..EntryMetadataBackfill::default()
+                },
                 now,
             )
             .await?
@@ -1695,13 +1670,7 @@ impl<'a> FeedRepo<'a> {
         }
 
         if changed && !entry_hlc_bumped {
-            let backfill_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(now)
-                .bind(&backfill_hlc)
-                .bind(existing_id)
-                .execute(tx.conn())
-                .await?;
+            entries_core::touch_entry_with_hlc_in_tx(tx, existing_id, now).await?;
         }
 
         if changed {
@@ -1715,43 +1684,6 @@ impl<'a> FeedRepo<'a> {
             .await?;
         }
         Ok(())
-    }
-
-    async fn backfill_poll_entry_metadata_in_tx(
-        tx: &mut WriteTx<'_>,
-        existing_id: &str,
-        thumb_ref: Option<&str>,
-        creators_ref: Option<&str>,
-        podcast_audio_ref: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> std::result::Result<bool, sqlx::Error> {
-        let entry_hlc = tx.next_hlc().await?;
-        let entry_res = sqlx::query(
-            "UPDATE entries
-             SET thumbnail_url = COALESCE(thumbnail_url, ?),
-                 creators_json = CASE WHEN creators_json = '[]' AND ? IS NOT NULL THEN ? ELSE creators_json END,
-                 kind = CASE WHEN ? IS NOT NULL AND kind = 'article' THEN 'podcast_episode' ELSE kind END,
-                 updated_at = ?,
-                 hlc = ?
-             WHERE id = ?
-               AND json_extract(metadata_json, '$.edited_hlc') IS NULL
-               AND ((thumbnail_url IS NULL AND ? IS NOT NULL)
-                    OR (creators_json = '[]' AND ? IS NOT NULL)
-                    OR (kind = 'article' AND ? IS NOT NULL))",
-        )
-        .bind(thumb_ref)
-        .bind(creators_ref)
-        .bind(creators_ref)
-        .bind(podcast_audio_ref)
-        .bind(now)
-        .bind(&entry_hlc)
-        .bind(existing_id)
-        .bind(thumb_ref)
-        .bind(creators_ref)
-        .bind(podcast_audio_ref)
-        .execute(tx.conn())
-        .await?;
-        Ok(entry_res.rows_affected() > 0)
     }
 
     async fn backfill_poll_html_content_in_tx(
