@@ -3,6 +3,7 @@ mod boards;
 mod catalog;
 mod error;
 mod feeds;
+mod http_media;
 mod items;
 mod media;
 mod sync;
@@ -426,8 +427,7 @@ impl ApiRoutes {
 
     async fn attach_security_headers(req: Request, next: Next) -> Response {
         let peer_addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
-        let forwarded_https =
-            crate::util::http_security::is_forwarded_https(peer_addr, req.headers());
+        let forwarded_https = crate::web::auth::is_forwarded_https(peer_addr, req.headers());
         let mut resp = next.run(req).await;
         let headers = resp.headers_mut();
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -462,7 +462,7 @@ impl ApiRoutes {
         // Otherwise accept a scoped browser `web_sessions` cookie (with strict CSRF verification
         // on all state-changing methods).
         let peer_addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0);
-        let secure = crate::util::http_security::is_forwarded_https(peer_addr, req.headers());
+        let secure = crate::web::auth::is_forwarded_https(peer_addr, req.headers());
         let Some(raw_token) =
             crate::web::auth::authenticate_request_session(&service, req.headers(), secure).await
         else {

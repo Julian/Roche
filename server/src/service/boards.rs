@@ -10,21 +10,23 @@ use roche_core::{
     classify::classify_url,
     identity::canonicalize_sync_url,
     media_urls::{extract_arxiv_id, is_valid_arxiv_id},
-    url_guard::{SsrfBlockedError, parse_public_url, validate_public_url},
+    url_guard::{SsrfBlockedError, parse_public_url},
 };
 use serde::Serialize;
 use url::Url;
 
-use super::{ActiveRefreshGuard, AppError, RocheService};
+use super::{
+    ActiveRefreshGuard, AppError, RocheService,
+    enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+};
 use crate::{
-    content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
+    content::{HtmlSanitizer, HttpFetchError, document::fetch_arxiv_atom_record},
     db::{
         Board, BoardItem, BoardItemState, BoardItemView, BoardPromoteAction, BoardPromoteContent,
         Item,
     },
     domain::ContentType,
-    feeds::ArxivParser,
-    ingest::{BoardIngester, FeedFetcher, FeedIngester, PollError, board_poll_lock_key},
+    ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, PollError, board_poll_lock_key},
     util::clock::now_utc,
 };
 
@@ -795,7 +797,12 @@ impl BoardService<'_> {
             Ok(Ok(Some(html))) => html,
             Ok(Ok(None)) => return Err(BoardReaderFallbackReason::Unextractable),
             Ok(Err(err)) => {
-                if err.to_string().contains("application/pdf") {
+                if err.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<HttpFetchError>()
+                        .is_some_and(HttpFetchError::is_pdf_content_type)
+                }) || err.to_string().contains("application/pdf")
+                {
                     return Err(BoardReaderFallbackReason::Pdf);
                 }
                 return Err(BoardReaderFallbackReason::FetchFailed);
@@ -826,30 +833,18 @@ impl BoardService<'_> {
         &self,
         arxiv_id: &str,
     ) -> Result<CachedBoardReaderSnapshot, BoardReaderFallbackReason> {
-        let api_url =
-            Url::parse_with_params("https://export.arxiv.org/api/query", &[("id_list", arxiv_id)])
-                .map_err(|_| BoardReaderFallbackReason::Paper)?;
-        validate_public_url(&api_url).map_err(|_| BoardReaderFallbackReason::Paper)?;
-        let xml = tokio::time::timeout(
-            Duration::from_secs(10),
-            self.service.fetcher.fetch_feed(&api_url),
-        )
-        .await
-        .map_err(|_| BoardReaderFallbackReason::Paper)?
-        .map_err(|_| BoardReaderFallbackReason::Paper)?;
-        let parsed = tokio::task::spawn_blocking(move || ArxivParser::parse(&xml))
+        let adapter =
+            FeedFetcherTextAdapter::with_timeout(&self.service.fetcher, Duration::from_secs(10));
+        let record = fetch_arxiv_atom_record(arxiv_id, &adapter)
             .await
-            .map_err(|_| BoardReaderFallbackReason::Paper)?
-            .map_err(|_| BoardReaderFallbackReason::Paper)?;
-        let paper = parsed.items.into_iter().next().ok_or(BoardReaderFallbackReason::Paper)?;
-        let abstract_html =
-            format_arxiv_abstract_html(&paper.summary).ok_or(BoardReaderFallbackReason::Paper)?;
-        let summary_text = HtmlSanitizer::plain_text_truncate(&paper.summary, MAX_SUMMARY_CHARS);
-        let summary = (!summary_text.is_empty()).then_some(summary_text);
-        let author = (!paper.authors.is_empty()).then(|| paper.authors.join(", "));
+            .ok_or(BoardReaderFallbackReason::Paper)?;
+        let abstract_html = format_arxiv_abstract_html(&record.raw_summary)
+            .ok_or(BoardReaderFallbackReason::Paper)?;
+        let author =
+            (!record.metadata.authors.is_empty()).then(|| record.metadata.authors.join(", "));
         Ok(CachedBoardReaderSnapshot {
             author,
-            summary,
+            summary: record.metadata.summary,
             content_html: Some(abstract_html),
             thumbnail_url: None,
         })
@@ -864,78 +859,25 @@ impl BoardService<'_> {
         run_media_ingest: bool,
     ) {
         let arxiv_id = extract_arxiv_id(item_url.as_str());
-        if let Some(ref aid) = arxiv_id
-            && is_valid_arxiv_id(aid)
-            && let Ok(api_url) =
-                Url::parse_with_params("https://export.arxiv.org/api/query", &[("id_list", aid)])
-            && validate_public_url(&api_url).is_ok()
-            && let Ok(Ok(xml)) =
-                tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_feed(&api_url))
-                    .await
-            && let Ok(Ok(parsed)) =
-                tokio::task::spawn_blocking(move || ArxivParser::parse(&xml)).await
-            && let Some(paper) = parsed.items.into_iter().next()
-        {
-            let clean_title = paper.title.split_whitespace().collect::<Vec<_>>().join(" ");
-            let clean_summary =
-                HtmlSanitizer::plain_text_truncate(&paper.summary, MAX_SUMMARY_CHARS);
-            let _ = service
-                .db
-                .items()
-                .apply_background_enrichment(
-                    entry_id,
-                    (!clean_title.is_empty()).then_some(clean_title.as_str()),
-                    &paper.authors,
-                    paper.published_at,
-                    (!clean_summary.is_empty()).then_some(clean_summary.as_str()),
-                    None,
-                    None,
-                )
-                .await;
-        }
+        let html_policy = if needs_html && arxiv_id.is_none() {
+            HtmlEnrichPolicy::FullSnapshot
+        } else {
+            HtmlEnrichPolicy::Skip
+        };
 
-        if needs_html
-            && arxiv_id.is_none()
-            && let Ok(Ok(Some(raw_html))) =
-                tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_html(item_url))
-                    .await
-        {
-            let base_url = item_url.clone();
-            if let Ok(snapshot) = tokio::task::spawn_blocking(move || {
-                HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
-            })
-            .await
-            {
-                let body_html = (!snapshot.content_html.trim().is_empty())
-                    .then_some(snapshot.content_html.as_str());
-                let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
-                    title: snapshot.title,
-                    authors: snapshot.authors,
-                    published_at: snapshot.published_at,
-                    release_year: snapshot.release_year,
-                    summary: snapshot.summary,
-                    doi: snapshot.doi,
-                    arxiv_id: None,
-                    isbn: snapshot.isbn,
-                };
-                let _ = service
-                    .db
-                    .items()
-                    .apply_document_enrichment(
-                        entry_id,
-                        &doc_meta,
-                        snapshot.thumbnail_url.as_deref(),
-                        body_html,
-                        false,
-                    )
-                    .await;
-            }
-        }
-
-        if run_media_ingest {
-            let ctx = service.media_ingest_context();
-            FeedIngester::ingest_item_media(&ctx, entry_id, content_type, item_url).await;
-        }
+        enrich_saved_item_in_background(
+            service,
+            SavedItemBackgroundEnrichSpec {
+                item_id: entry_id,
+                item_url,
+                content_type,
+                arxiv_id: arxiv_id.as_deref(),
+                html_policy,
+                lookup_doi_via_enricher: false,
+                run_media_ingest,
+            },
+        )
+        .await;
     }
 
     fn validate_poll_interval(&self, interval: i64) -> Result<(), AppError> {

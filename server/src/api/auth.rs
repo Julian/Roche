@@ -11,13 +11,12 @@ use serde::{Deserialize, Serialize};
 use super::error::{ApiError, ProblemJson, ProblemPath};
 use crate::{
     service::RocheService,
-    util::http_security::is_forwarded_https,
     web::auth::{
         AuthenticatedWebSession, HOST_SESSION_COOKIE_NAME, append_clear_flash_cookies_on_logout,
         append_clear_logged_out_cookies, append_clear_session_cookies, append_logged_out_cookie,
         append_session_set_cookies, authenticate_request_session, extract_last_forwarded_for,
-        extract_named_cookie, extract_single_tailscale_login, is_same_origin_post,
-        verified_tailscale_login,
+        extract_named_cookie, extract_single_tailscale_login, is_forwarded_https,
+        is_same_origin_post, verified_tailscale_login,
     },
 };
 

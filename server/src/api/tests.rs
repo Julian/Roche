@@ -13,11 +13,11 @@ use url::Url;
 
 use super::ApiRoutes;
 use crate::{
+    api::http_media::{ByteRangeParse, parse_byte_range},
     auth::{pairing::PairingManager, tokens::TokenManager},
     db::{Db, ReadAtPatch},
     ingest::FeedFetcher,
     service::RocheService,
-    util::http_media::{ByteRangeParse, parse_byte_range},
 };
 
 #[derive(Clone)]

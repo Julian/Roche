@@ -22,7 +22,9 @@ use url::Url;
 
 use crate::{
     content::{
-        ConditionalTextResponse, HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, classify_url,
+        ConditionalTextResponse, HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetcher,
+        classify_url,
+        document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url,
     },
     db::{Db, Feed, FeedRepo, PollBatch, PollItemCandidate},
@@ -35,8 +37,45 @@ use crate::{
 const MAX_FEED_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 const MAX_HTML_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
+const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MAX_ITEMS_PER_POLL: usize = 500;
+
+/// Adapts any [`FeedFetcher`] to [`TextFetcher`] so lower-layer document metadata and arXiv
+/// resolvers can reuse the active feed fetcher in both production and unit tests without depending
+/// on `service::*`.
+pub struct FeedFetcherTextAdapter<'a, F: FeedFetcher> {
+    fetcher: &'a F,
+    timeout: Duration,
+}
+
+impl<'a, F: FeedFetcher> FeedFetcherTextAdapter<'a, F> {
+    #[must_use]
+    pub const fn new(fetcher: &'a F) -> Self {
+        Self { fetcher, timeout: DEFAULT_TEXT_FETCH_TIMEOUT }
+    }
+
+    #[must_use]
+    pub const fn with_timeout(fetcher: &'a F, timeout: Duration) -> Self {
+        Self { fetcher, timeout }
+    }
+}
+
+impl<F: FeedFetcher> TextFetcher for FeedFetcherTextAdapter<'_, F> {
+    fn fetch_text<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let text = tokio::time::timeout(self.timeout, self.fetcher.fetch_feed(url))
+                .await
+                .ok()
+                .and_then(Result::ok)?;
+            (text.len() <= max_bytes).then_some(text)
+        })
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum PollError {
@@ -172,7 +211,7 @@ impl HttpFeedFetcher {
 
 impl FeedFetcher for HttpFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
-        self.client.fetch_text(url, MAX_FEED_BYTES).await
+        Ok(self.client.fetch_text(url, MAX_FEED_BYTES).await?)
     }
 
     async fn fetch_feed_conditional(
@@ -193,11 +232,11 @@ impl FeedFetcher for HttpFeedFetcher {
     }
 
     async fn fetch_html(&self, url: &Url) -> Result<Option<String>> {
-        self.client.fetch_html_text(url, MAX_HTML_BYTES).await.map(Some)
+        Ok(Some(self.client.fetch_html_text(url, MAX_HTML_BYTES).await?))
     }
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
-        self.client.fetch_pdf_bytes(url, MAX_PDF_BYTES).await.map(Some)
+        Ok(Some(self.client.fetch_pdf_bytes(url, MAX_PDF_BYTES).await?))
     }
 }
 
@@ -520,28 +559,22 @@ impl FeedIngester {
                                 .validate_path_async(std::path::Path::new(&rel_path))
                                 .await
                                 .ok();
-                            let adapter =
-                                crate::service::enrich::FeedFetcherTextAdapter(ctx.fetcher);
-                            let meta = crate::service::enrich::discover_pdf_metadata_from_bytes(
+                            let adapter = FeedFetcherTextAdapter::new(ctx.fetcher);
+                            let meta = discover_pdf_metadata_from_bytes(
                                 bytes.clone(),
                                 saved_path.clone(),
                                 Some(url.as_str().to_owned()),
                                 Some(&adapter),
                             )
                             .await;
-                            let mut reflow_html = if let Some(aid) = meta.arxiv_id.as_deref() {
-                                crate::service::enrich::fetch_arxiv_html5(aid, &adapter).await
-                            } else {
-                                None
-                            };
-                            if reflow_html.is_none() {
-                                reflow_html = crate::content::extract_reflowed_pdf_html(
-                                    saved_path.as_deref(),
-                                    Some(bytes),
-                                    meta.title.as_deref(),
-                                )
-                                .await;
-                            }
+                            let reflow_html = resolve_paper_reader_html(
+                                meta.arxiv_id.as_deref(),
+                                saved_path.as_deref(),
+                                Some(bytes),
+                                meta.title.as_deref(),
+                                Some(&adapter),
+                            )
+                            .await;
                             if !meta.is_empty() || reflow_html.is_some() {
                                 let _ = ctx
                                     .db

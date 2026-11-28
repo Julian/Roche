@@ -539,6 +539,15 @@ impl<'a> CatalogService<'a> {
         Ok(self.repo.list_diary_year_counts_with_kind(status, kind_filter).await?)
     }
 
+    pub async fn diary_month_counts_for_year(
+        &self,
+        year: i32,
+        status: Option<ConsumptionStatus>,
+        kind_filter: DiaryKindFilter,
+    ) -> Result<Vec<(u32, usize)>, AppError> {
+        Ok(self.repo.diary_month_counts_for_year(year, status, kind_filter).await?)
+    }
+
     pub async fn list_diary_kind_summary(
         &self,
         year: Option<i32>,

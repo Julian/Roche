@@ -1830,3 +1830,161 @@ async fn test_list_active_started_entries_edge_cases_and_want_entry_ids_in() {
     assert!(!matched.contains(&tz_finished.id), "up_next must not count as a visible Want queue");
     assert!(!matched.contains(&same_ts_skipped.id));
 }
+
+#[tokio::test]
+async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_year() {
+    use chrono::{TimeZone, Utc};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+
+    let movie = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Stalker".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let book = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Roadside Picnic".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let song = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Track One".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let artist = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Artist),
+            title: "Non-Diary Artist".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    // Jan 2026 consumed movie + Mar 2026 consumed book + Mar 2026 started book
+    catalog
+        .log_consumption(
+            &movie.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap()),
+        )
+        .await
+        .unwrap();
+    catalog
+        .log_consumption(
+            &book.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap()),
+        )
+        .await
+        .unwrap();
+    catalog
+        .log_consumption(
+            &book.id,
+            ConsumptionStatus::Started,
+            None,
+            Some(Utc.with_ymd_and_hms(2026, 3, 2, 12, 0, 0).unwrap()),
+        )
+        .await
+        .unwrap();
+    // Feb 2026 consumed song + Mar 2026 consumed non-diary artist + Dec 2025 movie (prior year)
+    catalog
+        .log_consumption(
+            &song.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(Utc.with_ymd_and_hms(2026, 2, 20, 12, 0, 0).unwrap()),
+        )
+        .await
+        .unwrap();
+    catalog
+        .log_consumption(
+            &artist.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(Utc.with_ymd_and_hms(2026, 3, 22, 12, 0, 0).unwrap()),
+        )
+        .await
+        .unwrap();
+    catalog
+        .log_consumption(
+            &movie.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(Utc.with_ymd_and_hms(2025, 12, 31, 23, 59, 59).unwrap()),
+        )
+        .await
+        .unwrap();
+
+    // DefaultNonSong excludes Song & non-diary Artist
+    assert_eq!(
+        catalog
+            .diary_month_counts_for_year(
+                2026,
+                Some(ConsumptionStatus::Consumed),
+                DiaryKindFilter::DefaultNonSong,
+            )
+            .await
+            .unwrap(),
+        vec![(1, 1), (3, 1)]
+    );
+    // Status = None includes Started in March
+    assert_eq!(
+        catalog
+            .diary_month_counts_for_year(2026, None, DiaryKindFilter::DefaultNonSong)
+            .await
+            .unwrap(),
+        vec![(1, 1), (3, 2)]
+    );
+    // Only(Song) drives from consumption_log and sees Feb only
+    assert_eq!(
+        catalog
+            .diary_month_counts_for_year(
+                2026,
+                Some(ConsumptionStatus::Consumed),
+                DiaryKindFilter::Only(EntryKind::Song),
+            )
+            .await
+            .unwrap(),
+        vec![(2, 1)]
+    );
+    // All includes Song + Movie + Book but still excludes non-diary Artist
+    assert_eq!(
+        catalog
+            .diary_month_counts_for_year(
+                2026,
+                Some(ConsumptionStatus::Consumed),
+                DiaryKindFilter::All,
+            )
+            .await
+            .unwrap(),
+        vec![(1, 1), (2, 1), (3, 1)]
+    );
+    // Invalid years rejected cleanly
+    assert!(matches!(
+        catalog
+            .diary_month_counts_for_year(0, None, DiaryKindFilter::DefaultNonSong)
+            .await
+            .unwrap_err(),
+        CatalogError::InvalidInput(_)
+    ));
+    assert!(matches!(
+        catalog
+            .diary_month_counts_for_year(9999, None, DiaryKindFilter::DefaultNonSong)
+            .await
+            .unwrap_err(),
+        CatalogError::InvalidInput(_)
+    ));
+}
