@@ -35,7 +35,11 @@ pub fn validate_public_url(parsed: &Url) -> std::result::Result<(), SsrfBlockedE
         return Err(SsrfBlockedError("URL must include a valid host".to_owned()));
     };
 
-    match host {
+    validate_public_host(&host)
+}
+
+fn validate_public_host(host: &Host<&str>) -> std::result::Result<(), SsrfBlockedError> {
+    match *host {
         Host::Domain(domain) => {
             let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
             if normalized.is_empty() || !normalized.contains('.') {
@@ -73,7 +77,9 @@ pub fn validate_public_url(parsed: &Url) -> std::result::Result<(), SsrfBlockedE
 #[must_use]
 pub fn sanitize_public_http_href(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+    let has_http_scheme = trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"));
+    if !has_http_scheme {
         return None;
     }
     let parsed = Url::parse(trimmed).ok()?;
@@ -83,24 +89,7 @@ pub fn sanitize_public_http_href(raw: &str) -> Option<&str> {
     {
         return None;
     }
-    match parsed.host()? {
-        Host::Domain(domain) => {
-            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
-            if lower.is_empty() || !lower.contains('.') || is_local_or_tailnet_domain(&lower) {
-                return None;
-            }
-        }
-        Host::Ipv4(v4) => {
-            if !is_global_ip(IpAddr::V4(v4)) {
-                return None;
-            }
-        }
-        Host::Ipv6(v6) => {
-            if !is_global_ip(IpAddr::V6(v6)) {
-                return None;
-            }
-        }
-    }
+    validate_public_host(&parsed.host()?).ok()?;
     Some(trimmed)
 }
 
@@ -319,5 +308,27 @@ mod tests {
         assert_eq!(bracket_ipv6_host("127.0.0.1"), "127.0.0.1");
         assert_eq!(bracket_ipv6_host("::1"), "[::1]");
         assert_eq!(bracket_ipv6_host("[::1]"), "[::1]");
+    }
+
+    #[test]
+    fn test_sanitize_public_http_href_accepts_case_insensitive_schemes_and_blocks_ssrf() {
+        assert_eq!(
+            sanitize_public_http_href("  HTTPS://Example.COM/path?a=1  "),
+            Some("HTTPS://Example.COM/path?a=1")
+        );
+        assert_eq!(
+            sanitize_public_http_href("HtTp://example.org:8080/feed"),
+            Some("HtTp://example.org:8080/feed")
+        );
+        assert_eq!(
+            sanitize_public_http_href("HTTPS://[2606:4700:4700::1111]/"),
+            Some("HTTPS://[2606:4700:4700::1111]/")
+        );
+        assert_eq!(sanitize_public_http_href("HTTPS://127.0.0.1/admin"), None);
+        assert_eq!(sanitize_public_http_href("HTTP://user:pass@example.com/"), None);
+        assert_eq!(sanitize_public_http_href("HTTPS://nas.local/"), None);
+        assert_eq!(sanitize_public_http_href("HTTPS://box.tail1234.ts.net/"), None);
+        assert_eq!(sanitize_public_http_href("FTP://example.com/file"), None);
+        assert_eq!(sanitize_public_http_href("javascript:alert(1)"), None);
     }
 }

@@ -192,6 +192,7 @@ pub fn is_latex_operator_word(word: &str) -> bool {
             | "dim"
             | "deg"
             | "ker"
+            | "hom"
             | "arg"
             | "mod"
             | "Pr"

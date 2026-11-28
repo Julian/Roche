@@ -478,15 +478,21 @@ fn extract_embedded_date(line: &str) -> Option<super::ParsedPublicationDate> {
 fn contains_affiliation_keyword(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     AFFILIATION_KEYWORDS.iter().any(|kw| {
-        lower.find(kw).is_some_and(|pos| {
+        let mut search_start = 0;
+        while let Some(rel) = lower[search_start..].find(kw) {
+            let pos = search_start + rel;
             let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
             let after_idx = pos + kw.len();
             let after_ok = after_idx >= lower.len()
                 || kw.ends_with(' ')
                 || kw.ends_with('.')
                 || !lower.as_bytes()[after_idx].is_ascii_alphanumeric();
-            before_ok && after_ok
-        })
+            if before_ok && after_ok {
+                return true;
+            }
+            search_start = pos + 1;
+        }
+        false
     })
 }
 
@@ -746,5 +752,20 @@ fn truncate_clean(s: &str, max_chars: usize) -> String {
         format!("{}…", prefix[..last_space].trim_end())
     } else {
         format!("{}…", prefix.trim_end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_contains_affiliation_keyword_checks_all_occurrences() {
+        assert!(!contains_affiliation_keyword("Alice Smith"));
+        assert!(!contains_affiliation_keyword("Dmitri Ivanov"));
+        assert!(!contains_affiliation_keyword("Margaret Hamilton"));
+        assert!(contains_affiliation_keyword("MIT"));
+        assert!(contains_affiliation_keyword("Alice Smith, MIT"));
+        assert!(contains_affiliation_keyword("University of Sydney"));
     }
 }
