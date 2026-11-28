@@ -1,0 +1,260 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use axum::{Json, extract::State};
+use roche_core::math::render_inline_math_html;
+use serde::{Deserialize, Serialize};
+
+use super::render_title_html_map;
+use crate::{
+    api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+    content::render_summary_paragraphs_html,
+    db::{CollectionSummary, ConsumptionLogView, EntryDetailView},
+    domain::{CollectionRole, ConsumptionStatus, EntryKind},
+    service::{
+        AppError, EntryListAppearance, EntryQueueToggleOutcome, RocheService,
+        enrich::{
+            AlbumTrack, DiscographyAlbum, EnrichService, extract_album_tracks,
+            extract_artist_discography, normalize_album_match_key,
+        },
+    },
+    web::links::{
+        WebExternalLink, collect_web_external_links, extract_entry_tags,
+        load_artist_id_by_lower_name,
+    },
+};
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct EntryDetailRichQuery {
+    #[serde(default)]
+    merge_preview: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct EntryParentListLink {
+    id: String,
+    slug: String,
+    title: String,
+    has_generator: bool,
+    is_editable_manual: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct EntryDetailRichPayload {
+    detail: EntryDetailView,
+    needs_enrich: bool,
+    can_refresh: bool,
+    appearances: Vec<EntryListAppearance>,
+    child_tiers: HashMap<String, char>,
+    has_reader_item: bool,
+    artist_links: HashMap<String, String>,
+    external_links: Vec<WebExternalLink>,
+    tags: Vec<String>,
+    tracks: Vec<AlbumTrack>,
+    external_discography: Vec<DiscographyAlbum>,
+    want_queue_slug: Option<String>,
+    parent_lists: Vec<EntryParentListLink>,
+    available_manual_lists: Vec<CollectionSummary>,
+    title_html: String,
+    summary_html: Option<String>,
+    child_title_html: HashMap<String, String>,
+    merge_preview: Option<EntryDetailView>,
+    merge_preview_error: Option<String>,
+}
+
+#[allow(clippy::too_many_lines)]
+pub(in crate::api) async fn entry_detail_rich_get(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    ProblemQuery(q): ProblemQuery<EntryDetailRichQuery>,
+) -> Result<Json<EntryDetailRichPayload>, ApiError> {
+    let detail = service
+        .catalog()
+        .get_entry_detail(&id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("Entry '{id}' not found")))?;
+
+    let needs_enrich = service.enrich().needs_enrichment(&detail);
+    let can_refresh = EnrichService::can_manual_refresh(&detail);
+
+    let mut relevant_creators: Vec<String> = detail.entry.creators.clone();
+    relevant_creators.extend(detail.children.iter().flat_map(|c| c.creators.iter().cloned()));
+    relevant_creators.extend(detail.parents.iter().flat_map(|p| p.creators.iter().cloned()));
+
+    let catalog = service.catalog();
+    let items = service.items();
+    let (artist_links, appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
+        load_artist_id_by_lower_name(&service, &relevant_creators),
+        catalog.load_entry_ranked_appearances(&detail),
+        catalog.list_collections(true, false),
+        items.reader_openable_ids(std::slice::from_ref(&detail.entry.id)),
+        catalog.load_tiers_for_entries(&detail.children),
+    );
+    let all_lists = collections_res.unwrap_or_default();
+    let list_by_id: HashMap<&str, &CollectionSummary> =
+        all_lists.iter().map(|c| (c.id.as_str(), c)).collect();
+
+    let want_queue_slug =
+        detail.parents.iter().filter(|p| p.kind == EntryKind::Collection).find_map(|p| {
+            let col = list_by_id.get(p.id.as_str())?;
+            (col.role == CollectionRole::Want)
+                .then(|| col.slug.clone().unwrap_or_else(|| col.id.clone()))
+        });
+
+    let parent_lists: Vec<EntryParentListLink> = detail
+        .parents
+        .iter()
+        .filter(|p| p.kind == EntryKind::Collection)
+        .filter_map(|p| {
+            let col = list_by_id.get(p.id.as_str())?;
+            if !matches!(col.role, CollectionRole::List | CollectionRole::System) {
+                return None;
+            }
+            Some(EntryParentListLink {
+                id: col.id.clone(),
+                slug: col.slug.clone().unwrap_or_else(|| col.id.clone()),
+                title: col.title.clone(),
+                has_generator: col.has_generator,
+                is_editable_manual: col.is_manual()
+                    && !col.has_generator
+                    && col.role == CollectionRole::List,
+            })
+        })
+        .collect();
+    let joined_list_ids: HashSet<&str> = parent_lists.iter().map(|p| p.id.as_str()).collect();
+    let available_manual_lists: Vec<CollectionSummary> = all_lists
+        .into_iter()
+        .filter(|c| {
+            c.is_manual()
+                && !c.has_generator
+                && c.role == CollectionRole::List
+                && !joined_list_ids.contains(c.id.as_str())
+        })
+        .collect();
+
+    let (merge_preview, merge_preview_error) = if let Some(raw_target) =
+        q.merge_preview.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        match catalog.resolve_entry(raw_target, None, None).await {
+            Ok(target) if target.id == detail.entry.id => {
+                (None, Some("Cannot merge an entry into itself.".to_owned()))
+            }
+            Ok(target) => match catalog.get_entry_detail(&target.id).await {
+                Ok(Some(td)) => (Some(td), None),
+                _ => (None, Some(format!("Could not load canonical target '{}'.", target.title))),
+            },
+            Err(err) => {
+                let safe_err = match &err {
+                    AppError::NotFound(m) | AppError::BadRequest(m) => {
+                        format!("Could not find target '{raw_target}': {m}")
+                    }
+                    AppError::AmbiguousLookup { detail, .. } => detail.clone(),
+                    _ => {
+                        tracing::error!(error = %err, target = %raw_target, "merge preview lookup failed");
+                        "Unable to resolve merge target right now.".to_owned()
+                    }
+                };
+                (None, Some(safe_err))
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    let has_reader_item = reader_ids_res.is_ok_and(|ids| ids.contains(&detail.entry.id));
+    let tracks = extract_album_tracks(&detail);
+    let external_links = collect_web_external_links(&detail.entry, None);
+    let tags = extract_entry_tags(&detail.entry);
+
+    // Filter external iTunes discography against already-owned children using normalized match key.
+    let owned_keys: HashSet<String> =
+        detail.children.iter().map(|c| normalize_album_match_key(&c.title)).collect();
+    let external_discography: Vec<DiscographyAlbum> = if detail.entry.kind == EntryKind::Artist {
+        extract_artist_discography(&detail.entry)
+            .into_iter()
+            .filter(|a| !owned_keys.contains(&normalize_album_match_key(&a.title)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let title_html = render_inline_math_html(&detail.entry.title);
+    let summary_html = detail.entry.summary.as_deref().and_then(render_summary_paragraphs_html);
+    let child_title_html =
+        render_title_html_map(detail.children.iter().map(|c| (c.id.as_str(), c.title.as_str())));
+
+    Ok(Json(EntryDetailRichPayload {
+        detail,
+        needs_enrich,
+        can_refresh,
+        appearances,
+        child_tiers,
+        has_reader_item,
+        artist_links,
+        external_links,
+        tags,
+        tracks,
+        external_discography,
+        want_queue_slug,
+        parent_lists,
+        available_manual_lists,
+        title_html,
+        summary_html,
+        child_title_html,
+        merge_preview,
+        merge_preview_error,
+    }))
+}
+
+pub(in crate::api) async fn entry_refresh_metadata_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+) -> Result<Json<EntryDetailView>, ApiError> {
+    let updated = service.enrich().refresh_entry_metadata_now(&id).await?;
+    Ok(Json(updated))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct EntryQueueToggleRequest {
+    #[serde(default)]
+    queue: Option<String>,
+}
+
+pub(in crate::api) async fn entry_queue_toggle_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    OptionalProblemJson(req): OptionalProblemJson<EntryQueueToggleRequest>,
+) -> Result<Json<EntryQueueToggleOutcome>, ApiError> {
+    let outcome = service.catalog().toggle_entry_want_queue(&id, req.queue.as_deref()).await?;
+    Ok(Json(outcome))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct EntryLogRequest {
+    status: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    rank_after: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct EntryLogResponse {
+    logged: ConsumptionLogView,
+    rank_slug: Option<String>,
+}
+
+pub(in crate::api) async fn entry_log_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    ProblemJson(req): ProblemJson<EntryLogRequest>,
+) -> Result<Json<EntryLogResponse>, ApiError> {
+    let status: ConsumptionStatus =
+        req.status.parse().map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
+    let (logged, rank_slug) = service
+        .log_entry_and_resolve_rank_target(&id, status, req.notes.as_deref(), req.rank_after)
+        .await?;
+    Ok(Json(EntryLogResponse { logged, rank_slug }))
+}

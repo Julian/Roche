@@ -31,8 +31,9 @@ pub use self::{
         BoardService, CreateBoardInput,
     },
     catalog::{
-        CatalogService, ClusterSelectFilter, EntryListAppearance, EpScoreCache,
-        RankedCollectionFilter, RankedCollectionView, RankedEntryRow,
+        CatalogService, ClusterSelectFilter, EntryListAppearance, EntryQueueToggleOutcome,
+        EpScoreCache, QuickLogInput, QuickLogOutcome, RankedCollectionFilter, RankedCollectionView,
+        RankedEntryRow, ResolveAddListEntryOutcome,
     },
     error::AppError,
     feeds::FeedService,
@@ -388,6 +389,31 @@ impl RocheService {
     #[must_use]
     pub const fn catalog(&self) -> CatalogService<'_> {
         CatalogService::with_cache(&self.db, &self.ep_cache)
+    }
+
+    /// Logs a consumption status for `entry_id` — atomically finishing & archiving the reader item
+    /// when `status == Consumed` and a reader item exists — and optionally resolves the next
+    /// ranking list target.
+    pub async fn log_entry_and_resolve_rank_target(
+        &self,
+        entry_id: &str,
+        status: crate::domain::ConsumptionStatus,
+        notes: Option<&str>,
+        rank_after: bool,
+    ) -> Result<(ConsumptionLogView, Option<String>), AppError> {
+        let logged = if status == crate::domain::ConsumptionStatus::Consumed
+            && self.items().existing_ids(&[entry_id.to_owned()]).await?.contains(entry_id)
+        {
+            self.items().finish_reader_item(entry_id, notes).await?.logged
+        } else {
+            self.catalog().log_consumption(entry_id, status, notes, None).await?
+        };
+        let rank_slug = if status == crate::domain::ConsumptionStatus::Consumed && rank_after {
+            self.catalog().rank_target_after_consumption(&logged.entry).await.ok().flatten()
+        } else {
+            None
+        };
+        Ok((logged, rank_slug))
     }
 
     /// Unified "In Progress" feed combining tracked reader/audio items (`0.03 <= progress < 0.98`,

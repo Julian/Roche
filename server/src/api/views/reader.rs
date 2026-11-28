@@ -1,0 +1,264 @@
+use std::{collections::HashSet, sync::Arc};
+
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use roche_core::math::render_inline_math_html;
+use serde::{Deserialize, Serialize};
+
+use super::{render_reader_content_html, resolve_entry_reader_rank_info};
+use crate::{
+    api::{
+        error::{ApiError, OptionalProblemJson, ProblemPath, ProblemQuery},
+        http_media,
+    },
+    content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
+    db::{Feed, Item, canonicalize_sync_url},
+    domain::{EntryTriageState, MediaType},
+    service::{ItemDetail, RocheService},
+    web::links::sanitize_non_local_href,
+};
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct ItemReaderQuery {
+    #[serde(default)]
+    view: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct ReaderDiscussionLink {
+    label: String,
+    url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct ItemReaderPayload {
+    detail: ItemDetail,
+    feed: Option<Feed>,
+    title_html: String,
+    summary_html: Option<String>,
+    content_html: Option<String>,
+    reading_minutes: Option<usize>,
+    triage_state: EntryTriageState,
+    is_consumed: bool,
+    can_rank: bool,
+    rank_slug: Option<String>,
+    entry_release_year: Option<i32>,
+    entry_arxiv_id: Option<String>,
+    pdf_media_id: Option<String>,
+    video_media_id: Option<String>,
+    audio_media_id: Option<String>,
+    pdf_mode: Option<&'static str>,
+    pdf_unextracted: bool,
+    discussions: Vec<ReaderDiscussionLink>,
+}
+
+fn extract_item_discussions(item: &Item) -> Vec<ReaderDiscussionLink> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for disc in &item.discussions {
+        let Some(safe_href) = sanitize_non_local_href(&disc.url) else {
+            continue;
+        };
+        if !seen.insert(canonicalize_sync_url(safe_href)) {
+            continue;
+        }
+        let label = disc.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+            || {
+                let src = disc.source.trim();
+                if src.is_empty() {
+                    "Discussion".to_owned()
+                } else {
+                    roche_core::external_links::external_identifier_label(src).to_owned()
+                }
+            },
+            ToOwned::to_owned,
+        );
+        out.push(ReaderDiscussionLink { label, url: safe_href.to_owned() });
+    }
+    out
+}
+
+#[allow(clippy::too_many_lines)]
+pub(in crate::api) async fn item_reader_get(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    ProblemQuery(q): ProblemQuery<ItemReaderQuery>,
+) -> Result<Json<ItemReaderPayload>, ApiError> {
+    let mut detail = service.items().get(&id).await?;
+    let feed = if let Some(ref fid) = detail.item.feed_id {
+        service.feeds().get(fid).await.ok()
+    } else {
+        None
+    };
+
+    let rank_info = resolve_entry_reader_rank_info(&service, &id, false).await;
+
+    let triage_state = if rank_info.is_consumed || detail.item.is_finished {
+        EntryTriageState::Finished
+    } else {
+        detail.item.triage_state()
+    };
+
+    let requested_view = q.view.as_deref().map(str::trim);
+    let pdf_media_id =
+        detail.media.iter().find(|m| m.media_type == MediaType::Pdf).map(|m| m.id.clone());
+    let video_media_id =
+        detail.media.iter().find(|m| m.media_type == MediaType::Video).map(|m| m.id.clone());
+    let audio_media_id =
+        detail.media.iter().find(|m| m.media_type == MediaType::Audio).map(|m| m.id.clone());
+    let has_local_pdf = pdf_media_id.is_some();
+
+    let mut raw_content_html =
+        detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned);
+    let pdf_unextracted =
+        raw_content_html.is_none() && has_local_pdf && requested_view == Some("pdf");
+    if raw_content_html.is_none()
+        && has_local_pdf
+        && !pdf_unextracted
+        && let Some(extracted) = service
+            .enrich()
+            .ensure_paper_reader_html(&id, rank_info.arxiv_id.as_deref(), Some(&detail.item.title))
+            .await
+    {
+        raw_content_html = Some(extracted);
+    }
+
+    let reading_minutes = raw_content_html
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| detail.item.summary.as_deref().filter(|s| !s.trim().is_empty()))
+        .and_then(estimate_html_reading_minutes);
+
+    let content_html = render_reader_content_html(
+        raw_content_html,
+        Some(detail.item.url.clone()),
+        detail.item.title.clone(),
+        "Reader HTML render task failed",
+    )
+    .await?;
+
+    // Strip pre-hardened raw HTML from the nested Item payload so clients only ever receive
+    // sanitized+hardened prose HTML once via top-level `content_html`.
+    detail.item.content_html = None;
+
+    let pdf_mode = has_local_pdf.then(|| match requested_view {
+        Some("pdf") => "pdf",
+        Some("split") => "split",
+        Some("extracted") => "extracted",
+        _ => {
+            if content_html.is_some() {
+                "extracted"
+            } else {
+                "pdf"
+            }
+        }
+    });
+
+    let title_html = render_inline_math_html(&detail.item.title);
+    let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
+    let discussions = extract_item_discussions(&detail.item);
+
+    Ok(Json(ItemReaderPayload {
+        detail,
+        feed,
+        title_html,
+        summary_html,
+        content_html,
+        reading_minutes,
+        triage_state,
+        is_consumed: rank_info.is_consumed,
+        can_rank: rank_info.can_rank,
+        rank_slug: rank_info.rank_slug,
+        entry_release_year: rank_info.release_year,
+        entry_arxiv_id: rank_info.arxiv_id,
+        pdf_media_id,
+        video_media_id,
+        audio_media_id,
+        pdf_mode,
+        pdf_unextracted,
+        discussions,
+    }))
+}
+
+pub(in crate::api) async fn item_audio_get(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let detail = service.items().get(&id).await?;
+    if let Some(local_audio) = detail.media.iter().find(|m| m.media_type == MediaType::Audio)
+        && let Ok(resp) = http_media::serve_media_stream(&service, &local_audio.id, &headers).await
+    {
+        return Ok(resp);
+    }
+    if let Some(ext_audio) = detail.item.audio_url.as_deref().and_then(sanitize_non_local_href) {
+        let mut resp = StatusCode::SEE_OTHER.into_response();
+        if let Ok(val) = header::HeaderValue::from_str(ext_audio) {
+            resp.headers_mut().insert(header::LOCATION, val);
+            resp.headers_mut()
+                .insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+            return Ok(resp);
+        }
+    }
+    Err(ApiError::not_found("Audio stream not found for this item"))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct FinishItemRequest {
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct FinishItemResponse {
+    item: ItemDetail,
+    has_feed: bool,
+    rank_slug: Option<String>,
+}
+
+pub(in crate::api) async fn item_finish_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    OptionalProblemJson(req): OptionalProblemJson<FinishItemRequest>,
+) -> Result<Json<FinishItemResponse>, ApiError> {
+    let finished = service.items().finish_reader_item(&id, req.notes.as_deref()).await?;
+    let rank_slug = service
+        .catalog()
+        .rank_target_after_consumption(&finished.logged.entry)
+        .await
+        .ok()
+        .flatten();
+    let item = service.items().get(&id).await?;
+    Ok(Json(FinishItemResponse { item, has_feed: finished.has_feed, rank_slug }))
+}
+
+#[derive(Debug, Deserialize)]
+pub(in crate::api) struct UnfinishItemRequest {
+    #[serde(default = "default_true")]
+    requeue: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for UnfinishItemRequest {
+    fn default() -> Self {
+        Self { requeue: true }
+    }
+}
+
+pub(in crate::api) async fn item_unfinish_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    OptionalProblemJson(req): OptionalProblemJson<UnfinishItemRequest>,
+) -> Result<Json<ItemDetail>, ApiError> {
+    service.items().unfinish_reader_item_with_options(&id, req.requeue).await?;
+    let item = service.items().get(&id).await?;
+    Ok(Json(item))
+}

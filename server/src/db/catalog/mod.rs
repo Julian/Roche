@@ -25,7 +25,7 @@ pub use models::{
     DynamicCollectionRule, EntryDetailView, EntryIdentifier, ExportCatalogEntry,
     ExportCollectionEntry, ExportCollectionGenerator, ExportComparison, ExportConsumptionLog,
     LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
-    UpdateEntryInput, UpsertEntryInput, WantSearchMatch,
+    ManualWantQueueBatch, UpdateEntryInput, UpsertEntryInput, WantSearchMatch,
 };
 pub use roche_core::{
     domain::{matches_dynamic_collection_rule, parse_dynamic_collection_rule},

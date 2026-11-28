@@ -9,8 +9,8 @@ use super::{
     collections::{append_dynamic_rule_sql_filters, append_dynamic_rule_sql_filters_opts},
     models::{
         CatalogEntry, CatalogError, CatalogResult, CollectionPageMeta, CollectionRankableIds,
-        CollectionRankingInputs, ComparisonRecord, DynamicCollectionRule, RawCollectionRow,
-        RawEntryRow, raw_entry_columns,
+        CollectionRankingInputs, ComparisonRecord, DynamicCollectionRule, ManualWantQueueBatch,
+        RawCollectionRow, RawEntryRow, raw_entry_columns,
     },
 };
 use crate::{
@@ -619,6 +619,173 @@ impl CatalogRepo<'_> {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
+    /// Loads total counts, scoped comparison revisions/orderings, all compared entries, and the
+    /// first `page_size` alphabetical uncompared entries across all requested manual,
+    /// non-generator Want queues in a single read transaction (O(1) SQL roundtrips instead of N+1).
+    #[allow(clippy::too_many_lines)]
+    pub async fn load_manual_want_queues_overview_batch(
+        &self,
+        collection_ids: &[String],
+        page_size: usize,
+    ) -> CatalogResult<HashMap<String, ManualWantQueueBatch>> {
+        if collection_ids.is_empty() || page_size == 0 {
+            return Ok(HashMap::new());
+        }
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(collection_ids.len());
+        let mut seen_cols: HashSet<&str> = HashSet::with_capacity(collection_ids.len());
+        for id in collection_ids {
+            if seen_cols.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
+
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let counts = Self::count_manual_members_by_col_in_tx(tx.conn(), &unique_ids, false).await?;
+
+        let comp_rows: Vec<(String, String, i64)> = crate::db::query_util::fetch_chunked_by_ids(
+            tx.conn(),
+            &unique_ids,
+            "SELECT scope_collection_id, ordering_json, sync_seq
+             FROM comparisons
+             WHERE scope_collection_id IN (",
+            ") ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ts) ASC, id ASC",
+        )
+        .await?;
+
+        let mut revisions: HashMap<String, (i64, i64, i64)> = HashMap::new();
+        let mut orderings_by_col: HashMap<String, Vec<Vec<Vec<String>>>> = HashMap::new();
+        let mut seen_cmp_pairs: HashSet<(String, String)> = HashSet::new();
+        let mut cmp_pairs_json_vec: Vec<[String; 2]> = Vec::new();
+        for (scope_id, ordering_json, sync_seq) in comp_rows {
+            let rev = revisions.entry(scope_id.clone()).or_insert((0, sync_seq, 0));
+            rev.0 += 1;
+            rev.1 = rev.1.max(sync_seq);
+            rev.2 = rev.2.saturating_add(sync_seq);
+            if let Ok(ord) = serde_json::from_str::<Vec<Vec<String>>>(&ordering_json) {
+                for eid in ord.iter().flat_map(|g| g.iter()) {
+                    let pair = (scope_id.clone(), eid.clone());
+                    if seen_cmp_pairs.insert(pair) {
+                        cmp_pairs_json_vec.push([scope_id.clone(), eid.clone()]);
+                    }
+                }
+                orderings_by_col.entry(scope_id).or_default().push(ord);
+            }
+        }
+
+        let cmp_pairs_json = (!cmp_pairs_json_vec.is_empty()).then(|| {
+            serde_json::to_string(&cmp_pairs_json_vec).unwrap_or_else(|_| "[]".to_owned())
+        });
+
+        let compared_raw: Vec<ScopedRawEntryRow> = if let Some(ref pairs_json) = cmp_pairs_json {
+            sqlx::query_as(concat!(
+                "WITH cmp_pairs(cid, eid) AS (
+                     SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                     FROM json_each(?)
+                 )
+                 SELECT ce.collection_id AS q_col_id, ",
+                raw_entry_columns!(e),
+                " FROM cmp_pairs cp
+                 JOIN collection_entries ce ON ce.collection_id = cp.cid AND ce.entry_id = cp.eid
+                 JOIN entries e ON e.id = ce.entry_id
+                 WHERE e.merged_into_id IS NULL"
+            ))
+            .bind(pairs_json)
+            .fetch_all(tx.conn())
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        let limit_i64 = i64::try_from(page_size).unwrap_or(i64::MAX);
+        let uncompared_raw: Vec<ScopedRawEntryRow> =
+            crate::db::query_util::fetch_chunked_with_builder(tx.conn(), &unique_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new("");
+                if let Some(ref pairs_json) = cmp_pairs_json {
+                    qb.push(
+                        "WITH cmp_pairs(cid, eid) AS MATERIALIZED (
+                             SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                             FROM json_each(",
+                    )
+                    .push_bind(pairs_json.as_str())
+                    .push(")), ranked AS (");
+                } else {
+                    qb.push("WITH ranked AS (");
+                }
+                qb.push(concat!(
+                    "SELECT ce.collection_id AS q_col_id, ",
+                    raw_entry_columns!(e),
+                    ", ROW_NUMBER() OVER (
+                           PARTITION BY ce.collection_id
+                           ORDER BY LOWER(e.title) ASC, e.id ASC
+                       ) AS rn
+                     FROM collection_entries ce
+                     JOIN entries e ON e.id = ce.entry_id
+                     WHERE ce.collection_id IN ("
+                ));
+                crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                qb.push(") AND e.merged_into_id IS NULL");
+                if cmp_pairs_json.is_some() {
+                    qb.push(
+                        " AND NOT EXISTS (
+                              SELECT 1 FROM cmp_pairs cp
+                              WHERE cp.cid = ce.collection_id AND cp.eid = ce.entry_id
+                          )",
+                    );
+                }
+                qb.push(concat!(
+                    ") SELECT q_col_id, ",
+                    raw_entry_columns!(),
+                    " FROM ranked WHERE rn <= "
+                ))
+                .push_bind(limit_i64)
+                .push(" ORDER BY q_col_id ASC, rn ASC");
+                qb
+            })
+            .await?;
+
+        // Hydrate identifiers for all entries across all queues in a single deduplicated pass.
+        let mut seen_entry_ids: HashSet<String> = HashSet::new();
+        let mut unique_raw_rows: Vec<RawEntryRow> =
+            Vec::with_capacity(compared_raw.len() + uncompared_raw.len());
+        for row in compared_raw.iter().chain(uncompared_raw.iter()) {
+            if seen_entry_ids.insert(row.entry.id.clone()) {
+                unique_raw_rows.push(row.entry.clone());
+            }
+        }
+        let hydrated_vec = Self::hydrate_entries_in_tx(tx.conn(), unique_raw_rows).await?;
+        let hydrated_by_id: HashMap<String, CatalogEntry> =
+            hydrated_vec.into_iter().map(|e| (e.id.clone(), e)).collect();
+        tx.commit().await?;
+
+        let mut compared_by_col: HashMap<String, Vec<CatalogEntry>> = HashMap::new();
+        for row in compared_raw {
+            if let Some(entry) = hydrated_by_id.get(&row.entry.id) {
+                compared_by_col.entry(row.q_col_id).or_default().push(entry.clone());
+            }
+        }
+        let mut uncompared_by_col: HashMap<String, Vec<CatalogEntry>> = HashMap::new();
+        for row in uncompared_raw {
+            if let Some(entry) = hydrated_by_id.get(&row.entry.id) {
+                uncompared_by_col.entry(row.q_col_id).or_default().push(entry.clone());
+            }
+        }
+
+        let mut out = HashMap::with_capacity(unique_ids.len());
+        for col_id in unique_ids {
+            out.insert(
+                col_id.to_owned(),
+                ManualWantQueueBatch {
+                    total_count: counts.get(col_id).copied().unwrap_or(0),
+                    revision: revisions.get(col_id).copied().unwrap_or((0, 0, 0)),
+                    orderings: orderings_by_col.remove(col_id).unwrap_or_default(),
+                    compared_members: compared_by_col.remove(col_id).unwrap_or_default(),
+                    uncompared_slice: uncompared_by_col.remove(col_id).unwrap_or_default(),
+                },
+            );
+        }
+        Ok(out)
+    }
+
     async fn resolve_target_collection_row_in_tx(
         conn: &mut SqliteConnection,
         slug_or_id: &str,
@@ -747,6 +914,13 @@ impl CatalogRepo<'_> {
         .await?;
         Ok(ids.into_iter().collect())
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct ScopedRawEntryRow {
+    q_col_id: String,
+    #[sqlx(flatten)]
+    entry: RawEntryRow,
 }
 
 #[derive(Clone, Copy)]
