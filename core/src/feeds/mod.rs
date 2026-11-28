@@ -1,6 +1,7 @@
 pub mod arxiv;
 pub mod opml;
 pub mod rss;
+mod rss_supplemental;
 pub mod youtube;
 
 use anyhow::Result;

@@ -1,0 +1,303 @@
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    ExtractedDocumentMetadata, collapse_whitespace,
+    dates::{ParsedPublicationDate, is_plausible_year},
+    identifiers::{extract_arxiv_id_from_doi, normalize_doi, normalize_isbn},
+};
+
+/// Parsed Crossref work record together with its Crossref `type` (e.g. `journal-article`,
+/// `proceedings-article`, `posted-content`, `proceedings`) for verification and disambiguation.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossrefWorkCandidate {
+    pub metadata: ExtractedDocumentMetadata,
+    pub work_type: Option<String>,
+}
+
+impl CrossrefWorkCandidate {
+    /// Returns `true` when this Crossref record represents a container/wrapper (such as an entire
+    /// conference proceedings volume, journal issue, or dataset) rather than an individual paper.
+    #[must_use]
+    pub fn is_container_or_auxiliary_type(&self) -> bool {
+        self.work_type.as_deref().is_some_and(|t| {
+            matches!(
+                t.to_ascii_lowercase().as_str(),
+                "proceedings"
+                    | "proceedings-series"
+                    | "report-series"
+                    | "journal"
+                    | "journal-issue"
+                    | "journal-volume"
+                    | "book-series"
+                    | "book-set"
+                    | "edited-book"
+                    | "dataset"
+                    | "peer-review"
+                    | "component"
+                    | "grant"
+            )
+        })
+    }
+
+    /// Returns `true` when this record is a preprint / posted-content DOI (including arXiv DOIs).
+    #[must_use]
+    pub fn is_preprint(&self) -> bool {
+        self.work_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("posted-content"))
+            || self.metadata.doi.as_deref().is_some_and(|d| d.starts_with("10.48550/arxiv."))
+    }
+}
+
+/// Parses a Crossref REST API `/works/{doi}` JSON payload into [`ExtractedDocumentMetadata`].
+#[must_use]
+pub fn parse_crossref_work_json(raw_json: &str) -> Option<ExtractedDocumentMetadata> {
+    parse_crossref_work_candidate_json(raw_json).map(|c| c.metadata)
+}
+
+/// Parses a Crossref REST API `/works/{doi}` JSON payload into a [`CrossrefWorkCandidate`]
+/// preserving Crossref `type` metadata for verification.
+#[must_use]
+pub fn parse_crossref_work_candidate_json(raw_json: &str) -> Option<CrossrefWorkCandidate> {
+    let root: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let msg = root.get("message").unwrap_or(&root);
+    parse_crossref_work_value(msg)
+}
+
+/// Parses a Crossref REST API `/works?query...` search response into [`CrossrefWorkCandidate`]s.
+#[must_use]
+pub fn parse_crossref_search_works_json(raw_json: &str) -> Vec<CrossrefWorkCandidate> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return Vec::new();
+    };
+    let Some(items) =
+        root.get("message").and_then(|m| m.get("items")).and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items.iter().filter_map(parse_crossref_work_value).collect()
+}
+
+/// Parses a `DataCite` REST API `/dois/{doi}` JSON payload into a [`CrossrefWorkCandidate`].
+///
+/// Allows `DataCite`-registered conference and repository DOIs (e.g. `LIPIcs`, Zenodo) to be
+/// verified through the same matching pipeline as Crossref DOIs.
+#[must_use]
+pub fn parse_datacite_doi_json(raw_json: &str) -> Option<CrossrefWorkCandidate> {
+    let root: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let attrs = root.get("data")?.get("attributes")?;
+    if !attrs.is_object() {
+        return None;
+    }
+
+    let doi = attrs.get("doi").and_then(serde_json::Value::as_str).and_then(normalize_doi);
+    let arxiv_id = doi.as_deref().and_then(extract_arxiv_id_from_doi);
+    let title = attrs
+        .get("titles")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|t| t.get("title"))
+        .and_then(serde_json::Value::as_str)
+        .map(strip_jats_tags)
+        .map(|s| collapse_whitespace(&s))
+        .filter(|s| !s.is_empty());
+
+    let authors: Vec<String> =
+        attrs.get("creators").and_then(serde_json::Value::as_array).map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let given =
+                        c.get("givenName").and_then(serde_json::Value::as_str).map(str::trim);
+                    let family =
+                        c.get("familyName").and_then(serde_json::Value::as_str).map(str::trim);
+                    let name = c.get("name").and_then(serde_json::Value::as_str).map(str::trim);
+                    match (given, family, name) {
+                        (Some(g), Some(f), _) if !g.is_empty() && !f.is_empty() => {
+                            Some(collapse_whitespace(&format!("{g} {f}")))
+                        }
+                        (_, Some(f), _) if !f.is_empty() => Some(collapse_whitespace(f)),
+                        (_, _, Some(n)) if !n.is_empty() => Some(collapse_whitespace(n)),
+                        _ => None,
+                    }
+                })
+                .collect()
+        });
+
+    let release_year = attrs
+        .get("publicationYear")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|y| i32::try_from(y).ok())
+        .filter(|&y| is_plausible_year(y));
+
+    let summary = attrs
+        .get("descriptions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|d| {
+                    d.get("descriptionType")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|dt| dt.eq_ignore_ascii_case("abstract"))
+                })
+                .or_else(|| arr.first())
+        })
+        .and_then(|d| d.get("description"))
+        .and_then(serde_json::Value::as_str)
+        .map(strip_jats_tags)
+        .map(|s| collapse_whitespace(&s))
+        .filter(|s| !s.is_empty());
+
+    let raw_type = attrs
+        .get("types")
+        .and_then(|t| t.get("resourceTypeGeneral").or_else(|| t.get("citeproc")))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .map(str::to_ascii_lowercase);
+    let work_type = match raw_type.as_deref() {
+        Some("preprint" | "posted-content") => Some("posted-content".to_owned()),
+        Some("dataset" | "collection") => Some("dataset".to_owned()),
+        Some("conferenceproceeding") => Some("proceedings".to_owned()),
+        Some("journalissue") => Some("journal-issue".to_owned()),
+        Some("peerreview") => Some("peer-review".to_owned()),
+        Some("bookseries") => Some("book-series".to_owned()),
+        Some(other) if !other.is_empty() => Some(other.to_owned()),
+        _ => None,
+    };
+
+    let metadata = ExtractedDocumentMetadata {
+        title,
+        authors,
+        published_at: None,
+        release_year,
+        summary,
+        doi,
+        arxiv_id,
+        isbn: None,
+    };
+    (!metadata.is_empty()).then_some(CrossrefWorkCandidate { metadata, work_type })
+}
+
+fn parse_crossref_work_value(msg: &serde_json::Value) -> Option<CrossrefWorkCandidate> {
+    if !msg.is_object() {
+        return None;
+    }
+
+    let title = msg
+        .get("title")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(serde_json::Value::as_str)
+        .map(strip_jats_tags)
+        .map(|s| collapse_whitespace(&s))
+        .filter(|s| !s.is_empty());
+
+    let subtitle = msg
+        .get("subtitle")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(serde_json::Value::as_str)
+        .map(strip_jats_tags)
+        .map(|s| collapse_whitespace(&s))
+        .filter(|s| !s.is_empty());
+
+    let full_title = match (title, subtitle) {
+        (Some(t), Some(sub)) if !t.to_ascii_lowercase().contains(&sub.to_ascii_lowercase()) => {
+            Some(format!("{t}: {sub}"))
+        }
+        (t, _) => t,
+    };
+
+    let authors: Vec<String> =
+        msg.get("author").and_then(serde_json::Value::as_array).map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    let given = a.get("given").and_then(serde_json::Value::as_str).map(str::trim);
+                    let family = a.get("family").and_then(serde_json::Value::as_str).map(str::trim);
+                    let literal = a.get("name").and_then(serde_json::Value::as_str).map(str::trim);
+                    match (given, family, literal) {
+                        (Some(g), Some(f), _) if !g.is_empty() && !f.is_empty() => {
+                            Some(collapse_whitespace(&format!("{g} {f}")))
+                        }
+                        (_, Some(f), _) if !f.is_empty() => Some(collapse_whitespace(f)),
+                        (_, _, Some(n)) if !n.is_empty() => Some(collapse_whitespace(n)),
+                        _ => None,
+                    }
+                })
+                .collect()
+        });
+
+    let parsed_date = ["published-print", "published-online", "published", "issued", "created"]
+        .iter()
+        .find_map(|key| parse_crossref_date_parts(msg.get(*key)?));
+
+    let summary = msg
+        .get("abstract")
+        .and_then(serde_json::Value::as_str)
+        .map(strip_jats_tags)
+        .map(|s| collapse_whitespace(&s))
+        .filter(|s| !s.is_empty());
+
+    let doi = msg.get("DOI").and_then(serde_json::Value::as_str).and_then(normalize_doi);
+    let arxiv_id = doi.as_deref().and_then(extract_arxiv_id_from_doi);
+    let isbn = msg
+        .get("ISBN")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.iter().find_map(|v| v.as_str().and_then(normalize_isbn)));
+    let work_type = msg
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let metadata = ExtractedDocumentMetadata {
+        title: full_title,
+        authors,
+        published_at: parsed_date.and_then(|d| d.published_at),
+        release_year: parsed_date.and_then(|d| d.release_year),
+        summary,
+        doi,
+        arxiv_id,
+        isbn,
+    };
+    (!metadata.is_empty()).then_some(CrossrefWorkCandidate { metadata, work_type })
+}
+
+fn parse_crossref_date_parts(val: &serde_json::Value) -> Option<ParsedPublicationDate> {
+    let parts = val.get("date-parts")?.as_array()?.first()?.as_array()?;
+    let year = i32::try_from(parts.first()?.as_i64()?).ok()?;
+    if !is_plausible_year(year) {
+        return None;
+    }
+    let month =
+        parts.get(1).and_then(serde_json::Value::as_u64).and_then(|m| u32::try_from(m).ok());
+    let day = parts.get(2).and_then(serde_json::Value::as_u64).and_then(|d| u32::try_from(d).ok());
+    let published_at = match (month, day) {
+        (Some(m), Some(d)) => NaiveDate::from_ymd_opt(year, m, d)
+            .and_then(|nd| nd.and_hms_opt(12, 0, 0))
+            .map(|dt| dt.and_utc()),
+        (Some(m), None) => NaiveDate::from_ymd_opt(year, m, 1)
+            .and_then(|nd| nd.and_hms_opt(12, 0, 0))
+            .map(|dt| dt.and_utc()),
+        _ => None,
+    };
+    Some(ParsedPublicationDate { published_at, release_year: Some(year) })
+}
+
+fn strip_jats_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
