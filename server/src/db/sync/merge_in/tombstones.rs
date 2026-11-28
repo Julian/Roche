@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use roche_core::{boards::BoardType, crdt::tombstone_beats_record, identity::board_natural_key};
 use sqlx::SqliteConnection;
 
 use super::super::{
@@ -29,8 +30,63 @@ struct ItemTombstoneCandidate {
     state_hlc: String,
 }
 
+#[derive(Clone, Copy)]
+enum SimpleTombstoneTable {
+    CollectionGenerator,
+    ConsumptionLog,
+    Comparison,
+}
+
+impl SimpleTombstoneTable {
+    const fn select_hlc_sql(self) -> &'static str {
+        match self {
+            Self::CollectionGenerator => {
+                "SELECT hlc FROM collection_generators WHERE collection_id = ?"
+            }
+            Self::ConsumptionLog => "SELECT hlc FROM consumption_log WHERE id = ?",
+            Self::Comparison => "SELECT hlc FROM comparisons WHERE id = ?",
+        }
+    }
+
+    const fn delete_sql(self) -> &'static str {
+        match self {
+            Self::CollectionGenerator => {
+                "DELETE FROM collection_generators WHERE collection_id = ?"
+            }
+            Self::ConsumptionLog => "DELETE FROM consumption_log WHERE id = ?",
+            Self::Comparison => "DELETE FROM comparisons WHERE id = ?",
+        }
+    }
+
+    const fn entity_type(self) -> ActivityEntityType {
+        match self {
+            Self::CollectionGenerator => ActivityEntityType::CollectionGenerator,
+            Self::ConsumptionLog => ActivityEntityType::ConsumptionLog,
+            Self::Comparison => ActivityEntityType::Comparison,
+        }
+    }
+
+    const fn record_delete_activity(self) -> bool {
+        matches!(self, Self::CollectionGenerator)
+    }
+}
+
+fn normalize_tombstone<'a>(
+    tomb: &'a SyncTombstone,
+    now: DateTime<Utc>,
+    peer_id: &str,
+) -> Option<(&'a str, DateTime<Utc>, String)> {
+    let key = tomb.natural_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let safe_deleted_at = clamp_incoming_timestamp(tomb.deleted_at, now);
+    let tomb_hlc = resolve_or_synthesize_hlc(&tomb.hlc, Some(safe_deleted_at), now, peer_id);
+    Some((key, safe_deleted_at, tomb_hlc))
+}
+
 impl SyncRepo<'_> {
-    /// Applies entry-level tombstones (`feed`, `item`, `tag`, `entry`) prior to
+    /// Applies entry-level tombstones (`feed`, `board`, `item`, `tag`, `entry`) prior to
     /// `merge_incoming_entries_in_tx` so tombstones suppress resurrected entries in the same batch.
     pub(super) async fn apply_incoming_entry_tombstones(
         tx: &mut WriteTx<'_>,
@@ -38,13 +94,11 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         for tomb in tombstones {
-            let key = tomb.natural_key.trim();
-            if key.is_empty() {
+            let Some((key, safe_deleted_at, tomb_hlc)) =
+                normalize_tombstone(tomb, ctx.now, ctx.peer_id)
+            else {
                 continue;
-            }
-            let safe_deleted_at = clamp_incoming_timestamp(tomb.deleted_at, ctx.now);
-            let tomb_hlc =
-                resolve_or_synthesize_hlc(&tomb.hlc, Some(safe_deleted_at), ctx.now, ctx.peer_id);
+            };
 
             match tomb.entity_type {
                 ActivityEntityType::Feed => {
@@ -97,22 +151,21 @@ impl SyncRepo<'_> {
     }
 
     /// Applies graph-level tombstones (`collection_entry`, `collection_generator`,
-    /// `consumption_log`) *after* `merge_incoming_entries_in_tx` populates `ctx.id_resolver`
-    /// and *before* incoming memberships, consumption logs, and generators merge, then completes
-    /// any deferred `entry` deletions whose catalog references were removed in this phase.
+    /// `consumption_log`, `comparison`) *after* `merge_incoming_entries_in_tx` populates
+    /// `ctx.id_resolver` and *before* incoming memberships, consumption logs, and generators merge,
+    /// then completes any deferred `entry` deletions whose catalog references were removed in this
+    /// phase.
     pub(super) async fn apply_incoming_graph_tombstones(
         conn: &mut SqliteConnection,
         tombstones: &[SyncTombstone],
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         for tomb in tombstones {
-            let key = tomb.natural_key.trim();
-            if key.is_empty() {
+            let Some((key, safe_deleted_at, tomb_hlc)) =
+                normalize_tombstone(tomb, ctx.now, ctx.peer_id)
+            else {
                 continue;
-            }
-            let safe_deleted_at = clamp_incoming_timestamp(tomb.deleted_at, ctx.now);
-            let tomb_hlc =
-                resolve_or_synthesize_hlc(&tomb.hlc, Some(safe_deleted_at), ctx.now, ctx.peer_id);
+            };
 
             match tomb.entity_type {
                 ActivityEntityType::CollectionEntry => {
@@ -126,27 +179,38 @@ impl SyncRepo<'_> {
                     .await?;
                 }
                 ActivityEntityType::CollectionGenerator => {
-                    Self::apply_collection_generator_tombstone_in_tx(
+                    let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, key).await?;
+                    Self::apply_simple_pk_tombstone_in_tx(
                         conn,
-                        key,
+                        SimpleTombstoneTable::CollectionGenerator,
+                        &col_id,
                         safe_deleted_at,
                         &tomb_hlc,
-                        ctx,
+                        ctx.now,
                     )
                     .await?;
                 }
                 ActivityEntityType::ConsumptionLog => {
-                    Self::apply_consumption_log_tombstone_in_tx(
+                    Self::apply_simple_pk_tombstone_in_tx(
                         conn,
+                        SimpleTombstoneTable::ConsumptionLog,
                         key,
                         safe_deleted_at,
                         &tomb_hlc,
+                        ctx.now,
                     )
                     .await?;
                 }
                 ActivityEntityType::Comparison => {
-                    Self::apply_comparison_tombstone_in_tx(conn, key, safe_deleted_at, &tomb_hlc)
-                        .await?;
+                    Self::apply_simple_pk_tombstone_in_tx(
+                        conn,
+                        SimpleTombstoneTable::Comparison,
+                        key,
+                        safe_deleted_at,
+                        &tomb_hlc,
+                        ctx.now,
+                    )
+                    .await?;
                 }
                 ActivityEntityType::Feed
                 | ActivityEntityType::Board
@@ -178,7 +242,7 @@ impl SyncRepo<'_> {
                     .bind(&key)
                     .fetch_optional(&mut *conn)
                     .await?;
-            if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc.as_str()) {
+            if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(&tomb_hlc, h)) {
                 continue;
             }
             if !ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, &key).await? {
@@ -227,7 +291,7 @@ impl SyncRepo<'_> {
 
         if let Some(target) = existing {
             let live_hlc = target.fs_hlc.as_str().max(target.entry_hlc.as_str());
-            if live_hlc > tomb_hlc {
+            if !tombstone_beats_record(tomb_hlc, live_hlc) {
                 return Ok(());
             }
             FeedRepo::delete_feed_preserving_history_in_tx(tx, &target.collection_id, now).await?;
@@ -244,6 +308,62 @@ impl SyncRepo<'_> {
             tx.conn(),
             ActivityEntityType::Feed,
             &canon_key,
+            deleted_at,
+            tomb_hlc,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn apply_board_tombstone_in_tx(
+        conn: &mut SqliteConnection,
+        key: &str,
+        deleted_at: DateTime<Utc>,
+        tomb_hlc: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let trimmed = key.trim();
+        let lower_key = trimmed.to_ascii_lowercase();
+        let existing: Option<(String, BoardType, String, String)> = sqlx::query_as(
+            "SELECT id, adapter_type, source_key, hlc
+             FROM boards
+             WHERE id = ? OR (LOWER(adapter_type) || char(0) || LOWER(source_key)) = ?
+             ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+             LIMIT 1",
+        )
+        .bind(trimmed)
+        .bind(&lower_key)
+        .bind(trimmed)
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        let record_key = if let Some((board_id, adapter_type, source_key, live_hlc)) = existing {
+            if !tombstone_beats_record(tomb_hlc, &live_hlc) {
+                return Ok(());
+            }
+            sqlx::query("DELETE FROM boards WHERE id = ?")
+                .bind(&board_id)
+                .execute(&mut *conn)
+                .await?;
+            Self::record_activity(
+                &mut *conn,
+                ActivityEntityType::Board,
+                &board_id,
+                ActivityAction::Delete,
+                now,
+            )
+            .await?;
+            board_natural_key(adapter_type.as_str(), &source_key)
+        } else if let Some((adapter_part, source_part)) = trimmed.split_once('\0') {
+            board_natural_key(adapter_part, source_part)
+        } else {
+            trimmed.to_owned()
+        };
+
+        Self::record_tombstone_with_hlc(
+            &mut *conn,
+            ActivityEntityType::Board,
+            &record_key,
             deleted_at,
             tomb_hlc,
         )
@@ -320,7 +440,7 @@ impl SyncRepo<'_> {
             .await?
         };
 
-        if candidates.iter().any(|cand| cand.state_hlc.as_str() > tomb_hlc) {
+        if candidates.iter().any(|cand| !tombstone_beats_record(tomb_hlc, &cand.state_hlc)) {
             return Ok(());
         }
         for cand in candidates {
@@ -439,7 +559,7 @@ impl SyncRepo<'_> {
             let Some((nat_key, tomb_hlc)) = tomb_by_item_url.get(&item_url) else {
                 continue;
             };
-            if state_hlc.as_str() > tomb_hlc.as_str() {
+            if !tombstone_beats_record(tomb_hlc, &state_hlc) {
                 Self::clear_tombstone(tx.conn(), ActivityEntityType::Item, nat_key).await?;
             } else if ItemRepo::delete_inbox_item_preserving_history_in_tx(tx, &entry_id, true, now)
                 .await?
@@ -468,7 +588,7 @@ impl SyncRepo<'_> {
         ctx.tag_index.ensure_loaded(&mut *conn).await?;
         let matched = ctx.tag_index.find_all_for_tombstone(&canon_key);
 
-        if matched.iter().any(|tag| tag.hlc.as_str() > tomb_hlc) {
+        if matched.iter().any(|tag| !tombstone_beats_record(tomb_hlc, &tag.hlc)) {
             return Ok(());
         }
         for tag in matched {
@@ -519,7 +639,7 @@ impl SyncRepo<'_> {
         .fetch_optional(&mut *conn)
         .await?;
 
-        if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc) {
+        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
             return Ok(());
         }
         // Generator advancement for any collection whose `current_entry_id` was removed
@@ -574,7 +694,7 @@ impl SyncRepo<'_> {
                 .bind(key)
                 .fetch_optional(&mut *conn)
                 .await?;
-        if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc) {
+        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
             return Ok(());
         }
         if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
@@ -596,99 +716,26 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    async fn apply_collection_generator_tombstone_in_tx(
+    async fn apply_simple_pk_tombstone_in_tx(
         conn: &mut SqliteConnection,
+        table: SimpleTombstoneTable,
         key: &str,
         deleted_at: DateTime<Utc>,
         tomb_hlc: &str,
-        ctx: &MergeContext<'_>,
-    ) -> Result<()> {
-        let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, key).await?;
-        let existing_hlc: Option<String> =
-            sqlx::query_scalar("SELECT hlc FROM collection_generators WHERE collection_id = ?")
-                .bind(&col_id)
-                .fetch_optional(&mut *conn)
-                .await?;
-        if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc) {
-            return Ok(());
-        }
-        let res = sqlx::query("DELETE FROM collection_generators WHERE collection_id = ?")
-            .bind(&col_id)
-            .execute(&mut *conn)
-            .await?;
-        if res.rows_affected() > 0 {
-            Self::record_activity(
-                &mut *conn,
-                ActivityEntityType::CollectionGenerator,
-                &col_id,
-                ActivityAction::Delete,
-                ctx.now,
-            )
-            .await?;
-        }
-        Self::record_tombstone_with_hlc(
-            &mut *conn,
-            ActivityEntityType::CollectionGenerator,
-            &col_id,
-            deleted_at,
-            tomb_hlc,
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn apply_consumption_log_tombstone_in_tx(
-        conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
+        now: DateTime<Utc>,
     ) -> Result<()> {
         let existing_hlc: Option<String> =
-            sqlx::query_scalar("SELECT hlc FROM consumption_log WHERE id = ?")
-                .bind(key)
-                .fetch_optional(&mut *conn)
-                .await?;
-        if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc) {
+            sqlx::query_scalar(table.select_hlc_sql()).bind(key).fetch_optional(&mut *conn).await?;
+        if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(tomb_hlc, h)) {
             return Ok(());
         }
-        sqlx::query("DELETE FROM consumption_log WHERE id = ?")
-            .bind(key)
-            .execute(&mut *conn)
-            .await?;
-        Self::record_tombstone_with_hlc(
-            &mut *conn,
-            ActivityEntityType::ConsumptionLog,
-            key,
-            deleted_at,
-            tomb_hlc,
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn apply_comparison_tombstone_in_tx(
-        conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
-    ) -> Result<()> {
-        let existing_hlc: Option<String> =
-            sqlx::query_scalar("SELECT hlc FROM comparisons WHERE id = ?")
-                .bind(key)
-                .fetch_optional(&mut *conn)
+        let res = sqlx::query(table.delete_sql()).bind(key).execute(&mut *conn).await?;
+        let entity_type = table.entity_type();
+        if table.record_delete_activity() && res.rows_affected() > 0 {
+            Self::record_activity(&mut *conn, entity_type, key, ActivityAction::Delete, now)
                 .await?;
-        if existing_hlc.as_deref().is_some_and(|h| h > tomb_hlc) {
-            return Ok(());
         }
-        sqlx::query("DELETE FROM comparisons WHERE id = ?").bind(key).execute(&mut *conn).await?;
-        Self::record_tombstone_with_hlc(
-            &mut *conn,
-            ActivityEntityType::Comparison,
-            key,
-            deleted_at,
-            tomb_hlc,
-        )
-        .await?;
+        Self::record_tombstone_with_hlc(&mut *conn, entity_type, key, deleted_at, tomb_hlc).await?;
         Ok(())
     }
 }

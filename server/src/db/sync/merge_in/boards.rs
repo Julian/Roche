@@ -2,10 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use roche_core::{
-    boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode, BoardSourceSpec, BoardType},
-    crdt::{BoardItemStateSnapshot, resolve_merged_board_item_state},
-    identity::{board_natural_key, canonicalize_sync_url, deterministic_board_id},
-    url_guard::parse_public_url,
+    boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode},
+    crdt::{BoardItemStateSnapshot, lww_incoming_wins, resolve_merged_board_item_state},
+    identity::{board_natural_key, deterministic_board_id},
 };
 use sqlx::SqliteConnection;
 
@@ -14,7 +13,7 @@ use super::{
         SyncRepo,
         hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt, resolve_or_synthesize_hlc},
         hrw::normalize_consecutive_failures,
-        models::{SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord},
+        models::{PreparedSyncBoard, PreparedSyncBoardItem, SyncBoardItemStateRecord},
     },
     MergeContext,
 };
@@ -50,7 +49,7 @@ struct ExistingBoardItemStateRow {
 impl SyncRepo<'_> {
     pub(super) async fn merge_incoming_boards_in_tx(
         conn: &mut SqliteConnection,
-        boards: &[SyncBoardRecord],
+        boards: &[PreparedSyncBoard],
         ctx: &MergeContext<'_>,
     ) -> Result<HashMap<String, String>> {
         let mut board_id_remap = HashMap::new();
@@ -63,57 +62,29 @@ impl SyncRepo<'_> {
     #[allow(clippy::too_many_lines)]
     async fn merge_single_board_in_tx(
         conn: &mut SqliteConnection,
-        board: &SyncBoardRecord,
+        prepared: &PreparedSyncBoard,
         ctx: &MergeContext<'_>,
         board_id_remap: &mut HashMap<String, String>,
     ) -> Result<()> {
-        let Ok(spec) = BoardSourceSpec::validate_config(
-            board.adapter_type,
-            &board.source_key,
-            &board.source_url,
-            &board.source_config_json,
-        ) else {
-            return Ok(());
-        };
+        let board = &prepared.record;
+        let spec = &prepared.spec;
+        let canon_source_url = prepared.canon_source_url.as_str();
 
         let nat_key = board_natural_key(spec.adapter_type.as_str(), &spec.source_key);
         let det_id = deterministic_board_id(spec.adapter_type.as_str(), &spec.source_key);
         let raw_id = board.id.trim();
-        let canon_source_url = canonicalize_sync_url(&spec.source_url);
         let safe_created = clamp_incoming_timestamp(board.created_at, ctx.now);
         let safe_updated = clamp_incoming_timestamp(board.updated_at, ctx.now);
         let config_hlc =
             resolve_or_synthesize_hlc(&board.hlc, Some(safe_updated), ctx.now, ctx.peer_id);
 
-        if Self::check_and_clear_tombstone_in_tx(
+        if Self::check_and_clear_any_tombstone_in_tx(
             conn,
             ActivityEntityType::Board,
-            &nat_key,
+            &[&nat_key, &det_id, raw_id],
             &config_hlc,
         )
         .await?
-        {
-            return Ok(());
-        }
-        if Self::check_and_clear_tombstone_in_tx(
-            conn,
-            ActivityEntityType::Board,
-            &det_id,
-            &config_hlc,
-        )
-        .await?
-        {
-            return Ok(());
-        }
-        if !raw_id.is_empty()
-            && raw_id != det_id
-            && Self::check_and_clear_tombstone_in_tx(
-                conn,
-                ActivityEntityType::Board,
-                raw_id,
-                &config_hlc,
-            )
-            .await?
         {
             return Ok(());
         }
@@ -168,7 +139,7 @@ impl SyncRepo<'_> {
             board_id_remap.insert(det_id.clone(), ex.id.clone());
 
             // 1. Board Config: LWW by `hlc`
-            if config_hlc.as_str() > ex.hlc.as_str() {
+            if lww_incoming_wins(&config_hlc, &ex.hlc) {
                 let changed = safe_title != ex.title
                     || spec.source_config_json != ex.source_config_json
                     || canon_source_url != ex.source_url
@@ -191,7 +162,7 @@ impl SyncRepo<'_> {
                     )
                     .bind(safe_title)
                     .bind(&spec.source_config_json)
-                    .bind(&canon_source_url)
+                    .bind(canon_source_url)
                     .bind(board.order_mode)
                     .bind(safe_interval)
                     .bind(board.is_active)
@@ -254,7 +225,7 @@ impl SyncRepo<'_> {
             .bind(&target_id)
             .bind(spec.adapter_type)
             .bind(&spec.source_key)
-            .bind(&canon_source_url)
+            .bind(canon_source_url)
             .bind(&spec.source_config_json)
             .bind(safe_title)
             .bind(board.order_mode)
@@ -284,7 +255,7 @@ impl SyncRepo<'_> {
         };
 
         // 3. Board Snapshot replacement
-        if let Some(ref items) = board.snapshot_items
+        if let Some(ref items) = prepared.snapshot_items
             && !board.snapshot_hlc.trim().is_empty()
         {
             Self::merge_board_snapshot_in_tx(
@@ -308,7 +279,7 @@ impl SyncRepo<'_> {
         existing_snap_hlc: &str,
         raw_snapshot_fetched_at: Option<DateTime<Utc>>,
         raw_snapshot_hlc: &str,
-        items: &[SyncBoardItemRecord],
+        items: &[PreparedSyncBoardItem],
         ctx: &MergeContext<'_>,
     ) -> Result<()> {
         let safe_snap_fetched =
@@ -326,7 +297,7 @@ impl SyncRepo<'_> {
                 .fetch_one(&mut *conn)
                 .await?;
 
-        let should_replace = inc_snap_hlc.as_str() > existing_snap_hlc
+        let should_replace = lww_incoming_wins(&inc_snap_hlc, existing_snap_hlc)
             || (inc_snap_hlc.as_str() == existing_snap_hlc && local_item_count == 0);
         if !should_replace {
             return Ok(());
@@ -382,36 +353,19 @@ impl SyncRepo<'_> {
     async fn insert_synced_board_item_in_tx<'a>(
         conn: &mut SqliteConnection,
         board_id: &str,
-        item: &'a SyncBoardItemRecord,
+        item: &'a PreparedSyncBoardItem,
         seen: &mut HashSet<&'a str>,
         fallback_rank: &mut i64,
         now: DateTime<Utc>,
     ) -> Result<Option<String>> {
-        let ext_id = item.external_id.trim();
-        let title = item.title.trim();
-        if ext_id.is_empty() || title.is_empty() || !seen.insert(ext_id) {
+        let ext_id = item.external_id.as_str();
+        if !seen.insert(ext_id) {
             return Ok(None);
         }
-        let Ok(parsed_url) = parse_public_url(&item.url) else {
-            return Ok(None);
-        };
-        let clean_disc = item
-            .discussion_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|u| parse_public_url(u).ok().map(String::from));
         *fallback_rank = fallback_rank.saturating_add(1);
         let rank = if item.rank >= 1 { item.rank } else { *fallback_rank };
         let fetched_at = clamp_incoming_timestamp(item.fetched_at, now);
         let published_at = clamp_incoming_timestamp_opt(item.published_at, now);
-        let meta =
-            if item.metadata_json.trim().is_empty() { "{}" } else { item.metadata_json.as_str() };
-        let clean_self_text = item
-            .self_text_html
-            .as_deref()
-            .map(|raw| crate::content::HtmlSanitizer::clean_with_base(raw, Some(&parsed_url)))
-            .filter(|h| !h.trim().is_empty());
 
         sqlx::query(
             "INSERT INTO board_items
@@ -423,17 +377,17 @@ impl SyncRepo<'_> {
         .bind(board_id)
         .bind(ext_id)
         .bind(rank)
-        .bind(title)
-        .bind(parsed_url.as_str())
-        .bind(clean_disc.as_deref())
+        .bind(&item.title)
+        .bind(&item.url)
+        .bind(item.discussion_url.as_deref())
         .bind(item.author.as_deref())
         .bind(item.domain.as_deref())
         .bind(published_at)
         .bind(item.score)
         .bind(item.comment_count)
         .bind(item.summary.as_deref())
-        .bind(clean_self_text.as_deref())
-        .bind(meta)
+        .bind(item.self_text_html.as_deref())
+        .bind(&item.metadata_json)
         .bind(fetched_at)
         .execute(&mut *conn)
         .await?;
@@ -580,73 +534,17 @@ impl SyncRepo<'_> {
         }
         Ok(())
     }
-
-    pub(super) async fn apply_board_tombstone_in_tx(
-        conn: &mut SqliteConnection,
-        key: &str,
-        deleted_at: DateTime<Utc>,
-        tomb_hlc: &str,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        let trimmed = key.trim();
-        let lower_key = trimmed.to_ascii_lowercase();
-        let existing: Option<(String, BoardType, String, String)> = sqlx::query_as(
-            "SELECT id, adapter_type, source_key, hlc
-             FROM boards
-             WHERE id = ? OR (LOWER(adapter_type) || char(0) || LOWER(source_key)) = ?
-             ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
-             LIMIT 1",
-        )
-        .bind(trimmed)
-        .bind(&lower_key)
-        .bind(trimmed)
-        .fetch_optional(&mut *conn)
-        .await?;
-
-        let record_key = if let Some((board_id, adapter_type, source_key, live_hlc)) = existing {
-            if live_hlc.as_str() > tomb_hlc {
-                return Ok(());
-            }
-            sqlx::query("DELETE FROM boards WHERE id = ?")
-                .bind(&board_id)
-                .execute(&mut *conn)
-                .await?;
-            Self::record_activity(
-                &mut *conn,
-                ActivityEntityType::Board,
-                &board_id,
-                ActivityAction::Delete,
-                now,
-            )
-            .await?;
-            board_natural_key(adapter_type.as_str(), &source_key)
-        } else if let Some((adapter_part, source_part)) = trimmed.split_once('\0') {
-            board_natural_key(adapter_part, source_part)
-        } else {
-            trimmed.to_owned()
-        };
-
-        Self::record_tombstone_with_hlc(
-            &mut *conn,
-            ActivityEntityType::Board,
-            &record_key,
-            deleted_at,
-            tomb_hlc,
-        )
-        .await?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use roche_core::boards::{BoardSourceSpec, HackerNewsSection};
+    use roche_core::boards::{BoardSourceSpec, BoardType, HackerNewsSection};
 
     use super::*;
     use crate::db::{
         BoardPollBatch, BoardPollCandidate, Db, EntryKind, PeerSyncRequest, PreparedSyncEntry,
-        SyncEntryRecord, SyncTombstone,
+        SyncBoardItemRecord, SyncBoardRecord, SyncEntryRecord, SyncTombstone,
     };
 
     #[tokio::test]
@@ -721,7 +619,7 @@ mod tests {
             ..PeerSyncRequest::default()
         };
 
-        let (resp1, _) = db.sync().merge_peer_state_prepared(&req1, &[]).await.unwrap();
+        let (resp1, _) = db.sync().merge_peer_state(&req1).await.unwrap();
         assert_eq!(resp1.boards.len(), 1);
         assert_eq!(resp1.boards[0].snapshot_items.as_ref().unwrap().len(), 1);
         assert_eq!(resp1.board_item_states.len(), 1, "expired >48h absent state must be ignored");
@@ -780,7 +678,7 @@ mod tests {
             ..PeerSyncRequest::default()
         };
 
-        let (resp2, _) = db.sync().merge_peer_state_prepared(&req2, &[]).await.unwrap();
+        let (resp2, _) = db.sync().merge_peer_state(&req2).await.unwrap();
         let b = db.boards().get(&board_id).await.unwrap().unwrap();
         assert_eq!(b.title, "HN Renamed");
         assert_eq!(b.order_mode, BoardOrderMode::Chronological);
@@ -828,7 +726,7 @@ mod tests {
             }],
             ..PeerSyncRequest::default()
         };
-        let (tomb_resp, _) = db.sync().merge_peer_state_prepared(&tomb_req, &[]).await.unwrap();
+        let (tomb_resp, _) = db.sync().merge_peer_state(&tomb_req).await.unwrap();
         assert!(db.boards().get(&board_id).await.unwrap().is_none());
         assert!(tomb_resp.tombstones.iter().any(|t| {
             t.entity_type == ActivityEntityType::Board
@@ -863,7 +761,7 @@ mod tests {
             }],
             ..PeerSyncRequest::default()
         };
-        let _ = db.sync().merge_peer_state_prepared(&recreate_req, &[]).await.unwrap();
+        let _ = db.sync().merge_peer_state(&recreate_req).await.unwrap();
         let recreated = db.boards().get(&board_id).await.unwrap().unwrap();
         assert_eq!(recreated.title, "HN Back Online");
     }
@@ -913,6 +811,7 @@ mod tests {
             .merge_peer_state_prepared(
                 &sync_req_a,
                 &[PreparedSyncEntry::from_pre_cleaned_record(rec_a)],
+                &[],
             )
             .await
             .unwrap();
@@ -955,6 +854,7 @@ mod tests {
             .merge_peer_state_prepared(
                 &sync_req_b,
                 &[PreparedSyncEntry::from_pre_cleaned_record(rec_b)],
+                &[],
             )
             .await
             .unwrap();
@@ -1016,71 +916,12 @@ mod tests {
                     ..PeerSyncRequest::default()
                 },
                 &[],
+                &[],
             )
             .await
             .unwrap();
         assert_eq!(resp.boards.len(), 1);
         assert_eq!(resp.boards[0].id, board.id);
         assert_eq!(resp.boards[0].snapshot_items.as_ref().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_merge_board_snapshot_sanitizes_self_text_html_defense_in_depth() {
-        let db = Db::connect("sqlite::memory:").await.unwrap();
-        let now = Utc::now();
-        let board_id = deterministic_board_id("hacker_news", "ask");
-
-        let req = PeerSyncRequest {
-            peer_id: "untrusted-peer".to_owned(),
-            boards: vec![SyncBoardRecord {
-                id: board_id.clone(),
-                adapter_type: BoardType::HackerNews,
-                source_key: "ask".to_owned(),
-                source_url: "https://news.ycombinator.com/ask".to_owned(),
-                source_config_json: r#"{"section":"ask"}"#.to_owned(),
-                title: "Ask HN".to_owned(),
-                order_mode: BoardOrderMode::Ranked,
-                poll_interval: 30,
-                is_active: true,
-                last_polled_at: Some(now),
-                last_polled_by: Some("untrusted-peer".to_owned()),
-                last_error: None,
-                last_error_by: None,
-                consecutive_failures: 0,
-                snapshot_fetched_at: Some(now),
-                snapshot_hlc: "001795463000000-0001-untrusted-peer".to_owned(),
-                created_at: now,
-                updated_at: now,
-                hlc: "001795463000000-0000-untrusted-peer".to_owned(),
-                snapshot_items: Some(vec![SyncBoardItemRecord {
-                    external_id: "9001".to_owned(),
-                    rank: 1,
-                    title: "Ask HN: Security test".to_owned(),
-                    url: "https://news.ycombinator.com/item?id=9001".to_owned(),
-                    discussion_url: Some("https://news.ycombinator.com/item?id=9001".to_owned()),
-                    author: Some("mallory".to_owned()),
-                    domain: Some("news.ycombinator.com".to_owned()),
-                    published_at: Some(now),
-                    score: Some(10),
-                    comment_count: Some(2),
-                    summary: None,
-                    self_text_html: Some(
-                        r#"<p>Safe text</p><script>alert(1)</script><img src="https://example.com/a.png" onerror="steal()">"#
-                            .to_owned(),
-                    ),
-                    metadata_json: "{}".to_owned(),
-                    fetched_at: now,
-                }]),
-            }],
-            ..PeerSyncRequest::default()
-        };
-
-        db.sync().merge_peer_state_prepared(&req, &[]).await.unwrap();
-
-        let stored = db.boards().get_item(&board_id, "9001").await.unwrap().unwrap();
-        let html = stored.self_text_html.as_deref().unwrap();
-        assert!(html.contains("Safe text"));
-        assert!(!html.contains("<script"), "script tag must be stripped: {html}");
-        assert!(!html.contains("onerror"), "inline event handler must be stripped: {html}");
     }
 }

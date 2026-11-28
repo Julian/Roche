@@ -9,8 +9,9 @@ use super::{AppError, RocheService};
 use crate::{
     content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
-        ActivityEntry, PeerSyncRequest, PeerSyncResponse, PreparedSyncEntry, SyncBoardItemRecord,
-        SyncBoardRecord, SyncEntryRecord, deterministic_feed_id,
+        ActivityEntry, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
+        PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord, SyncEntryRecord,
+        deterministic_feed_id,
     },
     domain::ItemStatus,
     feeds::FeedSource,
@@ -112,22 +113,26 @@ impl SyncService<'_> {
         let prepared_entries = if req.entries.is_empty() {
             Vec::new()
         } else {
-            let raw = req.entries.clone();
+            let raw = std::mem::take(&mut req.entries);
             tokio::task::spawn_blocking(move || prepare_sync_entries(raw)).await.map_err(|e| {
                 AppError::Internal(anyhow::anyhow!("Sync entry preparation failed: {e}"))
             })?
         };
-        if !req.boards.is_empty() {
+        let prepared_boards = if req.boards.is_empty() {
+            Vec::new()
+        } else {
             let raw_boards = std::mem::take(&mut req.boards);
-            req.boards = tokio::task::spawn_blocking(move || sanitize_sync_boards(raw_boards))
-                .await
-                .map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!("Sync board preparation failed: {e}"))
-                })?;
-        }
+            tokio::task::spawn_blocking(move || prepare_sync_boards(raw_boards)).await.map_err(
+                |e| AppError::Internal(anyhow::anyhow!("Sync board preparation failed: {e}")),
+            )?
+        };
 
-        let (response, mut inserted_candidates) =
-            self.service.db.sync().merge_peer_state_prepared(&req, &prepared_entries).await?;
+        let (response, mut inserted_candidates) = self
+            .service
+            .db
+            .sync()
+            .merge_peer_state_prepared(&req, &prepared_entries, &prepared_boards)
+            .await?;
         inserted_candidates.retain(|(_, c)| validate_public_url(&c.url).is_ok());
 
         if !inserted_candidates.is_empty() {
@@ -339,7 +344,8 @@ pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
     )
 }
 
-fn sanitize_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<SyncBoardRecord> {
+#[must_use]
+pub fn prepare_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<PreparedSyncBoard> {
     boards
         .into_iter()
         .filter_map(|mut board| {
@@ -356,56 +362,63 @@ fn sanitize_sync_boards(boards: Vec<SyncBoardRecord>) -> Vec<SyncBoardRecord> {
                 );
                 return None;
             };
-            board.source_key = spec.source_key;
-            board.source_url = spec.source_url;
-            board.source_config_json = spec.source_config_json;
-
-            if let Some(items) = board.snapshot_items.take() {
-                let sanitized_items: Vec<SyncBoardItemRecord> =
-                    items.into_iter().filter_map(sanitize_sync_board_item).collect();
-                board.snapshot_items = Some(sanitized_items);
-            }
-            Some(board)
+            let snapshot_items = board
+                .snapshot_items
+                .take()
+                .map(|items| items.into_iter().filter_map(prepare_sync_board_item).collect());
+            Some(PreparedSyncBoard::from_sanitized_fields(board, spec, snapshot_items))
         })
         .collect()
 }
 
-fn sanitize_sync_board_item(mut item: SyncBoardItemRecord) -> Option<SyncBoardItemRecord> {
+fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoardItem> {
     let parsed_url = parse_public_url(&item.url).ok()?;
     if parsed_url.as_str().len() > MAX_SYNC_URL_LEN {
         return None;
     }
-    item.url = parsed_url.to_string();
-    item.discussion_url = item
+    let clean_disc = item
         .discussion_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= MAX_SYNC_URL_LEN)
         .and_then(|u| parse_public_url(u).ok().map(String::from));
-    item.self_text_html = item
+    let clean_self_text = item
         .self_text_html
         .as_deref()
         .map(|h| HtmlSanitizer::clean_with_base(h, Some(&parsed_url)))
         .filter(|h| !h.trim().is_empty());
-    item.summary = item
+    let clean_summary = item
         .summary
         .as_deref()
         .map(|s| HtmlSanitizer::plain_text_excerpt(s, MAX_SUMMARY_CHARS))
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            item.self_text_html
+            clean_self_text
                 .as_deref()
                 .map(|h| HtmlSanitizer::plain_text_excerpt_from_clean(h, MAX_SUMMARY_CHARS))
                 .filter(|s| !s.is_empty())
         });
-    Some(item)
+    PreparedSyncBoardItem::from_sanitized_fields(
+        item,
+        parsed_url.to_string(),
+        clean_disc,
+        clean_summary,
+        clean_self_text,
+    )
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::prepare_sync_entry;
+    use chrono::Utc;
+    use roche_core::boards::{BoardOrderMode, BoardType};
+
+    use super::{prepare_sync_boards, prepare_sync_entry};
     use crate::{
-        db::{SyncEntryContent, SyncEntryRecord},
+        db::{
+            Db, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord, SyncEntryContent,
+            SyncEntryRecord, deterministic_board_id,
+        },
         domain::{ContentType, EntryKind},
     };
 
@@ -447,5 +460,110 @@ mod tests {
         assert!(html.contains("<p>Hello <b>world</b></p>"));
         assert_eq!(prepared.clean_summary.as_deref(), Some("Hello world"));
         assert_eq!(prepared.clean_thumb.as_deref(), Some("https://example.com/hero.png"));
+    }
+
+    #[tokio::test]
+    async fn test_prepare_and_merge_board_snapshot_sanitizes_self_text_html_off_write_lock() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let board_id = deterministic_board_id("hacker_news", "ask");
+
+        let raw_boards = vec![SyncBoardRecord {
+            id: board_id.clone(),
+            adapter_type: BoardType::HackerNews,
+            source_key: "ask".to_owned(),
+            source_url: "https://news.ycombinator.com/ask".to_owned(),
+            source_config_json: r#"{"section":"ask"}"#.to_owned(),
+            title: "Ask HN".to_owned(),
+            order_mode: BoardOrderMode::Ranked,
+            poll_interval: 30,
+            is_active: true,
+            last_polled_at: Some(now),
+            last_polled_by: Some("untrusted-peer".to_owned()),
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+            snapshot_fetched_at: Some(now),
+            snapshot_hlc: "001795463000000-0001-untrusted-peer".to_owned(),
+            created_at: now,
+            updated_at: now,
+            hlc: "001795463000000-0000-untrusted-peer".to_owned(),
+            snapshot_items: Some(vec![SyncBoardItemRecord {
+                external_id: "9001".to_owned(),
+                rank: 1,
+                title: "Ask HN: Security test".to_owned(),
+                url: "https://news.ycombinator.com/item?id=9001".to_owned(),
+                discussion_url: Some("https://news.ycombinator.com/item?id=9001".to_owned()),
+                author: Some("mallory".to_owned()),
+                domain: Some("news.ycombinator.com".to_owned()),
+                published_at: Some(now),
+                score: Some(10),
+                comment_count: Some(2),
+                summary: None,
+                self_text_html: Some(
+                    r#"<p>Safe text</p><script>alert(1)</script><img src="https://example.com/a.png" onerror="steal()">"#
+                        .to_owned(),
+                ),
+                metadata_json: "{}".to_owned(),
+                fetched_at: now,
+            },
+            SyncBoardItemRecord {
+                external_id: "9002".to_owned(),
+                rank: 2,
+                title: "Blocked Private URL Item".to_owned(),
+                url: "http://127.0.0.1/internal".to_owned(),
+                discussion_url: None,
+                author: None,
+                domain: None,
+                published_at: Some(now),
+                score: None,
+                comment_count: None,
+                summary: None,
+                self_text_html: None,
+                metadata_json: "{}".to_owned(),
+                fetched_at: now,
+            }]),
+        },
+        SyncBoardRecord {
+            id: "invalid-board".to_owned(),
+            adapter_type: BoardType::HackerNews,
+            source_key: "nonexistent-section".to_owned(),
+            source_url: "http://127.0.0.1/ssrf".to_owned(),
+            source_config_json: r#"{"section":"nonexistent"}"#.to_owned(),
+            title: "Invalid Board".to_owned(),
+            order_mode: BoardOrderMode::Ranked,
+            poll_interval: 30,
+            is_active: true,
+            last_polled_at: None,
+            last_polled_by: None,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+            snapshot_fetched_at: None,
+            snapshot_hlc: String::new(),
+            created_at: now,
+            updated_at: now,
+            hlc: "001795463000000-0000-untrusted-peer".to_owned(),
+            snapshot_items: None,
+        }];
+
+        let prepared_boards = prepare_sync_boards(raw_boards);
+        assert_eq!(prepared_boards.len(), 1, "invalid board spec must be dropped off-lock");
+        assert_eq!(
+            prepared_boards[0].snapshot_items.as_ref().map(Vec::len),
+            Some(1),
+            "private-IP snapshot item must be dropped off-lock"
+        );
+        let req =
+            PeerSyncRequest { peer_id: "untrusted-peer".to_owned(), ..PeerSyncRequest::default() };
+        db.sync().merge_peer_state_prepared(&req, &[], &prepared_boards).await.unwrap();
+
+        let stored = db.boards().get_item(&board_id, "9001").await.unwrap().unwrap();
+        let html = stored.self_text_html.as_deref().unwrap();
+        assert!(html.contains("Safe text"));
+        assert!(!html.contains("<script"), "script tag must be stripped: {html}");
+        assert!(!html.contains("onerror"), "inline event handler must be stripped: {html}");
+        assert_eq!(stored.summary.as_deref(), Some("Safe text"));
+        assert!(db.boards().get_item(&board_id, "9002").await.unwrap().is_none());
     }
 }

@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::{cmp::Ordering, collections::HashSet};
 
 use chrono::{DateTime, Utc};
+use roche_core::crdt::lww_incoming_wins;
 use sqlx::SqliteConnection;
 
 use super::super::{
@@ -115,7 +116,7 @@ impl SyncRepo<'_> {
         let is_protected = is_protected_system_collection_id(&target_id);
         let incoming_wins = existing_entry
             .as_ref()
-            .is_none_or(|(_, _, ex_hlc)| entry_hlc.as_str() >= ex_hlc.as_str());
+            .is_none_or(|(_, _, ex_hlc)| lww_incoming_wins(&entry_hlc, ex_hlc));
 
         // Check `'entry'` tombstone before upserting manual collection
         if !is_protected
@@ -155,10 +156,13 @@ impl SyncRepo<'_> {
                 "INSERT INTO entries (id, kind, title, summary, created_at, updated_at, hlc)
                  VALUES (?, 'collection', ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
-                     title = CASE WHEN excluded.hlc >= entries.hlc THEN excluded.title ELSE entries.title END,
-                     summary = COALESCE(excluded.summary, entries.summary),
-                     updated_at = CASE WHEN excluded.hlc >= entries.hlc THEN excluded.updated_at ELSE entries.updated_at END,
-                     hlc = CASE WHEN excluded.hlc >= entries.hlc THEN excluded.hlc ELSE entries.hlc END",
+                     title = CASE WHEN excluded.hlc > entries.hlc THEN excluded.title ELSE entries.title END,
+                     summary = CASE
+                         WHEN excluded.hlc > entries.hlc THEN COALESCE(excluded.summary, entries.summary)
+                         ELSE COALESCE(entries.summary, excluded.summary)
+                     END,
+                     updated_at = CASE WHEN excluded.hlc > entries.hlc THEN excluded.updated_at ELSE entries.updated_at END,
+                     hlc = CASE WHEN excluded.hlc > entries.hlc THEN excluded.hlc ELSE entries.hlc END",
             )
             .bind(&target_id)
             .bind(title)
@@ -445,17 +449,6 @@ impl SyncRepo<'_> {
         );
 
         let trimmed_id = log.id.trim();
-        if !trimmed_id.is_empty()
-            && Self::check_and_clear_tombstone_in_tx(
-                tx.conn(),
-                ActivityEntityType::ConsumptionLog,
-                trimmed_id,
-                &log_hlc,
-            )
-            .await?
-        {
-            return Ok(());
-        }
         let is_auto_id = log.status == ConsumptionStatus::Consumed
             && (trimmed_id == deterministic_auto_consumption_log_id(raw_ent)
                 || trimmed_id == deterministic_auto_consumption_log_id(&entry_id));
@@ -478,14 +471,13 @@ impl SyncRepo<'_> {
         } else {
             trimmed_id.to_owned()
         };
-        if resolved_log_id != trimmed_id
-            && Self::check_and_clear_tombstone_in_tx(
-                tx.conn(),
-                ActivityEntityType::ConsumptionLog,
-                &resolved_log_id,
-                &log_hlc,
-            )
-            .await?
+        if Self::check_and_clear_any_tombstone_in_tx(
+            tx.conn(),
+            ActivityEntityType::ConsumptionLog,
+            &[trimmed_id, &resolved_log_id],
+            &log_hlc,
+        )
+        .await?
         {
             return Ok(());
         }
@@ -518,7 +510,7 @@ impl SyncRepo<'_> {
                 .fetch_optional(tx.conn())
                 .await?;
         if let Some((ex_hlc, ex_status)) = existing_row {
-            if log_hlc > ex_hlc.as_str() {
+            if lww_incoming_wins(log_hlc, &ex_hlc) {
                 let clean_notes = log.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 sqlx::query(
                     "UPDATE consumption_log
@@ -623,11 +615,15 @@ impl SyncRepo<'_> {
                 ctx.now,
                 ctx.peer_id,
             );
-            if Self::is_comparison_tombstoned_in_tx(
+            let comp_keys = if was_rewritten {
+                [comp_id.as_str(), comp.id.trim()]
+            } else {
+                [comp_id.as_str(), ""]
+            };
+            if Self::check_and_clear_any_tombstone_in_tx(
                 tx,
-                &comp_id,
-                comp.id.trim(),
-                was_rewritten,
+                ActivityEntityType::Comparison,
+                &comp_keys,
                 &comp_hlc,
             )
             .await?
@@ -662,35 +658,6 @@ impl SyncRepo<'_> {
             }
         }
         Ok(())
-    }
-
-    async fn is_comparison_tombstoned_in_tx(
-        tx: &mut SqliteConnection,
-        canonical_id: &str,
-        raw_id: &str,
-        was_rewritten: bool,
-        comp_hlc: &str,
-    ) -> Result<bool> {
-        if Self::check_and_clear_tombstone_in_tx(
-            tx,
-            ActivityEntityType::Comparison,
-            canonical_id,
-            comp_hlc,
-        )
-        .await?
-        {
-            return Ok(true);
-        }
-        if was_rewritten && !raw_id.is_empty() && raw_id != canonical_id {
-            return Ok(Self::check_and_clear_tombstone_in_tx(
-                tx,
-                ActivityEntityType::Comparison,
-                raw_id,
-                comp_hlc,
-            )
-            .await?);
-        }
-        Ok(false)
     }
 
     pub(super) async fn merge_incoming_generators_in_tx(
@@ -795,17 +762,22 @@ impl SyncRepo<'_> {
             .execute(tx.conn())
             .await?;
         } else if target.local_won_conflict {
-            sqlx::query("UPDATE sync_clock SET current_seq = current_seq + 1 WHERE id = 1")
+            // Bump `updated_at` to a guaranteed-distinct timestamp so the standard
+            // `collection_generators_sync_seq_au` trigger advances `sync_seq` and echoes the
+            // winning local draw back to the stale peer without mutating `sync_clock` directly or
+            // altering `hlc`.
+            let bumped_updated_at = local_gen.as_ref().map_or(ctx.now, |local| {
+                if ctx.now > local.updated_at {
+                    ctx.now
+                } else {
+                    local.updated_at + chrono::Duration::milliseconds(1)
+                }
+            });
+            sqlx::query("UPDATE collection_generators SET updated_at = ? WHERE collection_id = ?")
+                .bind(bumped_updated_at)
+                .bind(&col_id)
                 .execute(tx.conn())
                 .await?;
-            sqlx::query(
-                "UPDATE collection_generators
-                 SET sync_seq = (SELECT current_seq FROM sync_clock WHERE id = 1)
-                 WHERE collection_id = ?",
-            )
-            .bind(&col_id)
-            .execute(tx.conn())
-            .await?;
         }
         Ok(())
     }
@@ -934,25 +906,35 @@ fn choose_winning_generator_state(
             hlc: inc_hlc,
             local_won_conflict: false,
         },
-        Some(local) if inc_hlc.as_str() >= local.hlc.as_str() => GeneratorTargetState {
-            enabled: inc.enabled,
-            current_entry_id: mapped_inc_entry,
-            drawn_at: safe_drawn_at,
-            updated_at: safe_updated_at,
-            hlc: inc_hlc,
-            local_won_conflict: false,
-        },
-        Some(local) => {
-            let differs =
-                inc.enabled != local.enabled || mapped_inc_entry != local.current_entry_id;
-            GeneratorTargetState {
+        Some(local) => match inc_hlc.as_str().cmp(local.hlc.as_str()) {
+            Ordering::Greater => GeneratorTargetState {
+                enabled: inc.enabled,
+                current_entry_id: mapped_inc_entry,
+                drawn_at: safe_drawn_at,
+                updated_at: safe_updated_at,
+                hlc: inc_hlc,
+                local_won_conflict: false,
+            },
+            Ordering::Equal => GeneratorTargetState {
                 enabled: local.enabled,
                 current_entry_id: local.current_entry_id.clone(),
                 drawn_at: local.drawn_at,
                 updated_at: local.updated_at,
                 hlc: local.hlc.clone(),
-                local_won_conflict: differs,
+                local_won_conflict: false,
+            },
+            Ordering::Less => {
+                let differs =
+                    inc.enabled != local.enabled || mapped_inc_entry != local.current_entry_id;
+                GeneratorTargetState {
+                    enabled: local.enabled,
+                    current_entry_id: local.current_entry_id.clone(),
+                    drawn_at: local.drawn_at,
+                    updated_at: local.updated_at,
+                    hlc: local.hlc.clone(),
+                    local_won_conflict: differs,
+                }
             }
-        }
+        },
     }
 }

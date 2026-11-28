@@ -6,17 +6,21 @@ mod tombstones;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use sqlx::SqliteConnection;
+use roche_core::crdt::tombstone_beats_record;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
     hrw::{NetworkTier, SERVER_PEER_ID, bound_peer_weight},
     models::{
         InsertedItemCandidate, MAX_PEER_SYNC_PAGE_CHANGES, PeerSyncRequest, PeerSyncResponse,
-        PreparedSyncEntry,
+        PreparedSyncBoard, PreparedSyncEntry,
     },
 };
-use crate::db::{ActivityEntityType, CatalogRepo, DbResult as Result, WriteTx};
+use crate::db::{
+    ActivityEntityType, CatalogRepo, DbResult as Result, WriteTx,
+    query_util::{fetch_chunked_with_builder, push_bound_id_list},
+};
 
 pub(super) struct MergeContext<'a> {
     pub peer_id: &'a str,
@@ -231,15 +235,22 @@ impl SyncRepo<'_> {
         &self,
         req: &PeerSyncRequest,
         prepared_entries: &[PreparedSyncEntry],
+        prepared_boards: &[PreparedSyncBoard],
     ) -> Result<(PeerSyncResponse, Vec<InsertedItemCandidate>)> {
-        self.merge_peer_state_prepared_with_limit(req, prepared_entries, MAX_PEER_SYNC_PAGE_CHANGES)
-            .await
+        self.merge_peer_state_prepared_with_limit(
+            req,
+            prepared_entries,
+            prepared_boards,
+            MAX_PEER_SYNC_PAGE_CHANGES,
+        )
+        .await
     }
 
     pub async fn merge_peer_state_prepared_with_limit(
         &self,
         req: &PeerSyncRequest,
         prepared_entries: &[PreparedSyncEntry],
+        prepared_boards: &[PreparedSyncBoard],
         max_page_changes: usize,
     ) -> Result<(PeerSyncResponse, Vec<InsertedItemCandidate>)> {
         let now = Self::now_utc();
@@ -294,7 +305,7 @@ impl SyncRepo<'_> {
         if let Some(ref client_hlc) = req.client_hlc {
             tx.witness_hlc(client_hlc, now_ms).await?;
         }
-        witness_request_hlcs(&mut tx, req, now_ms).await?;
+        witness_request_hlcs(&mut tx, req, prepared_entries, prepared_boards, now_ms).await?;
 
         let mut ctx = MergeContext::new(safe_peer, now);
 
@@ -322,10 +333,10 @@ impl SyncRepo<'_> {
         }
         Self::merge_incoming_generators_in_tx(&mut tx, &req.collection_generators, &ctx).await?;
 
-        let board_id_remap = if req.boards.is_empty() {
+        let board_id_remap = if prepared_boards.is_empty() {
             HashMap::new()
         } else {
-            Self::merge_incoming_boards_in_tx(tx.conn(), &req.boards, &ctx).await?
+            Self::merge_incoming_boards_in_tx(tx.conn(), prepared_boards, &ctx).await?
         };
         if !req.board_item_states.is_empty() {
             Self::merge_incoming_board_item_states_in_tx(
@@ -367,9 +378,21 @@ impl SyncRepo<'_> {
         req: &PeerSyncRequest,
         max_page_changes: usize,
     ) -> Result<(PeerSyncResponse, Vec<InsertedItemCandidate>)> {
-        let prepared: Vec<PreparedSyncEntry> =
+        let prepared_entries: Vec<PreparedSyncEntry> =
             req.entries.iter().cloned().map(PreparedSyncEntry::from_pre_cleaned_record).collect();
-        self.merge_peer_state_prepared_with_limit(req, &prepared, max_page_changes).await
+        let prepared_boards: Vec<PreparedSyncBoard> = req
+            .boards
+            .iter()
+            .cloned()
+            .filter_map(PreparedSyncBoard::from_pre_cleaned_record)
+            .collect();
+        self.merge_peer_state_prepared_with_limit(
+            req,
+            &prepared_entries,
+            &prepared_boards,
+            max_page_changes,
+        )
+        .await
     }
 
     /// Checks whether an incoming record with `incoming_hlc` is suppressed by an existing
@@ -383,19 +406,49 @@ impl SyncRepo<'_> {
         natural_key: &str,
         incoming_hlc: &str,
     ) -> std::result::Result<bool, sqlx::Error> {
-        let tomb_hlc: Option<String> = sqlx::query_scalar(
-            "SELECT hlc FROM sync_tombstones WHERE entity_type = ? AND natural_key = ?",
-        )
-        .bind(entity_type)
-        .bind(natural_key)
-        .fetch_optional(&mut *tx)
+        Self::check_and_clear_any_tombstone_in_tx(tx, entity_type, &[natural_key], incoming_hlc)
+            .await
+    }
+
+    /// Checks whether an incoming record with `incoming_hlc` is suppressed by any existing
+    /// tombstone matching any non-empty key in `natural_keys`.
+    ///
+    /// Evaluates all candidate keys before clearing anything: if any matching tombstone beats
+    /// `incoming_hlc` (`tombstone_beats_record`), returns `Ok(true)` without mutating stale
+    /// sibling tombstones; otherwise clears all stale matches and returns `Ok(false)`.
+    pub(super) async fn check_and_clear_any_tombstone_in_tx(
+        tx: &mut SqliteConnection,
+        entity_type: ActivityEntityType,
+        natural_keys: &[&str],
+        incoming_hlc: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let mut unique_keys: Vec<&str> = Vec::with_capacity(natural_keys.len());
+        for raw in natural_keys {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !unique_keys.contains(&trimmed) {
+                unique_keys.push(trimmed);
+            }
+        }
+        if unique_keys.is_empty() {
+            return Ok(false);
+        }
+
+        let rows: Vec<(String, String)> = fetch_chunked_with_builder(tx, &unique_keys, |chunk| {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT natural_key, hlc FROM sync_tombstones WHERE entity_type = ",
+            );
+            qb.push_bind(entity_type).push(" AND natural_key IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            qb
+        })
         .await?;
 
-        if let Some(th) = tomb_hlc {
-            if incoming_hlc <= th.as_str() {
-                return Ok(true);
-            }
-            Self::clear_tombstone(tx, entity_type, natural_key).await?;
+        if rows.iter().any(|(_, tomb_hlc)| tombstone_beats_record(tomb_hlc, incoming_hlc)) {
+            return Ok(true);
+        }
+        for (stale_key, _) in rows {
+            Self::clear_tombstone(tx, entity_type, &stale_key).await?;
         }
         Ok(false)
     }
@@ -404,9 +457,12 @@ impl SyncRepo<'_> {
 async fn witness_request_hlcs(
     tx: &mut WriteTx<'_>,
     req: &PeerSyncRequest,
+    prepared_entries: &[PreparedSyncEntry],
+    prepared_boards: &[PreparedSyncBoard],
     now_ms: i64,
 ) -> std::result::Result<(), sqlx::Error> {
-    for entry in &req.entries {
+    for prep in prepared_entries {
+        let entry = &prep.record;
         if !entry.hlc.is_empty() {
             tx.witness_hlc(&entry.hlc, now_ms).await?;
         }
@@ -446,12 +502,12 @@ async fn witness_request_hlcs(
             tx.witness_hlc(&tomb.hlc, now_ms).await?;
         }
     }
-    for board in &req.boards {
-        if !board.hlc.is_empty() {
-            tx.witness_hlc(&board.hlc, now_ms).await?;
+    for board in prepared_boards {
+        if !board.record.hlc.is_empty() {
+            tx.witness_hlc(&board.record.hlc, now_ms).await?;
         }
-        if !board.snapshot_hlc.is_empty() {
-            tx.witness_hlc(&board.snapshot_hlc, now_ms).await?;
+        if !board.record.snapshot_hlc.is_empty() {
+            tx.witness_hlc(&board.record.snapshot_hlc, now_ms).await?;
         }
     }
     for st in &req.board_item_states {
@@ -460,4 +516,190 @@ async fn witness_request_hlcs(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use chrono::{DateTime, Duration, Utc};
+
+    use crate::db::{
+        ActivityEntityType, CollectionRole, Db, EntryKind, HlcTimestamp, PeerSyncRequest,
+        SyncCollectionGeneratorRecord, SyncRepo, UpsertEntryInput,
+    };
+
+    #[tokio::test]
+    async fn check_and_clear_any_tombstone_is_atomic_two_phase() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = Utc::now();
+        let mut conn = db.pool().acquire().await.unwrap();
+
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Board,
+            "key-stale",
+            now,
+            "001795460100000-0000-peer-a",
+        )
+        .await
+        .unwrap();
+        SyncRepo::record_tombstone_with_hlc(
+            &mut conn,
+            ActivityEntityType::Board,
+            "key-blocking",
+            now,
+            "001795460500000-0000-peer-b",
+        )
+        .await
+        .unwrap();
+
+        // Incoming HLC beats `key-stale` but loses to `key-blocking` -> suppressed, AND
+        // `key-stale` must NOT be prematurely cleared.
+        let suppressed = SyncRepo::check_and_clear_any_tombstone_in_tx(
+            &mut conn,
+            ActivityEntityType::Board,
+            &["key-stale", "", "key-stale", "key-blocking"],
+            "001795460300000-0000-peer-c",
+        )
+        .await
+        .unwrap();
+        assert!(suppressed);
+
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'board'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 2, "stale sibling tombstone must remain intact when suppressed");
+
+        // Strictly newer HLC beats both -> returns false and clears both tombstones.
+        let suppressed_newer = SyncRepo::check_and_clear_any_tombstone_in_tx(
+            &mut conn,
+            ActivityEntityType::Board,
+            &["key-stale", "key-blocking"],
+            "001795460900000-0000-peer-c",
+        )
+        .await
+        .unwrap();
+        assert!(!suppressed_newer);
+
+        let after_clear: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'board'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(after_clear, 0);
+    }
+
+    #[tokio::test]
+    async fn generator_conflict_trigger_bump_is_monotonic_with_future_local_updated_at() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let catalog = db.catalog();
+        let col = catalog
+            .create_manual_collection(
+                "Skew Queue",
+                Some("skew-queue"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let book_a = catalog
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Book A".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let book_b = catalog
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: "Book B".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        catalog.add_collection_entry(&col.id, &book_a.id, None).await.unwrap();
+        catalog.add_collection_entry(&col.id, &book_b.id, None).await.unwrap();
+        catalog
+            .update_collection_generator(&col.id, Some(true), Some(&book_a.id), None)
+            .await
+            .unwrap();
+
+        // Simulate a winning peer whose clock was 5 minutes ahead of server `now` (legal within
+        // MAX_CLOCK_DRIFT_MS), stored with Z-formatted timestamp.
+        let future_ts = Utc::now() + Duration::minutes(5);
+        let winning_hlc = HlcTimestamp::from_datetime(future_ts, "fast-peer").encode();
+        let z_future = future_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        sqlx::query(
+            "UPDATE collection_generators SET updated_at = ?, hlc = ? WHERE collection_id = ?",
+        )
+        .bind(&z_future)
+        .bind(&winning_hlc)
+        .bind(&col.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let (seq0, updated0, hlc0): (i64, DateTime<Utc>, String) = sqlx::query_as(
+            "SELECT sync_seq, updated_at, hlc FROM collection_generators WHERE collection_id = ?",
+        )
+        .bind(&col.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(hlc0, winning_hlc);
+
+        // Two consecutive stale conflicts pointing at Book B must advance sync_seq via the trigger
+        // each time while keeping winning_hlc untouched and strictly increasing updated_at.
+        let stale_ts = Utc::now() - Duration::minutes(2);
+        let stale_hlc = HlcTimestamp::from_datetime(stale_ts, "stale-peer").encode();
+        let mut prev_seq = seq0;
+        let mut prev_updated = updated0;
+        for _ in 0..2 {
+            let (resp, _) = db
+                .sync()
+                .merge_peer_state(&PeerSyncRequest {
+                    peer_id: "stale-peer".to_owned(),
+                    since_seq: prev_seq,
+                    collection_generators: vec![SyncCollectionGeneratorRecord {
+                        collection_id: col.id.clone(),
+                        enabled: true,
+                        current_entry_id: Some(book_b.id.clone()),
+                        drawn_at: Some(stale_ts),
+                        updated_at: stale_ts,
+                        hlc: stale_hlc.clone(),
+                    }],
+                    ..PeerSyncRequest::default()
+                })
+                .await
+                .unwrap();
+
+            let returned = resp
+                .collection_generators
+                .iter()
+                .find(|g| g.collection_id == col.id)
+                .expect("winning generator must be echoed on every stale conflict");
+            assert_eq!(returned.current_entry_id.as_deref(), Some(book_a.id.as_str()));
+            assert_eq!(returned.hlc, winning_hlc);
+
+            let (seq_now, updated_now, hlc_now): (i64, DateTime<Utc>, String) = sqlx::query_as(
+                "SELECT sync_seq, updated_at, hlc FROM collection_generators WHERE collection_id = ?",
+            )
+            .bind(&col.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            assert!(seq_now > prev_seq, "trigger must advance sync_seq");
+            assert!(
+                updated_now > prev_updated,
+                "updated_at must strictly increase without regressing"
+            );
+            assert_eq!(hlc_now, winning_hlc, "winning hlc must stay unchanged");
+            prev_seq = seq_now;
+            prev_updated = updated_now;
+        }
+    }
 }
