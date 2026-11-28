@@ -43,15 +43,16 @@ internal class HlcClock(
         nowMs: Long = System.currentTimeMillis(),
     ): HlcTimestamp {
         val phys = nowMs.coerceIn(0L, MAX_HLC_WALL_MS)
+        val maxAllowedWall = computeMaxAllowedWall(phys)
         val clampedRemote = remote.clampForDrift(nowMs)
         val remMs = clampedRemote.wallMs
         val remCounter = clampedRemote.counter
         val prev = last
         val next =
             if (prev == null) {
-                witnessWithoutPrevious(phys, remMs, remCounter)
+                witnessWithoutPrevious(phys, maxAllowedWall, remMs, remCounter)
             } else {
-                witnessWithPrevious(phys, prev, remMs, remCounter)
+                witnessWithPrevious(phys, maxAllowedWall, prev, remMs, remCounter)
             }
         last = next
         return next
@@ -67,37 +68,57 @@ internal class HlcClock(
 
     private fun witnessWithoutPrevious(
         phys: Long,
+        maxAllowedWall: Long,
         remMs: Long,
         remCounter: Int,
     ): HlcTimestamp =
         when {
             phys > remMs -> HlcTimestamp.create(phys, 0, nodeId)
             remCounter < MAX_HLC_COUNTER -> HlcTimestamp.create(remMs, remCounter + 1, nodeId)
-            remMs < MAX_HLC_WALL_MS -> HlcTimestamp.create(remMs + 1L, 0, nodeId)
-            else -> HlcTimestamp.create(MAX_HLC_WALL_MS, MAX_HLC_COUNTER, nodeId)
+            else -> advanceCappedOnCounterOverflow(remMs, maxAllowedWall)
         }
 
     private fun witnessWithPrevious(
         phys: Long,
+        maxAllowedWall: Long,
         prev: HlcTimestamp,
         remMs: Long,
         remCounter: Int,
     ): HlcTimestamp {
-        val maxWall = maxOf(phys, prev.wallMs, remMs)
+        val prevWall = minOf(prev.wallMs, maxAllowedWall)
+        val prevCounter = if (prev.wallMs > maxAllowedWall) 0 else prev.counter
+        val maxWall = maxOf(phys, prevWall, remMs)
         val rawCounter =
             when {
-                maxWall == prev.wallMs && maxWall == remMs -> maxOf(prev.counter, remCounter) + 1
-                maxWall == prev.wallMs -> prev.counter + 1
+                maxWall == prevWall && maxWall == remMs -> maxOf(prevCounter, remCounter) + 1
+                maxWall == prevWall -> prevCounter + 1
                 maxWall == remMs -> remCounter + 1
                 else -> 0
             }
-        return when {
-            rawCounter <= MAX_HLC_COUNTER -> HlcTimestamp.create(maxWall, rawCounter, nodeId)
-            maxWall < MAX_HLC_WALL_MS -> HlcTimestamp.create(maxWall + 1L, 0, nodeId)
-            else -> HlcTimestamp.create(MAX_HLC_WALL_MS, MAX_HLC_COUNTER, nodeId)
+        return if (rawCounter <= MAX_HLC_COUNTER) {
+            HlcTimestamp.create(maxWall, rawCounter, nodeId)
+        } else {
+            advanceCappedOnCounterOverflow(maxWall, maxAllowedWall)
+        }
+    }
+
+    private fun advanceCappedOnCounterOverflow(wallMs: Long, maxAllowedWall: Long): HlcTimestamp {
+        val advancedWall = if (wallMs < MAX_HLC_WALL_MS) wallMs + 1L else MAX_HLC_WALL_MS
+        val advancedCounter = if (wallMs < MAX_HLC_WALL_MS) 0 else MAX_HLC_COUNTER
+        return if (advancedWall > maxAllowedWall) {
+            HlcTimestamp.create(maxAllowedWall, MAX_HLC_COUNTER, nodeId)
+        } else {
+            HlcTimestamp.create(advancedWall, advancedCounter, nodeId)
         }
     }
 }
+
+internal fun computeMaxAllowedWall(phys: Long): Long =
+    if (phys > MAX_HLC_WALL_MS - MAX_CLOCK_DRIFT_MS) {
+        MAX_HLC_WALL_MS
+    } else {
+        phys + MAX_CLOCK_DRIFT_MS
+    }
 
 @Suppress("DataClassContainsFunctions")
 data class HlcTimestamp(
@@ -110,12 +131,7 @@ data class HlcTimestamp(
 
     fun clampForDrift(nowMs: Long = System.currentTimeMillis()): HlcTimestamp {
         val phys = nowMs.coerceIn(0L, MAX_HLC_WALL_MS)
-        val maxAllowedWall =
-            if (phys > MAX_HLC_WALL_MS - MAX_CLOCK_DRIFT_MS) {
-                MAX_HLC_WALL_MS
-            } else {
-                phys + MAX_CLOCK_DRIFT_MS
-            }
+        val maxAllowedWall = computeMaxAllowedWall(phys)
         val clampedWall = wallMs.coerceIn(0L, MAX_HLC_WALL_MS)
         return if (clampedWall > maxAllowedWall) {
             create(maxAllowedWall, 0, nodeId)
@@ -165,34 +181,41 @@ data class HlcTimestamp(
                     null
                 }
             val nodeId = trimmed.substring(SECOND_DASH_INDEX + 1).trim()
-            return if (wallMs != null && counter != null && nodeId.isNotEmpty()) {
+            val validNodeId =
+                nodeId.isNotEmpty() &&
+                    nodeId.length <= MAX_NODE_ID_CHARS &&
+                    nodeId.all(::isValidHlcNodeChar)
+            return if (wallMs != null && counter != null && validNodeId) {
                 HlcTimestamp(wallMs = wallMs, counter = counter, nodeId = nodeId)
             } else {
                 null
             }
         }
+
+        internal fun sanitizeNodeId(raw: String): String {
+            val filtered = buildString {
+                for (ch in raw.trim()) {
+                    if (isValidHlcNodeChar(ch)) {
+                        append(ch)
+                        if (length >= MAX_NODE_ID_CHARS) break
+                    }
+                }
+            }
+            return filtered.ifEmpty { "peer" }
+        }
+
+        private fun isValidHlcNodeChar(ch: Char): Boolean =
+            ch in 'a'..'z' ||
+                ch in 'A'..'Z' ||
+                ch in '0'..'9' ||
+                ch == '-' ||
+                ch == '_' ||
+                ch == '.' ||
+                ch == ':'
     }
 }
 
-internal fun sanitizeHlcNodeId(raw: String): String {
-    val filtered = buildString {
-        for (ch in raw.trim()) {
-            val allowed =
-                ch in 'a'..'z' ||
-                    ch in 'A'..'Z' ||
-                    ch in '0'..'9' ||
-                    ch == '-' ||
-                    ch == '_' ||
-                    ch == '.' ||
-                    ch == ':'
-            if (allowed) {
-                append(ch)
-                if (length >= MAX_NODE_ID_CHARS) break
-            }
-        }
-    }
-    return filtered.ifEmpty { "peer" }
-}
+internal fun sanitizeHlcNodeId(raw: String): String = HlcTimestamp.sanitizeNodeId(raw)
 
 internal fun compareHlc(a: String?, b: String?): Int {
     val parsedA = HlcTimestamp.parse(a)

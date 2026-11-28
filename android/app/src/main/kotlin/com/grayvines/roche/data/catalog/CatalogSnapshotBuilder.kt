@@ -177,7 +177,7 @@ private fun scoreAndTitleComparator(
     if (meanCmp != 0) {
         meanCmp
     } else {
-        val titleCmp = a.title.lowercase().compareTo(b.title.lowercase())
+        val titleCmp = a.title.lowercase(Locale.ROOT).compareTo(b.title.lowercase(Locale.ROOT))
         if (titleCmp != 0) titleCmp else a.id.compareTo(b.id)
     }
 }
@@ -186,7 +186,8 @@ private fun normalizeTieGroupsInPlace(
     sorted: MutableList<CatalogEntryItem>,
     scores: Map<String, EpRankingEngine.Score>,
 ) {
-    val tieComparator = compareBy<CatalogEntryItem> { it.title.lowercase() }.thenBy { it.id }
+    val tieComparator =
+        compareBy<CatalogEntryItem> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
     var tieStart = 0
     while (tieStart < sorted.size) {
         val baseMean = (scores[sorted[tieStart].id] ?: EpRankingEngine.Score()).mean
@@ -245,7 +246,8 @@ internal fun toCollectionDrawSnapshot(
     totalCount: Int,
     remainingCount: Int,
 ): CollectionDrawSnapshot {
-    val identsByScheme = entry.identifiers.associate { it.scheme.lowercase() to it.value }
+    val identsByScheme =
+        entry.identifiers.associate { it.scheme.lowercase(Locale.ROOT) to it.value }
     val ytMusicId = pickPreferredYoutubeMusicId(entry.identifiers)
     val tags = extractMetadataGenres(raw.metadataJson)
     return CollectionDrawSnapshot(
@@ -325,7 +327,7 @@ internal fun EntryEntity.toCatalogEntryItem(
     )
 
 internal fun CatalogEntryItem.toMusicLaunchSnapshot(): CollectionDrawSnapshot {
-    val identsByScheme = identifiers.associate { it.scheme.lowercase() to it.value }
+    val identsByScheme = identifiers.associate { it.scheme.lowercase(Locale.ROOT) to it.value }
     return CollectionDrawSnapshot(
         entryId = id,
         kind = kind,

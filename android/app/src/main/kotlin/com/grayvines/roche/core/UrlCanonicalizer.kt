@@ -3,7 +3,6 @@
 package com.grayvines.roche.core
 
 import java.net.IDN
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
@@ -11,6 +10,7 @@ private const val DEFAULT_HTTP_PORT = 80
 private const val DEFAULT_HTTPS_PORT = 443
 private const val MAX_URL_PORT = 65_535
 private const val HEX_UPPER = "0123456789ABCDEF"
+private const val FORBIDDEN_HOST_CHARS = "/?#@\\[:<>^|]"
 private const val URL_USERINFO_SAFE = "-._~!$&'()*+,;=:"
 private const val URL_PATH_SAFE = "-._~!$&'()*+,;=:@"
 private const val URL_QUERY_FRAGMENT_SAFE = "-._~!$&'()*+,;=:@/?%"
@@ -99,14 +99,21 @@ private fun parseUrlAuthority(authority: String): Triple<String?, String, Int>? 
     val hostPort = if (atIdx != -1) authority.substring(atIdx + 1) else authority
     val (rawHost, portStr) = splitHostAndPort(hostPort) ?: return null
     val port =
-        if (portStr == null) {
+        if (portStr.isNullOrEmpty()) {
             -1
         } else {
-            portStr.toIntOrNull()?.takeIf { it in 1..MAX_URL_PORT } ?: return null
+            parseUrlPort(portStr) ?: return null
         }
     val asciiHost = canonicalizeAuthorityHost(rawHost) ?: return null
     return Triple(userInfo, asciiHost, port)
 }
+
+private fun parseUrlPort(portStr: String): Int? =
+    if (portStr.all { it in '0'..'9' }) {
+        portStr.toIntOrNull()?.takeIf { it in 0..MAX_URL_PORT }
+    } else {
+        null
+    }
 
 private fun splitHostAndPort(hostPort: String): Pair<String, String?>? {
     if (hostPort.isEmpty()) return null
@@ -116,12 +123,11 @@ private fun splitHostAndPort(hostPort: String): Pair<String, String?>? {
         when {
             rest == null -> null
             rest.isEmpty() -> hostPort.substring(0, closeIdx + 1) to null
-            rest.startsWith(":") && rest.length > 1 ->
-                hostPort.substring(0, closeIdx + 1) to rest.substring(1)
+            rest.startsWith(":") -> hostPort.substring(0, closeIdx + 1) to rest.substring(1)
             else -> null
         }
     } else {
-        val colonIdx = hostPort.lastIndexOf(':')
+        val colonIdx = hostPort.indexOf(':')
         if (colonIdx == -1) {
             hostPort to null
         } else {
@@ -136,13 +142,15 @@ private fun canonicalizeAuthorityHost(rawHost: String): String? =
             null
         }
         rawHost.startsWith("[") && rawHost.endsWith("]") -> {
-            val lower = rawHost.lowercase(Locale.ROOT)
-            runCatching { URI("http://$lower").host?.lowercase(Locale.ROOT) }.getOrNull()
+            canonicalizeIpv6Host(rawHost)
         }
         else -> {
             runCatching { IDN.toASCII(rawHost, IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT) }
                 .getOrNull()
-                ?.takeIf { it.isNotEmpty() && it.none { ch -> ch <= ' ' || ch in "/?#@\\[]" } }
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        it.none { ch -> ch <= ' ' || ch == '\u007F' || ch in FORBIDDEN_HOST_CHARS }
+                }
         }
     }
 
@@ -150,46 +158,30 @@ private fun normalizeUrlPath(rawPath: String, defaultSlashIfEmpty: Boolean): Str
     if (rawPath.isEmpty()) return if (defaultSlashIfEmpty) "/" else ""
     val out = ArrayList<String>()
     val rawSegments = rawPath.removePrefix("/").split('/')
-    var trailingSlash = rawPath.endsWith("/")
     for ((idx, seg) in rawSegments.withIndex()) {
-        trailingSlash = applyUrlPathSegment(out, seg, idx == rawSegments.lastIndex, trailingSlash)
+        applyUrlPathSegment(out, seg, idx == rawSegments.lastIndex)
     }
-    return formatNormalizedPath(out, trailingSlash)
+    return "/${out.joinToString("/")}"
 }
 
 private fun applyUrlPathSegment(
     out: MutableList<String>,
     seg: String,
     isLast: Boolean,
-    currentTrailingSlash: Boolean,
-): Boolean =
+) {
     when {
-        seg.isEmpty() -> {
-            currentTrailingSlash
-        }
         isSingleDotSegment(seg) -> {
-            currentTrailingSlash || isLast
+            if (isLast) out.add("")
         }
         isDoubleDotSegment(seg) -> {
             if (out.isNotEmpty()) out.removeAt(out.lastIndex)
-            currentTrailingSlash || isLast
+            if (isLast) out.add("")
         }
         else -> {
             out.add(percentEncodeUrlText(seg, URL_PATH_SAFE))
-            currentTrailingSlash
         }
     }
-
-private fun formatNormalizedPath(segments: List<String>, trailingSlash: Boolean): String =
-    if (segments.isEmpty()) {
-        "/"
-    } else {
-        buildString {
-            append('/')
-            append(segments.joinToString("/"))
-            if (trailingSlash) append('/')
-        }
-    }
+}
 
 private fun isSingleDotSegment(seg: String): Boolean =
     seg == "." || seg.equals("%2e", ignoreCase = true)
@@ -237,4 +229,4 @@ private fun isPercentTripletAt(text: String, idx: Int): Boolean =
         isAsciiHexDigit(text[idx + 1]) &&
         isAsciiHexDigit(text[idx + 2])
 
-private fun isAsciiHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+internal fun isAsciiHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'

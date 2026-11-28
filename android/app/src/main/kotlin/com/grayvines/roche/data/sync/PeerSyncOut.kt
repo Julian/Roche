@@ -49,6 +49,7 @@ import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryIdentifierDto
+import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 
 internal const val MAX_PEER_SYNC_PAYLOAD_BYTES = 4 * 1024 * 1024
@@ -1040,7 +1041,7 @@ private fun filterSyncableIdentifiers(
     idents: List<EntryIdentifierDto>,
     stripInboxPayload: Boolean,
 ): List<EntryIdentifierDto> = idents.filter { ident ->
-    when (ident.scheme.lowercase()) {
+    when (ident.scheme.lowercase(Locale.ROOT)) {
         "feed_url" -> isSyncablePublicUrl(ident.value)
         "url" ->
             if (stripInboxPayload) {

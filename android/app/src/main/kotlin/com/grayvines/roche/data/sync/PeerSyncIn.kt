@@ -299,7 +299,8 @@ private class TombstoneBatchCache(private val txCtx: SyncTransactionContext) {
         val loaded = tagEntries ?: loadTagEntriesFromDao().also { tagEntries = it }
         return loaded.mapNotNull { (spec, entry) ->
             entry.takeIf {
-                spec.slug?.lowercase() == wantSlug || entry.title.trim().lowercase() == canonKey
+                spec.slug?.lowercase(Locale.ROOT) == wantSlug ||
+                    entry.title.trim().lowercase(Locale.ROOT) == canonKey
             }
         }
     }
@@ -1065,7 +1066,7 @@ private suspend fun resolveItemTombstoneAction(
     if (rec.state == null && rec.content == null) return ItemTombstoneAction.ALLOW
     val rawId = rec.id.trim()
     val parentFeeds = ctx.parentFeedsByEntryId[rawId].orEmpty()
-    val inboxState = rec.state?.inboxState?.trim()?.lowercase()
+    val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
     val eligibleForCheck =
         parentFeeds.isEmpty() ||
             inboxState == INBOX_STATE_UNREAD ||
@@ -1120,7 +1121,7 @@ private suspend fun applyItemTombstoneDecision(
             )
         }
     val maxIncHlc = maxHlc(entryHlc, stateHlc)
-    val inboxState = rec.state?.inboxState?.trim()?.lowercase()
+    val inboxState = rec.state?.inboxState?.trim()?.lowercase(Locale.ROOT)
     val carriesLiveInbox =
         inboxState == INBOX_STATE_UNREAD ||
             inboxState == INBOX_STATE_DISMISSED ||
@@ -1241,7 +1242,7 @@ private suspend fun matchFeedOrSpecOwnerId(
         val normTag = normalizeTagName(cleanTitle)
         dao.getTagByName(normTag)?.id ?: rawId.ifEmpty { deterministicTagId(normTag) }
     } else {
-        val slug = spec.slug?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val slug = spec.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         slug?.let { dao.getCollectionSpecBySlug(it) }?.takeIf { !isProtectedSpec(it) }?.collectionId
     }
 }
@@ -1551,7 +1552,8 @@ private suspend fun mergeIncomingSpecInDao(
             val entryTitle = dao.getEntryById(targetId)?.title.orEmpty()
             "tag:${normalizeTagName(entryTitle)}"
         } else {
-            specDto.slug?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: existing?.slug
+            specDto.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+                ?: existing?.slug
         }
     val cleanRule = specDto.ruleJson?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.ruleJson
     val updatedSpec =
@@ -2196,7 +2198,7 @@ internal fun clampFiniteProgress(raw: Double): Double =
     if (raw.isFinite()) raw.coerceIn(0.0, 1.0) else 0.0
 
 internal fun normalizeInboxState(raw: String?, fallback: String): String {
-    val clean = raw?.trim()?.lowercase().orEmpty()
+    val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
     return when (clean) {
         INBOX_STATE_DISMISSED -> INBOX_STATE_DISMISSED
         INBOX_STATE_UNREAD -> INBOX_STATE_UNREAD

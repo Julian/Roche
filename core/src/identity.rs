@@ -153,3 +153,56 @@ pub fn deterministic_comparison_id(
 pub fn collection_entry_natural_key(collection_id: &str, entry_id: &str) -> String {
     format!("{}\0{}", collection_id.trim(), entry_id.trim())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_canonicalize_sync_url_preserves_empty_segments_port_zero_and_ipv6() {
+        assert_eq!(canonicalize_sync_url("https://example.com/a//b"), "https://example.com/a//b");
+        assert_eq!(canonicalize_sync_url("https://example.com///"), "https://example.com///");
+        assert_eq!(canonicalize_sync_url("https://example.com/a//.."), "https://example.com/a/");
+        assert_eq!(canonicalize_sync_url("http://example.com:0/foo"), "http://example.com:0/foo");
+        assert_eq!(canonicalize_sync_url("http://example.com:/foo"), "http://example.com/foo");
+        assert_eq!(canonicalize_sync_url("http://[::1]:/foo"), "http://[::1]/foo");
+        assert_eq!(
+            canonicalize_sync_url("http://[2001:0db8:0000:0000:0000:0000:0000:0001]:80/a"),
+            "http://[2001:db8::1]/a"
+        );
+        assert_eq!(
+            canonicalize_sync_url("http://[2001:db8:0:1:1:1:1:1]/a"),
+            "http://[2001:db8:0:1:1:1:1:1]/a"
+        );
+        assert_eq!(
+            canonicalize_sync_url("http://[::ffff:192.0.2.128]/a"),
+            "http://[::ffff:c000:280]/a"
+        );
+        assert_eq!(
+            canonicalize_sync_url("http://[2001:0:0:1:0:0:2:3]/a"),
+            "http://[2001::1:0:0:2:3]/a"
+        );
+        assert_eq!(
+            canonicalize_sync_url("http://[2001:0:0:1:0:0:0:1]/a"),
+            "http://[2001:0:0:1::1]/a"
+        );
+        assert_eq!(canonicalize_sync_url("http://[1:0:0:0:0:0:0:0]/a"), "http://[1::]/a");
+        assert_eq!(
+            canonicalize_sync_url("http://[1::2:3:4:5:6:7]/a"),
+            "http://[1:0:2:3:4:5:6:7]/a"
+        );
+        // Malformed authorities with extra colons or invalid ports fall back untouched.
+        for malformed in [
+            "http://example.com::/foo",
+            "http://example.com:6379:/foo",
+            "http://example.com:80:80/foo",
+            "http://2001:db8::/foo",
+            "http://example.com:+80/foo",
+            "http://example.com:-1/foo",
+            "http://example.com:65536/foo",
+            "http://[::1]:+80/foo",
+        ] {
+            assert_eq!(canonicalize_sync_url(malformed), malformed, "malformed={malformed}");
+        }
+    }
+}
