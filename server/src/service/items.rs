@@ -433,6 +433,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_log_entry_and_resolve_rank_target_handles_reader_and_catalog_entries() {
+        use crate::{
+            db::UpsertEntryInput,
+            domain::{ConsumptionStatus, EntryKind},
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), DummyItemFetcher, Config::default());
+
+        // Seed two reader articles so finishing the second becomes eligible for ranking.
+        let mut art_ids = Vec::new();
+        for (idx, title) in ["Reader One", "Reader Two"].into_iter().enumerate() {
+            let url = Url::parse(&format!("https://example.com/read-{idx}")).unwrap();
+            let (saved, _) = db
+                .items()
+                .save_manual_input_with_tags(&ManualItemInput {
+                    url: &url,
+                    title,
+                    summary: None,
+                    content_html: Some("<p>body</p>"),
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: None,
+                    content_type: ContentType::Article,
+                    tags: &[],
+                })
+                .await
+                .unwrap();
+            art_ids.push(saved.id);
+        }
+
+        // Reader-item branch: Consumed with rank_after=false finishes & archives without rank slug.
+        let (log1, slug1) = service
+            .log_entry_and_resolve_rank_target(
+                &art_ids[0],
+                ConsumptionStatus::Consumed,
+                Some("first"),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(log1.entry.id, art_ids[0]);
+        assert_eq!(slug1, None);
+        assert_eq!(
+            service.items().get(&art_ids[0]).await.unwrap().item.status,
+            ItemStatus::Archived
+        );
+
+        // Reader-item branch: Consumed with rank_after=true finishes & returns `articles`.
+        let (log2, slug2) = service
+            .log_entry_and_resolve_rank_target(&art_ids[1], ConsumptionStatus::Consumed, None, true)
+            .await
+            .unwrap();
+        assert_eq!(log2.entry.id, art_ids[1]);
+        assert_eq!(slug2.as_deref(), Some("articles"));
+        assert_eq!(
+            service.items().get(&art_ids[1]).await.unwrap().item.status,
+            ItemStatus::Archived
+        );
+
+        // Catalog-only branch (no reader item): Started never triggers rank_slug; Consumed with
+        // >= 2 movies resolves `movies` only when `rank_after=true`.
+        let m1 = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: "Stalker".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let m2 = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: "Solaris".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let (_, started_slug) = service
+            .log_entry_and_resolve_rank_target(&m1.id, ConsumptionStatus::Started, None, true)
+            .await
+            .unwrap();
+        assert_eq!(started_slug, None);
+
+        let (_, m1_no_rank) = service
+            .log_entry_and_resolve_rank_target(&m1.id, ConsumptionStatus::Consumed, None, false)
+            .await
+            .unwrap();
+        assert_eq!(m1_no_rank, None);
+
+        let (_, m2_rank) = service
+            .log_entry_and_resolve_rank_target(
+                &m2.id,
+                ConsumptionStatus::Consumed,
+                Some("wow"),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(m2_rank.as_deref(), Some("movies"));
+    }
+
+    #[tokio::test]
     async fn test_arxiv_save_enrichment_preserves_separate_authors_in_creators_json() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let paper_url = Url::parse("https://arxiv.org/abs/2402.54321").unwrap();

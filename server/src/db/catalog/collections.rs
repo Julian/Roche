@@ -1120,7 +1120,7 @@ impl CatalogRepo<'_> {
         Ok(rows.into_iter().map(|(k, c)| (k, usize::try_from(c).unwrap_or(0))).collect())
     }
 
-    async fn count_manual_members_by_col_in_tx(
+    pub(super) async fn count_manual_members_by_col_in_tx(
         conn: &mut SqliteConnection,
         col_ids: &[&str],
         require_consumed: bool,

@@ -578,6 +578,17 @@ pub struct CollectionPageMeta {
     pub present_member_ids: HashSet<String>,
 }
 
+/// Batched read snapshot for a manual, non-generator Want queue loaded in a single overview
+/// transaction (eliminating N+1 per-queue queries on `/api/v1/catalog/queues`).
+#[derive(Debug, Clone, Default)]
+pub struct ManualWantQueueBatch {
+    pub total_count: usize,
+    pub revision: (i64, i64, i64),
+    pub orderings: Vec<Vec<Vec<String>>>,
+    pub compared_members: Vec<CatalogEntry>,
+    pub uncompared_slice: Vec<CatalogEntry>,
+}
+
 /// Exported catalog entry record (alias for [`CatalogEntry`]).
 pub type ExportCatalogEntry = CatalogEntry;
 
