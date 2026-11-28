@@ -100,7 +100,7 @@ internal fun itemNaturalKey(feedUrl: String?, itemUrl: String): String {
     }
 }
 
-internal fun tagNaturalKey(name: String): String = name.trim().lowercase()
+internal fun tagNaturalKey(name: String): String = name.trim().lowercase(Locale.ROOT)
 
 internal fun boardNaturalKey(adapterType: String, sourceKey: String): String =
     "${adapterType.trim().lowercase(Locale.ROOT)}\u0000${sourceKey.trim().lowercase(Locale.ROOT)}"
@@ -121,18 +121,18 @@ internal fun deterministicTagId(name: String): String =
     deterministicEntityUuid("tag", tagNaturalKey(name))
 
 internal fun systemCollectionUuid(slug: String): String =
-    deterministicEntityUuid("system_collection", slug.trim().lowercase())
+    deterministicEntityUuid("system_collection", slug.trim().lowercase(Locale.ROOT))
 
 internal fun deterministicCatalogEntryId(kind: String, scheme: String, value: String): String =
     deterministicEntityUuid(
         "entry",
-        "${kind.trim().lowercase()}\u0000${scheme.trim().lowercase()}\u0000${value.trim()}",
+        "${kind.trim().lowercase(Locale.ROOT)}\u0000${scheme.trim().lowercase(Locale.ROOT)}\u0000${value.trim()}",
     )
 
 internal fun deterministicTitleEntryId(kind: String, title: String): String =
     deterministicEntityUuid(
         "entry_title",
-        "${kind.trim().lowercase()}\u0000${title.trim().lowercase()}",
+        "${kind.trim().lowercase(Locale.ROOT)}\u0000${title.trim().lowercase(Locale.ROOT)}",
     )
 
 internal fun deterministicConsumptionLogId(
@@ -142,7 +142,7 @@ internal fun deterministicConsumptionLogId(
 ): String =
     deterministicEntityUuid(
         "consumption_log",
-        "${entryId.trim()}\u0000$tsMillis\u0000${status.trim().lowercase()}",
+        "${entryId.trim()}\u0000$tsMillis\u0000${status.trim().lowercase(Locale.ROOT)}",
     )
 
 internal fun deterministicAutoLogId(entryId: String): String =

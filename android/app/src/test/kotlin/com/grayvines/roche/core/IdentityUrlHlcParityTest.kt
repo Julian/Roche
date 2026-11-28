@@ -1,0 +1,189 @@
+package com.grayvines.roche.core
+
+import com.grayvines.roche.data.sync.normalizeInboxState
+import java.util.Locale
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+private const val BASE_NOW_MS = 1_750_000_000_000L
+private const val SAMPLE_LOG_TS_MS = 1_750_000_000_000L
+
+class IdentityUrlHlcParityTest {
+    @Test
+    fun `identity normalization and deterministic UUIDs are invariant under Turkish locale`() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.ROOT)
+            val rootSnapshot = computeLocaleSensitiveSnapshot()
+
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val turkishSnapshot = computeLocaleSensitiveSnapshot()
+
+            assertEquals(rootSnapshot, turkishSnapshot)
+            assertEquals("imdb", normalizeIdentifierScheme("IMDB"))
+            assertEquals("dismissed", normalizeInboxState("DISMISSED", "unread"))
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+
+    private fun computeLocaleSensitiveSnapshot(): List<String> =
+        listOf(
+            normalizeIdentifierScheme("IMDB-ID"),
+            normalizeIdentifierValueRaw("MOVIE", "TAG", "INDIE"),
+            normalizeIdentifierValueRaw("ARTIST", "SPOTIFY", "spotify:ARTIST:abc123"),
+            normalizeIdentifierValueRaw("COLLECTION", "SPOTIFY", "spotify:PLAYLIST:abc123"),
+            normalizeIdentifierValueRaw("ARTIST", "SPOTIFY", "abc123"),
+            normalizeIdentifierValueRaw(
+                "ARTIST",
+                "SPOTIFY",
+                "https://OPEN.SPOTIFY.COM/ARTIST/abc123",
+            ),
+            deterministicTagId("INDIE"),
+            systemCollectionUuid("LIST_INDEX"),
+            deterministicCatalogEntryId("MOVIE", "IMDB", "tt0079944"),
+            deterministicTitleEntryId("MOVIE", "IN THE MOOD"),
+            deterministicConsumptionLogId("entry-1", SAMPLE_LOG_TS_MS, "IN_PROGRESS"),
+            chooseDeterministicEntryIdRaw(
+                explicitId = null,
+                kindWireValue = "ALBUM",
+                title = "IN RAINBOWS (LIMITED EDITION)",
+                creators = listOf("INDIGO GIRLS"),
+                identifiers = emptyList(),
+            ),
+            stripAlbumEditionSuffix("IN RAINBOWS (LIMITED EDITION)"),
+            mergeDiscussionIntoMetadata(
+                null,
+                DiscussionLink(
+                    source = "INDIE_WEB",
+                    url = "https://news.ycombinator.com/item?id=42",
+                ),
+            ),
+            normalizeInboxState("DISMISSED", "unread"),
+        )
+
+    @Test
+    fun `canonicalizeSyncUrl preserves double slashes port zero empty port and RFC 5952 IPv6`() {
+        val cases =
+            listOf(
+                "https://example.com/a//b" to "https://example.com/a//b",
+                "https://example.com///" to "https://example.com///",
+                "https://example.com/a//.." to "https://example.com/a/",
+                "https://example.com/a/b/.." to "https://example.com/a/",
+                "https://example.com/a/./b" to "https://example.com/a/b",
+                "http://example.com:0/foo" to "http://example.com:0/foo",
+                "http://example.com:/foo" to "http://example.com/foo",
+                "http://[::1]:/foo" to "http://[::1]/foo",
+                "http://[0:0:0:0:0:0:0:1]:80/test" to "http://[::1]/test",
+                "http://[2001:0db8:0000:0000:0000:0000:0000:0001]:80/a" to "http://[2001:db8::1]/a",
+                "http://[2001:db8:0:1:1:1:1:1]/a" to "http://[2001:db8:0:1:1:1:1:1]/a",
+                "http://[::ffff:192.0.2.128]/a" to "http://[::ffff:c000:280]/a",
+                "http://[0000:0000:0000:0000:0000:0000:0000:0000]:8080" to "http://[::]:8080/",
+                "http://[2001:0:0:1:0:0:2:3]/a" to "http://[2001::1:0:0:2:3]/a",
+                "http://[2001:0:0:1:0:0:0:1]/a" to "http://[2001:0:0:1::1]/a",
+                "http://[1:0:0:0:0:0:0:0]/a" to "http://[1::]/a",
+                "http://[1::2:3:4:5:6:7]/a" to "http://[1:0:2:3:4:5:6:7]/a",
+            )
+        for ((raw, expected) in cases) {
+            assertEquals(expected, canonicalizeSyncUrl(raw), "input=$raw")
+        }
+    }
+
+    @Test
+    fun `canonicalizeSyncUrl and isSyncablePublicUrl reject malformed ports colons and IPv6`() {
+        val malformedUrls =
+            listOf(
+                "http://example.com::/foo",
+                "http://example.com:6379:/foo",
+                "http://example.com:80:80/foo",
+                "http://2001:db8::/foo",
+                "http://example.com:+80/foo",
+                "http://example.com:-1/foo",
+                "http://example.com:65536/foo",
+                "http://[::1]:+80/foo",
+            )
+        for (raw in malformedUrls) {
+            assertEquals(raw, canonicalizeSyncUrl(raw), "fallback mismatch for $raw")
+            assertFalse(isSyncablePublicUrl(raw), "should reject $raw")
+        }
+        assertTrue(isSyncablePublicUrl("http://example.com:/foo"))
+        assertFalse(isSyncablePublicUrl("http://example.com:0/foo"))
+        assertFalse(isSyncablePublicUrl("http://nas.local:80:/foo"))
+        assertFalse(isSyncablePublicUrl("http://my-node.tail1234.ts.net:443:/foo"))
+        assertFalse(isSyncablePublicUrl("http://router.home.arpa:80:/foo"))
+
+        val invalidIpv6 =
+            listOf(
+                "[2001:db8::1%25eth0]",
+                "[1:2:3:4:5:6:7:8:9]",
+                "[2001::db8::1]",
+                "[::ffff:01.0.0.1]",
+                "[::ffff:256.0.0.1]",
+                "[1:2:3:4:5:6::1.2.3.4]",
+                "[:::]",
+            )
+        for (raw in invalidIpv6) {
+            assertNull(canonicalizeIpv6Host(raw), "should reject IPv6 $raw")
+        }
+    }
+
+    @Test
+    fun `canonicalArxivAbstractUrl handles uppercase PDF extension and trailing dot host`() {
+        assertEquals(
+            "https://arxiv.org/abs/1706.03762",
+            canonicalArxivAbstractUrl("https://arxiv.org/pdf/1706.03762v5.PDF"),
+        )
+        assertEquals(
+            "https://arxiv.org/abs/2301.07041",
+            canonicalArxivAbstractUrl("https://arxiv.org./pdf/2301.07041v2.pdf"),
+        )
+        assertEquals(
+            "https://arxiv.org/abs/hep-th/9901001",
+            canonicalArxivAbstractUrl("http://export.arxiv.org/pdf/hep-th/9901001v2.pdf"),
+        )
+        assertNull(canonicalArxivAbstractUrl("https://arxiv.org/html/2301.07041v1"))
+    }
+
+    @Test
+    fun `HlcTimestamp parse rejects invalid or oversized node IDs`() {
+        val validMaxNode = "a".repeat(64)
+        assertNotNull(HlcTimestamp.parse("001750000000000-0000-$validMaxNode"))
+        assertNull(HlcTimestamp.parse("001750000000000-0000-${"a".repeat(65)}"))
+        assertNull(HlcTimestamp.parse("001750000000000-0000-bad node"))
+        assertNull(HlcTimestamp.parse("001750000000000-0000-bad@node"))
+        assertNull(HlcTimestamp.parse("001750000000000-0000-node\nline"))
+        assertNull(HlcTimestamp.parse("001750000000000-0000-nödé"))
+    }
+
+    @Test
+    fun `HlcClock witness clamps drift on prev remote and counter overflow identically to Rust`() {
+        val maxAllowed = BASE_NOW_MS + MAX_CLOCK_DRIFT_MS
+
+        // 1. Counter overflow at maxAllowedWall must NOT advance past maxAllowedWall.
+        val clockAtBoundary = HlcClock("android")
+        val remoteBoundary = HlcTimestamp.create(maxAllowed, MAX_HLC_COUNTER, "server")
+        val witnessedBoundary = clockAtBoundary.witness(remoteBoundary, BASE_NOW_MS)
+        assertEquals(maxAllowed, witnessedBoundary.wallMs)
+        assertEquals(MAX_HLC_COUNTER, witnessedBoundary.counter)
+
+        // 2. Far-future `prev` is clamped down to maxAllowedWall instead of poisoning future ticks.
+        val farFuture = BASE_NOW_MS + MAX_CLOCK_DRIFT_MS * 10
+        val poisonedInitial = HlcTimestamp.create(farFuture, 42, "android").encode()
+        val clockWithFuturePrev = HlcClock("android", initial = poisonedInitial)
+        val normalRemote = HlcTimestamp.create(BASE_NOW_MS, 5, "server")
+        val witnessedAfterPoison = clockWithFuturePrev.witness(normalRemote, BASE_NOW_MS)
+        assertEquals(maxAllowed, witnessedAfterPoison.wallMs)
+        assertEquals(1, witnessedAfterPoison.counter)
+
+        // 3. Overflow with previous at maxAllowedWall also stays capped at (maxAllowed, 0xffff).
+        val prevAtBoundary = HlcTimestamp.create(maxAllowed, MAX_HLC_COUNTER, "android").encode()
+        val clockPrevBoundary = HlcClock("android", initial = prevAtBoundary)
+        val witnessedBothMax = clockPrevBoundary.witness(remoteBoundary, BASE_NOW_MS)
+        assertEquals(maxAllowed, witnessedBothMax.wallMs)
+        assertEquals(MAX_HLC_COUNTER, witnessedBothMax.counter)
+    }
+}

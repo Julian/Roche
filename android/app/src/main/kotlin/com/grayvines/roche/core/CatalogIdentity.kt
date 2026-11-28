@@ -190,7 +190,7 @@ private const val MIN_IMDB_TOKEN_LENGTH = 4
 private const val IMDB_PREFIX_LENGTH = 2
 
 internal fun normalizeIdentifierScheme(rawScheme: String): String =
-    rawScheme.trim().lowercase().replace('-', '_')
+    rawScheme.trim().lowercase(Locale.ROOT).replace('-', '_')
 
 internal fun normalizeIdentifierValueRaw(
     kindWireValue: String,
@@ -204,7 +204,7 @@ internal fun normalizeIdentifierValueRaw(
         "url",
         SCHEME_FEED_URL -> canonicalizeSyncUrl(trimmed)
         "slug",
-        "tag" -> trimmed.lowercase()
+        "tag" -> trimmed.lowercase(Locale.ROOT)
         else -> normalizeTypedIdentifier(kindWireValue, normalizedScheme, trimmed)
     }
 }
@@ -238,18 +238,18 @@ private fun extractSpotifyFromColonUri(raw: String): Pair<String, String>? {
             parts[0].equals("user", ignoreCase = true) &&
             parts[2].equals(SPOTIFY_PLAYLIST, ignoreCase = true) ->
             SPOTIFY_PLAYLIST to parts[SPOTIFY_PLAYLIST_ID_INDEX]
-        parts.size >= MIN_SPOTIFY_URI_PARTS -> parts[0].lowercase() to parts[1]
+        parts.size >= MIN_SPOTIFY_URI_PARTS -> parts[0].lowercase(Locale.ROOT) to parts[1]
         else -> null
     }
 }
 
 private fun extractSpotifyFromWebUrl(raw: String): Pair<String, String>? {
     val uri = parseLenientUri(raw) ?: return null
-    val host = uri.host?.lowercase().orEmpty()
+    val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
     if (host != "open.spotify.com" && host != "play.spotify.com") return null
     val segments = uri.path.orEmpty().split('/').filter { it.isNotEmpty() }
     if (segments.size < MIN_SPOTIFY_URI_PARTS) return null
-    val entity = segments[segments.size - 2].lowercase()
+    val entity = segments[segments.size - 2].lowercase(Locale.ROOT)
     val ident = segments.last()
     return if (entity in SPOTIFY_ENTITY_TYPES && ident.isNotEmpty()) {
         entity to ident
@@ -269,7 +269,7 @@ private fun normalizeSpotifyIdentifier(kindWireValue: String, raw: String): Stri
 
 private fun formatBareSpotifyIdentifier(kindWireValue: String, raw: String): String {
     val defaultEntity =
-        when (kindWireValue.trim().lowercase()) {
+        when (kindWireValue.trim().lowercase(Locale.ROOT)) {
             ENTITY_ALBUM -> ENTITY_ALBUM
             "song" -> ENTITY_TRACK
             ENTITY_ARTIST -> ENTITY_ARTIST
@@ -376,7 +376,13 @@ internal fun extractArxivIdentifier(urlOrId: String): String? {
             else -> strippedPrefix
         }
     val withoutQuery = afterMarker.substringBefore('?').substringBefore('#')
-    val cleaned = withoutQuery.removeSuffix(".pdf").trim('/')
+    val withoutPdf =
+        if (withoutQuery.endsWith(".pdf", ignoreCase = true)) {
+            withoutQuery.substring(0, withoutQuery.length - ".pdf".length)
+        } else {
+            withoutQuery
+        }
+    val cleaned = withoutPdf.trim('/')
     return cleaned.takeIf(::isValidArxivId)
 }
 
@@ -392,7 +398,7 @@ internal fun canonicalArxivAbstractUrl(url: String): String? {
 
 private fun isValidArxivHttpUrl(raw: String): Boolean {
     val uri = parseLenientUri(raw) ?: return false
-    val host = uri.host?.lowercase()
+    val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
     val path = uri.rawPath.orEmpty()
     return host in ARXIV_HOSTS &&
         (path.startsWith(ARXIV_ABS_MARKER) || path.startsWith(ARXIV_PDF_MARKER))
@@ -736,7 +742,7 @@ private fun stripTrailingEditionGroupOnce(cur: String): String? {
     val hasEditionWord =
         !hasNestedBracket &&
             inner.split(Regex("[^\\p{L}\\p{N}]+")).any { word ->
-                word.isNotEmpty() && word.lowercase() in EDITION_KEYWORDS
+                word.isNotEmpty() && word.lowercase(Locale.ROOT) in EDITION_KEYWORDS
             }
     val prefix = withoutClose.substring(0, openIdx).trimEnd()
     return if (hasEditionWord && prefix.isNotEmpty()) prefix else null
@@ -771,9 +777,9 @@ internal fun chooseDeterministicEntryIdRaw(
     val primaryCreator = creators.map { it.trim() }.firstOrNull { it.isNotEmpty() }
     val titleKey =
         if (primaryCreator == null) {
-            normalizedTitle.lowercase()
+            normalizedTitle.lowercase(Locale.ROOT)
         } else {
-            "${primaryCreator.lowercase()}\u0000${normalizedTitle.lowercase()}"
+            "${primaryCreator.lowercase(Locale.ROOT)}\u0000${normalizedTitle.lowercase(Locale.ROOT)}"
         }
     return deterministicTitleEntryId(kindWireValue, titleKey)
 }

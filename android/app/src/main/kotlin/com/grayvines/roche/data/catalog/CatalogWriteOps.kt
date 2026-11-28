@@ -42,6 +42,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import java.util.Locale
 
 suspend fun CatalogStore.attachEntryIdentifiers(
     entryId: String,
@@ -326,7 +327,7 @@ private suspend fun ensureSynthesizedArtist(
     markDirty: Boolean,
     nodeId: String,
 ): String {
-    val detId = deterministicTitleEntryId("artist", cleanArtistName.lowercase())
+    val detId = deterministicTitleEntryId("artist", cleanArtistName.lowercase(Locale.ROOT))
     val mergedTarget = followMergedIdInDao(dao, detId)
     if (mergedTarget != null) {
         return mergedTarget
@@ -517,7 +518,8 @@ internal suspend fun ensureWantCollectionInDao(
 ): CollectionSpecEntity {
     val explicit = targetQueueIdOrSlug?.trim()?.takeIf { it.isNotEmpty() }
     val rawBase =
-        explicit?.removePrefix("want:")?.lowercase()?.replace('-', '_') ?: kind.systemListSlug
+        explicit?.removePrefix("want:")?.lowercase(Locale.ROOT)?.replace('-', '_')
+            ?: kind.systemListSlug
     val isWantToRead =
         explicit == null && (kind == EntryKind.ARTICLE || kind == EntryKind.PAPER) ||
             rawBase in WANT_TO_READ_BASE_SLUGS

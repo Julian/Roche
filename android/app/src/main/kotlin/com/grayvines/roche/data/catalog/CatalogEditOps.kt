@@ -28,6 +28,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import java.util.Locale
 
 internal suspend fun updateEntryInDao(
     dao: RocheDao,
@@ -275,7 +276,7 @@ private suspend fun ensureNoIdentifierConflicts(
                         EntryKind.fromWireValue(it.kind) == kind
                     } != false
             require(!sameKindConflict) {
-                "Another entry already has ${patch.scheme.uppercase()} '$value'"
+                "Another entry already has ${patch.scheme.uppercase(Locale.ROOT)} '$value'"
             }
         }
     }

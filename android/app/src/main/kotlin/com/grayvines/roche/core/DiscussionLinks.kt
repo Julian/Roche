@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.core
 
+import java.util.Locale
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -83,7 +84,7 @@ internal fun mergeDiscussionIntoMetadata(
         sanitizeHttpUrl(link.url) ?: return existingMetadataJson?.ifBlank { "{}" } ?: "{}"
     val cleanLink =
         link.copy(
-            source = link.source.trim().lowercase().ifEmpty { SCHEME_HACKER_NEWS },
+            source = link.source.trim().lowercase(Locale.ROOT).ifEmpty { SCHEME_HACKER_NEWS },
             url = cleanUrl,
             externalId = link.externalId?.trim()?.takeIf { it.isNotEmpty() },
             label = link.label?.trim()?.takeIf { it.isNotEmpty() },
@@ -234,7 +235,8 @@ private fun fillBlankStringField(
 private fun parseSingleDiscussionLink(element: JsonElement): DiscussionLink? {
     val obj = element as? JsonObject ?: return null
     val url = obj.stringFieldOrNull(DISCUSSION_FIELD_URL)?.let(::sanitizeHttpUrl) ?: return null
-    val source = obj.stringFieldOrNull(DISCUSSION_FIELD_SOURCE)?.lowercase() ?: "discussion"
+    val source =
+        obj.stringFieldOrNull(DISCUSSION_FIELD_SOURCE)?.lowercase(Locale.ROOT) ?: "discussion"
     val externalId = obj.stringFieldOrNull(DISCUSSION_FIELD_EXTERNAL_ID)
     val label = obj.stringFieldOrNull(DISCUSSION_FIELD_LABEL)
     return DiscussionLink(
@@ -263,7 +265,7 @@ private fun addOrMergeDiscussionLink(
     if (canon.isEmpty()) return
     val normalized =
         link.copy(
-            source = link.source.trim().lowercase(),
+            source = link.source.trim().lowercase(Locale.ROOT),
             url = cleanUrl,
             externalId = link.externalId?.trim()?.takeIf { it.isNotEmpty() },
             label = link.label?.trim()?.takeIf { it.isNotEmpty() },

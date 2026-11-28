@@ -86,11 +86,17 @@ pub fn strip_arxiv_version(arxiv_id: &str) -> &str {
     trimmed
 }
 
-/// Canonicalizes an arXiv `/abs/` URL to HTTPS without a `vN` version suffix
+/// Canonicalizes an arXiv `/abs/` or `/pdf/` URL to HTTPS without a `vN` version suffix
 /// (`https://arxiv.org/abs/<id>`) so Rust and Android generate identical deterministic item UUIDs.
 #[must_use]
 pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
-    if !is_arxiv_host(raw_url.host_str()) || !raw_url.path().starts_with("/abs/") {
+    if !matches!(raw_url.scheme(), "http" | "https") {
+        return None;
+    }
+    let path = raw_url.path();
+    if !is_arxiv_host(raw_url.host_str())
+        || (!path.starts_with("/abs/") && !path.starts_with("/pdf/"))
+    {
         return None;
     }
     let arxiv_id = extract_arxiv_id(raw_url.as_str())?;
@@ -268,5 +274,32 @@ mod tests {
         // Multi-byte UTF-8 inputs where `len - 4` falls inside a UTF-8 sequence must never panic
         assert!(extract_arxiv_id("https://arxiv.org/abs/fo€ab").is_none());
         assert!(extract_arxiv_id("2407.12ééa").is_none());
+    }
+
+    #[test]
+    fn test_canonical_arxiv_abstract_url_normalizes_abs_and_pdf_urls() {
+        for (raw, expected) in [
+            ("http://arxiv.org/abs/2301.07041v2", "https://arxiv.org/abs/2301.07041"),
+            ("https://arxiv.org/pdf/1706.03762v5.pdf", "https://arxiv.org/abs/1706.03762"),
+            ("https://arxiv.org/pdf/1706.03762v5.PDF", "https://arxiv.org/abs/1706.03762"),
+            (
+                "http://export.arxiv.org/pdf/hep-th/9901001v2.pdf",
+                "https://arxiv.org/abs/hep-th/9901001",
+            ),
+            ("https://arxiv.org./pdf/2301.07041", "https://arxiv.org/abs/2301.07041"),
+        ] {
+            let parsed = Url::parse(raw).expect("valid url");
+            assert_eq!(
+                canonical_arxiv_abstract_url(&parsed).as_ref().map(Url::as_str),
+                Some(expected),
+                "raw={raw}"
+            );
+        }
+        let non_arxiv = Url::parse("https://example.com/pdf/1706.03762.pdf").expect("valid url");
+        assert_eq!(canonical_arxiv_abstract_url(&non_arxiv), None);
+        let arxiv_html = Url::parse("https://arxiv.org/html/2301.07041v1").expect("valid url");
+        assert_eq!(canonical_arxiv_abstract_url(&arxiv_html), None);
+        let ftp_arxiv = Url::parse("ftp://arxiv.org/pdf/2301.07041.pdf").expect("valid url");
+        assert_eq!(canonical_arxiv_abstract_url(&ftp_arxiv), None);
     }
 }

@@ -37,6 +37,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant
+import java.util.Locale
 import kotlin.random.Random
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1153,7 +1154,7 @@ class CatalogStore(
     }
 
     internal suspend fun getEntryIdentifierSchemes(entryId: String): Set<String> =
-        dao.getIdentifiersForEntry(entryId).map { it.scheme.lowercase() }.toSet()
+        dao.getIdentifiersForEntry(entryId).map { it.scheme.lowercase(Locale.ROOT) }.toSet()
 
     internal suspend fun <T> withLockedDao(block: suspend (RocheDao) -> T): T =
         mutationMutex.withLock {
@@ -1320,8 +1321,7 @@ internal fun resolveDiaryYearBounds(year: String?): Pair<String, String> {
     val yr = year?.trim()?.toIntOrNull()?.takeIf { it in MIN_DIARY_YEAR..MAX_DIARY_YEAR }
     return if (yr != null) {
         val next = yr + 1
-        "${"%04d".format(java.util.Locale.US, yr)}-01-01" to
-            "${"%04d".format(java.util.Locale.US, next)}-01-01"
+        "${"%04d".format(Locale.US, yr)}-01-01" to "${"%04d".format(Locale.US, next)}-01-01"
     } else {
         "" to MAX_ISO_TS_BOUND
     }
