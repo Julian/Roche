@@ -128,23 +128,27 @@ export function toggleTieWithAbove(buckets: string[][], id: string): string[][] 
   const pos = findCardPosition(buckets, id);
   if (!pos) return buckets;
   const next = cloneBuckets(buckets);
-  const bucket = next[pos.bucketIdx]!;
-  if (bucket.length > 1) {
-    // Untie into own solo bucket right below the remaining tied cards.
-    bucket.splice(pos.itemIdx, 1);
-    next.splice(pos.bucketIdx + 1, 0, [id]);
+  if (pos.itemIdx > 0) {
+    const tail = next[pos.bucketIdx]!.splice(pos.itemIdx);
+    next.splice(pos.bucketIdx + 1, 0, tail);
     return next;
   }
-  if (pos.bucketIdx === 0) return buckets;
-  // Merge solo bucket into the bucket immediately above.
-  next[pos.bucketIdx - 1]!.push(id);
-  next.splice(pos.bucketIdx, 1);
-  return next;
+  if (pos.bucketIdx > 0) {
+    const cur = next.splice(pos.bucketIdx, 1)[0]!;
+    next[pos.bucketIdx - 1]!.push(...cur);
+    return next;
+  }
+  return buckets;
 }
 
 export function isCardTied(buckets: string[][], id: string): boolean {
   const pos = findCardPosition(buckets, id);
   return pos !== null && buckets[pos.bucketIdx]!.length > 1;
+}
+
+export function isTiedWithAbove(buckets: string[][], id: string): boolean {
+  const pos = findCardPosition(buckets, id);
+  return pos !== null && pos.itemIdx > 0;
 }
 
 export function isAllTied(buckets: string[][]): boolean {
@@ -160,13 +164,42 @@ export function toggleTieAll(buckets: string[][]): string[][] {
   return [flat];
 }
 
-export function jumpCardToSlot(buckets: string[][], id: string, oneBasedSlot: number): string[][] {
+export function moveCardToRankSlot(
+  buckets: string[][],
+  id: string,
+  targetZeroBased: number,
+): string[][] {
   const flat = flattenBuckets(buckets);
-  if (!flat.includes(id)) return buckets;
+  const total = flat.length;
+  if (total <= 1) return buckets;
+  const oldFlat = flat.indexOf(id);
+  if (oldFlat === -1) return buckets;
+  const target = Math.max(0, Math.min(total - 1, targetZeroBased));
   const cleaned = removeCard(buckets, id);
-  const targetIdx = Math.max(0, Math.min(cleaned.length, oneBasedSlot - 1));
-  cleaned.splice(targetIdx, 0, [id]);
+
+  let acc = 0;
+  let insertBucketIdx = cleaned.length;
+  for (let idx = 0; idx < cleaned.length; idx++) {
+    const bucket = cleaned[idx]!;
+    if (target === acc) {
+      insertBucketIdx = idx;
+      break;
+    }
+    const nextAcc = acc + bucket.length;
+    if (target < nextAcc) {
+      // Target falls inside a multi-item tie bucket: place immediately after when moving downward
+      // and immediately before when moving upward so existing ties stay intact.
+      insertBucketIdx = oldFlat <= target ? idx + 1 : idx;
+      break;
+    }
+    acc = nextAcc;
+  }
+  cleaned.splice(insertBucketIdx, 0, [id]);
   return cleaned;
+}
+
+export function jumpCardToSlot(buckets: string[][], id: string, oneBasedSlot: number): string[][] {
+  return moveCardToRankSlot(buckets, id, oneBasedSlot - 1);
 }
 
 export function dropCardOnTarget(

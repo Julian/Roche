@@ -52,6 +52,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 
+internal const val MAX_PARSED_FEED_ENTRIES = 1_000
+
 internal data class ParsedFeedCandidateItem(
     val title: String,
     val url: String,
@@ -63,6 +65,7 @@ internal data class ParsedFeedCandidateItem(
     val contentType: String,
     val audioUrl: String? = null,
     val duration: String? = null,
+    val authors: List<String> = listOfNotNull(author?.takeIf { it.isNotBlank() }),
 )
 
 internal data class ParsedFeedBatch(
@@ -493,7 +496,7 @@ internal object LocalFeedPoller {
                 ?: root.firstDirectChildText(XML_TAG_LANGUAGE)
         val siteUrl = extractAtomLink(root, feedUrl, preferAlternate = true)
 
-        val entries = root.directChildElements("entry")
+        val entries = root.directChildElements("entry").take(MAX_PARSED_FEED_ENTRIES)
         val items = entries.mapNotNull { entry ->
             parseAtomEntry(entry = entry, feedUrl = feedUrl, feedType = feedType)
         }
@@ -516,7 +519,8 @@ internal object LocalFeedPoller {
         val rawUrl = extractAtomEntryUrl(entry, feedUrl) ?: audioUrl ?: return null
         val resolvedUrl = canonicalizeEntryUrl(rawUrl, feedType)
         val rawTitle = entry.firstDirectAtomText(XML_TAG_TITLE).orEmpty()
-        val author = extractAtomAuthor(entry)
+        val authors = extractAtomAuthors(entry)
+        val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
         val publishedIso = extractElementPublishedIso(entry)
         val rawContent =
             entry.firstDirectChildRichContent(XML_TAG_CONTENT)
@@ -550,6 +554,7 @@ internal object LocalFeedPoller {
             contentType = effectiveType,
             audioUrl = effectiveAudioUrl,
             duration = duration,
+            authors = authors,
         )
     }
 
@@ -572,10 +577,11 @@ internal object LocalFeedPoller {
 
         val itemElements =
             if (channel === root) {
-                root.directChildElements("item")
-            } else {
-                channel.directChildElements("item") + root.directChildElements("item")
-            }
+                    root.directChildElements("item")
+                } else {
+                    channel.directChildElements("item") + root.directChildElements("item")
+                }
+                .take(MAX_PARSED_FEED_ENTRIES)
         val items = itemElements.mapNotNull { item ->
             parseRssItem(
                 item = item,
@@ -603,12 +609,15 @@ internal object LocalFeedPoller {
     ): ParsedFeedCandidateItem? {
         val mediaGroup = item.firstDirectChildElement(XML_TAG_GROUP)
         val audioUrl = extractAudioEnclosureUrl(item, feedUrl, mediaGroup)
-        val linkText = extractRssItemUrl(item, feedUrl, mediaGroup) ?: audioUrl ?: return null
-        val httpItemUrl = resolveRelativeUrl(feedUrl, linkText) ?: audioUrl ?: return null
+        val httpItemUrl = extractRssItemUrl(item, feedUrl, mediaGroup) ?: audioUrl ?: return null
         val resolvedUrl = canonicalizeEntryUrl(httpItemUrl, feedType)
         val rawTitle =
             item.firstDirectChildText(XML_TAG_TITLE)?.let(::decodeHtmlText)?.trim().orEmpty()
-        val author = extractRssAuthor(item) ?: channelAuthor?.takeIf { audioUrl != null }
+        val itemAuthors = extractRssAuthors(item)
+        val authors = itemAuthors.ifEmpty {
+            listOfNotNull(channelAuthor?.takeIf { audioUrl != null && it.isNotBlank() })
+        }
+        val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
         val publishedIso = extractElementPublishedIso(item)
 
         val primaryHtml = extractRssPrimaryHtml(item, mediaGroup)
@@ -646,6 +655,7 @@ internal object LocalFeedPoller {
             contentType = effectiveType,
             audioUrl = effectiveAudioUrl,
             duration = duration,
+            authors = authors,
         )
     }
 
@@ -706,17 +716,38 @@ internal fun extractRssItemUrl(
     feedUrl: String,
     mediaGroup: Element? = item.firstDirectChildElement(XML_TAG_GROUP),
 ): String? =
-    item.firstDirectChildText(XML_TAG_LINK)?.trim()?.takeIf { it.isNotBlank() }
-        ?: extractAtomLink(item, feedUrl, preferAlternate = true)
-        ?: item.firstDirectChildText("guid")?.trim()?.takeIf(::isHttpOrHttpsUrl)
-        ?: findNonImageMediaContentUrl(item)
-        ?: mediaGroup?.let(::findNonImageMediaContentUrl)
-
-internal fun extractRssAuthor(item: Element): String? =
-    (item.firstDirectChildText("creator") ?: item.firstDirectChildText(XML_TAG_AUTHOR))
-        ?.let(::decodeHtmlText)
+    item
+        .firstDirectChildText(XML_TAG_LINK)
         ?.trim()
         ?.takeIf { it.isNotBlank() }
+        ?.let {
+            resolveRelativeUrl(feedUrl, it)
+        }
+        ?: extractAtomLink(item, feedUrl, preferAlternate = true)
+        ?: item.firstDirectChildText("guid")?.trim()?.takeIf(::isHttpOrHttpsUrl)?.let {
+            resolveRelativeUrl(feedUrl, it)
+        }
+        ?: findNonImageMediaContentUrl(item, feedUrl)
+        ?: mediaGroup?.let { findNonImageMediaContentUrl(it, feedUrl) }
+
+internal fun extractRssAuthors(item: Element): List<String> =
+    extractElementAuthorNames(item.directChildElements("creator")).ifEmpty {
+        extractElementAuthorNames(item.directChildElements(XML_TAG_AUTHOR))
+    }
+
+private fun extractElementAuthorNames(elements: List<Element>): List<String> {
+    val names = LinkedHashMap<String, String>()
+    for (el in elements) {
+        val clean = decodeHtmlText(el.wholeText()).trim().takeIf { it.isNotEmpty() }
+        if (clean != null) {
+            names.putIfAbsent(clean.lowercase(Locale.ROOT), clean)
+        }
+    }
+    return names.values.toList()
+}
+
+internal fun extractRssAuthor(item: Element): String? =
+    extractRssAuthors(item).takeIf { it.isNotEmpty() }?.joinToString(", ")
 
 internal fun extractElementPublishedIso(el: Element): String? {
     val raw =
@@ -766,70 +797,54 @@ internal fun extractAudioEnclosureUrl(
     item: Element,
     baseUrl: String,
     mediaGroup: Element? = item.firstDirectChildElement(XML_TAG_GROUP),
-): String? {
-    val rawCandidate =
-        findEnclosureTagAudioUrl(item)
-            ?: findMediaContentAudioUrl(item)
-            ?: mediaGroup?.let(::findMediaContentAudioUrl)
-            ?: findAtomLinkEnclosureAudioUrl(item)
-    return rawCandidate?.let { raw -> resolveRelativeUrl(baseUrl, raw) }
-}
+): String? =
+    findEnclosureTagAudioUrl(item, baseUrl)
+        ?: findMediaContentAudioUrl(item, baseUrl)
+        ?: mediaGroup?.let { findMediaContentAudioUrl(it, baseUrl) }
+        ?: findAtomLinkEnclosureAudioUrl(item, baseUrl)
 
-private fun findEnclosureTagAudioUrl(item: Element): String? =
-    item
-        .directChildElements(XML_TAG_ENCLOSURE)
-        .mapNotNull { enc ->
-            val url = enc.attr(ATTR_URL).ifBlank { enc.attr(ATTR_HREF) }.trim()
-            val type = enc.attr(ATTR_TYPE).lowercase()
-            url.takeIf {
-                it.isNotBlank() && (type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(it))
-            }
-        }
-        .firstOrNull()
+private fun findEnclosureTagAudioUrl(item: Element, baseUrl: String): String? =
+    item.directChildElements(XML_TAG_ENCLOSURE).firstNotNullOfOrNull { enc ->
+        val url = enc.attr(ATTR_URL).ifBlank { enc.attr(ATTR_HREF) }.trim()
+        val type = enc.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+        val isAudio = type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(url)
+        if (url.isNotBlank() && isAudio) resolveRelativeUrl(baseUrl, url) else null
+    }
 
-private fun findMediaContentAudioUrl(parent: Element): String? =
-    parent
-        .directChildElements(XML_TAG_CONTENT)
-        .mapNotNull { media ->
-            val url = media.attr(ATTR_URL).trim()
-            val medium = media.attr(ATTR_MEDIUM).lowercase()
-            val type = media.attr(ATTR_TYPE).lowercase()
-            url.takeIf {
-                it.isNotBlank() &&
-                    (medium == CONTENT_TYPE_AUDIO ||
-                        type.startsWith(MIME_AUDIO_PREFIX) ||
-                        isDirectAudioUrl(it))
-            }
-        }
-        .firstOrNull()
+private fun findMediaContentAudioUrl(parent: Element, baseUrl: String): String? =
+    parent.directChildElements(XML_TAG_CONTENT).firstNotNullOfOrNull { media ->
+        val url = media.attr(ATTR_URL).trim()
+        val medium = media.attr(ATTR_MEDIUM).lowercase(Locale.ROOT)
+        val type = media.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+        val isAudio =
+            medium == CONTENT_TYPE_AUDIO ||
+                type.startsWith(MIME_AUDIO_PREFIX) ||
+                isDirectAudioUrl(url)
+        if (url.isNotBlank() && isAudio) resolveRelativeUrl(baseUrl, url) else null
+    }
 
-private fun findNonImageMediaContentUrl(parent: Element): String? =
-    parent
-        .directChildElements(XML_TAG_CONTENT)
-        .mapNotNull { media ->
-            val url = media.attr(ATTR_URL).trim()
-            val medium = media.attr(ATTR_MEDIUM).lowercase()
-            val type = media.attr(ATTR_TYPE).lowercase()
-            url.takeIf {
-                it.isNotBlank() && medium != XML_TAG_IMAGE && !type.startsWith(MIME_IMAGE_PREFIX)
-            }
-        }
-        .firstOrNull()
+private fun findNonImageMediaContentUrl(parent: Element, baseUrl: String): String? =
+    parent.directChildElements(XML_TAG_CONTENT).firstNotNullOfOrNull { media ->
+        val url = media.attr(ATTR_URL).trim()
+        val medium = media.attr(ATTR_MEDIUM).lowercase(Locale.ROOT)
+        val type = media.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+        val eligible =
+            url.isNotBlank() && medium != XML_TAG_IMAGE && !type.startsWith(MIME_IMAGE_PREFIX)
+        if (eligible) resolveRelativeUrl(baseUrl, url) else null
+    }
 
-private fun findAtomLinkEnclosureAudioUrl(item: Element): String? =
-    item
-        .directChildElements(XML_TAG_LINK)
-        .mapNotNull { link ->
-            val rel = link.attr("rel").trim().lowercase()
-            val href = link.attr(ATTR_HREF).trim()
-            val type = link.attr(ATTR_TYPE).lowercase()
-            href.takeIf {
-                rel == XML_TAG_ENCLOSURE &&
-                    it.isNotBlank() &&
-                    (type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(it))
-            }
+private fun findAtomLinkEnclosureAudioUrl(item: Element, baseUrl: String): String? =
+    item.directChildElements(XML_TAG_LINK).firstNotNullOfOrNull { link ->
+        val rel = link.attr("rel").trim().lowercase(Locale.ROOT)
+        val href = link.attr(ATTR_HREF).trim()
+        val type = link.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+        val isAudio = type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(href)
+        if (rel == XML_TAG_ENCLOSURE && href.isNotBlank() && isAudio) {
+            resolveRelativeUrl(baseUrl, href)
+        } else {
+            null
         }
-        .firstOrNull()
+    }
 
 internal fun extractPodcastDurationLabel(
     item: Element,
@@ -850,23 +865,18 @@ private fun findMediaContentDuration(parent: Element): String? =
         .map { it.attr("duration").trim() }
         .firstOrNull { it.isNotBlank() }
 
-internal fun extractItunesImageHref(parent: Element, baseUrl: String): String? {
-    val imgEl =
-        parent.directChildElements(XML_TAG_IMAGE).firstOrNull {
-            it.attr(ATTR_HREF).isNotBlank()
-        } ?: return null
-    val href = imgEl.attr(ATTR_HREF).trim()
-    return resolveRelativeUrl(baseUrl, href)
-}
+internal fun extractItunesImageHref(parent: Element, baseUrl: String): String? =
+    parent.directChildElements(XML_TAG_IMAGE).firstNotNullOfOrNull { imgEl ->
+        val href = imgEl.attr(ATTR_HREF).trim()
+        if (href.isNotBlank()) resolveRelativeUrl(baseUrl, href) else null
+    }
 
 internal fun extractChannelArtworkUrl(channel: Element, baseUrl: String): String? {
     val itunesImage = extractItunesImageHref(channel, baseUrl)
     val rssImage =
-        channel
-            .directChildElements(XML_TAG_IMAGE)
-            .mapNotNull { it.firstDirectChildText(ATTR_URL) }
-            .firstOrNull { it.isNotBlank() }
-            ?.let { resolveRelativeUrl(baseUrl, it) }
+        channel.directChildElements(XML_TAG_IMAGE).firstNotNullOfOrNull { imgEl ->
+            imgEl.firstDirectChildText(ATTR_URL)?.let { resolveRelativeUrl(baseUrl, it) }
+        }
     return itunesImage ?: rssImage
 }
 
@@ -908,63 +918,68 @@ internal fun extractAtomLink(
 ): String? {
     val links = parent.directChildElements(XML_TAG_LINK)
     if (links.isEmpty()) return null
-    val chosen =
-        if (preferAlternate) {
-            links.firstOrNull {
-                val rel = it.attr("rel").trim().lowercase()
-                (rel.isEmpty() || rel == "alternate") && it.attr(ATTR_HREF).isNotBlank()
-            }
-                ?: links.firstOrNull {
-                    val rel = it.attr("rel").trim().lowercase()
-                    rel != "enclosure" && it.attr(ATTR_HREF).isNotBlank()
-                }
-        } else {
-            links.firstOrNull { it.attr(ATTR_HREF).isNotBlank() }
-        }
-    val href = chosen?.attr(ATTR_HREF)?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    return resolveRelativeUrl(baseUrl, href)
+    return if (preferAlternate) {
+        resolveMatchingAtomLink(links, baseUrl) { rel -> rel.isEmpty() || rel == "alternate" }
+            ?: resolveMatchingAtomLink(links, baseUrl) { rel -> rel != XML_TAG_ENCLOSURE }
+    } else {
+        resolveMatchingAtomLink(links, baseUrl) { true }
+    }
 }
 
-internal fun extractAtomAuthor(entry: Element): String? {
-    val authorEl = entry.firstDirectChildElement(XML_TAG_AUTHOR)
-    if (authorEl != null) {
-        val name = authorEl.firstDirectChildText("name")?.let(::decodeHtmlText)?.trim()
-        if (!name.isNullOrBlank()) return name
-    }
-    return entry.firstDirectChildText(XML_TAG_AUTHOR)?.let(::decodeHtmlText)?.trim()?.takeIf {
-        it.isNotBlank()
-    }
+private fun resolveMatchingAtomLink(
+    links: List<Element>,
+    baseUrl: String,
+    relMatches: (String) -> Boolean,
+): String? = links.firstNotNullOfOrNull { link ->
+    val rel = link.attr("rel").trim().lowercase(Locale.ROOT)
+    val href = link.attr(ATTR_HREF).trim()
+    if (href.isNotBlank() && relMatches(rel)) resolveRelativeUrl(baseUrl, href) else null
 }
+
+internal fun extractAtomAuthors(entry: Element): List<String> {
+    val names = LinkedHashMap<String, String>()
+    for (authorEl in entry.directChildElements(XML_TAG_AUTHOR)) {
+        val rawName =
+            authorEl.firstDirectChildText("name")
+                ?: authorEl.wholeText().takeIf { authorEl.childrenSize() == 0 }
+        val clean = rawName?.let(::decodeHtmlText)?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) {
+            names.putIfAbsent(clean.lowercase(Locale.ROOT), clean)
+        }
+    }
+    return names.values.toList()
+}
+
+internal fun extractAtomAuthor(entry: Element): String? =
+    extractAtomAuthors(entry).takeIf { it.isNotEmpty() }?.joinToString(", ")
 
 internal fun extractMediaThumbnail(parent: Element, baseUrl: String): String? {
     val fromThumbTag =
-        parent
-            .directChildElements("thumbnail")
-            .map { it.attr(ATTR_URL).trim() }
-            .firstOrNull { it.isNotBlank() }
-            ?.let { resolveRelativeUrl(baseUrl, it) }
+        parent.directChildElements("thumbnail").firstNotNullOfOrNull { thumb ->
+            val url = thumb.attr(ATTR_URL).trim()
+            if (url.isNotBlank()) resolveRelativeUrl(baseUrl, url) else null
+        }
     val fromMediaContent =
-        parent
-            .directChildElements(XML_TAG_CONTENT)
-            .firstOrNull { media ->
-                val medium = media.attr(ATTR_MEDIUM).lowercase()
-                val type = media.attr(ATTR_TYPE).lowercase()
-                val url = media.attr(ATTR_URL).trim()
-                url.isNotBlank() && (medium == XML_TAG_IMAGE || type.startsWith(MIME_IMAGE_PREFIX))
-            }
-            ?.let { resolveRelativeUrl(baseUrl, it.attr(ATTR_URL).trim()) }
+        parent.directChildElements(XML_TAG_CONTENT).firstNotNullOfOrNull { media ->
+            val medium = media.attr(ATTR_MEDIUM).lowercase(Locale.ROOT)
+            val type = media.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+            val url = media.attr(ATTR_URL).trim()
+            val isImage = medium == XML_TAG_IMAGE || type.startsWith(MIME_IMAGE_PREFIX)
+            if (url.isNotBlank() && isImage) resolveRelativeUrl(baseUrl, url) else null
+        }
     return fromThumbTag ?: fromMediaContent
 }
 
 internal fun extractEnclosureImage(item: Element, baseUrl: String): String? =
-    item
-        .directChildElements(XML_TAG_ENCLOSURE)
-        .firstOrNull { enclosure ->
-            val type = enclosure.attr(ATTR_TYPE).lowercase()
-            val url = enclosure.attr(ATTR_URL).trim()
-            url.isNotBlank() && type.startsWith(MIME_IMAGE_PREFIX)
+    item.directChildElements(XML_TAG_ENCLOSURE).firstNotNullOfOrNull { enclosure ->
+        val type = enclosure.attr(ATTR_TYPE).lowercase(Locale.ROOT)
+        val url = enclosure.attr(ATTR_URL).trim()
+        if (url.isNotBlank() && type.startsWith(MIME_IMAGE_PREFIX)) {
+            resolveRelativeUrl(baseUrl, url)
+        } else {
+            null
         }
-        ?.let { resolveRelativeUrl(baseUrl, it.attr(ATTR_URL).trim()) }
+    }
 
 internal fun sanitizeFeedHtml(rawHtml: String, baseUrl: String): String =
     sanitizeRocheHtml(rawHtml, baseUrl)
@@ -979,7 +994,7 @@ internal fun extractFirstImgUrl(html: String, baseUrl: String): String? =
             rawSrc?.let { resolveRelativeUrl(baseUrl, it) }
         }
         .firstOrNull { resolved ->
-            val lower = resolved.lowercase()
+            val lower = resolved.lowercase(Locale.ROOT)
             !lower.endsWith(".svg") &&
                 !lower.contains("1x1") &&
                 !lower.contains("pixel") &&
@@ -1034,7 +1049,7 @@ internal fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = r
     val validScheme =
         parsed.scheme.equals("http", ignoreCase = true) ||
             parsed.scheme.equals("https", ignoreCase = true)
-    resolved.takeIf { validScheme && !parsed.host.isNullOrBlank() }
+    resolved.takeIf { validScheme && !parsed.host.isNullOrBlank() && isSyncablePublicUrl(it) }
 }
     .getOrNull()
 

@@ -156,6 +156,9 @@ internal suspend fun discoverFeedFromUrl(
         runSuspendCatching {
             val normalizedUrl = canonicalizeFeedUrl(normalizeUserSubmittedUrl(rawInputUrl))
             check(normalizedUrl.isNotBlank()) { "Enter a valid site or feed URL" }
+            require(isSyncablePublicUrl(normalizedUrl)) {
+                "Enter a valid public http:// or https:// site or feed URL"
+            }
             probeSiteForRssFeed(publicWebFetcher, normalizedUrl, requestedFeedType)
         }
     }
@@ -239,7 +242,7 @@ private fun extractDocFeedCandidates(doc: Document, baseUrl: String): List<Strin
         addAll(fallbackPaths)
     }
         .map { it.trim() }
-        .filter { isHttpOrHttpsUrl(it) && !it.equals(baseUrl, ignoreCase = true) }
+        .filter { isSyncablePublicUrl(it) && !it.equals(baseUrl, ignoreCase = true) }
         .distinct()
 }
 
@@ -301,7 +304,7 @@ internal suspend fun enrichWantToReadItemOnDevice(
     forceRefresh: Boolean = false,
 ): Boolean {
     val isLocalPdf = isLocalPdfUrl(url)
-    if (!isLocalPdf && !isHttpOrHttpsUrl(url)) return false
+    if (!isLocalPdf && !isSyncablePublicUrl(url)) return false
     val cachedPdf = cacheDir?.let { findCachedPdfFileForEntry(it, itemId) }
     val arxivId = if (!isLocalPdf) extractArxivIdentifier(url) else null
     return when {
@@ -359,7 +362,7 @@ internal suspend fun enrichDocumentEntryOnDevice(
     if (!isDocKind) return false
     val url = entry.url?.trim().orEmpty()
     val enrichedByUrl =
-        if (url.isNotEmpty() && (isLocalPdfUrl(url) || isHttpOrHttpsUrl(url))) {
+        if (url.isNotEmpty() && (isLocalPdfUrl(url) || isSyncablePublicUrl(url))) {
             enrichWantToReadItemOnDevice(
                 dao = dao,
                 publicWebFetcher = publicWebFetcher,
@@ -451,7 +454,7 @@ private suspend fun enrichPdfItemOnDevice(
     val pdfBytes =
         if (cachedPdf != null) {
             null
-        } else if (isHttpOrHttpsUrl(url)) {
+        } else if (isSyncablePublicUrl(url)) {
             publicWebFetcher.fetchPdfBytes(url)
         } else {
             null
@@ -559,7 +562,7 @@ private suspend fun enrichArxivItemOnDevice(
         candidate.title.replace(WHITESPACE_SPLIT_REGEX, " ").trim().takeIf {
             it.isNotEmpty()
         }
-    val authors = candidate.author?.let(::splitAuthorNames).orEmpty()
+    val authors = candidate.authors.ifEmpty { candidate.author?.let(::splitAuthorNames).orEmpty() }
     return writeLock.withLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
@@ -597,7 +600,7 @@ internal fun extractWebPageSnapshot(rawHtml: String, pageUrl: String): Extracted
         doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")
             ?.absUrl(ATTR_CONTENT)
             ?.trim()
-            ?.takeIf { isHttpOrHttpsUrl(it) }
+            ?.takeIf { isSyncablePublicUrl(it) }
     val cssRules = parseStylesheetRules(doc)
     val container = selectArticleContainer(doc)
     val bodyHtml =

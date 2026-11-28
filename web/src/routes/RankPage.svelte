@@ -20,6 +20,7 @@
     flattenBuckets,
     isAllTied,
     isCardTied,
+    isTiedWithAbove,
     jumpCardToSlot,
     manualExcludedIds,
     mergeExcludedTokens,
@@ -667,6 +668,7 @@
                 {#if entry}
                   {@const rankNum = rankNums.get(cardId) ?? bIdx + 1}
                   {@const tied = isCardTied(board.buckets, cardId)}
+                  {@const tiedWithAbove = isTiedWithAbove(board.buckets, cardId)}
                   {@const upEnabled = canMoveUp(board.buckets, cardId)}
                   {@const downEnabled = canMoveDown(board.buckets, cardId)}
                   {@const excludeDisabled = cardId === board.focusId || activeCount <= MIN_K}
@@ -766,16 +768,16 @@
                       <button
                         type="button"
                         class="btn btn-small btn-ghost js-card-tie"
-                        aria-label={tied ? `Untie ${entry.title}` : `Tie ${entry.title} with above`}
-                        aria-pressed={tied}
-                        disabled={busy || (!tied && bIdx === 0)}
-                        title={tied ? 'Untie (=)' : 'Tie with above (=)'}
+                        aria-label={tiedWithAbove ? `Untie ${entry.title}` : `Tie ${entry.title} with above`}
+                        aria-pressed={tiedWithAbove}
+                        disabled={busy || (!tiedWithAbove && bIdx === 0)}
+                        title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
                         onclick={(e) => {
                           e.stopPropagation();
                           void handleToggleTie(cardId);
                         }}
                       >
-                        {tied ? 'Untie' : 'Tie'}
+                        {tiedWithAbove ? 'Untie' : 'Tie'}
                       </button>
                       <button
                         type="button"

@@ -167,6 +167,7 @@ private val LATEX_OPERATORS: Set<String> =
         "det",
         "dim",
         "gcd",
+        "lcm",
         "hom",
         "ker",
         "deg",
@@ -510,7 +511,15 @@ private fun emitNamedOperator(expr: String, cmd: String, end: Int, sink: MathSin
     if (prev != null && !prev.isWhitespace() && prev !in OPEN_GROUP_CHARS) {
         sink.appendPlain(" ")
     }
-    sink.appendPlain(cmd)
+    val rendered =
+        when (cmd) {
+            "limsup" -> "lim sup"
+            "liminf" -> "lim inf"
+            "bmod",
+            "pmod" -> "mod"
+            else -> cmd
+        }
+    sink.appendPlain(rendered)
     if (end < expr.length && (expr[end].isLetterOrDigit() || expr[end] == '\\')) {
         sink.appendPlain(" ")
     }

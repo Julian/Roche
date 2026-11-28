@@ -278,6 +278,8 @@ fn is_plain_spaced_operator(op: &str) -> bool {
         "∈" | "∉"
             | "≤"
             | "≥"
+            | "≪"
+            | "≫"
             | "≠"
             | "≈"
             | "≡"
@@ -864,33 +866,7 @@ fn is_fence_char(op: &str) -> bool {
 }
 
 fn is_bare_named_operator(s: &str) -> bool {
-    matches!(
-        s,
-        "log"
-            | "ln"
-            | "exp"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "lim"
-            | "min"
-            | "max"
-            | "mod"
-            | "dim"
-            | "det"
-            | "deg"
-            | "gcd"
-            | "sup"
-            | "inf"
-            | "arg"
-            | "ker"
-            | "hom"
-            | "diag"
-            | "wt"
-            | "poly"
-            | "polylog"
-            | "Pr"
-    )
+    crate::math_runs::is_latex_operator_word(s)
 }
 
 fn is_named_operator_output(s: &str) -> bool {
@@ -939,6 +915,8 @@ fn latex_symbol_text(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "geq" | "ge" => "≥",
         "leq" | "le" => "≤",
+        "ll" => "≪",
+        "gg" => "≫",
         "neq" | "ne" => "≠",
         "approx" => "≈",
         "equiv" => "≡",
@@ -1128,5 +1106,28 @@ mod tests {
             "<math><mtext>foo</mtext><mo>+</mo><msubsup><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></msubsup><mi>i</mi></math>"
         );
         assert_eq!(latex_expr_to_plain_text(r"\displaystyle \frac{a}{b}"), "a/b");
+    }
+
+    #[test]
+    fn test_pdf_emitted_operators_and_ll_gg_commands() {
+        // Escaped commands emitted by PDF math-run coalescing plus \ll and \gg.
+        assert_eq!(latex_expr_to_plain_text(r"n \lg n"), "n lg n");
+        assert_eq!(latex_expr_to_plain_text(r"\lcm(a, b)"), "lcm(a,b)");
+        assert_eq!(latex_expr_to_plain_text(r"\sgn(x)"), "sgn(x)");
+        assert_eq!(latex_expr_to_plain_text(r"\supp(f)"), "supp(f)");
+        assert_eq!(latex_expr_to_plain_text(r"\rank(M) + \tr(M)"), "rank(M)+tr(M)");
+        assert_eq!(latex_expr_to_plain_text(r"a \ll b \gg c"), "a ≪ b ≫ c");
+
+        // Bare operator words also render upright with proper spacing in MathML.
+        for op in ["lg", "lcm", "sgn", "supp", "rank", "tr"] {
+            let mathml = render_latex_expr_to_mathml(&format!("{op} x"), false);
+            assert!(
+                mathml.contains(&format!("<mi mathvariant=\"normal\">{op}</mi>")),
+                "expected upright operator for bare '{op}' in {mathml}"
+            );
+        }
+        let rel_mathml = render_latex_expr_to_mathml(r"a \ll b \gg c", false);
+        assert!(rel_mathml.contains("<mo>≪</mo>"), "missing ≪ in {rel_mathml}");
+        assert!(rel_mathml.contains("<mo>≫</mo>"), "missing ≫ in {rel_mathml}");
     }
 }

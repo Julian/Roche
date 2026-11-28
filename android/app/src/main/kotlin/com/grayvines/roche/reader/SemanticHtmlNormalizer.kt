@@ -105,7 +105,7 @@ private fun isValidProseIdChar(ch: Char): Boolean =
 
 internal fun parseStylesheetRules(doc: Document): Map<String, TypographicFlags> {
     val rules = LinkedHashMap<String, TypographicFlags>()
-    for (styleEl in doc.select("style")) {
+    for (styleEl in doc.select(TAG_STYLE)) {
         parseCssStylesheetInto(styleEl.data(), insideMedia = false, out = rules)
     }
     return rules
@@ -386,6 +386,14 @@ private fun transformSingleElement(
     }
     val effective = inherited.mergeOver(own)
     val tag = element.normalName()
+    if (tag == TAG_MATH) {
+        element.removeAttr(ATTR_CLASS)
+        element.removeAttr(ATTR_STYLE)
+        element.removeAttr(CSS_HIDDEN)
+        element.removeAttr("role")
+        element.removeAttr("itemprop")
+        return
+    }
     val nextCtx = ctx.forTag(tag)
     if (nextCtx.inPre) return
 
@@ -413,14 +421,14 @@ private fun resolveElementFlags(
     if (element.hasAttr(CSS_HIDDEN)) {
         flags = flags.copy(hidden = true)
     }
-    val classAttr = element.attr("class")
+    val classAttr = element.attr(ATTR_CLASS)
     if (classAttr.isNotBlank()) {
         for (rawTok in classAttr.split(WHITESPACE_SPLIT_REGEX)) {
             cssClassRules[rawTok.lowercase(Locale.US)]?.let { flags = flags.mergeOver(it) }
         }
         flags = flags.mergeOver(builtinClassFlags(classAttr))
     }
-    val styleAttr = element.attr("style")
+    val styleAttr = element.attr(ATTR_STYLE)
     if (styleAttr.isNotBlank()) {
         flags = flags.mergeOver(parseCssDeclarations(styleAttr))
     }
@@ -511,25 +519,32 @@ internal fun sanitizeRocheHtml(
     body.select(DANGEROUS_PRE_STRIP_QUERY).remove()
     liftSemanticStylesAndClasses(body, cssClassRules)
     val cleaned = Jsoup.clean(body.html(), cleanBase, ROCHE_HTML_SAFELIST).trim()
-    if ("id=" !in cleaned && "ID=" !in cleaned) return cleaned
-    val idDoc = Jsoup.parseBodyFragment(cleaned, cleanBase)
-    idDoc.outputSettings().prettyPrint(false)
-    for (el in idDoc.body().select("[id]")) {
-        val normalized = normalizeProseId(el.attr("id"))
-        if (normalized != null) {
-            el.attr("id", normalized)
-        } else {
-            el.removeAttr("id")
+    val needsIdPass = "id=" in cleaned || "ID=" in cleaned
+    val needsMathPass = containsMathMlAttrTag(cleaned)
+    if (!needsIdPass && !needsMathPass) return cleaned
+    val postDoc = Jsoup.parseBodyFragment(cleaned, cleanBase)
+    postDoc.outputSettings().prettyPrint(false)
+    if (needsIdPass) {
+        for (el in postDoc.body().select("[id]")) {
+            val normalized = normalizeProseId(el.attr("id"))
+            if (normalized != null) {
+                el.attr("id", normalized)
+            } else {
+                el.removeAttr("id")
+            }
         }
     }
-    return idDoc.body().html().trim()
+    if (needsMathPass) {
+        sanitizeMathMlAttributes(postDoc.body())
+    }
+    return postDoc.body().html().trim()
 }
 
 internal fun selectArticleContainer(doc: Document): Element {
     doc.select(WEBPAGE_BOILERPLATE_QUERY).remove()
     for (el in doc.select("header, footer").toList()) {
         if (el.parents().none { it.normalName() == TAG_BLOCKQUOTE }) {
-            val cls = el.attr("class").lowercase(Locale.US)
+            val cls = el.attr(ATTR_CLASS).lowercase(Locale.US)
             val isArticleHeader =
                 "entry-header" in cls || "post-header" in cls || "article-header" in cls
             if (!isArticleHeader) {
@@ -548,35 +563,37 @@ private fun pickRichestElement(candidates: List<Element>): Element? =
     candidates.maxByOrNull { it.text().length }?.takeIf { it.text().isNotBlank() }
 
 private fun buildRocheHtmlSafelist(): Safelist =
-    Safelist.relaxed()
-        .addTags(
-            TAG_ARTICLE,
-            "aside",
-            "abbr",
-            TAG_DEL,
-            "details",
-            TAG_DFN,
-            TAG_FIGCAPTION,
-            "figure",
-            TAG_FOOTER,
-            TAG_HEADER,
-            "hr",
-            TAG_INS,
-            "kbd",
-            "main",
-            "mark",
-            TAG_S,
-            "samp",
-            "section",
-            "summary",
-            "time",
-            "var",
-        )
-        .addAttributes(":all", "id")
-        .addAttributes("ol", "start")
-        .addAttributes("abbr", "title")
-        .addAttributes("td", "colspan", "rowspan")
-        .addAttributes("th", "colspan", "rowspan")
+    addSafeMathMl(
+        Safelist.relaxed()
+            .addTags(
+                TAG_ARTICLE,
+                "aside",
+                "abbr",
+                TAG_DEL,
+                "details",
+                TAG_DFN,
+                TAG_FIGCAPTION,
+                "figure",
+                TAG_FOOTER,
+                TAG_HEADER,
+                "hr",
+                TAG_INS,
+                "kbd",
+                "main",
+                "mark",
+                TAG_S,
+                "samp",
+                "section",
+                "summary",
+                "time",
+                "var",
+            )
+            .addAttributes(":all", "id")
+            .addAttributes("ol", "start")
+            .addAttributes("abbr", "title")
+            .addAttributes("td", "colspan", "rowspan")
+            .addAttributes("th", "colspan", "rowspan")
+    )
 
 private val ROCHE_HTML_SAFELIST: Safelist = buildRocheHtmlSafelist()
 
@@ -587,6 +604,8 @@ private const val BOLD_FONT_WEIGHT_MIN = 600
 private const val MAX_SMALL_FONT_EM = 0.88f
 private const val MAX_SMALL_FONT_PCT = 88f
 
+private const val ATTR_CLASS = "class"
+private const val ATTR_STYLE = "style"
 private const val CSS_NORMAL = "normal"
 private const val CSS_HIDDEN = "hidden"
 
@@ -601,11 +620,13 @@ private const val TAG_FIGCAPTION = "figcaption"
 private const val TAG_FOOTER = "footer"
 private const val TAG_HEADER = "header"
 private const val TAG_INS = "ins"
+private const val TAG_MATH = "math"
 private const val TAG_PRE = "pre"
 private const val TAG_S = "s"
 private const val TAG_SMALL = "small"
 private const val TAG_STRIKE = "strike"
 private const val TAG_STRONG = "strong"
+private const val TAG_STYLE = ATTR_STYLE
 private const val TAG_SUB = "sub"
 private const val TAG_SUP = "sup"
 private const val TAG_U = "u"
@@ -627,7 +648,8 @@ private val CSS_COMBINATOR_SPLIT_REGEX = Regex("""[\s>+~]+""")
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
 
 private const val DANGEROUS_PRE_STRIP_QUERY =
-    "script, style, noscript, template, svg, math, iframe, object, embed"
+    "script, style, noscript, template, svg, iframe, object, embed, " +
+        "noembed, noframes, xmp, textarea, plaintext, title, head, annotation, annotation-xml"
 
 private const val WEBPAGE_BOILERPLATE_QUERY =
     "script, style, noscript, template, svg, nav, aside, form, iframe, object, embed, " +

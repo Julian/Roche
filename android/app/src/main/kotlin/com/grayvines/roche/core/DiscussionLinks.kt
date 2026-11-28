@@ -81,7 +81,7 @@ internal fun mergeDiscussionIntoMetadata(
     link: DiscussionLink,
 ): String {
     val cleanUrl =
-        sanitizeHttpUrl(link.url) ?: return existingMetadataJson?.ifBlank { "{}" } ?: "{}"
+        sanitizePublicHttpUrl(link.url) ?: return existingMetadataJson?.ifBlank { "{}" } ?: "{}"
     val cleanLink =
         link.copy(
             source = link.source.trim().lowercase(Locale.ROOT).ifEmpty { SCHEME_HACKER_NEWS },
@@ -193,7 +193,8 @@ private fun insertDiscussionJsonElement(
     element: JsonElement,
 ) {
     val obj = element as? JsonObject ?: return
-    val cleanUrl = obj.stringFieldOrNull(DISCUSSION_FIELD_URL)?.let(::sanitizeHttpUrl) ?: return
+    val cleanUrl =
+        obj.stringFieldOrNull(DISCUSSION_FIELD_URL)?.let(::sanitizePublicHttpUrl) ?: return
     val canonUrl = canonicalizeSyncUrl(cleanUrl)
     if (canonUrl.isEmpty()) return
     val normalizedObj =
@@ -234,7 +235,8 @@ private fun fillBlankStringField(
 
 private fun parseSingleDiscussionLink(element: JsonElement): DiscussionLink? {
     val obj = element as? JsonObject ?: return null
-    val url = obj.stringFieldOrNull(DISCUSSION_FIELD_URL)?.let(::sanitizeHttpUrl) ?: return null
+    val url =
+        obj.stringFieldOrNull(DISCUSSION_FIELD_URL)?.let(::sanitizePublicHttpUrl) ?: return null
     val source =
         obj.stringFieldOrNull(DISCUSSION_FIELD_SOURCE)?.lowercase(Locale.ROOT) ?: "discussion"
     val externalId = obj.stringFieldOrNull(DISCUSSION_FIELD_EXTERNAL_ID)
@@ -260,7 +262,7 @@ private fun addOrMergeDiscussionLink(
     target: MutableMap<String, DiscussionLink>,
     link: DiscussionLink,
 ) {
-    val cleanUrl = sanitizeHttpUrl(link.url) ?: return
+    val cleanUrl = sanitizePublicHttpUrl(link.url) ?: return
     val canon = canonicalizeSyncUrl(cleanUrl)
     if (canon.isEmpty()) return
     val normalized =

@@ -218,10 +218,36 @@ private fun isPersonNameWord(word: String): Boolean {
     return clean[0].isUpperCase() || lower in AUTHOR_CONNECTOR_WORDS
 }
 
-private fun looksLikeAffiliationLine(line: String): Boolean {
-    val lower = line.lowercase(Locale.ROOT)
-    return AFFILIATION_KEYWORDS.any { it in lower }
+internal fun containsAffiliationKeyword(text: String): Boolean {
+    val lower = text.lowercase(Locale.ROOT)
+    return AFFILIATION_KEYWORDS.any { keyword -> hasWholeWordKeyword(lower, keyword) }
 }
+
+private fun looksLikeAffiliationLine(line: String): Boolean = containsAffiliationKeyword(line)
+
+private fun hasWholeWordKeyword(lower: String, keyword: String): Boolean {
+    var searchStart = 0
+    var matched = false
+    while (!matched && searchStart <= lower.length - keyword.length) {
+        val pos = lower.indexOf(keyword, startIndex = searchStart)
+        if (pos < 0) break
+        val beforeOk = pos == 0 || !lower[pos - 1].isAsciiAlnum()
+        val afterIdx = pos + keyword.length
+        val afterOk =
+            afterIdx >= lower.length ||
+                keyword.endsWith(' ') ||
+                keyword.endsWith('.') ||
+                !lower[afterIdx].isAsciiAlnum()
+        if (beforeOk && afterOk) {
+            matched = true
+        } else {
+            searchStart = pos + 1
+        }
+    }
+    return matched
+}
+
+private fun Char.isAsciiAlnum(): Boolean = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
 
 private fun extractAbstractSummary(lines: List<PdfLayoutLine>, abstractIdx: Int): String? {
     if (abstractIdx >= lines.size) return null

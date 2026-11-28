@@ -178,23 +178,37 @@ internal fun extractDoiFromText(text: String): String? {
         }
         val doi = normalizeDoi(text.substring(i, end))
         if (doi != null) return doi
-        i = end
+        i += DOI_REGISTRANT_PREFIX.length
     }
     return null
 }
 
 internal fun extractArxivIdFromText(text: String): String? {
-    val lower = text.lowercase(Locale.ROOT)
+    val lower = asciiLowercase(text)
+    var bestPos = Int.MAX_VALUE
+    var bestId: String? = null
     for (needle in ARXIV_TEXT_NEEDLES) {
         val found = scanArxivNeedle(text, lower, needle)
-        if (found != null) return found
+        if (found != null && found.first < bestPos) {
+            bestPos = found.first
+            bestId = found.second
+        }
     }
-    return null
+    return bestId
 }
 
-private fun scanArxivNeedle(text: String, lower: String, needle: String): String? {
+private fun asciiLowercase(text: String): String =
+    buildString(text.length) {
+        for (ch in text) {
+            append(if (ch in 'A'..'Z') (ch.code + ASCII_CASE_DELTA).toChar() else ch)
+        }
+    }
+
+private const val ASCII_CASE_DELTA = 'a'.code - 'A'.code
+
+private fun scanArxivNeedle(text: String, lower: String, needle: String): Pair<Int, String>? {
     var searchStart = 0
-    var found: String? = null
+    var found: Pair<Int, String>? = null
     while (found == null && searchStart < lower.length) {
         val idx = lower.indexOf(needle, startIndex = searchStart)
         if (idx < 0) break
@@ -202,16 +216,37 @@ private fun scanArxivNeedle(text: String, lower: String, needle: String): String
         val rest = text.substring(after).trimStart()
         val tokenEnd = rest.indexOfFirst { it.isWhitespace() || it in ARXIV_TOKEN_STOP_CHARS }
         val rawToken = if (tokenEnd >= 0) rest.substring(0, tokenEnd) else rest
-        val token = rawToken.trimEnd('.')
-        found = if (looksLikeArxivToken(token)) extractArxivIdentifier(token) else null
+        val token = stripAsciiPdfSuffix(rawToken.trimEnd('.', ':', '"', '\''))
+        val id = if (looksLikeArxivToken(token)) extractArxivIdentifier(token) else null
+        if (id != null) {
+            found = idx to id
+        }
         searchStart = after
     }
     return found
 }
 
 internal fun looksLikeArxivToken(token: String): Boolean {
-    val clean = token.removeSuffix(".pdf")
+    val clean = stripAsciiPdfSuffix(token)
     return isModernArxivToken(clean) || isLegacyArxivToken(clean)
+}
+
+private fun stripAsciiPdfSuffix(token: String): String =
+    if (token.length > PDF_EXT_LEN && token.endsWith(".pdf", ignoreCase = true)) {
+        token.substring(0, token.length - PDF_EXT_LEN)
+    } else {
+        token
+    }
+
+private fun stripOptionalArxivVersion(rest: String): String? {
+    val vIdx = rest.indexOfFirst { it == 'v' || it == 'V' }
+    if (vIdx < 0) return rest
+    val ver = rest.substring(vIdx + 1)
+    return if (ver.length in 1..ARXIV_MAX_VERSION_DIGITS && ver.all { it in '0'..'9' }) {
+        rest.substring(0, vIdx)
+    } else {
+        null
+    }
 }
 
 private fun isModernArxivToken(clean: String): Boolean {
@@ -219,8 +254,7 @@ private fun isModernArxivToken(clean: String): Boolean {
     if (dotIdx != ARXIV_YYMM_LEN) return false
     val yymm = clean.substring(0, dotIdx)
     if (!yymm.all { it in '0'..'9' }) return false
-    val rest = clean.substring(dotIdx + 1)
-    val numPart = rest.substringBefore('v')
+    val numPart = stripOptionalArxivVersion(clean.substring(dotIdx + 1)) ?: return false
     return numPart.length in ARXIV_MIN_NUM_LEN..ARXIV_MAX_NUM_LEN && numPart.all { it in '0'..'9' }
 }
 
@@ -229,7 +263,7 @@ private fun isLegacyArxivToken(clean: String): Boolean {
     if (slashIdx !in 1..ARXIV_MAX_ARCH_LEN) return false
     val arch = clean.substring(0, slashIdx)
     val archValid = arch.all { it in 'a'..'z' || it in 'A'..'Z' || it == '-' || it == '.' }
-    val numPart = clean.substring(slashIdx + 1).substringBefore('v')
+    val numPart = stripOptionalArxivVersion(clean.substring(slashIdx + 1)) ?: return false
     return archValid && numPart.length == ARXIV_LEGACY_NUM_LEN && numPart.all { it in '0'..'9' }
 }
 
@@ -584,6 +618,7 @@ private const val ARXIV_MIN_NUM_LEN = 4
 private const val ARXIV_MAX_NUM_LEN = 5
 private const val ARXIV_MAX_ARCH_LEN = 24
 private const val ARXIV_LEGACY_NUM_LEN = 7
+private const val ARXIV_MAX_VERSION_DIGITS = 3
 private const val PDF_EXT_LEN = 4
 private const val PDF_DATE_PREFIX_LEN = 2
 private const val YEAR_DIGIT_LEN = 4
@@ -608,11 +643,11 @@ private const val MAX_DATE_STR_LEN = 80
 private const val MAX_NATURAL_DATE_TOKENS = 5
 
 private val DOI_HOSTS = setOf("doi.org", "dx.doi.org", "www.doi.org")
-private val DOI_STOP_CHARS = setOf('<', '>', '"', '\'')
+private val DOI_STOP_CHARS = setOf('<', '>', '"', '\'', ';', ',')
 private val ISBN_STRIP_CHARS = setOf('-', ' ', '\t', '\u2010', '\u2013')
 private val ISBN_PREFIXES = listOf("isbn-13:", "isbn-10:", "isbn:", "isbn ")
 private val ARXIV_TEXT_NEEDLES = listOf("arxiv:", "arxiv.org/abs/", "arxiv.org/pdf/")
-private val ARXIV_TOKEN_STOP_CHARS = setOf('[', ']', '(', ')', '<', '>', ',', ';')
+private val ARXIV_TOKEN_STOP_CHARS = setOf('[', ']', '(', ')', '<', '>', ',', ';', '"', '\'')
 private val PLACEHOLDER_EXACT_TITLES =
     setOf("untitled", "shared pdf", "local pdf", "local pdf — pdf", "document", "document.pdf")
 private val NATURAL_DATE_SPLIT_REGEX = Regex("""[\s,;]+""")

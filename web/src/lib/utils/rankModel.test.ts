@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import crossStackVectors from '../../../../testdata/cross_stack_vectors.json';
 import {
   MAX_K_DEFAULT,
   MIN_K,
@@ -9,8 +10,10 @@ import {
   excludeCard,
   flattenBuckets,
   isCardTied,
+  isTiedWithAbove,
   jumpCardToSlot,
   moveCardDown,
+  moveCardToRankSlot,
   moveCardUp,
   rankNumbersForBuckets,
   resizeClusterInMemory,
@@ -19,6 +22,21 @@ import {
   toggleTieAll,
   toggleTieWithAbove,
 } from './rankModel';
+
+interface RankBoardOpVector {
+  op: 'move_up' | 'move_down' | 'toggle_tie_with_above' | 'move_to_rank_slot' | 'toggle_tie_all';
+  entry_id?: string;
+  target_slot?: number;
+}
+
+interface RankBoardScenarioVector {
+  name: string;
+  initial_items: string[];
+  ops: RankBoardOpVector[];
+  expected_ordering: string[][];
+  expected_display_ranks: number[];
+  expected_tied_with_above: boolean[];
+}
 
 describe('rankModel', () => {
   it('initializes singleton buckets and computes competition rank numbers', () => {
@@ -109,5 +127,48 @@ describe('rankModel', () => {
     expect(flattenBuckets(state.buckets)).toEqual(['focus', 'b', 'c', 'd']);
     expect(state.excluded.size).toBe(0);
     expect(MAX_K_DEFAULT).toBeGreaterThanOrEqual(4);
+  });
+
+  it('matches cross-stack rank_board_operations golden vectors identically to Rust and Android', () => {
+    const scenarios = crossStackVectors.rank_board_operations as RankBoardScenarioVector[];
+    expect(scenarios.length).toBeGreaterThanOrEqual(4);
+
+    for (const scenario of scenarios) {
+      let buckets = scenario.initial_items.map((id) => [id]);
+      for (const step of scenario.ops) {
+        switch (step.op) {
+          case 'move_up':
+            buckets = moveCardUp(buckets, step.entry_id!);
+            break;
+          case 'move_down':
+            buckets = moveCardDown(buckets, step.entry_id!);
+            break;
+          case 'toggle_tie_with_above':
+            buckets = toggleTieWithAbove(buckets, step.entry_id!);
+            break;
+          case 'move_to_rank_slot':
+            buckets = moveCardToRankSlot(buckets, step.entry_id!, step.target_slot!);
+            break;
+          case 'toggle_tie_all':
+            buckets = toggleTieAll(buckets);
+            break;
+        }
+      }
+      expect(buckets, `ordering for ${scenario.name}`).toEqual(scenario.expected_ordering);
+      const flat = flattenBuckets(buckets);
+      const rankMap = rankNumbersForBuckets(buckets);
+      expect(
+        flat.map((id) => rankMap.get(id)),
+        `display_ranks for ${scenario.name}`,
+      ).toEqual(scenario.expected_display_ranks);
+      expect(
+        flat.map((id) => isTiedWithAbove(buckets, id)),
+        `tied_with_above for ${scenario.name}`,
+      ).toEqual(scenario.expected_tied_with_above);
+    }
+
+    // Verify 1-based jumpCardToSlot delegates cleanly to 0-based moveCardToRankSlot across ties
+    expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'd', 2)).toEqual([['a'], ['d'], ['b', 'c']]);
+    expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'a', 2)).toEqual([['b', 'c'], ['a'], ['d']]);
   });
 });

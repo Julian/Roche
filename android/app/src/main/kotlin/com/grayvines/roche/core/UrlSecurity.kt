@@ -94,6 +94,9 @@ internal fun isSyncablePublicUrl(rawUrl: String): Boolean {
         isPublicHost(split.host)
 }
 
+internal fun sanitizePublicHttpUrl(rawUrl: String?): String? =
+    rawUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+
 internal fun isSyncableItemUrl(rawUrl: String): Boolean {
     val split = splitHierarchicalUrl(rawUrl.trim()) ?: return false
     val host = split.host.trim('[', ']')
