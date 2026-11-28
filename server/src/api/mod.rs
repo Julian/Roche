@@ -46,11 +46,26 @@ const MAX_CONCURRENT_REQUESTS: usize = 256;
 const STANDARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// Deserializes a JSON PATCH field distinguishing omitted (`None`), explicit `null` (`Some(None)`),
+/// and explicit value (`Some(Some(val))`) when paired with `#[serde(default)]`.
+#[allow(clippy::option_option)]
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    <Option<T> as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
 /// Request extension populated by `ApiRoutes::require_auth` with the authenticated device token ID.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedDevice {
     pub token_id: String,
 }
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AppliedRequestTimeout(Duration);
 
 pub struct ApiRoutes;
 
@@ -64,6 +79,20 @@ impl ApiRoutes {
             .route_layer(Extension(RouteBodyLimit(u64::try_from(max_bytes).unwrap_or(u64::MAX))))
     }
 
+    fn with_request_timeout<S: Clone + Send + Sync + 'static>(
+        router: Router<S>,
+        timeout: Duration,
+    ) -> Router<S> {
+        router.route_layer(middleware::from_fn_with_state(timeout, Self::enforce_request_timeout))
+    }
+
+    fn with_auth<S: Clone + Send + Sync + 'static>(
+        router: Router<S>,
+        service: Arc<RocheService>,
+    ) -> Router<S> {
+        router.route_layer(middleware::from_fn_with_state(service, Self::require_auth))
+    }
+
     #[cfg(test)]
     pub fn router_with_fetcher<F: FeedFetcher>(db: &crate::db::Db, fetcher: F) -> Router {
         let service = RocheService::new(db.clone(), fetcher, crate::config::Config::default());
@@ -73,87 +102,63 @@ impl ApiRoutes {
     pub fn router_with_service(service: RocheService) -> Router {
         let service = Arc::new(service);
 
-        let opml_routes = Self::with_body_limit(
-            Router::new().route("/api/v1/import/opml", post(feeds::import_opml)),
-            API_OPML_BODY_LIMIT,
+        let long_timeout_protected = Self::with_request_timeout(
+            Self::with_auth(Self::long_timeout_routes(), Arc::clone(&service)),
+            LONG_REQUEST_TIMEOUT,
         );
 
-        let large_body_routes = Self::with_body_limit(
+        // Media & audio streaming endpoints are timeout-exempt on GET/HEAD, while DELETE /media/{id}
+        // layers `require_auth` inside `enforce_request_timeout` so auth DB lookups stay bounded by
+        // the route timeout on all timed endpoints.
+        let auth_layer = middleware::from_fn_with_state(Arc::clone(&service), Self::require_auth);
+        let std_timeout_layer =
+            middleware::from_fn_with_state(STANDARD_REQUEST_TIMEOUT, Self::enforce_request_timeout);
+        let streaming_protected = Self::with_body_limit(
             Router::new()
-                .route("/api/v1/sync/peer", post(sync::sync_peer))
-                .route("/api/v1/catalog/batch", post(catalog::catalog_batch_apply)),
-            API_LARGE_BODY_LIMIT,
-        );
-
-        let protected = Self::with_body_limit(
-            Router::new()
-                // Auth Devices & Browser Logout
-                .route("/api/v1/auth/devices", get(auth::devices_list))
-                .route("/api/v1/auth/devices/{id}", delete(auth::devices_revoke))
-                .route("/api/v1/auth/logout", post(auth::auth_logout_post))
-                // Dashboard, Global Refresh & Rich Search
-                .route("/api/v1/home", get(web_views::home_get))
-                .route("/api/v1/refresh-all", post(web_views::refresh_all_sources))
-                .route("/api/v1/search/rich", get(web_views::search_rich_get))
-                // Feeds
-                .route("/api/v1/feeds", get(feeds::feeds_list).post(feeds::feeds_create))
-                .route("/api/v1/feeds/refresh-all", post(feeds::feeds_refresh_all))
                 .route(
-                    "/api/v1/feeds/{id}",
-                    get(feeds::feeds_get).patch(feeds::feeds_update).delete(feeds::feeds_delete),
+                    "/api/v1/items/{id}/audio",
+                    get(web_views::item_audio_get).layer(auth_layer.clone()),
                 )
-                .route("/api/v1/feeds/{id}/archive", post(feeds::feeds_archive))
-                .route("/api/v1/feeds/{id}/unarchive", post(feeds::feeds_unarchive))
-                .route("/api/v1/feeds/{id}/refresh", post(feeds::feeds_refresh))
-                .route("/api/v1/feeds/{id}/items", get(feeds::feeds_items))
-                // Items
-                .route("/api/v1/items", get(items::items_list))
-                .route("/api/v1/items/inbox", get(web_views::inbox_page_get))
-                .route("/api/v1/items/save", post(items::items_save))
-                .route("/api/v1/items/archive-batch", post(items::items_archive_batch))
-                .route("/api/v1/items/dismiss-batch", post(items::items_archive_batch))
                 .route(
-                    "/api/v1/items/{id}",
-                    get(items::items_get).patch(items::items_update).delete(items::items_delete),
-                )
-                .route("/api/v1/items/{id}/reader", get(web_views::item_reader_get))
-                .route("/api/v1/items/{id}/audio", get(web_views::item_audio_get))
-                .route("/api/v1/items/{id}/finish", post(web_views::item_finish_post))
-                .route("/api/v1/items/{id}/unfinish", post(web_views::item_unfinish_post))
-                .route("/api/v1/items/{id}/archive", post(items::items_archive))
-                .route("/api/v1/items/{id}/dismiss", post(items::items_archive))
-                .route("/api/v1/items/{id}/unarchive", post(items::items_unarchive))
-                .route("/api/v1/items/{id}/mark-new", post(items::items_unarchive))
-                .route("/api/v1/items/{id}/tags", post(items::items_add_tag))
-                .route("/api/v1/items/{id}/tags/{tag_id}", delete(items::items_remove_tag))
-                .route("/api/v1/items/{id}/media", get(items::items_media_list))
-                // Tags
-                .route("/api/v1/tags", get(tags::tags_list).post(tags::tags_create))
-                .route("/api/v1/tags/{id}", patch(tags::tags_update).delete(tags::tags_delete))
-                // Media
-                .route("/api/v1/media/{id}", get(media::media_get).delete(media::media_delete))
-                // Export
-                .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
-                .route("/api/v1/export/data", get(feeds::export_data))
-                // Sync
-                .route("/api/v1/sync/status", get(sync::sync_status))
-                .route("/api/v1/sync/changes", get(sync::sync_changes))
-                .merge(Self::board_routes())
-                .merge(Self::catalog_routes()),
+                    "/api/v1/media/{id}",
+                    get(media::media_get).layer(auth_layer.clone()).merge(
+                        delete(media::media_delete).layer(auth_layer).layer(std_timeout_layer),
+                    ),
+                ),
             API_STANDARD_BODY_LIMIT,
-        )
-        .merge(opml_routes)
-        .merge(large_body_routes)
-        .route_layer(middleware::from_fn_with_state(Arc::clone(&service), Self::require_auth));
+        );
 
-        let public_pair = Self::with_body_limit(
+        let standard_protected = Self::with_request_timeout(
+            Self::with_auth(
+                Self::with_body_limit(Self::standard_protected_routes(), API_STANDARD_BODY_LIMIT),
+                Arc::clone(&service),
+            ),
+            STANDARD_REQUEST_TIMEOUT,
+        );
+
+        let protected = Router::new()
+            .merge(standard_protected)
+            .merge(long_timeout_protected)
+            .merge(streaming_protected);
+
+        let public_pair = Self::with_request_timeout(
+            Self::with_body_limit(
+                Router::new()
+                    .route("/auth/pair", post(auth::auth_pair))
+                    .route("/api/v1/auth/pair", post(auth::auth_pair))
+                    .route("/api/v1/auth/session", get(auth::auth_session_get))
+                    .route("/api/v1/auth/login", post(auth::auth_login_post))
+                    .route("/api/v1/auth/login/tailscale", post(auth::auth_login_tailscale_post)),
+                API_PAIR_BODY_LIMIT,
+            ),
+            STANDARD_REQUEST_TIMEOUT,
+        );
+
+        let health_and_web = Self::with_request_timeout(
             Router::new()
-                .route("/auth/pair", post(auth::auth_pair))
-                .route("/api/v1/auth/pair", post(auth::auth_pair))
-                .route("/api/v1/auth/session", get(auth::auth_session_get))
-                .route("/api/v1/auth/login", post(auth::auth_login_post))
-                .route("/api/v1/auth/login/tailscale", post(auth::auth_login_tailscale_post)),
-            API_PAIR_BODY_LIMIT,
+                .route("/health", get(Self::health))
+                .merge(crate::web::router(Arc::clone(&service))),
+            STANDARD_REQUEST_TIMEOUT,
         );
 
         let compression = CompressionLayer::new().compress_when(
@@ -167,42 +172,120 @@ impl ApiRoutes {
         let request_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
 
         Router::new()
-            .route("/health", get(Self::health))
+            .merge(health_and_web)
             .merge(public_pair)
             .merge(protected)
-            .merge(crate::web::router(Arc::clone(&service)))
             .fallback(Self::handle_not_found)
             .method_not_allowed_fallback(Self::handle_method_not_allowed)
-            .layer(middleware::from_fn_with_state(
-                request_permits,
-                Self::enforce_concurrency_and_timeout,
-            ))
+            .layer(middleware::from_fn_with_state(request_permits, Self::enforce_concurrency_limit))
             .layer(middleware::from_fn(Self::attach_security_headers))
             .layer(TraceLayer::new_for_http())
             .layer(compression)
             .with_state(service)
     }
 
+    fn long_timeout_routes() -> Router<Arc<RocheService>> {
+        let opml_routes = Self::with_body_limit(
+            Router::new().route("/api/v1/import/opml", post(feeds::import_opml)),
+            API_OPML_BODY_LIMIT,
+        );
+
+        let large_body_routes = Self::with_body_limit(
+            Router::new()
+                .route("/api/v1/sync/peer", post(sync::sync_peer))
+                .route("/api/v1/catalog/batch", post(catalog::catalog_batch_apply)),
+            API_LARGE_BODY_LIMIT,
+        );
+
+        Self::with_body_limit(
+            Router::new()
+                // Global & source refreshes
+                .route("/api/v1/refresh-all", post(web_views::refresh_all_sources))
+                .route("/api/v1/feeds/refresh-all", post(feeds::feeds_refresh_all))
+                .route("/api/v1/feeds/{id}/refresh", post(feeds::feeds_refresh))
+                .route("/api/v1/boards/refresh-all", post(boards::boards_refresh_all))
+                .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
+                // Exports
+                .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
+                .route("/api/v1/export/data", get(feeds::export_data))
+                // Reader extraction & catalog enrichment
+                .route("/api/v1/items/{id}/reader", get(web_views::item_reader_get))
+                .route(
+                    "/api/v1/boards/{id}/items/{external_id}/reader",
+                    get(boards::boards_item_reader),
+                )
+                .route(
+                    "/api/v1/boards/{id}/items/{external_id}/reader-view",
+                    get(web_views::board_reader_view_get),
+                )
+                .route("/api/v1/catalog/entries/{id}/enrich", post(catalog::catalog_entry_enrich))
+                .route(
+                    "/api/v1/catalog/entries/{id}/refresh-metadata",
+                    post(web_views::entry_refresh_metadata_post),
+                ),
+            API_STANDARD_BODY_LIMIT,
+        )
+        .merge(opml_routes)
+        .merge(large_body_routes)
+    }
+
+    fn standard_protected_routes() -> Router<Arc<RocheService>> {
+        Router::new()
+            // Auth Devices & Browser Logout
+            .route("/api/v1/auth/devices", get(auth::devices_list))
+            .route("/api/v1/auth/devices/{id}", delete(auth::devices_revoke))
+            .route("/api/v1/auth/logout", post(auth::auth_logout_post))
+            // Dashboard & Rich Search
+            .route("/api/v1/home", get(web_views::home_get))
+            .route("/api/v1/search/rich", get(web_views::search_rich_get))
+            // Feeds
+            .route("/api/v1/feeds", get(feeds::feeds_list).post(feeds::feeds_create))
+            .route(
+                "/api/v1/feeds/{id}",
+                get(feeds::feeds_get).patch(feeds::feeds_update).delete(feeds::feeds_delete),
+            )
+            .route("/api/v1/feeds/{id}/archive", post(feeds::feeds_archive))
+            .route("/api/v1/feeds/{id}/unarchive", post(feeds::feeds_unarchive))
+            .route("/api/v1/feeds/{id}/items", get(feeds::feeds_items))
+            // Items
+            .route("/api/v1/items", get(items::items_list))
+            .route("/api/v1/items/inbox", get(web_views::inbox_page_get))
+            .route("/api/v1/items/save", post(items::items_save))
+            .route("/api/v1/items/archive-batch", post(items::items_archive_batch))
+            .route("/api/v1/items/dismiss-batch", post(items::items_archive_batch))
+            .route(
+                "/api/v1/items/{id}",
+                get(items::items_get).patch(items::items_update).delete(items::items_delete),
+            )
+            .route("/api/v1/items/{id}/finish", post(web_views::item_finish_post))
+            .route("/api/v1/items/{id}/unfinish", post(web_views::item_unfinish_post))
+            .route("/api/v1/items/{id}/archive", post(items::items_archive))
+            .route("/api/v1/items/{id}/dismiss", post(items::items_archive))
+            .route("/api/v1/items/{id}/unarchive", post(items::items_unarchive))
+            .route("/api/v1/items/{id}/mark-new", post(items::items_unarchive))
+            .route("/api/v1/items/{id}/tags", post(items::items_add_tag))
+            .route("/api/v1/items/{id}/tags/{tag_id}", delete(items::items_remove_tag))
+            .route("/api/v1/items/{id}/media", get(items::items_media_list))
+            // Tags
+            .route("/api/v1/tags", get(tags::tags_list).post(tags::tags_create))
+            .route("/api/v1/tags/{id}", patch(tags::tags_update).delete(tags::tags_delete))
+            // Sync
+            .route("/api/v1/sync/status", get(sync::sync_status))
+            .route("/api/v1/sync/changes", get(sync::sync_changes))
+            .merge(Self::board_routes())
+            .merge(Self::catalog_routes())
+    }
+
     fn board_routes() -> Router<Arc<RocheService>> {
         Router::new()
             .route("/api/v1/boards", get(boards::boards_list).post(boards::boards_create))
-            .route("/api/v1/boards/refresh-all", post(boards::boards_refresh_all))
             .route(
                 "/api/v1/boards/{id}",
                 get(boards::boards_get).patch(boards::boards_update).delete(boards::boards_delete),
             )
             .route("/api/v1/boards/{id}/archive", post(boards::boards_archive))
             .route("/api/v1/boards/{id}/unarchive", post(boards::boards_unarchive))
-            .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
             .route("/api/v1/boards/{id}/items", get(boards::boards_items))
-            .route(
-                "/api/v1/boards/{id}/items/{external_id}/reader",
-                get(boards::boards_item_reader),
-            )
-            .route(
-                "/api/v1/boards/{id}/items/{external_id}/reader-view",
-                get(web_views::board_reader_view_get),
-            )
             .route("/api/v1/boards/{id}/items/{external_id}/seen", post(boards::boards_item_seen))
             .route(
                 "/api/v1/boards/{id}/items/{external_id}/dismiss",
@@ -261,11 +344,6 @@ impl ApiRoutes {
                 get(catalog::catalog_entry_get).patch(catalog::catalog_entry_update),
             )
             .route("/api/v1/catalog/entries/{id}/detail", get(web_views::entry_detail_rich_get))
-            .route("/api/v1/catalog/entries/{id}/enrich", post(catalog::catalog_entry_enrich))
-            .route(
-                "/api/v1/catalog/entries/{id}/refresh-metadata",
-                post(web_views::entry_refresh_metadata_post),
-            )
             .route(
                 "/api/v1/catalog/entries/{id}/queue-toggle",
                 post(web_views::entry_queue_toggle_post),
@@ -347,46 +425,18 @@ impl ApiRoutes {
         ))
     }
 
-    fn request_timeout_for_path(method: &axum::http::Method, path: &str) -> Option<Duration> {
-        let is_read_stream = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
-        if is_read_stream
-            && (path.starts_with("/api/v1/media/")
-                || (path.starts_with("/api/v1/items/") && path.ends_with("/audio")))
-        {
-            return None;
-        }
-        if matches!(
-            path,
-            "/api/v1/sync/peer"
-                | "/api/v1/catalog/batch"
-                | "/api/v1/import/opml"
-                | "/api/v1/refresh-all"
-                | "/api/v1/feeds/refresh-all"
-                | "/api/v1/boards/refresh-all"
-                | "/api/v1/export/data"
-                | "/api/v1/export/feeds"
-        ) || path.ends_with("/refresh")
-            || path.ends_with("/enrich")
-            || path.ends_with("/refresh-metadata")
-            || (path.starts_with("/api/v1/items/") && path.ends_with("/reader"))
-            || (path.starts_with("/api/v1/boards/")
-                && (path.ends_with("/reader") || path.ends_with("/reader-view")))
-        {
-            return Some(LONG_REQUEST_TIMEOUT);
-        }
-        Some(STANDARD_REQUEST_TIMEOUT)
+    fn is_html_browser_request(path: &str, headers: &HeaderMap) -> bool {
+        !(path == "/api" || path.starts_with("/api/")) && Self::accepts_html(headers)
     }
 
-    async fn enforce_concurrency_and_timeout(
+    async fn enforce_concurrency_limit(
         State(permits): State<Arc<Semaphore>>,
         req: Request,
         next: Next,
     ) -> Response {
-        let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let headers = req.headers().clone();
-        let is_html_browser =
-            !(path == "/api" || path.starts_with("/api/")) && Self::accepts_html(&headers);
+        let is_html_browser = Self::is_html_browser_request(&path, &headers);
 
         let Ok(_permit) = permits.try_acquire_owned() else {
             let mut resp = if is_html_browser {
@@ -406,11 +456,19 @@ impl ApiRoutes {
             return resp;
         };
 
-        let Some(timeout_dur) = Self::request_timeout_for_path(&method, &path) else {
-            return next.run(req).await;
-        };
+        next.run(req).await
+    }
 
-        tokio::time::timeout(timeout_dur, next.run(req)).await.unwrap_or_else(|_| {
+    async fn enforce_request_timeout(
+        State(timeout_dur): State<Duration>,
+        req: Request,
+        next: Next,
+    ) -> Response {
+        let path = req.uri().path().to_owned();
+        let headers = req.headers().clone();
+        let is_html_browser = Self::is_html_browser_request(&path, &headers);
+
+        let resp = tokio::time::timeout(timeout_dur, next.run(req)).await.unwrap_or_else(|_| {
             if is_html_browser {
                 crate::web::render_status_html(
                     StatusCode::REQUEST_TIMEOUT,
@@ -422,7 +480,15 @@ impl ApiRoutes {
                 ApiError::request_timeout("The request exceeded the server execution timeout")
                     .into_response()
             }
-        })
+        });
+        #[cfg(test)]
+        {
+            let mut resp = resp;
+            resp.extensions_mut().insert(AppliedRequestTimeout(timeout_dur));
+            resp
+        }
+        #[cfg(not(test))]
+        resp
     }
 
     async fn attach_security_headers(req: Request, next: Next) -> Response {

@@ -6,6 +6,7 @@ mod error;
 mod feeds;
 mod items;
 mod media;
+mod refresh;
 mod sync;
 mod tags;
 
@@ -13,10 +14,10 @@ use std::{
     collections::HashMap,
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use chrono::{DateTime, Utc};
@@ -46,7 +47,10 @@ pub use self::boards::BoardReaderFallbackReason;
 pub use self::catalog::RankSessionSelection;
 
 use self::{
-    auth::{AuthService, PairingRateLimiter},
+    auth::{
+        AuthService, MAX_CACHED_TAILSCALE_WEB_SESSIONS, MAX_TRACKED_WEB_SESSION_TOUCHES,
+        PairingRateLimiter, WEB_SESSION_TOUCH_INTERVAL,
+    },
     enrich::{ArtistEnricher, EnrichService},
     items::ItemService,
     media::MediaService,
@@ -67,7 +71,10 @@ use crate::{
         DynFeedFetcher, FeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext,
     },
     media::{MediaStore, ytdlp::YtDlpWorker},
-    util::{clock::now_utc, media_urls::youtube_thumbnail_url, task_tracker::TaskTracker},
+    util::{
+        cache::SyncBoundedLruCache, clock::now_utc, media_urls::youtube_thumbnail_url,
+        task_tracker::TaskTracker,
+    },
 };
 
 /// A currently active, unfinished entry surfaced in "Continue Reading & Listening" and Queue:
@@ -236,8 +243,8 @@ pub struct RocheService {
     task_tracker: TaskTracker,
     ep_cache: EpScoreCache,
     pairing_limiter: Arc<PairingRateLimiter>,
-    tailscale_web_sessions: Arc<Mutex<HashMap<String, String>>>,
-    web_session_last_touch: Arc<Mutex<HashMap<String, Instant>>>,
+    tailscale_web_sessions: SyncBoundedLruCache<String, String>,
+    web_session_last_touch: SyncBoundedLruCache<String, ()>,
     artist_enricher: Arc<ArtistEnricher>,
     node_identity: Option<crate::tailscale::NodeIdentity>,
 }
@@ -263,8 +270,11 @@ impl RocheService {
             task_tracker: TaskTracker::new(),
             ep_cache: EpScoreCache::new(),
             pairing_limiter: Arc::new(PairingRateLimiter::default()),
-            tailscale_web_sessions: Arc::new(Mutex::new(HashMap::new())),
-            web_session_last_touch: Arc::new(Mutex::new(HashMap::new())),
+            tailscale_web_sessions: SyncBoundedLruCache::new(MAX_CACHED_TAILSCALE_WEB_SESSIONS),
+            web_session_last_touch: SyncBoundedLruCache::with_ttl(
+                MAX_TRACKED_WEB_SESSION_TOUCHES,
+                WEB_SESSION_TOUCH_INTERVAL,
+            ),
             artist_enricher: Arc::new(ArtistEnricher::default_for_runtime()),
             node_identity: None,
         }

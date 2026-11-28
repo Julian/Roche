@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use roche_core::{
@@ -10,7 +6,7 @@ use roche_core::{
     classify::classify_url,
     identity::canonicalize_sync_url,
     media_urls::{extract_arxiv_id, is_valid_arxiv_id},
-    url_guard::{SsrfBlockedError, parse_public_url},
+    url_guard::parse_public_url,
 };
 use serde::Serialize;
 use url::Url;
@@ -18,6 +14,7 @@ use url::Url;
 use super::{
     ActiveRefreshGuard, AppError, RocheService,
     enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+    refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
     content::{HtmlSanitizer, HttpFetchError, document::fetch_arxiv_atom_record},
@@ -26,8 +23,8 @@ use crate::{
         Item,
     },
     domain::ContentType,
-    ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, PollError, board_poll_lock_key},
-    util::clock::now_utc,
+    ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, board_poll_lock_key},
+    util::{cache::SyncBoundedLruCache, clock::now_utc},
 };
 
 pub const BOARD_READER_CACHE_CAPACITY: usize = 64;
@@ -41,77 +38,44 @@ pub struct CachedBoardReaderSnapshot {
     pub thumbnail_url: Option<String>,
 }
 
-#[derive(Debug)]
-struct CacheEntry {
-    snapshot: CachedBoardReaderSnapshot,
-    inserted_at: Instant,
-    last_accessed: u64,
-}
-
-#[derive(Debug, Default)]
-struct ReaderCacheInner {
-    clock: u64,
-    entries: HashMap<String, CacheEntry>,
-}
-
 /// Bounded in-memory LRU + TTL cache (64 entries / 30 min) for lazily extracted board reader HTML
 /// so opening or promoting a board article reuses extracted HTML without writing ephemeral items
 /// into `entries`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BoardReaderCache {
-    inner: Arc<Mutex<ReaderCacheInner>>,
+    inner: SyncBoundedLruCache<String, CachedBoardReaderSnapshot>,
+}
+
+impl Default for BoardReaderCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BoardReaderCache {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: SyncBoundedLruCache::with_ttl(
+                BOARD_READER_CACHE_CAPACITY,
+                BOARD_READER_CACHE_TTL,
+            ),
+        }
     }
 
     #[must_use]
     pub fn get(&self, canonical_url: &str) -> Option<CachedBoardReaderSnapshot> {
-        let now = Instant::now();
-        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let expired = guard
-            .entries
-            .get(canonical_url)
-            .is_some_and(|e| now.duration_since(e.inserted_at) >= BOARD_READER_CACHE_TTL);
-        if expired {
-            guard.entries.remove(canonical_url);
-            return None;
-        }
-        guard.clock = guard.clock.saturating_add(1);
-        let tick = guard.clock;
-        let snapshot = guard.entries.get_mut(canonical_url).map(|entry| {
-            entry.last_accessed = tick;
-            entry.snapshot.clone()
-        });
-        drop(guard);
-        snapshot
+        self.inner.get(canonical_url)
     }
 
     pub fn insert(&self, canonical_url: String, snapshot: CachedBoardReaderSnapshot) {
-        let now = Instant::now();
-        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entries.retain(|_, e| now.duration_since(e.inserted_at) < BOARD_READER_CACHE_TTL);
-        if guard.entries.len() >= BOARD_READER_CACHE_CAPACITY
-            && !guard.entries.contains_key(&canonical_url)
-            && let Some(lru_key) =
-                guard.entries.iter().min_by_key(|(_, e)| e.last_accessed).map(|(k, _)| k.clone())
-        {
-            guard.entries.remove(&lru_key);
-        }
-        guard.clock = guard.clock.saturating_add(1);
-        let tick = guard.clock;
-        guard
-            .entries
-            .insert(canonical_url, CacheEntry { snapshot, inserted_at: now, last_accessed: tick });
+        self.inner.insert(canonical_url, snapshot);
     }
 
     #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entries.len()
+        self.inner.len()
     }
 }
 
@@ -206,16 +170,12 @@ impl BoardService<'_> {
             input.source_config.as_ref(),
         )
         .map_err(|err| {
-            if err.downcast_ref::<SsrfBlockedError>().is_some() {
-                AppError::ssrf_blocked(format!("Invalid board URL: {err}"))
-            } else {
-                AppError::bad_request(format!("Invalid board configuration: {err}"))
-            }
+            map_source_url_error(&err, "Invalid board URL", "Invalid board configuration")
         })?;
 
         let poll_interval = match input.poll_interval {
             Some(interval) => {
-                self.validate_poll_interval(interval)?;
+                validate_poll_interval(&self.service.config.feeds, interval)?;
                 interval
             }
             None => self.service.config.feeds.default_poll_interval,
@@ -270,7 +230,7 @@ impl BoardService<'_> {
             None => None,
         };
         if let Some(interval) = poll_interval {
-            self.validate_poll_interval(interval)?;
+            validate_poll_interval(&self.service.config.feeds, interval)?;
         }
 
         if !self
@@ -307,29 +267,39 @@ impl BoardService<'_> {
     }
 
     pub async fn refresh(&self, id: &str) -> Result<Board, AppError> {
-        let _refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
         let lock_key = board_poll_lock_key(id);
-        let poll_guard = self.service.feed_poll_locks.acquire(&lock_key).await;
-        let board = self.get(id).await?;
+        SourceRefreshRunner::new(self.service)
+            .run_foreground(
+                &lock_key,
+                || async {
+                    let board = self.get(id).await?;
+                    BoardIngester::poll_and_record(
+                        &self.service.db,
+                        &self.service.fetcher,
+                        &board,
+                        "manual_refresh",
+                        true,
+                    )
+                    .await
+                    .map_err(|err| map_poll_error(err, "board"))?;
+                    Ok(())
+                },
+                |()| std::future::ready(()),
+            )
+            .await?;
+        self.get(id).await
+    }
 
-        let poll_res = BoardIngester::poll_and_record(
-            &self.service.db,
-            &self.service.fetcher,
+    async fn poll_board_background(svc: RocheService, board: Board) -> Option<()> {
+        let _ = BoardIngester::poll_and_record(
+            &svc.db,
+            &svc.fetcher,
             &board,
-            "manual_refresh",
+            "background_refresh",
             true,
         )
         .await;
-        drop(poll_guard);
-
-        match poll_res {
-            Ok(_) => self.get(id).await,
-            Err(PollError::Upstream(upstream)) => {
-                let safe_msg = crate::util::url_guard::sanitize_upstream_error(&upstream);
-                Err(AppError::bad_gateway(format!("Failed to refresh board: {safe_msg}")))
-            }
-            Err(PollError::Database(db_err)) => Err(AppError::from(db_err)),
-        }
+        None
     }
 
     /// Spawns a tracked, deduplicated background refresh for a single board.
@@ -339,88 +309,24 @@ impl BoardService<'_> {
     pub async fn refresh_in_background(&self, id: &str) -> Result<Board, AppError> {
         let board = self.get(id).await?;
         let lock_key = board_poll_lock_key(&board.id);
-        let Some(poll_guard) = self.service.feed_poll_locks.try_acquire(&lock_key) else {
-            return Ok(board);
-        };
-        let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-        let poll_sem = Arc::clone(&self.service.poll_semaphore);
-        let service_bg = self.service.clone();
-        let board_bg = board.clone();
-        self.service.spawn_background(async move {
-            let _refresh_guard = refresh_guard;
-            let Ok(_permit) = poll_sem.acquire_owned().await else {
-                drop(poll_guard);
-                return;
-            };
-            let _ = BoardIngester::poll_and_record(
-                &service_bg.db,
-                &service_bg.fetcher,
-                &board_bg,
-                "background_refresh",
-                true,
-            )
-            .await;
-            drop(poll_guard);
-        });
+        SourceRefreshRunner::new(self.service).spawn_background_single(
+            &lock_key,
+            board.clone(),
+            Self::poll_board_background,
+            |_, ()| std::future::ready(()),
+        );
         Ok(board)
     }
 
     pub async fn refresh_all_in_background(&self) -> Result<usize, AppError> {
         let active_boards: Vec<Board> =
             self.list().await?.into_iter().filter(|b| b.is_active).collect();
-        let count = active_boards.len();
-        if !active_boards.is_empty() {
-            let bootstrap_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-            let service_bg = self.service.clone();
-            self.service.spawn_background(async move {
-                service_bg
-                    .boards()
-                    .poll_boards_concurrently_with_guard(active_boards, Some(bootstrap_guard))
-                    .await;
-            });
-        }
-        Ok(count)
-    }
-
-    async fn poll_boards_concurrently_with_guard(
-        &self,
-        boards: Vec<Board>,
-        bootstrap_guard: Option<ActiveRefreshGuard>,
-    ) {
-        if boards.is_empty() {
-            drop(bootstrap_guard);
-            return;
-        }
-        let poll_sem = Arc::clone(&self.service.poll_semaphore);
-        let mut join_set = tokio::task::JoinSet::new();
-
-        for board in boards {
-            let lock_key = board_poll_lock_key(&board.id);
-            let Some(poll_guard) = self.service.feed_poll_locks.try_acquire(&lock_key) else {
-                continue;
-            };
-            let service_clone = self.service.clone();
-            let p_sem = Arc::clone(&poll_sem);
-            let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-            join_set.spawn(async move {
-                let _task_guard = refresh_guard;
-                let Ok(_permit) = p_sem.acquire_owned().await else {
-                    drop(poll_guard);
-                    return;
-                };
-                let _ = BoardIngester::poll_and_record(
-                    &service_clone.db,
-                    &service_clone.fetcher,
-                    &board,
-                    "background_refresh",
-                    true,
-                )
-                .await;
-                drop(poll_guard);
-            });
-        }
-        drop(bootstrap_guard);
-        while join_set.join_next().await.is_some() {}
+        Ok(SourceRefreshRunner::new(self.service).spawn_background_batch(
+            active_boards,
+            |b| board_poll_lock_key(&b.id),
+            Self::poll_board_background,
+            |_, ()| std::future::ready(()),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -879,17 +785,6 @@ impl BoardService<'_> {
         )
         .await;
     }
-
-    fn validate_poll_interval(&self, interval: i64) -> Result<(), AppError> {
-        let min = self.service.config.feeds.min_poll_interval;
-        let max = self.service.config.feeds.max_poll_interval;
-        if !(min..=max).contains(&interval) {
-            return Err(AppError::bad_request(format!(
-                "poll_interval must be between {min} and {max} minutes"
-            )));
-        }
-        Ok(())
-    }
 }
 
 fn format_arxiv_abstract_html(raw_abstract: &str) -> Option<String> {
@@ -912,7 +807,10 @@ fn format_arxiv_abstract_html(raw_abstract: &str) -> Option<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use roche_core::boards::HackerNewsSection;
 

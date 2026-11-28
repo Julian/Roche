@@ -5,7 +5,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
 };
 
 use chrono::{DateTime, Utc};
@@ -110,13 +109,6 @@ struct CachedScopeOrderings {
     revision: ScopeRevision,
     generation: u64,
     snapshot: ScopeOrderingsSnapshot,
-    last_used: Instant,
-}
-
-#[derive(Debug, Clone)]
-struct CachedComponentEp {
-    scores: ComponentScoresArc,
-    last_used: Instant,
 }
 
 type InFlightMap =
@@ -166,8 +158,8 @@ enum ComponentClaim {
 /// (e.g. `artists`) never re-solves unrelated components (e.g. hundreds of `albums`).
 #[derive(Debug, Clone)]
 pub struct EpScoreCache {
-    scopes: Arc<Mutex<HashMap<Option<String>, CachedScopeOrderings>>>,
-    components: Arc<Mutex<HashMap<ComponentDigest, CachedComponentEp>>>,
+    scopes: crate::util::cache::SyncBoundedLruCache<Option<String>, CachedScopeOrderings>,
+    components: crate::util::cache::SyncBoundedLruCache<ComponentDigest, ComponentScoresArc>,
     in_flight: InFlightMap,
     semaphore: Arc<Semaphore>,
     next_gen: Arc<AtomicU64>,
@@ -185,8 +177,8 @@ impl EpScoreCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            scopes: Arc::new(Mutex::new(HashMap::new())),
-            components: Arc::new(Mutex::new(HashMap::new())),
+            scopes: crate::util::cache::SyncBoundedLruCache::new(MAX_CACHED_EP_SCOPES),
+            components: crate::util::cache::SyncBoundedLruCache::new(MAX_CACHED_EP_COMPONENTS),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_EP_RUNS)),
             next_gen: Arc::new(AtomicU64::new(1)),
@@ -211,13 +203,7 @@ impl EpScoreCache {
         revision: ScopeRevision,
     ) -> Option<ScopeOrderingsSnapshot> {
         let key = scope.map(ToOwned::to_owned);
-        let mut guard = self.scopes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let hit = guard.get_mut(&key).filter(|e| e.revision == revision).map(|entry| {
-            entry.last_used = Instant::now();
-            entry.snapshot.clone()
-        });
-        drop(guard);
-        hit
+        self.scopes.get_if(&key, |entry| entry.revision == revision).map(|entry| entry.snapshot)
     }
 
     fn insert_scope(
@@ -227,45 +213,20 @@ impl EpScoreCache {
         generation: u64,
         snapshot: ScopeOrderingsSnapshot,
     ) {
-        let mut guard = self.scopes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = scope.map(ToOwned::to_owned);
-        if let Some(existing) = guard.get(&key)
-            && existing.generation > generation
-        {
-            return;
-        }
-        if !guard.contains_key(&key)
-            && guard.len() >= MAX_CACHED_EP_SCOPES
-            && let Some(oldest_key) =
-                guard.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            guard.remove(&oldest_key);
-        }
-        guard.insert(
+        self.scopes.insert_if(
             key,
-            CachedScopeOrderings { revision, generation, snapshot, last_used: Instant::now() },
+            CachedScopeOrderings { revision, generation, snapshot },
+            |existing| existing.generation <= generation,
         );
     }
 
     fn get_component(&self, digest: ComponentDigest) -> Option<ComponentScoresArc> {
-        let mut guard = self.components.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let hit = guard.get_mut(&digest).map(|entry| {
-            entry.last_used = Instant::now();
-            Arc::clone(&entry.scores)
-        });
-        drop(guard);
-        hit
+        self.components.get(&digest)
     }
 
     fn insert_component(&self, digest: ComponentDigest, scores: ComponentScoresArc) {
-        let mut guard = self.components.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.contains_key(&digest)
-            && guard.len() >= MAX_CACHED_EP_COMPONENTS
-            && let Some(&oldest_key) = guard.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k)
-        {
-            guard.remove(&oldest_key);
-        }
-        guard.insert(digest, CachedComponentEp { scores, last_used: Instant::now() });
+        self.components.insert(digest, scores);
     }
 
     fn claim_or_wait_component(&self, digest: ComponentDigest) -> ComponentClaim {

@@ -1,17 +1,20 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use url::Url;
 
-use super::{ActiveRefreshGuard, AppError, RocheService};
+use super::{
+    AppError, RocheService,
+    refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
+};
 use crate::{
     content::HtmlSanitizer,
     db::Feed,
     domain::{FeedType, OpmlOutline},
     feeds::{FeedSource, OpmlDocument},
-    ingest::{FeedFetcher, FeedIngester, PollError},
+    ingest::{FeedFetcher, FeedIngester, PollOutcome},
     util::{
         media_urls::{is_arxiv_host, is_youtube_feed_url},
-        url_guard::{SsrfBlockedError, validate_public_url},
+        url_guard::validate_public_url,
     },
 };
 
@@ -29,13 +32,8 @@ impl FeedService<'_> {
     }
 
     pub fn parse_source(raw: &str) -> Result<FeedSource, AppError> {
-        FeedSource::parse(raw).map_err(|err| {
-            if err.downcast_ref::<SsrfBlockedError>().is_some() {
-                AppError::ssrf_blocked(format!("Invalid feed URL: {err}"))
-            } else {
-                AppError::bad_request(format!("Invalid feed URL: {err}"))
-            }
-        })
+        FeedSource::parse(raw)
+            .map_err(|err| map_source_url_error(&err, "Invalid feed URL", "Invalid feed URL"))
     }
 
     pub async fn create(
@@ -45,13 +43,9 @@ impl FeedService<'_> {
         title: Option<&str>,
         description: Option<&str>,
     ) -> Result<Feed, AppError> {
-        let (initial_type, validated_url) = source.into_feed_url(feed_type).map_err(|e| {
-            if e.downcast_ref::<SsrfBlockedError>().is_some() {
-                AppError::ssrf_blocked(format!("Invalid feed URL: {e}"))
-            } else {
-                AppError::bad_request(format!("Invalid feed URL: {e}"))
-            }
-        })?;
+        let (initial_type, validated_url) = source
+            .into_feed_url(feed_type)
+            .map_err(|e| map_source_url_error(&e, "Invalid feed URL", "Invalid feed URL"))?;
         validate_public_url(&validated_url)
             .map_err(|e| AppError::ssrf_blocked(format!("Invalid feed URL: {e}")))?;
 
@@ -206,13 +200,7 @@ impl FeedService<'_> {
         };
 
         if let Some(interval) = poll_interval {
-            let min = self.service.config.feeds.min_poll_interval;
-            let max = self.service.config.feeds.max_poll_interval;
-            if !(min..=max).contains(&interval) {
-                return Err(AppError::bad_request(format!(
-                    "poll_interval must be between {min} and {max} minutes"
-                )));
-            }
+            validate_poll_interval(&self.service.config.feeds, interval)?;
         }
 
         let repo = self.service.db.feeds();
@@ -248,11 +236,7 @@ impl FeedService<'_> {
                 let source = Self::parse_source(trimmed_url)?;
                 let (resolved_type, parsed_url) =
                     source.into_feed_url(effective_type).map_err(|e| {
-                        if e.downcast_ref::<SsrfBlockedError>().is_some() {
-                            AppError::ssrf_blocked(format!("Invalid feed URL: {e}"))
-                        } else {
-                            AppError::bad_request(format!("Invalid feed URL: {e}"))
-                        }
+                        map_source_url_error(&e, "Invalid feed URL", "Invalid feed URL")
                     })?;
                 validate_public_url(&parsed_url)
                     .map_err(|e| AppError::ssrf_blocked(format!("Invalid feed URL: {e}")))?;
@@ -309,37 +293,47 @@ impl FeedService<'_> {
     }
 
     pub async fn refresh(&self, id: &str) -> Result<Feed, AppError> {
-        let _guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-        let poll_guard = self.service.feed_poll_locks.acquire(id).await;
-        let feed = self.get(id).await?;
         let ctx = self.service.media_ingest_context();
+        SourceRefreshRunner::new(self.service)
+            .run_foreground(
+                id,
+                || async {
+                    let feed = self.get(id).await?;
+                    FeedIngester::poll_xml_and_record_outcome(
+                        ctx.db,
+                        ctx.fetcher,
+                        &feed,
+                        "manual_refresh",
+                        true,
+                    )
+                    .await
+                    .map_err(|err| map_poll_error(err, "feed"))
+                },
+                |outcome| async move {
+                    FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
+                },
+            )
+            .await?;
 
-        let poll_res = FeedIngester::poll_xml_and_record_outcome(
+        self.get(id).await
+    }
+
+    async fn poll_feed_background(svc: RocheService, feed: Feed) -> Option<PollOutcome> {
+        let ctx = svc.media_ingest_context();
+        FeedIngester::poll_xml_and_record_outcome(
             ctx.db,
             ctx.fetcher,
             &feed,
-            "manual_refresh",
+            "background_refresh",
             true,
         )
-        .await;
-        drop(poll_guard);
+        .await
+        .ok()
+    }
 
-        match poll_res {
-            Ok(outcome) => {
-                FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
-            }
-            Err(err) => {
-                return match err {
-                    PollError::Upstream(upstream) => {
-                        let safe_msg = crate::util::url_guard::sanitize_upstream_error(&upstream);
-                        Err(AppError::bad_gateway(format!("Failed to refresh feed: {safe_msg}")))
-                    }
-                    PollError::Database(db_err) => Err(AppError::from(db_err)),
-                };
-            }
-        }
-
-        self.get(id).await
+    async fn ingest_feed_outcome(svc: RocheService, outcome: PollOutcome) {
+        let ctx = svc.media_ingest_context();
+        FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
     }
 
     /// Spawns a tracked, deduplicated background refresh for a single feed.
@@ -349,53 +343,24 @@ impl FeedService<'_> {
     /// before the HTTP response leaves the handler.
     pub async fn refresh_in_background(&self, id: &str) -> Result<Feed, AppError> {
         let feed = self.get(id).await?;
-        let Some(poll_guard) = self.service.feed_poll_locks.try_acquire(&feed.id) else {
-            return Ok(feed);
-        };
-        let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-        let poll_sem = Arc::clone(&self.service.poll_semaphore);
-        let service_bg = self.service.clone();
-        let feed_bg = feed.clone();
-        self.service.spawn_background(async move {
-            let _refresh_guard = refresh_guard;
-            let ctx = service_bg.media_ingest_context();
-            let poll_res = {
-                let Ok(_permit) = poll_sem.acquire_owned().await else {
-                    drop(poll_guard);
-                    return;
-                };
-                FeedIngester::poll_xml_and_record_outcome(
-                    ctx.db,
-                    ctx.fetcher,
-                    &feed_bg,
-                    "background_refresh",
-                    true,
-                )
-                .await
-            };
-            drop(poll_guard);
-            if let Ok(outcome) = poll_res {
-                FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
-            }
-        });
+        SourceRefreshRunner::new(self.service).spawn_background_single(
+            &feed.id,
+            feed.clone(),
+            Self::poll_feed_background,
+            Self::ingest_feed_outcome,
+        );
         Ok(feed)
     }
 
     pub async fn refresh_all_in_background(&self) -> Result<usize, AppError> {
         let active_feeds: Vec<Feed> =
             self.list().await?.into_iter().filter(|f| f.is_active).collect();
-        let count = active_feeds.len();
-        if !active_feeds.is_empty() {
-            let bootstrap_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-            let service_bg = self.service.clone();
-            self.service.spawn_background(async move {
-                service_bg
-                    .feeds()
-                    .poll_feeds_concurrently_with_guard(active_feeds, Some(bootstrap_guard))
-                    .await;
-            });
-        }
-        Ok(count)
+        Ok(SourceRefreshRunner::new(self.service).spawn_background_batch(
+            active_feeds,
+            |f| f.id.clone(),
+            Self::poll_feed_background,
+            Self::ingest_feed_outcome,
+        ))
     }
 
     pub async fn import_opml(&self, opml_str: String) -> Result<Vec<Feed>, AppError> {
@@ -407,53 +372,15 @@ impl FeedService<'_> {
     }
 
     pub async fn poll_feeds_concurrently(&self, feeds: Vec<Feed>) {
-        self.poll_feeds_concurrently_with_guard(feeds, None).await;
-    }
-
-    async fn poll_feeds_concurrently_with_guard(
-        &self,
-        feeds: Vec<Feed>,
-        bootstrap_guard: Option<ActiveRefreshGuard>,
-    ) {
-        if feeds.is_empty() {
-            drop(bootstrap_guard);
-            return;
-        }
-        let poll_sem = Arc::clone(&self.service.poll_semaphore);
-        let mut join_set = tokio::task::JoinSet::new();
-
-        for feed in feeds {
-            let Some(poll_guard) = self.service.feed_poll_locks.try_acquire(&feed.id) else {
-                continue;
-            };
-            let service_clone = self.service.clone();
-            let p_sem = Arc::clone(&poll_sem);
-            let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
-            join_set.spawn(async move {
-                let _task_guard = refresh_guard;
-                let ctx = service_clone.media_ingest_context();
-                let poll_res = {
-                    let Ok(_permit) = p_sem.acquire_owned().await else {
-                        drop(poll_guard);
-                        return;
-                    };
-                    FeedIngester::poll_xml_and_record_outcome(
-                        ctx.db,
-                        ctx.fetcher,
-                        &feed,
-                        "background_refresh",
-                        true,
-                    )
-                    .await
-                };
-                drop(poll_guard);
-                if let Ok(outcome) = poll_res {
-                    FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
-                }
-            });
-        }
-        drop(bootstrap_guard);
-        while join_set.join_next().await.is_some() {}
+        SourceRefreshRunner::new(self.service)
+            .run_concurrent_batch(
+                feeds,
+                None,
+                |f| f.id.clone(),
+                Self::poll_feed_background,
+                Self::ingest_feed_outcome,
+            )
+            .await;
     }
 
     pub async fn export_opml(&self) -> Result<String, AppError> {

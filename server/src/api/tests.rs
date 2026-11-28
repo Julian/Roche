@@ -2378,10 +2378,7 @@ async fn test_concurrency_503_and_timeout_408_json_vs_html() {
     let busy_app = Router::new()
         .route("/api/v1/ping", get(|| async { "ok" }))
         .route("/home", get(|| async { "ok" }))
-        .layer(middleware::from_fn_with_state(
-            zero_permits,
-            ApiRoutes::enforce_concurrency_and_timeout,
-        ));
+        .layer(middleware::from_fn_with_state(zero_permits, ApiRoutes::enforce_concurrency_limit));
 
     let api_503 = busy_app
         .clone()
@@ -2419,18 +2416,150 @@ async fn test_concurrency_503_and_timeout_408_json_vs_html() {
             .unwrap()
             .starts_with("text/html")
     );
+}
 
-    // Media streaming is timeout-exempt only on GET/HEAD, never on DELETE
-    assert!(
-        ApiRoutes::request_timeout_for_path(&axum::http::Method::GET, "/api/v1/media/1").is_none()
+#[tokio::test]
+async fn test_request_timeout_middleware_returns_408_json_and_html() {
+    use std::time::Duration;
+
+    use axum::{Router, routing::get};
+
+    let slow_app = ApiRoutes::with_request_timeout(
+        Router::new()
+            .route(
+                "/api/v1/slow",
+                get(|| async { tokio::time::sleep(Duration::from_secs(5)).await }),
+            )
+            .route("/slow", get(|| async { tokio::time::sleep(Duration::from_secs(5)).await })),
+        Duration::from_millis(10),
     );
+    let api_408 = slow_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/slow")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api_408.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(api_408.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
+
+    let html_408 = slow_app
+        .oneshot(
+            Request::builder()
+                .uri("/slow")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(html_408.status(), StatusCode::REQUEST_TIMEOUT);
     assert!(
-        ApiRoutes::request_timeout_for_path(&axum::http::Method::HEAD, "/api/v1/media/1").is_none()
+        html_408
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
     );
-    assert!(
-        ApiRoutes::request_timeout_for_path(&axum::http::Method::DELETE, "/api/v1/media/1")
-            .is_some()
-    );
+}
+
+#[tokio::test]
+async fn test_route_attached_timeout_policies() {
+    use super::{AppliedRequestTimeout, LONG_REQUEST_TIMEOUT, STANDARD_REQUEST_TIMEOUT};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("timeout-policy-test", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_service(RocheService::new(
+        db,
+        FakeFeedFetcher,
+        crate::config::Config::default(),
+    ));
+
+    let std_t = Some(AppliedRequestTimeout(STANDARD_REQUEST_TIMEOUT));
+    let long_t = Some(AppliedRequestTimeout(LONG_REQUEST_TIMEOUT));
+    let cases = [
+        ("GET", "/api/v1/media/missing-id", true, None),
+        ("HEAD", "/api/v1/media/missing-id", true, None),
+        ("GET", "/api/v1/items/missing-id/audio", true, None),
+        ("HEAD", "/api/v1/items/missing-id/audio", true, None),
+        ("DELETE", "/api/v1/media/missing-id", true, std_t),
+        ("GET", "/api/v1/feeds", true, std_t),
+        ("GET", "/api/v1/auth/session", false, std_t),
+        ("GET", "/health", false, std_t),
+        ("GET", "/login", false, std_t),
+        ("POST", "/api/v1/import/opml", true, long_t),
+        ("POST", "/api/v1/sync/peer", true, long_t),
+        ("POST", "/api/v1/catalog/batch", true, long_t),
+        ("POST", "/api/v1/refresh-all", true, long_t),
+        ("POST", "/api/v1/feeds/refresh-all", true, long_t),
+        ("POST", "/api/v1/feeds/missing-id/refresh", true, long_t),
+        ("POST", "/api/v1/boards/refresh-all", true, long_t),
+        ("POST", "/api/v1/boards/missing-id/refresh", true, long_t),
+        ("GET", "/api/v1/export/feeds", true, long_t),
+        ("GET", "/api/v1/export/data", true, long_t),
+        ("GET", "/api/v1/items/missing-id/reader", true, long_t),
+        ("GET", "/api/v1/boards/missing-id/items/ext-1/reader", true, long_t),
+        ("GET", "/api/v1/boards/missing-id/items/ext-1/reader-view", true, long_t),
+        ("POST", "/api/v1/catalog/entries/missing-id/enrich", true, long_t),
+        ("POST", "/api/v1/catalog/entries/missing-id/refresh-metadata", true, long_t),
+    ];
+
+    for (method, uri, use_auth, expected) in cases {
+        let mut req_builder = Request::builder().method(method).uri(uri);
+        if use_auth {
+            req_builder = req_builder.header(header::AUTHORIZATION, &auth);
+        }
+        let resp = app.clone().oneshot(req_builder.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(
+            resp.extensions().get::<AppliedRequestTimeout>().copied(),
+            expected,
+            "unexpected timeout policy for {method} {uri}"
+        );
+    }
+
+    // Verify `enforce_request_timeout` wraps `require_auth` on timed routes while streaming GET
+    // routes remain auth-protected and timeout-exempt.
+    for (method, uri, expected) in [
+        ("GET", "/api/v1/feeds", std_t),
+        ("DELETE", "/api/v1/media/missing-id", std_t),
+        ("POST", "/api/v1/sync/peer", long_t),
+        ("GET", "/api/v1/media/missing-id", None),
+        ("GET", "/api/v1/items/missing-id/audio", None),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "expected 401 for {method} {uri}");
+        assert_eq!(
+            resp.extensions().get::<AppliedRequestTimeout>().copied(),
+            expected,
+            "unexpected unauthenticated timeout policy for {method} {uri}"
+        );
+    }
+
+    // Merged `GET` + `DELETE` method router on `/api/v1/media/{id}` must preserve RFC 9457 405.
+    let resp_405 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/media/missing-id")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_405.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(resp_405.headers().get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
 }
 
 #[tokio::test]

@@ -257,15 +257,23 @@ struct CachedFeedPoll {
 /// Bounded in-memory cache of per-feed `ETag`, `Last-Modified`, and last persisted body SHA-256
 /// used by scheduled background polling to skip redundant XML/HTML sanitization and SQLite write
 /// loops when upstream feeds have not changed.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FeedConditionalCache {
-    entries: Arc<Mutex<HashMap<String, CachedFeedPoll>>>,
+    entries: crate::util::cache::SyncBoundedLruCache<String, CachedFeedPoll>,
+}
+
+impl Default for FeedConditionalCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FeedConditionalCache {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entries: crate::util::cache::SyncBoundedLruCache::new(MAX_CONDITIONAL_CACHE_ENTRIES),
+        }
     }
 
     fn get_matching(&self, feed: &Feed) -> Option<CachedFeedPoll> {
@@ -277,23 +285,15 @@ impl FeedConditionalCache {
         {
             return None;
         }
-        let guard = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .get(&feed.id)
-            .filter(|c| {
-                c.feed_url == feed.url.as_str()
-                    && c.feed_type == feed.feed_type
-                    && c.feed_created_at == feed.created_at
-            })
-            .cloned()
+        self.entries.get_if(&feed.id, |c| {
+            c.feed_url == feed.url.as_str()
+                && c.feed_type == feed.feed_type
+                && c.feed_created_at == feed.created_at
+        })
     }
 
     fn record(&self, feed_id: &str, entry: CachedFeedPoll) {
-        let mut guard = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() >= MAX_CONDITIONAL_CACHE_ENTRIES && !guard.contains_key(feed_id) {
-            guard.clear();
-        }
-        guard.insert(feed_id.to_owned(), entry);
+        self.entries.insert(feed_id.to_owned(), entry);
     }
 }
 
