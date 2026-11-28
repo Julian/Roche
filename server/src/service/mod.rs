@@ -577,30 +577,22 @@ impl RocheService {
 
     pub async fn export_data(&self) -> Result<ExportBundle, AppError> {
         const MAX_EXPORT_ROWS: usize = 5_000;
-        let mut tx = self.db.begin_read().await?;
-        let feeds = tx.list_feeds().await?;
-        let items = tx.list_items(None, None, Some(MAX_EXPORT_ROWS)).await?;
-        let tags = tx.list_tags().await?;
-        let item_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let item_tags = tx.list_item_tags_for_items(&item_ids).await?;
-        let activity = tx.list_activity().await?;
-        let catalog = tx.export_catalog_snapshot().await?;
-        tx.commit().await?;
+        let snap = self.db.load_export_snapshot(MAX_EXPORT_ROWS).await?;
 
         Ok(ExportBundle {
             version: "1.0".to_owned(),
             exported_at: now_utc(),
-            feeds,
-            items,
-            tags,
-            item_tags,
-            activity,
-            entries: catalog.entries,
-            collections: catalog.collections,
-            collection_entries: catalog.collection_entries,
-            consumption_log: catalog.consumption_log,
-            comparisons: catalog.comparisons,
-            collection_generators: catalog.collection_generators,
+            feeds: snap.feeds,
+            items: snap.items,
+            tags: snap.tags,
+            item_tags: snap.item_tags,
+            activity: snap.activity,
+            entries: snap.catalog.entries,
+            collections: snap.catalog.collections,
+            collection_entries: snap.catalog.collection_entries,
+            consumption_log: snap.catalog.consumption_log,
+            comparisons: snap.catalog.comparisons,
+            collection_generators: snap.catalog.collection_generators,
         })
     }
 }

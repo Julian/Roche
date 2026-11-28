@@ -1,6 +1,10 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs::File,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Lexically normalizes `path` against the current working directory, resolving `.` and `..`
 /// components without touching the filesystem.
@@ -100,6 +104,121 @@ pub async fn tighten_private_file_if_exists(file: &Path) {
     }
 }
 
+/// Appends `suffix` directly to `path`'s OS-string representation (e.g. `roche.db` + `"-wal"`).
+#[must_use]
+pub fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// Exclusively creates a new regular file at `path` with `0600` permissions on Unix.
+pub fn create_private_file_sync(path: &Path) -> Result<File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path).with_context(|| format!("Failed to create private file {}", path.display()))
+}
+
+/// Synchronously creates `dir` recursively with `0700` permissions on Unix and tightens existing
+/// dedicated directories to `0700` (skipping shared system/home/temp/cwd roots and symlinks).
+pub fn ensure_private_dir_sync(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+        if is_safe_to_chmod_dir(dir)
+            && std::fs::symlink_metadata(dir)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+/// Exclusively creates a single new directory at `dir` (`recursive = false`) with `0700`
+/// permissions on Unix.
+pub async fn create_exclusive_private_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(false).mode(0o700);
+        builder
+            .create(dir)
+            .await
+            .with_context(|| format!("Failed to create private directory {}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::fs::create_dir(dir)
+            .await
+            .with_context(|| format!("Failed to create private directory {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Removes non-symlink entries in `dir` whose filename starts with `prefix` and whose mtime age is
+/// at least `max_age`. Refuses to traverse a symlinked root `dir`. When `remove_dirs` is `true`,
+/// stale subdirectories matching `prefix` are also removed recursively.
+pub async fn cleanup_stale_temp_entries(
+    dir: &Path,
+    prefix: &str,
+    max_age: Duration,
+    remove_dirs: bool,
+) -> usize {
+    let is_real_dir = tokio::fs::symlink_metadata(dir)
+        .await
+        .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
+    if !is_real_dir {
+        return 0;
+    }
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type().await else {
+            continue;
+        };
+        if ft.is_symlink() || !(ft.is_file() || (remove_dirs && ft.is_dir())) {
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if !is_stale {
+            continue;
+        }
+        let ok = if remove_dirs && ft.is_dir() {
+            tokio::fs::remove_dir_all(entry.path()).await.is_ok()
+        } else {
+            tokio::fs::remove_file(entry.path()).await.is_ok()
+        };
+        if ok {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(unix)]
 fn is_safe_to_chmod_dir(dir: &Path) -> bool {
     let abs = normalize_lexical(dir);
@@ -124,4 +243,118 @@ fn is_safe_to_chmod_dir(dir: &Path) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_append_path_suffix_and_sync_private_fs_helpers() {
+        assert_eq!(
+            append_path_suffix(Path::new("/tmp/roche.db"), "-wal"),
+            PathBuf::from("/tmp/roche.db-wal")
+        );
+
+        let root = std::env::temp_dir().join(format!("roche-fs-perms-{}", uuid::Uuid::new_v4()));
+        let existing_dir = root.join("existing");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&existing_dir, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        ensure_private_dir_sync(&existing_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&existing_dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+
+        let priv_file = existing_dir.join("secret.bin");
+        let f = create_private_file_sync(&priv_file).unwrap();
+        drop(f);
+        assert!(create_private_file_sync(&priv_file).is_err(), "must refuse existing file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&priv_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            let sym = existing_dir.join("sym.bin");
+            std::os::unix::fs::symlink(&priv_file, &sym).unwrap();
+            assert!(create_private_file_sync(&sym).is_err(), "must refuse symlink");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_create_exclusive_private_dir_and_cleanup_stale_temp_entries() {
+        let root = std::env::temp_dir().join(format!("roche-fs-clean-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await.unwrap();
+
+        let excl = root.join("exclusive");
+        create_exclusive_private_dir(&excl).await.unwrap();
+        assert!(create_exclusive_private_dir(&excl).await.is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = tokio::fs::metadata(&excl).await.unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+
+        // Seed matching file, matching subdir, non-matching file, and a matching symlink.
+        let tmp_file = excl.join(".tmp-stale-file");
+        let tmp_dir = excl.join(".tmp-stale-dir");
+        let keep_file = excl.join("keep.dat");
+        tokio::fs::write(&tmp_file, b"x").await.unwrap();
+        tokio::fs::create_dir(&tmp_dir).await.unwrap();
+        tokio::fs::write(tmp_dir.join("nested"), b"y").await.unwrap();
+        tokio::fs::write(&keep_file, b"z").await.unwrap();
+        #[cfg(unix)]
+        let sym_entry = {
+            let s = excl.join(".tmp-symlink");
+            std::os::unix::fs::symlink(&keep_file, &s).unwrap();
+            s
+        };
+
+        // Symlinked root dir must be refused without deleting anything inside.
+        #[cfg(unix)]
+        {
+            let root_link = root.join("excl-link");
+            std::os::unix::fs::symlink(&excl, &root_link).unwrap();
+            assert_eq!(
+                cleanup_stale_temp_entries(&root_link, ".tmp-", Duration::ZERO, true).await,
+                0
+            );
+            assert!(tmp_file.exists() && tmp_dir.exists());
+        }
+
+        // Huge max_age keeps fresh entries untouched.
+        assert_eq!(
+            cleanup_stale_temp_entries(&excl, ".tmp-", Duration::from_secs(3600), true).await,
+            0
+        );
+        assert!(tmp_file.exists() && tmp_dir.exists());
+
+        // `remove_dirs = false` removes only the matching file and preserves matching dir + symlink.
+        assert_eq!(cleanup_stale_temp_entries(&excl, ".tmp-", Duration::ZERO, false).await, 1);
+        assert!(!tmp_file.exists());
+        assert!(tmp_dir.exists());
+        assert!(keep_file.exists());
+        #[cfg(unix)]
+        assert!(tokio::fs::symlink_metadata(&sym_entry).await.is_ok());
+
+        // `remove_dirs = true` removes the matching subdir while preserving non-matching & symlinks.
+        assert_eq!(cleanup_stale_temp_entries(&excl, ".tmp-", Duration::ZERO, true).await, 1);
+        assert!(!tmp_dir.exists());
+        assert!(keep_file.exists());
+        #[cfg(unix)]
+        assert!(tokio::fs::symlink_metadata(&sym_entry).await.is_ok());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
 }

@@ -5,9 +5,18 @@ use tokio::sync::Semaphore;
 
 use super::{
     ActivityEntry, CatalogExportSnapshot, CatalogRepo, DbResult as Result, Feed, FeedRepo,
-    HlcClock, HlcTimestamp, Item, ItemRepo, ItemStatus, ItemTag, SERVER_PEER_ID, SyncRepo, Tag,
-    TagRepo,
+    HlcClock, HlcTimestamp, Item, ItemRepo, ItemTag, SERVER_PEER_ID, SyncRepo, Tag, TagRepo,
 };
+
+/// Consistent point-in-time snapshot of all exportable tables loaded inside a single [`ReadTx`].
+pub struct DbExportSnapshot {
+    pub feeds: Vec<Feed>,
+    pub items: Vec<Item>,
+    pub tags: Vec<Tag>,
+    pub item_tags: Vec<ItemTag>,
+    pub activity: Vec<ActivityEntry>,
+    pub catalog: CatalogExportSnapshot,
+}
 
 /// RAII permit returned by [`WriteLock::acquire`]; releases its semaphore slot on drop.
 ///
@@ -173,35 +182,18 @@ impl<'a> ReadTx<'a> {
         self.tx.commit().await
     }
 
-    pub(crate) async fn list_feeds(&mut self) -> Result<Vec<Feed>> {
-        FeedRepo::list_in_tx(self.conn()).await
-    }
-
-    pub(crate) async fn list_items(
+    /// Loads a consistent point-in-time export snapshot across all tables inside this snapshot.
+    pub(crate) async fn load_export_snapshot(
         &mut self,
-        status: Option<ItemStatus>,
-        feed_id: Option<&str>,
-        limit: Option<usize>,
-    ) -> Result<Vec<Item>> {
-        ItemRepo::list_in_tx(self.conn(), status, feed_id, limit).await
-    }
-
-    pub(crate) async fn list_tags(&mut self) -> Result<Vec<Tag>> {
-        TagRepo::list_in_tx(self.conn()).await
-    }
-
-    pub(crate) async fn list_item_tags_for_items(
-        &mut self,
-        item_ids: &[String],
-    ) -> Result<Vec<ItemTag>> {
-        TagRepo::list_item_tags_for_items_in_tx(self.conn(), item_ids).await
-    }
-
-    pub(crate) async fn list_activity(&mut self) -> Result<Vec<ActivityEntry>> {
-        SyncRepo::list_activity_in_tx(self.conn()).await
-    }
-
-    pub(crate) async fn export_catalog_snapshot(&mut self) -> Result<CatalogExportSnapshot> {
-        CatalogRepo::export_catalog_snapshot_in_tx(self.conn()).await
+        max_items: usize,
+    ) -> Result<DbExportSnapshot> {
+        let feeds = FeedRepo::list_in_tx(self.conn()).await?;
+        let items = ItemRepo::list_in_tx(self.conn(), None, None, Some(max_items)).await?;
+        let tags = TagRepo::list_in_tx(self.conn()).await?;
+        let item_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let item_tags = TagRepo::list_item_tags_for_items_in_tx(self.conn(), &item_ids).await?;
+        let activity = SyncRepo::list_activity_in_tx(self.conn()).await?;
+        let catalog = CatalogRepo::export_catalog_snapshot_in_tx(self.conn()).await?;
+        Ok(DbExportSnapshot { feeds, items, tags, item_tags, activity, catalog })
     }
 }

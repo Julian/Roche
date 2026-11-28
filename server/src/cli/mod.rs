@@ -1,0 +1,189 @@
+mod args;
+mod backup;
+mod catalog;
+mod format;
+mod rank;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+
+use clap::Parser;
+
+pub use self::args::{
+    BackupCommand, BackupRunArgs, CatalogCommand, CliOverrides, Command, DeviceCommand,
+    DrawCommand, MediaEntryArgs, RankArgs,
+};
+use self::{
+    backup::run_backup_cmd,
+    catalog::{run_catalog_cmd, run_diary_cmd, run_lists_cmd, run_log_entry_cmd, run_show_cmd},
+    rank::{run_draw_cmd, run_rank_cmd},
+};
+use crate::{
+    config::Config, domain::ConsumptionStatus, service::CatalogService,
+    util::terminal::sanitize_terminal_text,
+};
+
+#[derive(Parser, Debug, Clone, PartialEq, Eq)]
+#[command(
+    name = "roche",
+    version,
+    about = "Roche — Unified Feeds, Media Catalog & Ranking Tracker"
+)]
+pub struct Cli {
+    /// Path to configuration file [env: `ROCHE_CONFIG`]
+    #[arg(short, long, global = true, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub overrides: CliOverrides,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+impl Cli {
+    #[must_use]
+    pub const fn is_server_daemon(&self) -> bool {
+        matches!(self.command, None | Some(Command::Serve))
+    }
+
+    pub fn load_config(&self) -> anyhow::Result<Config> {
+        Config::load_with_provider(self.config.as_deref(), &self.overrides)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn run(self) -> anyhow::Result<()> {
+        let cfg = self.load_config()?;
+        match self.command {
+            Some(Command::Serve) | None => crate::RocheServer::run(cfg).await,
+            Some(Command::Pair) => {
+                let code = crate::RocheServer::issue_pairing_code(&cfg).await?;
+                println!("{code}");
+                if let Some(url) = crate::RocheServer::inspect_tailscale_canonical_url(&cfg).await {
+                    eprintln!("Tailscale one-step pairing bundle: {url}#{code}");
+                }
+                Ok(())
+            }
+            Some(Command::Discover) => {
+                let servers = crate::RocheServer::discover_servers(&cfg).await?;
+                if servers.is_empty() {
+                    println!("No Roche servers discovered on Tailnet.");
+                } else {
+                    for s in servers {
+                        let canonical =
+                            sanitize_terminal_text(s.canonical_url.as_deref().unwrap_or(&s.url));
+                        let probed = sanitize_terminal_text(&s.url);
+                        let ver = sanitize_terminal_text(s.version.as_deref().unwrap_or("unknown"));
+                        println!("{canonical}\t(probed={probed}, version={ver})");
+                    }
+                }
+                Ok(())
+            }
+            Some(Command::Devices { action }) => match action {
+                DeviceCommand::List => {
+                    let devices = crate::RocheServer::list_devices(&cfg).await?;
+                    if devices.is_empty() {
+                        println!("No paired devices.");
+                    } else {
+                        for d in devices {
+                            let safe_name = sanitize_terminal_text(&d.device_name);
+                            let last = d
+                                .last_used_at
+                                .map_or_else(|| "never".to_string(), |ts| ts.to_rfc3339());
+                            println!(
+                                "{}\t{safe_name}\tcreated={}\tlast_used={last}",
+                                d.id,
+                                d.created_at.to_rfc3339()
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+                DeviceCommand::Revoke { id } => {
+                    if crate::RocheServer::revoke_device(&cfg, &id).await? {
+                        println!("Revoked device {id}");
+                    } else {
+                        anyhow::bail!("Device {id} not found");
+                    }
+                    Ok(())
+                }
+            },
+            Some(Command::Import { file, poll }) => {
+                let imported = crate::RocheServer::import_opml_file(&cfg, &file, poll).await?;
+                println!("Imported {imported} feeds from {}", file.display());
+                Ok(())
+            }
+            Some(Command::Export { output }) => {
+                let xml = crate::RocheServer::export_opml(&cfg).await?;
+                if let Some(path) = output {
+                    tokio::fs::write(&path, xml).await?;
+                    println!("Exported feeds to {}", path.display());
+                } else {
+                    print!("{xml}");
+                }
+                Ok(())
+            }
+            Some(Command::Backup { args, action }) => run_backup_cmd(&cfg, &args, action).await,
+            Some(Command::Lists { want, all }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_lists_cmd(&db, want || all, all).await
+            }
+            Some(Command::Show { target, want }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_show_cmd(&db, &target, want).await
+            }
+            Some(Command::Diary { year, status, kind, limit }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_diary_cmd(&db, year, status.as_deref(), kind.as_deref(), limit).await
+            }
+            Some(Command::Consumed { args, rank }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_log_entry_cmd(&db, &args, ConsumptionStatus::Consumed, rank).await
+            }
+            Some(Command::Started { args }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_log_entry_cmd(&db, &args, ConsumptionStatus::Started, false).await
+            }
+            Some(Command::Abandoned { args }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_log_entry_cmd(&db, &args, ConsumptionStatus::Abandoned, false).await
+            }
+            Some(Command::Want { args, queue }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                let catalog = CatalogService::new(&db);
+                let input = args.to_upsert_input()?;
+                let (want_col, entry) = catalog
+                    .want_resolved_or_upsert(&input, args.notes.as_deref(), queue.as_deref())
+                    .await?;
+                println!(
+                    "Added '{}' ({}) to {}",
+                    sanitize_terminal_text(&entry.title),
+                    entry.kind.as_str(),
+                    sanitize_terminal_text(&want_col.title)
+                );
+                Ok(())
+            }
+            Some(Command::Unwant { target, query }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                let entry = CatalogService::new(&db).unwant_entry(&target, &query).await?;
+                println!(
+                    "Removed '{}' ({}) from want queue '{}'",
+                    sanitize_terminal_text(&entry.title),
+                    entry.kind.as_str(),
+                    sanitize_terminal_text(&target)
+                );
+                Ok(())
+            }
+            Some(Command::Rank(rank_args)) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_rank_cmd(&db, &rank_args).await
+            }
+            Some(Command::Draw { action }) => {
+                let db = crate::RocheServer::connect_db(&cfg).await?;
+                run_draw_cmd(&db, action.unwrap_or(DrawCommand::Status { collection: None })).await
+            }
+            Some(Command::Catalog { action }) => run_catalog_cmd(&cfg, action).await,
+        }
+    }
+}

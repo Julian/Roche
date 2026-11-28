@@ -172,31 +172,10 @@ impl MediaStore {
             let Ok(safe_dir) = self.validate_path_async(&dir).await else {
                 continue;
             };
-            let Ok(mut entries) = tokio::fs::read_dir(&safe_dir).await else {
-                continue;
-            };
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                if !entry.file_name().to_string_lossy().starts_with(".tmp-") {
-                    continue;
-                }
-                let Ok(ft) = entry.file_type().await else {
-                    continue;
-                };
-                if ft.is_symlink() || !ft.is_file() {
-                    continue;
-                }
-                let Ok(meta) = entry.metadata().await else {
-                    continue;
-                };
-                let is_stale = meta
-                    .modified()
-                    .ok()
-                    .and_then(|m| m.elapsed().ok())
-                    .is_some_and(|age| age >= max_age);
-                if is_stale && tokio::fs::remove_file(entry.path()).await.is_ok() {
-                    removed += 1;
-                }
-            }
+            removed += crate::util::fs_perms::cleanup_stale_temp_entries(
+                &safe_dir, ".tmp-", max_age, false,
+            )
+            .await;
         }
         Ok(removed)
     }
