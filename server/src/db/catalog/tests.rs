@@ -1988,3 +1988,213 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
         CatalogError::InvalidInput(_)
     ));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_and_pagination() {
+    use std::collections::HashSet;
+
+    async fn seed_dyn(db: &Db, id: &str, slug: &str, rule_json: &str) {
+        sqlx::query("INSERT INTO entries (id, kind, title) VALUES (?, 'collection', ?)")
+            .bind(id)
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role, rule_json)
+             VALUES (?, ?, 'list', ?)",
+        )
+        .bind(id)
+        .bind(slug)
+        .bind(rule_json)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+
+    let nolan = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Inception".to_owned(),
+            creators: vec!["Christopher Nolan".to_owned()],
+            thumbnail_url: Some("https://example.org/inception.jpg".to_owned()),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let piaf = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "La Vie en Rose".to_owned(),
+            creators: vec!["Édith Piaf".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let bjork = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Homogenic".to_owned(),
+            creators: vec!["BJÖRK".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let alvaro = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Multi-Diacritic Mixed Case".to_owned(),
+            creators: vec!["Álvaro García".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let tolstoy = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "War and Peace".to_owned(),
+            creators: vec!["Лев Толстой".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let plato = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Republic".to_owned(),
+            creators: vec!["Πλάτων".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let glob_meta = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Unicode Glob Literal".to_owned(),
+            creators: vec!["Édith*?[1]".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let wildcard = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Literal Percent".to_owned(),
+            creators: vec!["100% Pure_Author".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    // Seed a corrupted non-JSON creators_json row to confirm json_valid guard prevents query failure.
+    sqlx::query("INSERT INTO entries (id, kind, title, creators_json) VALUES ('bad-json', 'book', 'Corrupt', '{broken')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // 1. ASCII case-insensitive match + zero-band pagination & preview thumbnails
+    seed_dyn(&db, "dyn-nolan", "nolan-works", r#"{"creator":"nolan"}"#).await;
+    assert_eq!(catalog.count_rankable_members("dyn-nolan", false).await.unwrap(), 1);
+    let page_meta = catalog
+        .load_collection_page_meta("dyn-nolan", false, &[], &[nolan.id.clone(), piaf.id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(page_meta.total_count, 1);
+    assert!(page_meta.present_member_ids.contains(&nolan.id));
+    assert!(!page_meta.present_member_ids.contains(&piaf.id));
+    let slice = catalog
+        .load_collection_zero_band_slice("dyn-nolan", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![nolan.id.as_str()]);
+
+    // 2. Non-ASCII mixed-case variants: multi-diacritic Latin, Cyrillic, Greek, all-caps, & GLOB metachars
+    seed_dyn(&db, "dyn-piaf", "piaf-works", r#"{"creator":"édith piaf"}"#).await;
+    assert_eq!(catalog.count_rankable_members("dyn-piaf", false).await.unwrap(), 1);
+
+    seed_dyn(&db, "dyn-bjork", "bjork-works", r#"{"creator":"björk"}"#).await;
+    let bjork_slice = catalog
+        .load_collection_zero_band_slice("dyn-bjork", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        bjork_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![bjork.id.as_str()]
+    );
+
+    seed_dyn(&db, "dyn-alvaro", "alvaro-works", r#"{"creator":"álvaro garcía"}"#).await;
+    let alvaro_slice = catalog
+        .load_collection_zero_band_slice("dyn-alvaro", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        alvaro_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![alvaro.id.as_str()]
+    );
+
+    seed_dyn(&db, "dyn-tolstoy", "tolstoy-works", r#"{"creator":"толстой"}"#).await;
+    let tolstoy_slice = catalog
+        .load_collection_zero_band_slice("dyn-tolstoy", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        tolstoy_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![tolstoy.id.as_str()]
+    );
+
+    seed_dyn(&db, "dyn-plato", "plato-works", r#"{"creator":"πλάτων"}"#).await;
+    let plato_slice = catalog
+        .load_collection_zero_band_slice("dyn-plato", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        plato_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![plato.id.as_str()]
+    );
+
+    seed_dyn(&db, "dyn-glob-meta", "glob-meta-works", r#"{"creator":"édith*?[1]"}"#).await;
+    let glob_slice = catalog
+        .load_collection_zero_band_slice("dyn-glob-meta", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        glob_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![glob_meta.id.as_str()]
+    );
+
+    // Verify `list_collections` member_count agrees with SQL filtering across all dynamic collections.
+    let all_cols = catalog.list_collections(false, false).await.unwrap();
+    for cid in [
+        "dyn-nolan",
+        "dyn-piaf",
+        "dyn-bjork",
+        "dyn-alvaro",
+        "dyn-tolstoy",
+        "dyn-plato",
+        "dyn-glob-meta",
+    ] {
+        let summary = all_cols.iter().find(|c| c.id == cid).unwrap();
+        assert_eq!(summary.member_count, 1, "list_collections member_count mismatch for {cid}");
+    }
+    let nolan_summary = all_cols.into_iter().find(|c| c.id == "dyn-nolan").unwrap();
+    let thumbs = catalog.load_collection_preview_thumbnails(&[nolan_summary], 3).await.unwrap();
+    assert_eq!(thumbs.get("dyn-nolan").map(Vec::len), Some(1));
+
+    // 3. JSON punctuation must NOT match creators_json syntax, and LIKE wildcards must be escaped
+    seed_dyn(&db, "dyn-punct", "punct-works", r#"{"creator":"[\""}"#).await;
+    assert_eq!(catalog.count_rankable_members("dyn-punct", false).await.unwrap(), 0);
+
+    seed_dyn(&db, "dyn-pct", "percent-works", r#"{"creator":"100% Pure_"}"#).await;
+    let pct_slice = catalog
+        .load_collection_zero_band_slice("dyn-pct", false, None, None, &HashSet::new(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        pct_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec![wildcard.id.as_str()]
+    );
+}

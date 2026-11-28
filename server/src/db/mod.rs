@@ -13,6 +13,7 @@ mod error;
 mod feeds;
 mod items;
 mod media;
+pub(crate) mod query_util;
 mod sync;
 mod tags;
 pub(crate) mod tx;
@@ -270,13 +271,7 @@ impl Db {
             Self::delete_bogus_webpage_audio_enclosures_in_tx(&mut tx).await?;
         let reverted_entry_ids = Self::revert_orphan_audio_entries_in_tx(&mut tx, now).await?;
         for entry_id in deleted_media_entry_ids.difference(&reverted_entry_ids) {
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(now)
-                .bind(&entry_hlc)
-                .bind(entry_id)
-                .execute(tx.conn())
-                .await?;
+            entries_core::touch_entry_with_hlc_in_tx(&mut tx, entry_id, now).await?;
         }
         Self::revert_majority_non_audio_podcast_feeds_in_tx(&mut tx, now).await?;
         tx.commit().await?;

@@ -5,7 +5,14 @@ use url::Url;
 
 use super::ItemRepo;
 use crate::{
-    db::{DbError, DbResult as Result},
+    db::{
+        DbError, DbResult as Result,
+        entries_core::IS_UNREAD_INBOX_ENTRY_SQL,
+        query_util::{
+            exec_chunked_by_ids, exec_chunked_with_size, fetch_chunked_scalar_with_builder,
+            push_bound_id_list,
+        },
+    },
     domain::{ActivityAction, ActivityEntityType, ArchiveBatchScope},
 };
 
@@ -13,7 +20,6 @@ impl ItemRepo<'_> {
     #[allow(clippy::too_many_lines)]
     pub async fn archive_batch(&self, scope: &ArchiveBatchScope) -> Result<u64> {
         const MAX_BATCH_IDS: usize = 5_000;
-        const CHUNK_SIZE: usize = 400;
 
         let candidate_ids: Vec<String> = match scope {
             ArchiveBatchScope::Items { item_ids, feed_id } => {
@@ -31,76 +37,61 @@ impl ItemRepo<'_> {
                 if unique_ids.is_empty() {
                     return Ok(0);
                 }
-                let mut matched = Vec::new();
-                for chunk in unique_ids.chunks(CHUNK_SIZE) {
+                let mut conn = self.pool.acquire().await?;
+                let feed_id_owned = feed_id.clone();
+                fetch_chunked_scalar_with_builder(&mut conn, &unique_ids, |chunk| {
                     let mut qb = QueryBuilder::new(
                         "SELECT es.entry_id FROM entry_state es
                          JOIN entries e ON e.id = es.entry_id
-                         WHERE e.merged_into_id IS NULL
-                           AND es.inbox_state = 'unread'
-                           AND NOT EXISTS (
-                               SELECT 1 FROM consumption_log cl_f
-                               WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
-                           )
-                           AND es.entry_id IN (",
+                         WHERE e.merged_into_id IS NULL AND ",
                     );
-                    let mut sep = qb.separated(", ");
-                    for id in chunk {
-                        sep.push_bind(*id);
-                    }
-                    sep.push_unseparated(")");
-                    if let Some(fid) = feed_id.as_deref() {
+                    qb.push(IS_UNREAD_INBOX_ENTRY_SQL).push(" AND es.entry_id IN (");
+                    push_bound_id_list(&mut qb, chunk);
+                    qb.push(")");
+                    if let Some(ref fid) = feed_id_owned {
                         qb.push(
                             " AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ",
                         )
-                        .push_bind(fid)
+                        .push_bind(fid.clone())
                         .push(")");
                     }
-                    let rows: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
-                    matched.extend(rows);
-                }
-                matched
+                    qb
+                })
+                .await?
             }
             ArchiveBatchScope::Feed { feed_id } => {
                 let max_batch = i64::try_from(MAX_BATCH_IDS).unwrap_or(5_000);
-                sqlx::query_scalar(
+                let mut qb = QueryBuilder::new(
                     "SELECT es.entry_id FROM entry_state es
                      JOIN entries e ON e.id = es.entry_id
-                     WHERE e.merged_into_id IS NULL
-                       AND es.inbox_state = 'unread'
-                       AND NOT EXISTS (
-                           SELECT 1 FROM consumption_log cl_f
-                           WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
-                       )
-                       AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ?)
-                     LIMIT ?",
-                )
-                .bind(feed_id)
-                .bind(max_batch)
-                .fetch_all(self.pool)
-                .await?
+                     WHERE e.merged_into_id IS NULL AND ",
+                );
+                qb.push(IS_UNREAD_INBOX_ENTRY_SQL)
+                    .push(
+                        " AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ",
+                    )
+                    .push_bind(feed_id)
+                    .push(") LIMIT ")
+                    .push_bind(max_batch);
+                qb.build_query_scalar().fetch_all(self.pool).await?
             }
             ArchiveBatchScope::AllUnread => {
                 let max_batch = i64::try_from(MAX_BATCH_IDS).unwrap_or(5_000);
-                sqlx::query_scalar(
+                let mut qb = QueryBuilder::new(
                     "SELECT es.entry_id FROM entry_state es
                      JOIN entries e ON e.id = es.entry_id
-                     WHERE e.merged_into_id IS NULL
-                       AND es.inbox_state = 'unread'
-                       AND NOT EXISTS (
-                           SELECT 1 FROM consumption_log cl_f
-                           WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
-                       )
-                       AND EXISTS (
-                           SELECT 1 FROM collection_entries ce
-                           JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                           WHERE ce.entry_id = es.entry_id
-                       )
-                     LIMIT ?",
-                )
-                .bind(max_batch)
-                .fetch_all(self.pool)
-                .await?
+                     WHERE e.merged_into_id IS NULL AND ",
+                );
+                qb.push(IS_UNREAD_INBOX_ENTRY_SQL)
+                    .push(
+                        " AND EXISTS (
+                            SELECT 1 FROM collection_entries ce
+                            JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                            WHERE ce.entry_id = es.entry_id
+                        ) LIMIT ",
+                    )
+                    .push_bind(max_batch);
+                qb.build_query_scalar().fetch_all(self.pool).await?
             }
         };
 
@@ -111,51 +102,48 @@ impl ItemRepo<'_> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let state_hlc = tx.next_hlc().await?;
-        let mut archived_ids = Vec::with_capacity(candidate_ids.len());
 
         // Batch Dismiss strictly moves New feed items to Dismissed; it never logs `'consumed'`.
-        for chunk in candidate_ids.chunks(CHUNK_SIZE) {
-            let mut qb = QueryBuilder::new(
-                "UPDATE entry_state SET inbox_state = 'dismissed', read_at = NULL, interaction_updated_at = ",
-            );
-            qb.push_bind(now)
-                .push(", updated_at = ")
-                .push_bind(now)
-                .push(", hlc = ")
-                .push_bind(&state_hlc)
-                .push(" WHERE inbox_state = 'unread' AND entry_id IN (");
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id.as_str());
-            }
-            sep.push_unseparated(") RETURNING entry_id");
-            let updated: Vec<String> = qb.build_query_scalar().fetch_all(tx.conn()).await?;
-            archived_ids.extend(updated);
-        }
+        let archived_ids: Vec<String> =
+            fetch_chunked_scalar_with_builder(tx.conn(), &candidate_ids, |chunk| {
+                let mut qb = QueryBuilder::new(
+                    "UPDATE entry_state SET inbox_state = 'dismissed', read_at = NULL, interaction_updated_at = ",
+                );
+                qb.push_bind(now)
+                    .push(", updated_at = ")
+                    .push_bind(now)
+                    .push(", hlc = ")
+                    .push_bind(state_hlc.clone())
+                    .push(" WHERE inbox_state = 'unread' AND entry_id IN (");
+                push_bound_id_list(&mut qb, chunk);
+                qb.push(") RETURNING entry_id");
+                qb
+            })
+            .await?;
 
-        for chunk in archived_ids.chunks(CHUNK_SIZE) {
+        exec_chunked_by_ids(tx.conn(), &archived_ids, |chunk| {
             let mut qb = QueryBuilder::new("UPDATE entries SET updated_at = ");
             qb.push_bind(now).push(" WHERE id IN (");
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id.as_str());
-            }
-            sep.push_unseparated(")");
-            qb.build().execute(tx.conn()).await?;
-        }
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            qb
+        })
+        .await?;
 
-        for chunk in archived_ids.chunks(CHUNK_SIZE) {
+        // Each row binds 4 parameters; cap at 200 rows (800 binds) to stay below SQLite's 999 limit.
+        exec_chunked_with_size(tx.conn(), &archived_ids, 200, |chunk| {
             let mut qb = QueryBuilder::new(
                 "INSERT INTO activity_log (entity_type, entity_id, action, timestamp) ",
             );
             qb.push_values(chunk, |mut b, id| {
                 b.push_bind(ActivityEntityType::Item)
-                    .push_bind(id.as_str())
+                    .push_bind(id.clone())
                     .push_bind(ActivityAction::Archive)
                     .push_bind(now);
             });
-            qb.build().execute(tx.conn()).await?;
-        }
+            qb
+        })
+        .await?;
 
         tx.commit().await?;
         Ok(u64::try_from(archived_ids.len()).unwrap_or(u64::MAX))

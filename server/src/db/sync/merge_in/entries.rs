@@ -24,8 +24,9 @@ use super::{IndexedTag, MergeContext};
 use crate::db::{
     ActivityAction, ActivityEntityType, CatalogRepo, CollectionRole, ContentType,
     DbResult as Result, EntryIdentifier, EntryKind, FeedRepo, FeedType, HexColor, InboxState,
-    MediaRepo, PollItemCandidate, UpsertEntryInput, WriteTx, entries_core,
-    feeds::{NewFeedRow, entry_kind_for_feed_type, resolve_dedup_entry_id},
+    MediaRepo, PollItemCandidate, UpsertEntryInput, WriteTx,
+    entries_core::{self, resolve_dedup_entry_id},
+    feeds::{NewFeedRow, entry_kind_for_feed_type},
 };
 
 #[derive(sqlx::FromRow)]

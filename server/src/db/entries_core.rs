@@ -1,10 +1,77 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use sqlx::SqliteConnection;
 
 use super::{
+    CatalogRepo,
     tx::WriteTx,
     types::{ContentType, EntryKind, InboxState},
 };
+
+/// Canonical SQL predicate defining the read-only `Item` projection boundary over unified `entries`.
+///
+/// `Item` (along with [`crate::db::Feed`]) is a read-only projection over `entries` plus its
+/// satellite tables (`entry_state`, `entry_content`, `entry_media`, `collection_entries`, and
+/// `feed_sources`), rather than a separate backing table. An `entries` row (aliased as `i`, joined
+/// to `entry_state es` and `entry_content ec`) is projected as a live reader `Item` when
+/// `i.merged_into_id IS NULL` and at least one of the following holds:
+/// - `es.inbox_state IN ('unread', 'dismissed')` (Feed Inbox emission),
+/// - `ec.entry_id IS NOT NULL` (saved/enriched reader body or media content), or
+/// - `i.kind` is reader-openable (`article`, `paper`, `video`, `podcast_episode`) and the entry
+///   belongs to a `want` or `list` collection.
+///
+/// Non-reader catalog works (such as `movie`, `book`, `album`, `game`, `artist`, or `collection`)
+/// without reader state/content are excluded from this projection.
+pub const IS_LIVE_ITEM_SQL: &str = "(
+    es.inbox_state IN ('unread', 'dismissed')
+    OR ec.entry_id IS NOT NULL
+    OR (
+        i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+        AND EXISTS (
+            SELECT 1 FROM collection_entries ce_li
+            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
+            WHERE ce_li.entry_id = i.id
+              AND cs_li.collection_role IN ('want', 'list')
+        )
+    )
+)";
+
+/// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] strictly to Feed Inbox emissions:
+/// entries with `es.inbox_state IN ('unread', 'dismissed')` that belong to at least one subscribed
+/// `feed_sources` collection.
+pub const IS_FEED_INBOX_ITEM_SQL: &str = "(
+    es.inbox_state IN ('unread', 'dismissed')
+    AND EXISTS (
+        SELECT 1 FROM collection_entries ce_fi
+        JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
+        WHERE ce_fi.entry_id = i.id
+    )
+)";
+
+/// Canonical SQL expression resolving an entry's effective reader `ContentType` (aliased as `i`
+/// with optional `entry_content ec`), mirroring [`EntryKind::default_reader_content_type`].
+pub const ENTRY_DEFAULT_CONTENT_TYPE_SQL: &str = "COALESCE(ec.content_type, CASE i.kind
+    WHEN 'video' THEN 'video'
+    WHEN 'paper' THEN 'paper'
+    WHEN 'podcast_episode' THEN 'audio'
+    ELSE 'article'
+END)";
+
+/// Canonical SQL predicate checking whether an entry (aliased as `e`) has at least one `'consumed'`
+/// row in `consumption_log`.
+pub const IS_CONSUMED_ENTRY_SQL: &str = "EXISTS (
+    SELECT 1 FROM consumption_log cl_c
+    WHERE cl_c.entry_id = e.id AND cl_c.status = 'consumed'
+)";
+
+/// Canonical SQL predicate matching unread, non-consumed inbox items (aliased as `e` joined to
+/// `entry_state es`).
+pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(
+    es.inbox_state = 'unread'
+    AND NOT EXISTS (
+        SELECT 1 FROM consumption_log cl_f
+        WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
+    )
+)";
 
 const INSERT_ENTRY_SQL: &str = "INSERT INTO entries
     (id, kind, title, creators_json, url, published_at, release_year, summary,
@@ -74,6 +141,218 @@ pub struct EntryStateUpsert<'a> {
     pub progress: f64,
     pub interaction_updated_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Policy-driven metadata backfill payload for updating missing fields on a live `entries` row
+/// while respecting user `edited_hlc` markers unless explicitly overridden.
+#[derive(Debug, Default, Clone)]
+pub struct EntryMetadataBackfill<'a> {
+    pub title: Option<&'a str>,
+    pub creators_json: Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub release_year: Option<i32>,
+    pub summary: Option<&'a str>,
+    pub thumbnail_url: Option<&'a str>,
+    pub promote_article_to_kind: Option<EntryKind>,
+    pub respect_user_edits: bool,
+}
+
+impl EntryMetadataBackfill<'_> {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.creators_json.is_none()
+            && self.published_at.is_none()
+            && self.release_year.is_none()
+            && self.summary.is_none()
+            && self.thumbnail_url.is_none()
+            && self.promote_article_to_kind.is_none()
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct EntryBackfillSnapshot {
+    kind: EntryKind,
+    title: String,
+    url: Option<String>,
+    creators_json: String,
+    published_at: Option<DateTime<Utc>>,
+    release_year: Option<i32>,
+    summary: Option<String>,
+    thumbnail_url: Option<String>,
+    metadata_json: String,
+}
+
+/// Resolves an existing canonical entry ID by deterministic ID, arXiv identifier, or canonical
+/// URL identifier (following multi-hop `merged_into_id` chains).
+pub async fn resolve_dedup_entry_id(
+    conn: &mut SqliteConnection,
+    det_id: &str,
+    canon_url: &str,
+    arxiv_id: Option<&str>,
+) -> std::result::Result<Option<String>, sqlx::Error> {
+    if let Some(found) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, det_id).await? {
+        return Ok(Some(found));
+    }
+
+    if let Some(aid) = arxiv_id
+        && let Some(raw_id) = find_entry_id_by_identifier_in_tx(&mut *conn, "arxiv", aid).await?
+        && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
+    {
+        return Ok(Some(canon));
+    }
+
+    if let Some(raw_id) = find_entry_id_by_identifier_in_tx(&mut *conn, "url", canon_url).await?
+        && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
+    {
+        return Ok(Some(canon));
+    }
+
+    Ok(None)
+}
+
+/// Touches `entries.updated_at` so `entries_sync_seq_au` advances `sync_seq` for delta sync
+/// without advancing `entries.hlc` (used when satellite rows like `entry_state` or `entry_content`
+/// change independently of core entry metadata).
+pub async fn touch_entry_sync_seq_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+    now: DateTime<Utc>,
+) -> std::result::Result<bool, sqlx::Error> {
+    let res = sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(entry_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Touches `entries.updated_at` AND mints a fresh causal `entries.hlc`, advancing `sync_seq` and
+/// causal LWW ordering together (used when identifiers, content, or media owned by the entry
+/// record change and must propagate as a newer entry revision).
+pub async fn touch_entry_with_hlc_in_tx(
+    tx: &mut WriteTx<'_>,
+    entry_id: &str,
+    now: DateTime<Utc>,
+) -> std::result::Result<bool, sqlx::Error> {
+    let hlc = tx.next_hlc().await?;
+    let res = sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
+        .bind(now)
+        .bind(&hlc)
+        .bind(entry_id)
+        .execute(tx.conn())
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fills missing metadata fields (and upgrades placeholder titles or `Article` -> `PodcastEpisode`
+/// kinds when requested) on a live `entries` row.
+///
+/// When `backfill.respect_user_edits` is `true`, entries carrying a non-empty `metadata_json.edited_hlc`
+/// are never modified. Only mints a new HLC and updates `entries` when at least one field actually
+/// changes, returning `true` when mutated.
+pub async fn backfill_entry_metadata_in_tx(
+    tx: &mut WriteTx<'_>,
+    id: &str,
+    backfill: &EntryMetadataBackfill<'_>,
+    now: DateTime<Utc>,
+) -> std::result::Result<bool, sqlx::Error> {
+    if backfill.is_empty() {
+        return Ok(false);
+    }
+    let Some(existing) = sqlx::query_as::<_, EntryBackfillSnapshot>(
+        "SELECT kind, title, url, creators_json, published_at, release_year,
+                summary, thumbnail_url, metadata_json
+         FROM entries WHERE id = ? AND merged_into_id IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let user_edited = roche_core::crdt::is_entry_user_edited(&existing.metadata_json);
+    if backfill.respect_user_edits && user_edited {
+        return Ok(false);
+    }
+
+    let new_kind = match backfill.promote_article_to_kind {
+        Some(target) if existing.kind == EntryKind::Article => target,
+        _ => existing.kind,
+    };
+
+    let new_title = backfill
+        .title
+        .filter(|cand| {
+            !roche_core::document_meta::is_placeholder_entry_title(cand, existing.url.as_deref())
+                && roche_core::document_meta::is_placeholder_entry_title(
+                    &existing.title,
+                    existing.url.as_deref(),
+                )
+        })
+        .map_or_else(|| existing.title.clone(), str::to_owned);
+
+    let new_creators_json = if existing.creators_json == "[]" {
+        backfill.creators_json.clone().unwrap_or_else(|| existing.creators_json.clone())
+    } else {
+        existing.creators_json.clone()
+    };
+
+    let new_published_at = existing.published_at.or(backfill.published_at);
+    let candidate_year =
+        backfill.release_year.or_else(|| backfill.published_at.map(|dt| dt.year()));
+    let new_release_year = existing.release_year.or(candidate_year);
+    let new_summary = existing.summary.clone().or_else(|| backfill.summary.map(str::to_owned));
+    let new_thumb =
+        existing.thumbnail_url.clone().or_else(|| backfill.thumbnail_url.map(str::to_owned));
+
+    let changed = new_kind != existing.kind
+        || new_title != existing.title
+        || new_creators_json != existing.creators_json
+        || new_published_at != existing.published_at
+        || new_release_year != existing.release_year
+        || new_summary != existing.summary
+        || new_thumb != existing.thumbnail_url;
+    if !changed {
+        return Ok(false);
+    }
+
+    let entry_hlc = tx.next_hlc().await?;
+    let next_metadata_json = if user_edited {
+        roche_core::crdt::stamp_entry_edited_hlc(&existing.metadata_json, &entry_hlc)
+    } else {
+        existing.metadata_json
+    };
+
+    sqlx::query(
+        "UPDATE entries
+         SET kind = ?,
+             title = ?,
+             creators_json = ?,
+             published_at = ?,
+             release_year = ?,
+             summary = ?,
+             thumbnail_url = ?,
+             metadata_json = ?,
+             updated_at = ?,
+             hlc = ?
+         WHERE id = ?",
+    )
+    .bind(new_kind)
+    .bind(&new_title)
+    .bind(&new_creators_json)
+    .bind(new_published_at)
+    .bind(new_release_year)
+    .bind(new_summary.as_deref())
+    .bind(new_thumb.as_deref())
+    .bind(&next_metadata_json)
+    .bind(now)
+    .bind(&entry_hlc)
+    .bind(id)
+    .execute(tx.conn())
+    .await?;
+    Ok(true)
 }
 
 async fn execute_entry_insert_in_tx(

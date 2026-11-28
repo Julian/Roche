@@ -911,26 +911,21 @@ impl CatalogRepo<'_> {
         if entry_ids.is_empty() {
             return Ok(HashSet::new());
         }
-        let mut out = HashSet::new();
-        for chunk in entry_ids.chunks(200) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT DISTINCT ce.entry_id
-                 FROM collection_entries ce
-                 JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-                 JOIN entries qc ON qc.id = cs.collection_id
-                 WHERE cs.collection_role = 'want'
-                   AND qc.merged_into_id IS NULL
-                   AND ce.entry_id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id);
-            }
-            qb.push(")");
-            let rows: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
-            out.extend(rows);
-        }
-        Ok(out)
+        let mut conn = self.pool.acquire().await?;
+        let rows: Vec<String> = crate::db::query_util::fetch_chunked_scalar_by_ids(
+            &mut conn,
+            entry_ids,
+            "SELECT DISTINCT ce.entry_id
+             FROM collection_entries ce
+             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             JOIN entries qc ON qc.id = cs.collection_id
+             WHERE cs.collection_role = 'want'
+               AND qc.merged_into_id IS NULL
+               AND ce.entry_id IN (",
+            ")",
+        )
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Searches diary logs matching `query` via `entries_fts` (`title`/`creators`/`summary`)

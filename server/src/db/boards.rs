@@ -21,18 +21,16 @@ use super::{
     ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
     DbResult as Result, EntryKind, InboxState, Item, STARRED_COLLECTION_ID, SyncRepo, TagRepo,
     WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams, EntryStateUpsert},
-    feeds::resolve_dedup_entry_id,
+    entries_core::{self, EntryInsertParams, EntryStateUpsert, resolve_dedup_entry_id},
     items::{
         ItemContentProjection, item_select_query_builder, set_collection_flag_membership_in_tx,
         set_favorite_membership_in_tx,
     },
+    query_util::{exec_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list},
     serialize_creators_json,
     sync::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, normalize_consecutive_failures},
 };
 use crate::util::clock::now_utc;
-
-const SQLITE_BIND_CHUNK: usize = 450;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Board {
@@ -731,27 +729,26 @@ impl<'a> BoardRepo<'a> {
         external_ids: &[String],
         snapshot_ts: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        for chunk in external_ids.chunks(SQLITE_BIND_CHUNK) {
+        let board_id_owned = board_id.to_owned();
+        let _ = exec_chunked_by_ids(conn, external_ids, |chunk| {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "UPDATE board_item_states
                  SET last_seen_in_snapshot_at = ",
             );
             qb.push_bind(snapshot_ts)
                 .push(" WHERE board_id = ")
-                .push_bind(board_id)
+                .push_bind(board_id_owned.clone())
                 .push(" AND external_id IN (");
-            let mut sep = qb.separated(", ");
-            for ext_id in chunk {
-                sep.push_bind(ext_id);
-            }
+            push_bound_id_list(&mut qb, chunk);
             qb.push(
                 ") AND strftime('%Y-%m-%dT%H:%M:%fZ', last_seen_in_snapshot_at) \
                  < strftime('%Y-%m-%dT%H:%M:%fZ', ",
             )
             .push_bind(snapshot_ts)
             .push(")");
-            qb.build().execute(&mut *conn).await?;
-        }
+            qb
+        })
+        .await?;
         Ok(())
     }
 
@@ -1011,26 +1008,21 @@ impl<'a> BoardRepo<'a> {
         board_id: &str,
         external_ids: &[String],
     ) -> Result<HashMap<String, BoardItemState>> {
-        let mut out = HashMap::new();
-        for chunk in external_ids.chunks(SQLITE_BIND_CHUNK) {
+        let board_id_owned = board_id.to_owned();
+        let rows: Vec<BoardItemState> = fetch_chunked_with_builder(conn, external_ids, |chunk| {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "SELECT board_id, external_id, seen_at, dismissed_at,
                         last_seen_in_snapshot_at, updated_at, hlc
                  FROM board_item_states
                  WHERE board_id = ",
             );
-            qb.push_bind(board_id).push(" AND external_id IN (");
-            let mut sep = qb.separated(", ");
-            for ext_id in chunk {
-                sep.push_bind(ext_id);
-            }
+            qb.push_bind(board_id_owned.clone()).push(" AND external_id IN (");
+            push_bound_id_list(&mut qb, chunk);
             qb.push(")");
-            let rows: Vec<BoardItemState> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for row in rows {
-                out.insert(row.external_id.clone(), row);
-            }
-        }
-        Ok(out)
+            qb
+        })
+        .await?;
+        Ok(rows.into_iter().map(|row| (row.external_id.clone(), row)).collect())
     }
 
     async fn lookup_entry_ids_by_scheme_in_conn(
@@ -1045,31 +1037,25 @@ impl<'a> BoardRepo<'a> {
                 unique.push(v.as_str());
             }
         }
-        let mut out = HashMap::new();
-        for chunk in unique.chunks(SQLITE_BIND_CHUNK) {
+        let scheme_owned = scheme.to_owned();
+        let rows: Vec<(String, String)> = fetch_chunked_with_builder(conn, &unique, |chunk| {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "SELECT value, entry_id FROM entry_identifiers WHERE scheme = ",
             );
-            qb.push_bind(scheme).push(" AND value IN (");
-            let mut sep = qb.separated(", ");
-            for val in chunk {
-                sep.push_bind(*val);
-            }
+            qb.push_bind(scheme_owned.clone()).push(" AND value IN (");
+            push_bound_id_list(&mut qb, chunk);
             qb.push(")");
-            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for (val, entry_id) in rows {
-                out.insert(val, entry_id);
-            }
-        }
-        Ok(out)
+            qb
+        })
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     async fn load_entry_status_flags_in_conn(
         conn: &mut SqliteConnection,
         entry_ids: &[String],
     ) -> Result<HashMap<String, EntryStatusFlags>> {
-        let mut out = HashMap::new();
-        for chunk in entry_ids.chunks(SQLITE_BIND_CHUNK) {
+        let rows: Vec<EntryStatusFlags> = fetch_chunked_with_builder(conn, entry_ids, |chunk| {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "SELECT e.id,
                         EXISTS (
@@ -1087,25 +1073,20 @@ impl<'a> BoardRepo<'a> {
                 .push_bind(STARRED_COLLECTION_ID)
                 .push(
                     " AND ce_fav.entry_id = e.id
-                        ) AS is_favorite,
-                        EXISTS (
-                            SELECT 1 FROM consumption_log cl
-                            WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                        ) AS is_finished
+                        ) AS is_favorite, ",
+                )
+                .push(entries_core::IS_CONSUMED_ENTRY_SQL)
+                .push(
+                    " AS is_finished
                  FROM entries e
                  WHERE e.merged_into_id IS NULL AND e.id IN (",
                 );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id);
-            }
+            push_bound_id_list(&mut qb, chunk);
             qb.push(")");
-            let rows: Vec<EntryStatusFlags> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for row in rows {
-                out.insert(row.id.clone(), row);
-            }
-        }
-        Ok(out)
+            qb
+        })
+        .await?;
+        Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
     }
 
     async fn resolve_snapshot_ts_in_tx(

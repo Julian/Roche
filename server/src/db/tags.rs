@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{
     ActivityAction, ActivityEntityType, DbError, DbResult as Result, EntryKind, HexColor, SyncRepo,
@@ -532,22 +532,16 @@ impl<'a> TagRepo<'a> {
         if item_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut out = Vec::new();
-        for chunk in item_ids.chunks(450) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT ce.entry_id AS item_id, ce.collection_id AS tag_id
-                 FROM collection_entries ce
-                 JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-                 WHERE cs.collection_role = 'tag' AND ce.entry_id IN (",
-            );
-            let mut sep = qb.separated(", ");
-            for id in chunk {
-                sep.push_bind(id);
-            }
-            sep.push_unseparated(") ORDER BY ce.entry_id, ce.collection_id");
-            let rows: Vec<ItemTag> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            out.extend(rows);
-        }
+        let mut out: Vec<ItemTag> = crate::db::query_util::fetch_chunked_by_ids(
+            conn,
+            item_ids,
+            "SELECT ce.entry_id AS item_id, ce.collection_id AS tag_id
+             FROM collection_entries ce
+             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             WHERE cs.collection_role = 'tag' AND ce.entry_id IN (",
+            ") ORDER BY ce.entry_id, ce.collection_id",
+        )
+        .await?;
         out.sort_by(|a, b| a.item_id.cmp(&b.item_id).then_with(|| a.tag_id.cmp(&b.tag_id)));
         Ok(out)
     }

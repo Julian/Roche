@@ -30,39 +30,6 @@ struct ExistingItemStateRow {
     progress: f64,
     read_at: Option<DateTime<Utc>>,
 }
-
-struct EntryMetadataBackfill<'a> {
-    title: Option<&'a str>,
-    creators_json: Option<String>,
-    published_at: Option<DateTime<Utc>>,
-    release_year: Option<i32>,
-    summary: Option<&'a str>,
-    thumbnail_url: Option<&'a str>,
-    respect_user_edits: bool,
-}
-
-impl EntryMetadataBackfill<'_> {
-    const fn is_empty(&self) -> bool {
-        self.title.is_none()
-            && self.creators_json.is_none()
-            && self.published_at.is_none()
-            && self.release_year.is_none()
-            && self.summary.is_none()
-            && self.thumbnail_url.is_none()
-    }
-}
-
-#[derive(sqlx::FromRow)]
-struct EntryBackfillSnapshot {
-    title: String,
-    url: Option<String>,
-    creators_json: String,
-    published_at: Option<DateTime<Utc>>,
-    release_year: Option<i32>,
-    summary: Option<String>,
-    thumbnail_url: Option<String>,
-    metadata_json: String,
-}
 #[cfg(test)]
 use crate::domain::FeedType;
 use crate::{
@@ -70,8 +37,10 @@ use crate::{
         ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionLogView, ConsumptionStatus,
         ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, Tag,
         TagRepo, WriteTx,
-        entries_core::{self, EntryInsertParams, EntryStateUpsert},
-        feeds::resolve_dedup_entry_id,
+        entries_core::{
+            self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
+            EntryStateUpsert, resolve_dedup_entry_id,
+        },
         sync::{
             STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID,
             canonicalize_sync_url, deterministic_item_id, item_natural_key,
@@ -792,14 +761,9 @@ impl ItemRepo<'_> {
         now: DateTime<Utc>,
         allow_auto_log: bool,
     ) -> Result<bool> {
-        let mut check_qb = QueryBuilder::<Sqlite>::new(
-            "SELECT i.kind,
-                    COALESCE(ec.content_type, CASE i.kind
-                        WHEN 'video' THEN 'video'
-                        WHEN 'paper' THEN 'paper'
-                        WHEN 'podcast_episode' THEN 'audio'
-                        ELSE 'article'
-                    END) AS content_type,
+        let mut check_qb = QueryBuilder::<Sqlite>::new("SELECT i.kind, ");
+        check_qb.push(ENTRY_DEFAULT_CONTENT_TYPE_SQL).push(
+            " AS content_type,
                     EXISTS (
                         SELECT 1 FROM entry_media m_aud
                         WHERE m_aud.entry_id = i.id
@@ -947,11 +911,7 @@ impl ItemRepo<'_> {
         )
         .await?;
 
-        sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
-            .bind(now)
-            .bind(id)
-            .execute(tx.conn())
-            .await?;
+        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
 
         if fav_changed {
             set_favorite_membership_in_tx(tx, id, target_favorite, now).await?;
@@ -1108,12 +1068,7 @@ impl ItemRepo<'_> {
         }
 
         if Self::entry_has_catalog_history_in_tx(tx.conn(), item_id).await? {
-            let res = sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
-                .bind(now)
-                .bind(item_id)
-                .execute(tx.conn())
-                .await?;
-            if res.rows_affected() == 0 {
+            if !entries_core::touch_entry_sync_seq_in_tx(tx.conn(), item_id, now).await? {
                 return Ok(ItemDeleteOutcome { deleted: false, readable_content_removed: false });
             }
             let state_hlc = tx.next_hlc().await?;
@@ -1272,104 +1227,6 @@ impl ItemRepo<'_> {
         Ok(outcome)
     }
 
-    async fn backfill_entry_fields_in_tx(
-        tx: &mut WriteTx<'_>,
-        id: &str,
-        backfill: &EntryMetadataBackfill<'_>,
-        now: DateTime<Utc>,
-    ) -> std::result::Result<bool, sqlx::Error> {
-        if backfill.is_empty() {
-            return Ok(false);
-        }
-        let Some(existing) = sqlx::query_as::<_, EntryBackfillSnapshot>(
-            "SELECT title, url, creators_json, published_at, release_year,
-                    summary, thumbnail_url, metadata_json
-             FROM entries WHERE id = ? AND merged_into_id IS NULL",
-        )
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        else {
-            return Ok(false);
-        };
-
-        let user_edited = roche_core::crdt::is_entry_user_edited(&existing.metadata_json);
-        if backfill.respect_user_edits && user_edited {
-            return Ok(false);
-        }
-
-        let new_title = backfill
-            .title
-            .filter(|cand| {
-                !roche_core::document_meta::is_placeholder_entry_title(
-                    cand,
-                    existing.url.as_deref(),
-                ) && roche_core::document_meta::is_placeholder_entry_title(
-                    &existing.title,
-                    existing.url.as_deref(),
-                )
-            })
-            .map_or_else(|| existing.title.clone(), str::to_owned);
-
-        let new_creators_json = if existing.creators_json == "[]" {
-            backfill.creators_json.clone().unwrap_or_else(|| existing.creators_json.clone())
-        } else {
-            existing.creators_json.clone()
-        };
-
-        let new_published_at = existing.published_at.or(backfill.published_at);
-        let candidate_year =
-            backfill.release_year.or_else(|| backfill.published_at.map(|dt| dt.year()));
-        let new_release_year = existing.release_year.or(candidate_year);
-        let new_summary = existing.summary.clone().or_else(|| backfill.summary.map(str::to_owned));
-        let new_thumb =
-            existing.thumbnail_url.clone().or_else(|| backfill.thumbnail_url.map(str::to_owned));
-
-        let changed = new_title != existing.title
-            || new_creators_json != existing.creators_json
-            || new_published_at != existing.published_at
-            || new_release_year != existing.release_year
-            || new_summary != existing.summary
-            || new_thumb != existing.thumbnail_url;
-        if !changed {
-            return Ok(false);
-        }
-
-        let entry_hlc = tx.next_hlc().await?;
-        let next_metadata_json = if user_edited {
-            roche_core::crdt::stamp_entry_edited_hlc(&existing.metadata_json, &entry_hlc)
-        } else {
-            existing.metadata_json
-        };
-
-        sqlx::query(
-            "UPDATE entries
-             SET title = ?,
-                 creators_json = ?,
-                 published_at = ?,
-                 release_year = ?,
-                 summary = ?,
-                 thumbnail_url = ?,
-                 metadata_json = ?,
-                 updated_at = ?,
-                 hlc = ?
-             WHERE id = ?",
-        )
-        .bind(&new_title)
-        .bind(&new_creators_json)
-        .bind(new_published_at)
-        .bind(new_release_year)
-        .bind(new_summary.as_deref())
-        .bind(new_thumb.as_deref())
-        .bind(&next_metadata_json)
-        .bind(now)
-        .bind(&entry_hlc)
-        .bind(id)
-        .execute(tx.conn())
-        .await?;
-        Ok(true)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn apply_background_enrichment(
         &self,
@@ -1388,6 +1245,7 @@ impl ItemRepo<'_> {
             release_year: published_at.map(|dt| dt.year()),
             summary: summary.map(str::trim).filter(|s| !s.is_empty()),
             thumbnail_url: thumbnail_url.map(str::trim).filter(|s| !s.is_empty()),
+            promote_article_to_kind: None,
             respect_user_edits: true,
         };
         let clean_html = content_html.filter(|s| !s.trim().is_empty());
@@ -1410,7 +1268,8 @@ impl ItemRepo<'_> {
             return Ok(());
         }
 
-        let entry_updated = Self::backfill_entry_fields_in_tx(&mut tx, id, &backfill, now).await?;
+        let entry_updated =
+            entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await?;
 
         let mut content_updated = false;
         if let Some(html) = clean_html {
@@ -1425,11 +1284,7 @@ impl ItemRepo<'_> {
             .await?;
             if content_res.rows_affected() > 0 {
                 content_updated = true;
-                sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
-                    .bind(now)
-                    .bind(id)
-                    .execute(tx.conn())
-                    .await?;
+                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
             }
         }
 
@@ -1469,6 +1324,7 @@ impl ItemRepo<'_> {
             release_year: meta.release_year.or_else(|| meta.published_at.map(|dt| dt.year())),
             summary: meta.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             thumbnail_url: thumbnail_url.map(str::trim).filter(|s| !s.is_empty()),
+            promote_article_to_kind: None,
             respect_user_edits: !force_refresh,
         };
         let clean_html = content_html.filter(|s| !s.trim().is_empty());
@@ -1493,7 +1349,7 @@ impl ItemRepo<'_> {
         };
 
         let mut mutated =
-            Self::backfill_entry_fields_in_tx(&mut tx, &canon_id, &backfill, now).await?;
+            entries_core::backfill_entry_metadata_in_tx(&mut tx, &canon_id, &backfill, now).await?;
 
         // Attach newly discovered DOI / arXiv / ISBN identifiers without overwriting existing owners
         let mut ident_added = false;
@@ -1505,30 +1361,21 @@ impl ItemRepo<'_> {
         for (scheme, raw_val) in ident_pairs {
             if let Some(val) = raw_val.map(str::trim).filter(|s| !s.is_empty()) {
                 let norm = crate::db::normalize_identifier_value(entry_kind, scheme, val);
-                if !norm.is_empty() {
-                    let res = sqlx::query(
-                        "INSERT OR IGNORE INTO entry_identifiers (scheme, value, entry_id)
-                         VALUES (?, ?, ?)",
+                if !norm.is_empty()
+                    && entries_core::upsert_entry_identifier_changed_in_tx(
+                        tx.conn(),
+                        &canon_id,
+                        scheme,
+                        &norm,
                     )
-                    .bind(scheme)
-                    .bind(&norm)
-                    .bind(&canon_id)
-                    .execute(tx.conn())
-                    .await?;
-                    if res.rows_affected() > 0 {
-                        ident_added = true;
-                    }
+                    .await?
+                {
+                    ident_added = true;
                 }
             }
         }
         if ident_added && !mutated {
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(now)
-                .bind(&entry_hlc)
-                .bind(&canon_id)
-                .execute(tx.conn())
-                .await?;
+            entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
             mutated = true;
         }
 
@@ -1545,13 +1392,7 @@ impl ItemRepo<'_> {
             )
             .await?
             {
-                let hlc = tx.next_hlc().await?;
-                sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                    .bind(now)
-                    .bind(&hlc)
-                    .bind(&canon_id)
-                    .execute(tx.conn())
-                    .await?;
+                entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
                 mutated = true;
             }
         }
@@ -1600,13 +1441,7 @@ impl ItemRepo<'_> {
         )
         .await?;
         if saved {
-            let hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(now)
-                .bind(&hlc)
-                .bind(&canon_id)
-                .execute(tx.conn())
-                .await?;
+            entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
         }
         tx.commit().await?;
         Ok(saved)
@@ -1629,6 +1464,7 @@ impl ItemRepo<'_> {
             release_year: None,
             summary: summary.map(str::trim).filter(|s| !s.is_empty()),
             thumbnail_url: None,
+            promote_article_to_kind: None,
             respect_user_edits: true,
         };
         if backfill.is_empty() {
@@ -1637,7 +1473,7 @@ impl ItemRepo<'_> {
 
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        if Self::backfill_entry_fields_in_tx(&mut tx, id, &backfill, now).await? {
+        if entries_core::backfill_entry_metadata_in_tx(&mut tx, id, &backfill, now).await? {
             SyncRepo::record_activity(
                 tx.conn(),
                 ActivityEntityType::Item,
