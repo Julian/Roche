@@ -24,10 +24,11 @@ pub use hrw::{
 #[allow(unused_imports)]
 pub use models::{
     InsertedItemCandidate, MAX_PEER_SYNC_PAGE_BYTES, MAX_PEER_SYNC_PAGE_CHANGES,
-    MAX_SYNC_INLINE_HTML_BYTES, PeerSyncRequest, PeerSyncResponse, PreparedSyncEntry,
-    SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-    SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
-    SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
+    MAX_SYNC_INLINE_HTML_BYTES, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
+    PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardItemStateRecord,
+    SyncBoardRecord, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord, SyncCollectionSpec,
+    SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord,
+    SyncEntryState, SyncFeedSource,
 };
 #[allow(unused_imports)]
 pub use roche_core::{

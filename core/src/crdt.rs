@@ -10,6 +10,27 @@ use crate::{
     identity_norm::strip_album_edition_suffix,
 };
 
+/// Standard strict Last-Write-Wins (LWW) HLC comparison.
+///
+/// Returns `true` iff `incoming_hlc` strictly supersedes `existing_hlc`
+/// (`incoming_hlc > existing_hlc`). Because HLCs embed a unique peer tie-breaker
+/// (`<ms>-<counter>-<peer_id>`), equal HLCs represent the same logical event and are treated as
+/// idempotent no-ops unless an entity defines an explicit equal-HLC join.
+#[must_use]
+pub fn lww_incoming_wins(incoming_hlc: &str, existing_hlc: &str) -> bool {
+    incoming_hlc > existing_hlc
+}
+
+/// Delete-biased tombstone dominance check: returns `true` when `tombstone_hlc` suppresses or
+/// deletes a record carrying `record_hlc` (`record_hlc <= tombstone_hlc`).
+///
+/// Ties resolve in favor of deletion so concurrent or same-HLC replays never resurrect a deleted
+/// entity.
+#[must_use]
+pub fn tombstone_beats_record(tombstone_hlc: &str, record_hlc: &str) -> bool {
+    !lww_incoming_wins(record_hlc, tombstone_hlc)
+}
+
 /// Pure value representation of an entry's reader/inbox state for CRDT merging.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntryStateSnapshot {
@@ -535,5 +556,20 @@ mod tests {
         // Even with inc_newer = true, lower edited_hlc does NOT overwrite higher edited_hlc
         let merged_ba = merge_entry_metadata_json(&stamped_b, Some(&inc_a), true);
         assert_eq!(extract_entry_edited_hlc(&merged_ba).as_deref(), Some(h2));
+    }
+
+    #[test]
+    fn test_lww_incoming_wins_and_tombstone_beats_record() {
+        let older = "001780315200000-0000-peer-a";
+        let newer = "001780315200000-0001-peer-a";
+        assert!(lww_incoming_wins(newer, older));
+        assert!(!lww_incoming_wins(older, newer));
+        assert!(!lww_incoming_wins(older, older));
+
+        // Tombstones win on ties (delete-biased) and strictly higher HLCs, losing only to strictly
+        // newer records.
+        assert!(tombstone_beats_record(newer, older));
+        assert!(tombstone_beats_record(older, older));
+        assert!(!tombstone_beats_record(older, newer));
     }
 }

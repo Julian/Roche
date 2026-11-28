@@ -878,7 +878,7 @@ async fn test_cross_stack_peer_sync_merge_scenarios() {
         };
         let prepared: Vec<PreparedSyncEntry> =
             req.entries.iter().cloned().map(PreparedSyncEntry::from_pre_cleaned_record).collect();
-        db.sync().merge_peer_state_prepared(&req, &prepared).await.unwrap();
+        db.sync().merge_peer_state_prepared(&req, &prepared, &[]).await.unwrap();
 
         assert_expected_entries_and_states(&db, &scenario.name, &scenario.expected).await;
         assert_expected_graph_and_tombstones(&db, &scenario.name, &scenario.expected).await;

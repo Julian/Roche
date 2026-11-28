@@ -651,9 +651,10 @@ impl SyncRepo<'_> {
         let generator_entry_refs =
             collect_missing_generator_entry_ids(&present_ids, collection_generators);
         if !generator_entry_refs.is_empty() {
-            let Some((extra_gen, used_gen)) = Self::fetch_referenced_entries_any_seq(
+            let Some((extra_gen, used_gen)) = Self::fetch_referenced_entries_in_tx(
                 conn,
                 &generator_entry_refs,
+                None,
                 remaining_stub_budget,
             )
             .await?
@@ -677,10 +678,10 @@ impl SyncRepo<'_> {
             comparisons,
         );
         if !missing_refs.is_empty() {
-            let Some(extra) = Self::fetch_future_referenced_entries(
+            let Some((extra, _)) = Self::fetch_referenced_entries_in_tx(
                 conn,
                 &missing_refs,
-                cutoff_seq,
+                Some(cutoff_seq),
                 remaining_stub_budget,
             )
             .await?
@@ -772,11 +773,16 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    /// Fetches entries in `candidate_ids` regardless of `sync_seq`, used to bundle active
-    /// generator targets and collections alongside `collection_generators` deltas.
-    async fn fetch_referenced_entries_any_seq(
+    /// Fetches referenced entries in `candidate_ids`, optionally restricted to `sync_seq > cutoff`
+    /// when `min_sync_seq` is `Some(cutoff)`.
+    ///
+    /// When `stub_budget` is `Some(max_bytes)` and the required stubs exceed `max_bytes`, returns
+    /// `Ok(None)` immediately so the caller can shrink `cutoff_seq` and retry without omitting
+    /// referenced entries.
+    async fn fetch_referenced_entries_in_tx(
         conn: &mut SqliteConnection,
         candidate_ids: &[String],
+        min_sync_seq: Option<i64>,
         stub_budget: Option<usize>,
     ) -> Result<Option<(Vec<RawSyncEntryRow>, usize)>> {
         let mut out = Vec::new();
@@ -785,8 +791,12 @@ impl SyncRepo<'_> {
             let mut qb = QueryBuilder::<Sqlite>::new(concat!(
                 "SELECT ",
                 sync_entry_columns!(),
-                " FROM entries WHERE id IN ("
+                " FROM entries WHERE "
             ));
+            if let Some(cutoff_seq) = min_sync_seq {
+                qb.push("sync_seq > ").push_bind(cutoff_seq).push(" AND ");
+            }
+            qb.push("id IN (");
             push_bound_id_list(&mut qb, chunk);
             qb.push(concat!(") AND ", exclude_dynamic_or_system_collection_sql!()));
             let rows: Vec<RawSyncEntryRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
@@ -804,44 +814,6 @@ impl SyncRepo<'_> {
             }
         }
         Ok(Some((out, used)))
-    }
-
-    /// Fetches all entries in `candidate_ids` with `sync_seq > cutoff_seq`.
-    /// When `stub_budget` is `Some(max_bytes)` and the required stubs exceed `max_bytes`, returns
-    /// `Ok(None)` immediately so the caller can shrink `cutoff_seq` and retry without omitting
-    /// referenced entries.
-    async fn fetch_future_referenced_entries(
-        conn: &mut SqliteConnection,
-        candidate_ids: &[String],
-        cutoff_seq: i64,
-        stub_budget: Option<usize>,
-    ) -> Result<Option<Vec<RawSyncEntryRow>>> {
-        let mut out = Vec::new();
-        let mut used = 0usize;
-        for chunk in candidate_ids.chunks(SQLITE_BIND_CHUNK) {
-            let mut qb = QueryBuilder::<Sqlite>::new(concat!(
-                "SELECT ",
-                sync_entry_columns!(),
-                " FROM entries WHERE sync_seq > "
-            ));
-            qb.push_bind(cutoff_seq).push(" AND id IN (");
-            push_bound_id_list(&mut qb, chunk);
-            qb.push(concat!(") AND ", exclude_dynamic_or_system_collection_sql!()));
-            let rows: Vec<RawSyncEntryRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
-            for row in rows {
-                let est = 256usize
-                    .saturating_add(row.title.len())
-                    .saturating_add(row.summary.as_deref().map_or(0, str::len))
-                    .saturating_add(row.creators_json.len())
-                    .saturating_add(row.metadata_json.len());
-                used = used.saturating_add(est);
-                if stub_budget.is_some_and(|budget| used > budget) {
-                    return Ok(None);
-                }
-                out.push(row);
-            }
-        }
-        Ok(Some(out))
     }
 
     async fn hydrate_outgoing_entries(

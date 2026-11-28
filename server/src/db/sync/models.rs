@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use roche_core::boards::{BoardOrderMode, BoardType};
+use roche_core::boards::{BoardOrderMode, BoardSourceSpec, BoardType};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -433,6 +433,129 @@ impl PreparedSyncEntry {
             .filter(|s| !s.is_empty())
             .and_then(|u| crate::util::url_guard::parse_public_url(u).ok().map(String::from));
         Self::from_sanitized_fields(rec, parsed_url, clean_html, clean_summary, clean_thumb)
+    }
+}
+
+/// Incoming board snapshot item whose URLs, summary excerpt, and `self_text_html` have already
+/// been validated and sanitized outside the SQLite write transaction.
+#[derive(Debug, Clone)]
+pub struct PreparedSyncBoardItem {
+    pub external_id: String,
+    pub rank: i64,
+    pub title: String,
+    pub url: String,
+    pub discussion_url: Option<String>,
+    pub author: Option<String>,
+    pub domain: Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub score: Option<i64>,
+    pub comment_count: Option<i64>,
+    pub summary: Option<String>,
+    pub self_text_html: Option<String>,
+    pub metadata_json: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+impl PreparedSyncBoardItem {
+    /// Constructs a pre-sanitized board snapshot item from validated URLs and cleaned HTML/summary,
+    /// returning `None` if `external_id` or `title` is blank.
+    #[must_use]
+    pub fn from_sanitized_fields(
+        item: SyncBoardItemRecord,
+        url: String,
+        discussion_url: Option<String>,
+        summary: Option<String>,
+        self_text_html: Option<String>,
+    ) -> Option<Self> {
+        let external_id = item.external_id.trim().to_owned();
+        let title = item.title.trim().to_owned();
+        if external_id.is_empty() || title.is_empty() {
+            return None;
+        }
+        let metadata_json =
+            if item.metadata_json.trim().is_empty() { "{}".to_owned() } else { item.metadata_json };
+        Some(Self {
+            external_id,
+            rank: item.rank,
+            title,
+            url,
+            discussion_url,
+            author: item.author,
+            domain: item.domain,
+            published_at: item.published_at,
+            score: item.score,
+            comment_count: item.comment_count,
+            summary,
+            self_text_html,
+            metadata_json,
+            fetched_at: item.fetched_at,
+        })
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_pre_cleaned_record(item: SyncBoardItemRecord) -> Option<Self> {
+        let parsed_url = crate::util::url_guard::parse_public_url(&item.url).ok()?;
+        let clean_disc = item
+            .discussion_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|u| crate::util::url_guard::parse_public_url(u).ok().map(String::from));
+        let clean_summary =
+            item.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let clean_self_text =
+            item.self_text_html.as_deref().filter(|h| !h.trim().is_empty()).map(str::to_owned);
+        Self::from_sanitized_fields(
+            item,
+            parsed_url.to_string(),
+            clean_disc,
+            clean_summary,
+            clean_self_text,
+        )
+    }
+}
+
+/// Incoming peer sync board whose source config and snapshot items have already been validated and
+/// sanitized off the SQLite write lock.
+#[derive(Debug, Clone)]
+pub struct PreparedSyncBoard {
+    pub record: SyncBoardRecord,
+    pub spec: BoardSourceSpec,
+    pub canon_source_url: String,
+    pub snapshot_items: Option<Vec<PreparedSyncBoardItem>>,
+}
+
+impl PreparedSyncBoard {
+    #[must_use]
+    pub fn from_sanitized_fields(
+        mut record: SyncBoardRecord,
+        spec: BoardSourceSpec,
+        snapshot_items: Option<Vec<PreparedSyncBoardItem>>,
+    ) -> Self {
+        let canon_source_url = canonicalize_sync_url(&spec.source_url);
+        record.adapter_type = spec.adapter_type;
+        record.source_key.clone_from(&spec.source_key);
+        record.source_url.clone_from(&spec.source_url);
+        record.source_config_json.clone_from(&spec.source_config_json);
+        record.snapshot_items = None;
+        Self { record, spec, canon_source_url, snapshot_items }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_pre_cleaned_record(mut record: SyncBoardRecord) -> Option<Self> {
+        let spec = BoardSourceSpec::validate_config(
+            record.adapter_type,
+            &record.source_key,
+            &record.source_url,
+            &record.source_config_json,
+        )
+        .ok()?;
+        let snapshot_items = record.snapshot_items.take().map(|items| {
+            items.into_iter().filter_map(PreparedSyncBoardItem::from_pre_cleaned_record).collect()
+        });
+        Some(Self::from_sanitized_fields(record, spec, snapshot_items))
     }
 }
 

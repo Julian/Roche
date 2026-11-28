@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, SubsecRound, Utc};
+use roche_core::crdt::{lww_incoming_wins, tombstone_beats_record};
 use sqlx::SqliteConnection;
 
 use super::super::{
@@ -311,37 +312,6 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    async fn check_and_clear_feed_tombstones_in_tx(
-        conn: &mut SqliteConnection,
-        nat_key: &str,
-        incoming_id: &str,
-        effective_hlc: &str,
-    ) -> Result<bool> {
-        let mut keys = vec![nat_key];
-        if !incoming_id.is_empty() && incoming_id != nat_key {
-            keys.push(incoming_id);
-        }
-        let mut stale_keys = Vec::new();
-        for key in keys {
-            let tomb_hlc: Option<String> = sqlx::query_scalar(
-                "SELECT hlc FROM sync_tombstones WHERE entity_type = 'feed' AND natural_key = ? LIMIT 1",
-            )
-            .bind(key)
-            .fetch_optional(&mut *conn)
-            .await?;
-            if let Some(hlc) = tomb_hlc {
-                if hlc.as_str() >= effective_hlc {
-                    return Ok(true);
-                }
-                stale_keys.push(key);
-            }
-        }
-        for stale in stale_keys {
-            Self::clear_tombstone(&mut *conn, ActivityEntityType::Feed, stale).await?;
-        }
-        Ok(false)
-    }
-
     async fn merge_single_feed_entry_in_tx(
         tx: &mut WriteTx<'_>,
         prep: &PreparedSyncEntry,
@@ -373,10 +343,10 @@ impl SyncRepo<'_> {
         let effective_hlc = if entry_hlc > fs_hlc { &entry_hlc } else { &fs_hlc };
 
         let incoming_id = rec.id.trim();
-        if Self::check_and_clear_feed_tombstones_in_tx(
+        if Self::check_and_clear_any_tombstone_in_tx(
             tx.conn(),
-            &nat_key,
-            incoming_id,
+            ActivityEntityType::Feed,
+            &[&nat_key, incoming_id],
             effective_hlc,
         )
         .await?
@@ -542,7 +512,7 @@ impl SyncRepo<'_> {
         poll_newer: bool,
         now: DateTime<Utc>,
     ) -> Result<FeedConfigMergeOutcome> {
-        let config_newer = fields.fs_hlc.as_str() > existing.hlc.as_str();
+        let config_newer = lww_incoming_wins(&fields.fs_hlc, &existing.hlc);
         let merged_type = if config_newer { fs.source_type } else { existing.source_type };
         let target_kind = entry_kind_for_feed_type(merged_type);
         let kind_mismatch = existing.entry_kind != target_kind;
@@ -774,7 +744,7 @@ impl SyncRepo<'_> {
 
         let local_id = if let Some(existing_tag) = found {
             let local_id = existing_tag.id.clone();
-            if tag_input.entry_hlc.as_str() > existing_tag.hlc.as_str() {
+            if lww_incoming_wins(&tag_input.entry_hlc, &existing_tag.hlc) {
                 Self::update_existing_tag_in_tx(tx, existing_tag, tag_input, ctx).await?;
             }
             local_id
@@ -1151,26 +1121,30 @@ impl SyncRepo<'_> {
         let exact_suffix = format!("\0{item_url}");
 
         let mut suppressed = false;
-        for tomb in item_tombs {
-            let tk = &tomb.natural_key;
-            if tk != &nat_feed && tk != &nat_manual && !tk.ends_with(&exact_suffix) {
+        let mut stale_exact_keys: Vec<&str> = Vec::new();
+        for tomb in &item_tombs {
+            let tk = tomb.natural_key.as_str();
+            if tk != nat_feed && tk != nat_manual && !tk.ends_with(&exact_suffix) {
                 continue;
             }
-            let exact_scope = tk == &nat_feed
-                || (resolved_feed_url.is_none() && tk == &nat_manual)
+            let exact_scope = tk == nat_feed
+                || (resolved_feed_url.is_none() && tk == nat_manual)
                 || (!rec_id.is_empty() && deterministic_entity_uuid("item", tk) == rec_id);
             let legacy_feed_fallback =
                 resolved_feed_url.is_none() && is_active_inbox && rec_id != det_manual_id;
             if !exact_scope && !legacy_feed_fallback {
                 continue;
             }
-            if max_inc_hlc <= tomb.hlc.as_str() {
+            if tombstone_beats_record(&tomb.hlc, max_inc_hlc) {
                 suppressed = true;
             } else if exact_scope {
-                Self::clear_tombstone(tx, ActivityEntityType::Item, tk).await?;
+                stale_exact_keys.push(tk);
             }
         }
         if !suppressed {
+            for stale in stale_exact_keys {
+                Self::clear_tombstone(tx, ActivityEntityType::Item, stale).await?;
+            }
             return Ok(ItemTombstoneAction::Allow);
         }
         // Suppress item resurrection; if pure reader item with no catalog metadata, skip entirely
@@ -1477,7 +1451,7 @@ impl SyncRepo<'_> {
             return Ok(false);
         };
 
-        let inc_newer = target.entry_hlc > existing.hlc.as_str();
+        let inc_newer = lww_incoming_wins(target.entry_hlc, &existing.hlc);
         let (merged, changed, authority) = compute_merged_entry_row(&existing, prep, target);
         if changed {
             sqlx::query(
@@ -1601,7 +1575,7 @@ fn compute_merged_entry_row(
     target: &WorkMergeTarget<'_>,
 ) -> (ExistingEntryRow, bool, EditMergeAuthority) {
     let rec = &prep.record;
-    let inc_newer = target.entry_hlc > existing.hlc.as_str();
+    let inc_newer = lww_incoming_wins(target.entry_hlc, &existing.hlc);
     let ex_edit = roche_core::crdt::extract_entry_edited_hlc(&existing.metadata_json);
     let inc_edit = roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref());
     let authority = match (ex_edit.as_deref(), inc_edit) {
