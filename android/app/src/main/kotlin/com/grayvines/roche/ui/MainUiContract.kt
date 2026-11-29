@@ -104,16 +104,20 @@ data class ActiveRankSessionUiState(
     val focusEntryId: String? = null,
     val roundIndex: Int = 0,
     val roundCap: Int = MAX_FOCUSED_RANK_ROUNDS,
+    val skipCount: Int = 0,
     val targetClusterSize: Int = EpRankingEngine.MAX_K_DEFAULT,
     val loadedMaxK: Int = targetClusterSize,
     val collectionMemberCount: Int = EpRankingEngine.MAX_K_DEFAULT,
     val cluster: List<RankClusterCandidate> = emptyList(),
     val judgedClusters: List<Set<String>> = emptyList(),
     val skippedOpponents: Set<String> = emptySet(),
+    val skippedClusters: List<Set<String>> = emptyList(),
     val excludedOpponents: Set<String> = emptySet(),
     val history: List<RankRoundUndoStep> = emptyList(),
     val settlement: RankSettlementSummary? = null,
     val provisionalRank: ProvisionalFocusRank? = null,
+    val inlineNotice: String? = null,
+    val inlineNoticeSequence: Long = 0L,
 )
 
 internal fun ActiveRankSessionUiState.maxSelectableClusterSize(): Int =
@@ -700,6 +704,8 @@ sealed interface MainAction {
     data object CloseDrawNoteDialog : CatalogUi
 
     data object CloseRankSession : CatalogUi
+
+    data object DismissRankInlineNotice : CatalogUi
 
     data class SetCollectionGeneratorEnabled(
         val collectionIdOrSlug: String,

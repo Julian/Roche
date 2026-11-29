@@ -367,7 +367,7 @@ private fun resolveZoneWithinBucket(
     return RankDropTarget(bucketIndex, zone)
 }
 
-private const val DROP_EDGE_THRESHOLD = 0.28f
+private const val DROP_EDGE_THRESHOLD = 0.33f
 private const val DROP_MIDPOINT = 0.5f
 
 internal data class RankBoardRowState(

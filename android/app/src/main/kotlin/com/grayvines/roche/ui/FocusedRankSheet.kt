@@ -4,11 +4,11 @@ package com.grayvines.roche.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -35,14 +36,15 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,23 +56,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -87,9 +89,7 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ranking.RankDropTarget
 import com.grayvines.roche.ranking.RankDropZone
-import com.grayvines.roche.ranking.resolveRankDropTarget
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -98,33 +98,6 @@ import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
-
-private data class CardRootBounds(
-    val left: Float,
-    val top: Float,
-    val widthPx: Int,
-    val heightPx: Int,
-)
-
-private data class ActiveRankDragState(
-    val candidate: RankClusterCandidate,
-    val sourceBucketIndex: Int,
-    val startLeftInRoot: Float,
-    val startTopInRoot: Float,
-    val widthPx: Int,
-    val heightPx: Int,
-    val frozenBucketBounds: List<Pair<Float, Float>> = emptyList(),
-    val deltaX: Float = 0f,
-    val deltaY: Float = 0f,
-    val dropTarget: RankDropTarget? = null,
-)
-
-private data class RankCardDragHandlers(
-    val onStart: (RankClusterCandidate, Int) -> Unit,
-    val onDrag: (Offset) -> Unit,
-    val onEnd: () -> Unit,
-    val onCancel: () -> Unit,
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,16 +111,13 @@ internal fun FocusedRankBottomSheet(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         )
-    var isDraggingCard by remember { mutableStateOf(false) }
     val settlement = session.settlement
-    LaunchedEffect(settlement != null) {
-        if (settlement != null) isDraggingCard = false
-    }
 
     ModalBottomSheet(
         onDismissRequest = { onAction(MainAction.CloseRankSession) },
         sheetState = sheetState,
-        sheetGesturesEnabled = !isDraggingCard,
+        sheetGesturesEnabled = settlement != null,
+        dragHandle = settlement?.let { { BottomSheetDefaults.DragHandle() } },
         containerColor = colors.surface,
     ) {
         if (settlement != null) {
@@ -159,7 +129,6 @@ internal fun FocusedRankBottomSheet(
         } else {
             ActiveClusterRankBody(
                 session = session,
-                onDragActiveChange = { isDraggingCard = it },
                 onAction = onAction,
             )
         }
@@ -451,65 +420,162 @@ private fun rankBoardStateSaver(
     )
 
 @Composable
-private fun ActiveClusterRankBody(
+internal fun ActiveClusterRankBody(
     session: ActiveRankSessionUiState,
-    onDragActiveChange: (Boolean) -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val clusterKey =
-        remember(session.roundIndex, session.cluster) { session.cluster.map { it.entryId } }
+        remember(session.roundIndex, session.skipCount, session.cluster) {
+            session.cluster.map { it.entryId }
+        }
     val boardSaver = remember(session.cluster) { rankBoardStateSaver(session.cluster) }
     var board by
-        rememberSaveable(session.roundIndex, clusterKey, stateSaver = boardSaver) {
+        rememberSaveable(
+            session.roundIndex,
+            session.skipCount,
+            clusterKey,
+            stateSaver = boardSaver,
+        ) {
             val init = RankBoardState.fromCandidates(session.cluster)
             mutableStateOf(init.resizeTo(session.targetClusterSize, session.focusEntryId))
         }
-    var activeDrag by
-        remember(session.roundIndex, clusterKey) { mutableStateOf<ActiveRankDragState?>(null) }
-    LaunchedEffect(activeDrag != null) { onDragActiveChange(activeDrag != null) }
-    val provisionalRank = session.provisionalRank
+    val scrollState = rememberScrollState()
+    val commitBoard: (RankBoardState) -> Unit = { next ->
+        if (session.inlineNotice != null) {
+            onAction(MainAction.DismissRankInlineNotice)
+        }
+        applyBoardChangeWithSizeSync(session, board, next, { b -> board = b }, onAction)
+    }
+    val dragController = rememberRankDragController(board = board, onCommitBoard = commitBoard)
+    LaunchedEffect(session.roundIndex, session.skipCount, clusterKey) {
+        dragController.resetForBoard(board)
+        scrollState.scrollTo(0)
+    }
+    LaunchedEffect(board) { dragController.pruneStaleBounds(board) }
 
+    ActiveClusterRankScaffold(
+        session = session,
+        board = board,
+        scrollState = scrollState,
+        dragController = dragController,
+        visibleNotice = session.inlineNotice,
+        onDismissNotice = { onAction(MainAction.DismissRankInlineNotice) },
+        onBoardChange = { next ->
+            dragController.clearActiveDrag()
+            commitBoard(next)
+        },
+        onSelectClusterSize = { targetK ->
+            dragController.clearActiveDrag()
+            applyClusterSizeSelection(
+                session,
+                board,
+                targetK,
+                { board = board.resizeTo(it, session.focusEntryId) },
+                onAction,
+            )
+        },
+        onToggleTieAll = {
+            dragController.clearActiveDrag()
+            if (session.inlineNotice != null) {
+                onAction(MainAction.DismissRankInlineNotice)
+            }
+            board = board.toggleTieAll()
+        },
+        onAction = onAction,
+    )
+}
+
+@Composable
+private fun ActiveClusterRankScaffold(
+    session: ActiveRankSessionUiState,
+    board: RankBoardState,
+    scrollState: ScrollState,
+    dragController: RankBoardDragController,
+    visibleNotice: String?,
+    onDismissNotice: () -> Unit,
+    onBoardChange: (RankBoardState) -> Unit,
+    onSelectClusterSize: (Int) -> Unit,
+    onToggleTieAll: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("focused_rank_sheet")) {
         val isWide = maxWidth >= RANK_WIDE_BREAKPOINT
         val hPad = if (isWide) 20.dp else 16.dp
         Column(modifier = Modifier.fillMaxWidth()) {
-            ClusterRankHeader(session, provisionalRank, hPad) {
+            ClusterRankHeader(session, session.provisionalRank, hPad) {
                 dispatchDonePlacingAction(session, onAction)
             }
             HorizontalDivider(color = colors.border, thickness = 1.dp)
             ClusterRankBoardScrollArea(
                 session = session,
                 board = board,
+                scrollState = scrollState,
+                dragController = dragController,
                 isWide = isWide,
                 horizontalPad = hPad,
-                activeDrag = activeDrag,
-                onActiveDragChange = { next ->
-                    activeDrag = next
-                    onDragActiveChange(next != null)
-                },
-                onBoardChange = {
-                    applyBoardChangeWithSizeSync(session, board, it, { b -> board = b }, onAction)
-                },
-                onSelectClusterSize = { targetK ->
-                    applyClusterSizeSelection(
-                        session,
-                        board,
-                        targetK,
-                        { board = board.resizeTo(it, session.focusEntryId) },
-                        onAction,
-                    )
-                },
+                onBoardChange = onBoardChange,
+                onSelectClusterSize = onSelectClusterSize,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            if (visibleNotice != null) {
+                key(session.inlineNoticeSequence) {
+                    RankInlineNoticeBanner(
+                        message = visibleNotice,
+                        horizontalPad = hPad,
+                        onDismiss = onDismissNotice,
+                    )
+                }
+            }
             HorizontalDivider(color = colors.border, thickness = 1.dp)
             ClusterRankFooter(
                 board = board,
                 canUndo = session.history.isNotEmpty(),
                 horizontalPad = hPad,
-                onToggleTieAll = { board = board.toggleTieAll() },
+                onToggleTieAll = onToggleTieAll,
                 onAction = onAction,
             )
         }
+    }
+}
+
+@Composable
+private fun RankInlineNoticeBanner(
+    message: String,
+    horizontalPad: Dp,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(colors.accentEcru.copy(alpha = 0.10f))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Dismiss notice",
+                    onClick = onDismiss,
+                )
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(horizontal = horizontalPad, vertical = 9.dp)
+                .testTag("rank_inline_notice"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            color = colors.textPrimary,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "OK",
+            color = colors.accentBlue,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -518,18 +584,36 @@ private fun ActiveClusterRankBody(
 private fun ClusterRankBoardScrollArea(
     session: ActiveRankSessionUiState,
     board: RankBoardState,
+    scrollState: ScrollState,
+    dragController: RankBoardDragController,
     isWide: Boolean,
     horizontalPad: Dp,
-    activeDrag: ActiveRankDragState?,
-    onActiveDragChange: (ActiveRankDragState?) -> Unit,
     onBoardChange: (RankBoardState) -> Unit,
     onSelectClusterSize: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val maxSelectableK = session.maxSelectableClusterSize()
+    var viewportBoundsInRoot by remember { mutableStateOf(0f to 0f) }
+    val allowDirectCardDrag by
+        remember(scrollState) {
+            derivedStateOf {
+                scrollState.maxValue == 0 || scrollState.maxValue == Int.MAX_VALUE
+            }
+        }
+    RankBoardEdgeAutoScroller(
+        scrollState = scrollState,
+        viewportBoundsInRoot = { viewportBoundsInRoot },
+        dragController = dragController,
+    )
     Column(
         modifier =
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState(), enabled = activeDrag == null)
+            modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    val top = coords.positionInRoot().y
+                    viewportBoundsInRoot = top to top + coords.size.height
+                }
+                .verticalScroll(scrollState, enabled = dragController.activeDrag == null)
                 .padding(horizontal = horizontalPad, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -547,8 +631,8 @@ private fun ClusterRankBoardScrollArea(
             board = board,
             focusEntryId = session.focusEntryId,
             isWide = isWide,
-            activeDrag = activeDrag,
-            onActiveDragChange = onActiveDragChange,
+            allowDirectCardDrag = allowDirectCardDrag,
+            dragController = dragController,
             onBoardChange = onBoardChange,
         )
         if (board.excluded.isNotEmpty()) {
@@ -561,6 +645,65 @@ private fun ClusterRankBoardScrollArea(
         }
     }
 }
+
+@Composable
+private fun RankBoardEdgeAutoScroller(
+    scrollState: ScrollState,
+    viewportBoundsInRoot: () -> Pair<Float, Float>,
+    dragController: RankBoardDragController,
+) {
+    val isDragging = dragController.activeDrag != null
+    val density = LocalDensity.current
+    LaunchedEffect(isDragging, scrollState, dragController) {
+        if (isDragging) {
+            runEdgeAutoScrollLoop(
+                scrollState = scrollState,
+                viewportBoundsInRoot = viewportBoundsInRoot,
+                dragController = dragController,
+                edgeZonePx = with(density) { AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                maxSpeedPxPerSec = with(density) { AUTO_SCROLL_MAX_DP_PER_SEC.dp.toPx() },
+            )
+        }
+    }
+}
+
+private suspend fun runEdgeAutoScrollLoop(
+    scrollState: ScrollState,
+    viewportBoundsInRoot: () -> Pair<Float, Float>,
+    dragController: RankBoardDragController,
+    edgeZonePx: Float,
+    maxSpeedPxPerSec: Float,
+) {
+    var lastFrameNanos = 0L
+    while (dragController.activeDrag != null) {
+        val frameNanos = withFrameNanos { it }
+        val dtSec = computeAutoScrollDeltaSec(lastFrameNanos, frameNanos)
+        lastFrameNanos = frameNanos
+        val drag = dragController.activeDrag ?: break
+        val (vpTop, vpBottom) = viewportBoundsInRoot()
+        val speed =
+            computeEdgeAutoScrollVelocity(
+                cardCenterY = drag.currentCenterY,
+                viewportTop = vpTop,
+                viewportBottom = vpBottom,
+                edgeZonePx = edgeZonePx,
+                maxSpeedPxPerSec = maxSpeedPxPerSec,
+            )
+        if (speed != 0f && dtSec > 0f && scrollState.maxValue in 1 until Int.MAX_VALUE) {
+            val consumed = scrollState.scrollBy(speed * dtSec)
+            if (consumed != 0f) {
+                dragController.onAutoScrolled(consumed)
+            }
+        }
+    }
+}
+
+private fun computeAutoScrollDeltaSec(lastFrameNanos: Long, frameNanos: Long): Float =
+    if (lastFrameNanos == 0L) {
+        0f
+    } else {
+        ((frameNanos - lastFrameNanos) / NANOS_PER_SECOND).coerceIn(0f, MAX_AUTO_SCROLL_DT_SEC)
+    }
 
 private fun applyBoardChangeWithSizeSync(
     session: ActiveRankSessionUiState,
@@ -879,7 +1022,7 @@ private fun ClusterRankHeader(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .padding(start = horizontalPad, end = horizontalPad, bottom = 12.dp),
+                .padding(start = horizontalPad, end = horizontalPad, top = 16.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top,
     ) {
@@ -1021,22 +1164,12 @@ private fun DraggableRankBoard(
     board: RankBoardState,
     focusEntryId: String?,
     isWide: Boolean,
-    activeDrag: ActiveRankDragState?,
-    onActiveDragChange: (ActiveRankDragState?) -> Unit,
+    allowDirectCardDrag: Boolean,
+    dragController: RankBoardDragController,
     onBoardChange: (RankBoardState) -> Unit,
 ) {
-    val bucketBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
-    val cardBounds = remember { mutableStateMapOf<String, CardRootBounds>() }
     var boardOrigin by remember { mutableStateOf(Offset.Zero) }
-    val dragHandlers =
-        rememberRankDragHandlers(
-            board = board,
-            activeDrag = activeDrag,
-            bucketBounds = bucketBounds,
-            cardBounds = cardBounds,
-            onActiveDragChange = onActiveDragChange,
-            onBoardChange = onBoardChange,
-        )
+    val activeDrag = dragController.activeDrag
 
     Box(
         modifier =
@@ -1048,16 +1181,15 @@ private fun DraggableRankBoard(
             board = board,
             focusEntryId = focusEntryId,
             isWide = isWide,
+            allowDirectCardDrag = allowDirectCardDrag,
             activeDrag = activeDrag,
-            onBucketPositioned = { bIdx, top, bottom -> bucketBounds[bIdx] = top to bottom },
-            onCardPositioned = { entryId, bounds -> cardBounds[entryId] = bounds },
-            dragHandlers = dragHandlers,
+            dragController = dragController,
             onBoardChange = onBoardChange,
         )
         if (activeDrag != null) {
             FloatingDraggedRankCard(
                 drag = activeDrag,
-                boardOrigin = boardOrigin,
+                boardOriginProvider = { boardOrigin },
                 isFocused = activeDrag.candidate.entryId == focusEntryId,
             )
         }
@@ -1065,94 +1197,13 @@ private fun DraggableRankBoard(
 }
 
 @Composable
-private fun rememberRankDragHandlers(
-    board: RankBoardState,
-    activeDrag: ActiveRankDragState?,
-    bucketBounds: Map<Int, Pair<Float, Float>>,
-    cardBounds: Map<String, CardRootBounds>,
-    onActiveDragChange: (ActiveRankDragState?) -> Unit,
-    onBoardChange: (RankBoardState) -> Unit,
-): RankCardDragHandlers {
-    val haptic = LocalHapticFeedback.current
-    val currentBoard by rememberUpdatedState(board)
-    val currentDrag by rememberUpdatedState(activeDrag)
-    return remember(haptic) {
-        RankCardDragHandlers(
-            onStart = { candidate, bIdx ->
-                cardBounds[candidate.entryId]?.let { bounds ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val frozenBounds =
-                        currentBoard.buckets.indices.mapNotNull { idx -> bucketBounds[idx] }
-                    onActiveDragChange(
-                        ActiveRankDragState(
-                            candidate = candidate,
-                            sourceBucketIndex = bIdx,
-                            startLeftInRoot = bounds.left,
-                            startTopInRoot = bounds.top,
-                            widthPx = bounds.widthPx,
-                            heightPx = bounds.heightPx,
-                            frozenBucketBounds = frozenBounds,
-                        )
-                    )
-                }
-            },
-            onDrag = { delta ->
-                currentDrag?.let { drag ->
-                    val next = advanceRankDragState(drag, delta, currentBoard, bucketBounds)
-                    if (next.dropTarget != drag.dropTarget && next.dropTarget != null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                    onActiveDragChange(next)
-                }
-            },
-            onEnd = {
-                val drag = currentDrag
-                onActiveDragChange(null)
-                drag?.dropTarget?.let { target ->
-                    onBoardChange(currentBoard.dropOnto(drag.candidate.entryId, target))
-                }
-            },
-            onCancel = { onActiveDragChange(null) },
-        )
-    }
-}
-
-private fun advanceRankDragState(
-    drag: ActiveRankDragState,
-    delta: Offset,
-    board: RankBoardState,
-    bucketBounds: Map<Int, Pair<Float, Float>>,
-): ActiveRankDragState {
-    val nextDeltaY = drag.deltaY + delta.y
-    val centerY = drag.startTopInRoot + drag.heightPx * 0.5f + nextDeltaY
-    val orderedBounds =
-        if (drag.frozenBucketBounds.size == board.buckets.size) {
-            drag.frozenBucketBounds
-        } else {
-            board.buckets.indices.mapNotNull { idx -> bucketBounds[idx] }
-        }
-    val nextTarget =
-        if (orderedBounds.size == board.buckets.size) {
-            resolveRankDropTarget(centerY, drag.sourceBucketIndex, orderedBounds)
-        } else {
-            null
-        }
-    return drag.copy(
-        deltaX = drag.deltaX + delta.x,
-        deltaY = nextDeltaY,
-        dropTarget = nextTarget,
-    )
-}
-
-@Composable
 private fun RankBucketsColumn(
     board: RankBoardState,
     focusEntryId: String?,
     isWide: Boolean,
+    allowDirectCardDrag: Boolean,
     activeDrag: ActiveRankDragState?,
-    onBucketPositioned: (Int, Float, Float) -> Unit,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onBoardChange: (RankBoardState) -> Unit,
 ) {
     Column(
@@ -1173,11 +1224,10 @@ private fun RankBucketsColumn(
                 canExcludeAny = board.size > EpRankingEngine.MIN_K,
                 focusEntryId = focusEntryId,
                 isWide = isWide,
+                allowDirectCardDrag = allowDirectCardDrag,
                 draggedEntryId = activeDrag?.candidate?.entryId,
                 dropZone = activeDrag?.dropTarget?.takeIf { it.bucketIndex == bIdx }?.zone,
-                onBucketPositioned = onBucketPositioned,
-                onCardPositioned = onCardPositioned,
-                dragHandlers = dragHandlers,
+                dragController = dragController,
                 onMoveUp = { id -> onBoardChange(board.moveUp(id)) },
                 onMoveDown = { id -> onBoardChange(board.moveDown(id)) },
                 onToggleTie = { id -> onBoardChange(board.toggleTieWithAbove(id)) },
@@ -1197,11 +1247,10 @@ private fun RankBucketRow(
     canExcludeAny: Boolean,
     focusEntryId: String?,
     isWide: Boolean,
+    allowDirectCardDrag: Boolean,
     draggedEntryId: String?,
     dropZone: RankDropZone?,
-    onBucketPositioned: (Int, Float, Float) -> Unit,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onMoveUp: (String) -> Unit,
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
@@ -1215,7 +1264,7 @@ private fun RankBucketRow(
         modifier =
             Modifier.fillMaxWidth().onGloballyPositioned { coords ->
                 val top = coords.positionInRoot().y
-                onBucketPositioned(bucketIndex, top, top + coords.size.height)
+                dragController.reportBucketBounds(bucketIndex, top, top + coords.size.height)
             }
     ) {
         Row(
@@ -1232,9 +1281,9 @@ private fun RankBucketRow(
                 canExcludeAny,
                 focusEntryId,
                 isWide,
+                allowDirectCardDrag,
                 draggedEntryId,
-                onCardPositioned,
-                dragHandlers,
+                dragController,
                 onMoveUp,
                 onMoveDown,
                 onToggleTie,
@@ -1288,9 +1337,9 @@ private fun RankBucketCardsArea(
     canExcludeAny: Boolean,
     focusEntryId: String?,
     isWide: Boolean,
+    allowDirectCardDrag: Boolean,
     draggedEntryId: String?,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onMoveUp: (String) -> Unit,
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
@@ -1305,9 +1354,9 @@ private fun RankBucketCardsArea(
             totalBuckets,
             canExcludeAny,
             focusEntryId,
+            allowDirectCardDrag,
             draggedEntryId,
-            onCardPositioned,
-            dragHandlers,
+            dragController,
             onMoveUp,
             onMoveDown,
             onToggleTie,
@@ -1322,9 +1371,9 @@ private fun RankBucketCardsArea(
             totalBuckets,
             canExcludeAny,
             focusEntryId,
+            allowDirectCardDrag,
             draggedEntryId,
-            onCardPositioned,
-            dragHandlers,
+            dragController,
             onMoveUp,
             onMoveDown,
             onToggleTie,
@@ -1342,9 +1391,9 @@ private fun SideBySideBucketCards(
     totalBuckets: Int,
     canExcludeAny: Boolean,
     focusEntryId: String?,
+    allowDirectCardDrag: Boolean,
     draggedEntryId: String?,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onMoveUp: (String) -> Unit,
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
@@ -1359,26 +1408,28 @@ private fun SideBySideBucketCards(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowPair.forEach { (iIdx, candidate) ->
-                    val isFocus = candidate.entryId == focusEntryId
-                    RankCandidateCard(
-                        candidate,
-                        bucketIndex,
-                        iIdx,
-                        startFlatIndex + iIdx,
-                        bucket.size,
-                        totalBuckets,
-                        isFocus,
-                        canExcludeAny && !isFocus,
-                        true,
-                        candidate.entryId == draggedEntryId,
-                        onCardPositioned,
-                        dragHandlers,
-                        { onMoveUp(candidate.entryId) },
-                        { onMoveDown(candidate.entryId) },
-                        { onToggleTie(candidate.entryId) },
-                        { onExclude(candidate.entryId) },
-                        Modifier.weight(1f),
-                    )
+                    key(candidate.entryId) {
+                        val isFocus = candidate.entryId == focusEntryId
+                        RankCandidateCard(
+                            candidate,
+                            bucketIndex,
+                            iIdx,
+                            startFlatIndex + iIdx,
+                            bucket.size,
+                            totalBuckets,
+                            isFocus,
+                            canExcludeAny && !isFocus,
+                            true,
+                            allowDirectCardDrag,
+                            candidate.entryId == draggedEntryId,
+                            dragController,
+                            { onMoveUp(candidate.entryId) },
+                            { onMoveDown(candidate.entryId) },
+                            { onToggleTie(candidate.entryId) },
+                            { onExclude(candidate.entryId) },
+                            Modifier.weight(1f),
+                        )
+                    }
                 }
                 if (rowPair.size == 1) Spacer(modifier = Modifier.weight(1f))
             }
@@ -1394,9 +1445,9 @@ private fun StackedBucketCards(
     totalBuckets: Int,
     canExcludeAny: Boolean,
     focusEntryId: String?,
+    allowDirectCardDrag: Boolean,
     draggedEntryId: String?,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onMoveUp: (String) -> Unit,
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
@@ -1405,26 +1456,28 @@ private fun StackedBucketCards(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         bucket.forEachIndexed { iIdx, candidate ->
-            val isFocus = candidate.entryId == focusEntryId
-            RankCandidateCard(
-                candidate,
-                bucketIndex,
-                iIdx,
-                startFlatIndex + iIdx,
-                bucket.size,
-                totalBuckets,
-                isFocus,
-                canExcludeAny && !isFocus,
-                false,
-                candidate.entryId == draggedEntryId,
-                onCardPositioned,
-                dragHandlers,
-                { onMoveUp(candidate.entryId) },
-                { onMoveDown(candidate.entryId) },
-                { onToggleTie(candidate.entryId) },
-                { onExclude(candidate.entryId) },
-                Modifier.fillMaxWidth(),
-            )
+            key(candidate.entryId) {
+                val isFocus = candidate.entryId == focusEntryId
+                RankCandidateCard(
+                    candidate,
+                    bucketIndex,
+                    iIdx,
+                    startFlatIndex + iIdx,
+                    bucket.size,
+                    totalBuckets,
+                    isFocus,
+                    canExcludeAny && !isFocus,
+                    false,
+                    allowDirectCardDrag,
+                    candidate.entryId == draggedEntryId,
+                    dragController,
+                    { onMoveUp(candidate.entryId) },
+                    { onMoveDown(candidate.entryId) },
+                    { onToggleTie(candidate.entryId) },
+                    { onExclude(candidate.entryId) },
+                    Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1472,9 +1525,9 @@ private fun RankCandidateCard(
     isFocused: Boolean,
     canExclude: Boolean,
     isCompactTied: Boolean,
+    allowDirectCardDrag: Boolean,
     isDraggingSource: Boolean,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
-    dragHandlers: RankCardDragHandlers,
+    dragController: RankBoardDragController,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onToggleTie: () -> Unit,
@@ -1482,8 +1535,6 @@ private fun RankCandidateCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val currentBucketIndex by rememberUpdatedState(bucketIndex)
-    val currentHandlers by rememberUpdatedState(dragHandlers)
     val canTie = itemIndexInBucket > 0 || bucketIndex > 0
     val isTiedWithAbove = itemIndexInBucket > 0
     val cardA11yActions =
@@ -1498,16 +1549,22 @@ private fun RankCandidateCard(
             onToggleTie = onToggleTie,
             onExclude = onExclude,
         )
+    val cardDragMod =
+        if (allowDirectCardDrag) {
+            Modifier.rankDirectDrag(candidate.entryId, dragController)
+        } else {
+            Modifier.rankLongPressDrag(candidate.entryId, dragController)
+        }
     BoxWithConstraints(
         modifier =
             modifier
-                .rankCardChrome(isFocused, isDraggingSource, isCompactTied, colors)
-                .reportCardBounds(candidate.entryId, onCardPositioned)
-                .longPressCardDrag(candidate, { currentBucketIndex }, { currentHandlers })
+                .rankCardChrome(isFocused, isDraggingSource, colors)
+                .reportCardBounds(candidate.entryId, dragController)
+                .then(cardDragMod)
                 .semantics { customActions = cardA11yActions }
                 .testTag("rank_candidate_$flatIndex")
     ) {
-        val stackControls = (canTie || canExclude) && (isCompactTied || maxWidth < 340.dp)
+        val stackControls = (canTie || canExclude) && (isCompactTied || maxWidth < 356.dp)
         RankCandidateCardBody(
             candidate = candidate,
             isFocused = isFocused,
@@ -1516,10 +1573,8 @@ private fun RankCandidateCard(
             dragHandle = {
                 RankDragGripHandle(
                     entryId = candidate.entryId,
-                    onDragStart = { currentHandlers.onStart(candidate, currentBucketIndex) },
-                    onDrag = { currentHandlers.onDrag(it) },
-                    onDragEnd = { currentHandlers.onEnd() },
-                    onDragCancel = { currentHandlers.onCancel() },
+                    isDragging = isDraggingSource,
+                    dragController = dragController,
                 )
             },
             trailingControls = {
@@ -1546,9 +1601,15 @@ private fun RankCandidateCardBody(
     dragHandle: @Composable () -> Unit,
     trailingControls: @Composable () -> Unit,
 ) {
+    val startPad = if (isCompactTied) 5.dp else 7.dp
+    val endPad = if (isCompactTied) 7.dp else 9.dp
     val gap = if (isCompactTied) 7.dp else 9.dp
     val thumbSize = if (isCompactTied) 38.dp else 44.dp
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .padding(start = startPad, end = endPad, top = 9.dp, bottom = 9.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1604,7 +1665,6 @@ private fun RankCardTrailingControls(
 private fun Modifier.rankCardChrome(
     isFocused: Boolean,
     isDraggingSource: Boolean,
-    isCompactTied: Boolean,
     colors: RocheColors,
 ): Modifier {
     val shape = RoundedCornerShape(11.dp)
@@ -1614,14 +1674,11 @@ private fun Modifier.rankCardChrome(
             isFocused -> colors.accentBlue.copy(alpha = 0.65f)
             else -> colors.border
         }
-    val startPad = if (isCompactTied) 5.dp else 7.dp
-    val endPad = if (isCompactTied) 7.dp else 9.dp
     return alpha(if (isDraggingSource) 0.25f else 1f)
         .clip(shape)
         .background(colors.background)
         .border(1.dp, borderColor, shape)
         .focusLeftAccentBar(enabled = isFocused && !isDraggingSource, color = colors.accentBlue)
-        .padding(start = startPad, end = endPad, top = 9.dp, bottom = 9.dp)
 }
 
 @Suppress("LongParameterList")
@@ -1686,64 +1743,35 @@ private fun Modifier.focusLeftAccentBar(enabled: Boolean, color: Color): Modifie
 
 private fun Modifier.reportCardBounds(
     entryId: String,
-    onCardPositioned: (String, CardRootBounds) -> Unit,
+    dragController: RankBoardDragController,
 ): Modifier = onGloballyPositioned { coords ->
     val pos = coords.positionInRoot()
-    onCardPositioned(entryId, CardRootBounds(pos.x, pos.y, coords.size.width, coords.size.height))
+    dragController.reportCardBounds(
+        entryId,
+        CardRootBounds(pos.x, pos.y, coords.size.width, coords.size.height),
+    )
 }
-
-private fun Modifier.longPressCardDrag(
-    candidate: RankClusterCandidate,
-    bucketIndexProvider: () -> Int,
-    handlersProvider: () -> RankCardDragHandlers,
-): Modifier =
-    pointerInput(candidate.entryId) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { handlersProvider().onStart(candidate, bucketIndexProvider()) },
-            onDrag = { change, amount ->
-                change.consume()
-                handlersProvider().onDrag(amount)
-            },
-            onDragEnd = { handlersProvider().onEnd() },
-            onDragCancel = { handlersProvider().onCancel() },
-        )
-    }
 
 @Composable
 private fun RankDragGripHandle(
     entryId: String,
-    onDragStart: () -> Unit,
-    onDrag: (Offset) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    isDragging: Boolean,
+    dragController: RankBoardDragController,
 ) {
     val colors = LocalRocheColors.current
-    val curStart by rememberUpdatedState(onDragStart)
-    val curDrag by rememberUpdatedState(onDrag)
-    val curEnd by rememberUpdatedState(onDragEnd)
-    val curCancel by rememberUpdatedState(onDragCancel)
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .pointerInput(entryId) {
-                    detectDragGestures(
-                        onDragStart = { curStart() },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            curDrag(amount)
-                        },
-                        onDragEnd = { curEnd() },
-                        onDragCancel = { curCancel() },
-                    )
-                }
-                .clearAndSetSemantics {},
+                .rankDirectDrag(entryId, dragController)
+                .clearAndSetSemantics { testTag = "rank_drag_handle_$entryId" },
     ) {
-        Canvas(modifier = Modifier.size(width = 10.dp, height = 16.dp)) {
-            val r = 1.25.dp.toPx()
+        Canvas(modifier = Modifier.size(width = 12.dp, height = 18.dp)) {
+            val r = 1.4.dp.toPx()
             val xs = listOf(size.width * 0.25f, size.width * 0.75f)
             val ys = listOf(size.height * 0.2f, size.height * 0.5f, size.height * 0.8f)
-            val dotColor = colors.textMuted.copy(alpha = 0.7f)
+            val dotColor =
+                if (isDragging) colors.accentBlue else colors.textMuted.copy(alpha = 0.85f)
             for (y in ys) {
                 for (x in xs) {
                     drawCircle(color = dotColor, radius = r, center = Offset(x, y))
@@ -1891,7 +1919,7 @@ private fun RankQuickExcludeButton(
 @Composable
 private fun FloatingDraggedRankCard(
     drag: ActiveRankDragState,
-    boardOrigin: Offset,
+    boardOriginProvider: () -> Offset,
     isFocused: Boolean,
 ) {
     val colors = LocalRocheColors.current
@@ -1903,6 +1931,7 @@ private fun FloatingDraggedRankCard(
             Modifier.zIndex(10f)
                 .width(cardWidthDp)
                 .graphicsLayer {
+                    val boardOrigin = boardOriginProvider()
                     translationX = drag.startLeftInRoot - boardOrigin.x + drag.deltaX
                     translationY = drag.startTopInRoot - boardOrigin.y + drag.deltaY
                     scaleX = 1.02f
@@ -2111,3 +2140,7 @@ internal fun buildOrderingGroups(
     RankBoardState.fromCandidates(orderedItems, tiedWithAboveIds).toOrderingGroups()
 
 private val RANK_WIDE_BREAKPOINT = 600.dp
+private const val AUTO_SCROLL_EDGE_DP = 52f
+private const val AUTO_SCROLL_MAX_DP_PER_SEC = 360f
+private const val MAX_AUTO_SCROLL_DT_SEC = 0.05f
+private const val NANOS_PER_SECOND = 1_000_000_000f
