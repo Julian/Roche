@@ -31,12 +31,10 @@ import com.grayvines.roche.data.remote.SyncComparisonDto
 import com.grayvines.roche.data.remote.SyncConsumptionLogDto
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
-import com.grayvines.roche.data.remote.rocheJson
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
-import java.io.File
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -106,37 +104,6 @@ internal data class RankBoardScenarioVector(
     @SerialName("expected_ordering") val expectedOrdering: List<List<String>>,
     @SerialName("expected_display_ranks") val expectedDisplayRanks: List<Int>,
     @SerialName("expected_tied_with_above") val expectedTiedWithAbove: List<Boolean>,
-)
-
-@Serializable
-internal data class WikiHitVector(
-    val title: String,
-    val snippet: String,
-)
-
-@Serializable
-internal data class WikiScoringVector(
-    val name: String,
-    @SerialName("artist_name") val artistName: String,
-    @SerialName("child_titles") val childTitles: List<String>,
-    val hits: List<WikiHitVector>,
-    @SerialName("expected_scores") val expectedScores: List<Int>,
-    @SerialName("expected_winner") val expectedWinner: String? = null,
-)
-
-@Serializable
-internal data class SpotifyHtmlVector(
-    val name: String,
-    @SerialName("artist_name") val artistName: String,
-    @SerialName("allow_single_fallback") val allowSingleFallback: Boolean,
-    val html: String,
-    @SerialName("expected_uri") val expectedUri: String? = null,
-)
-
-@Serializable
-internal data class ArtistEnrichmentSuite(
-    @SerialName("wikipedia_scoring") val wikipediaScoring: List<WikiScoringVector>,
-    @SerialName("spotify_html_extraction") val spotifyHtmlExtraction: List<SpotifyHtmlVector>,
 )
 
 @Serializable
@@ -251,6 +218,12 @@ internal data class PeerSyncScenarioVector(
     val expected: ExpectedSyncOutcomeVector,
 )
 
+/**
+ * Subset of `testdata/cross_stack_vectors.json` executed on Android. Note:
+ * `artist_wikipedia_scoring` is intentionally server-only (Rust verifies it in
+ * `server/src/db/sync/cross_stack_tests.rs`; Android does not perform artist Wikipedia or Spotify
+ * HTML enrichment).
+ */
 @Serializable
 internal data class ExpandedCrossStackVectors(
     @SerialName("custom_collection_ids") val customCollectionIds: List<CustomCollectionIdVector>,
@@ -259,7 +232,6 @@ internal data class ExpandedCrossStackVectors(
     @SerialName("external_identifier_urls")
     val externalIdentifierUrls: List<ExternalIdentifierUrlVector>,
     @SerialName("rank_board_operations") val rankBoardOperations: List<RankBoardScenarioVector>,
-    @SerialName("artist_wikipedia_scoring") val artistWikipediaScoring: ArtistEnrichmentSuite,
     @SerialName("peer_sync_merge_scenarios")
     val peerSyncMergeScenarios: List<PeerSyncScenarioVector>,
 )
@@ -416,20 +388,8 @@ internal const val MIN_RANK_BOARD_SCENARIOS = 4
 internal const val MIN_PEER_SYNC_SCENARIOS = 10
 internal const val SYNC_PROGRESS_EPSILON = 1e-9
 
-internal fun loadExpandedGoldenVectors(): ExpandedCrossStackVectors {
-    val vectorFile =
-        listOf(
-                File("../../testdata/cross_stack_vectors.json"),
-                File("../testdata/cross_stack_vectors.json"),
-                File("testdata/cross_stack_vectors.json"),
-            )
-            .firstOrNull { it.isFile }
-            ?: error("Unable to locate testdata/cross_stack_vectors.json")
-    return rocheJson.decodeFromString(
-        ExpandedCrossStackVectors.serializer(),
-        vectorFile.readText(Charsets.UTF_8),
-    )
-}
+internal fun loadExpandedGoldenVectors(): ExpandedCrossStackVectors =
+    loadCrossStackVectors(ExpandedCrossStackVectors.serializer())
 
 internal fun applyRankBoardVectorOp(
     board: RankBoardState,

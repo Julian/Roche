@@ -26,7 +26,7 @@ private val ESCAPED_SPACE_CHARS: Set<Char> = setOf(',', ';', ':', ' ')
 private val ESCAPED_LITERAL_CHARS: Set<Char> = setOf('{', '}', '$', '%', '&', '#', '_')
 private val MATH_OP_INDICATORS: Set<Char> =
     setOf('+', '-', '=', '<', '>', '^', '_', '*', '/', '(', ')', '[', ']')
-private val OPEN_GROUP_CHARS: Set<Char> = setOf('(', '[', '{')
+private val OPERATOR_PRECEDING_CLOSERS: Set<Char> = setOf(')', ']', '}', '⟩', '⌋', '⌉')
 
 private val LATEX_SYMBOLS: Map<String, String> =
     mapOf(
@@ -508,7 +508,12 @@ private fun emitFraction(expr: String, end: Int, sink: MathSink): Int {
 
 private fun emitNamedOperator(expr: String, cmd: String, end: Int, sink: MathSink) {
     val prev = sink.lastChar()
-    if (prev != null && !prev.isWhitespace() && prev !in OPEN_GROUP_CHARS) {
+    val needsLeadingSpace =
+        prev != null &&
+            (prev.isLetterOrDigit() ||
+                prev in OPERATOR_PRECEDING_CLOSERS ||
+                prev.category == CharCategory.NON_SPACING_MARK)
+    if (needsLeadingSpace) {
         sink.appendPlain(" ")
     }
     val rendered =

@@ -25,6 +25,25 @@ internal fun parseIsoInstant(raw: String?): Instant? {
 
 internal fun parseIsoEpochSecs(raw: String?): Long? = parseIsoInstant(raw)?.epochSecond
 
+/**
+ * Clamps an incoming peer wall-clock ISO timestamp into `[1970-01-01T00:00:00Z, now +
+ * MAX_CLOCK_DRIFT_MS]`, matching Rust `core/src/hlc.rs::clamp_incoming_timestamp`.
+ */
+internal fun clampIncomingTimestampIso(rawIso: String?, nowInstant: Instant): String? {
+    val clean = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val parsed = parseIsoInstant(clean) ?: return clean
+    val maxCandidate = runCatching {
+        nowInstant.plusMillis(MAX_CLOCK_DRIFT_MS)
+    }
+        .getOrDefault(Instant.MAX)
+    val maxTs = if (maxCandidate.isAfter(Instant.EPOCH)) maxCandidate else Instant.EPOCH
+    return when {
+        parsed.isBefore(Instant.EPOCH) -> formatUtcMillisIso(Instant.EPOCH)
+        parsed.isAfter(maxTs) -> formatUtcMillisIso(maxTs)
+        else -> clean
+    }
+}
+
 internal fun extractYearPrefix(rawDate: String?): Int? =
     rawDate
         ?.trim()

@@ -9,7 +9,6 @@ import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.rocheJson
 import com.grayvines.roche.data.sync.shouldPeerPollFeed
-import java.io.File
 import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -58,6 +57,7 @@ internal data class FeedXmlExpectedItemVector(
     @SerialName("duration_secs") val durationSecs: Long? = null,
     @SerialName("thumbnail_url") val thumbnailUrl: String? = null,
     val author: String? = null,
+    val authors: List<String>,
     @SerialName("published_at") val publishedAt: String? = null,
     @SerialName("description_contains") val descriptionContains: String? = null,
     @SerialName("expected_item_id") val expectedItemId: String,
@@ -164,9 +164,8 @@ class CrossStackFeedsAndWireVectorsTest {
                     parseDurationToSecondsLong(item.duration),
                     fixture.name,
                 )
-                if (expected.thumbnailUrl != null) {
-                    assertEquals(expected.thumbnailUrl, item.thumbnailUrl, fixture.name)
-                }
+                assertEquals(expected.thumbnailUrl, item.thumbnailUrl, fixture.name)
+                assertEquals(expected.authors, item.authors, fixture.name)
                 assertEquals(expected.author, item.author, fixture.name)
                 assertEquals(expected.publishedAt, item.publishedAt, fixture.name)
                 expected.descriptionContains?.let { needle ->
@@ -226,7 +225,7 @@ class CrossStackFeedsAndWireVectorsTest {
 }
 
 private const val MIN_POLL_DECISION_CASES = 12
-private const val MIN_FEED_XML_FIXTURES = 4
+private const val MIN_FEED_XML_FIXTURES = 5
 private const val EXPECTED_WIRE_REQ_SEQ = 1042L
 private const val EXPECTED_WIRE_REQ_ENTRIES = 4
 private const val EXPECTED_ARTICLE_DURATION_SECS = 360L
@@ -236,17 +235,5 @@ private const val EXPECTED_MEMBER_POSITION = 2.5
 private const val EXPECTED_WIRE_RESP_SEQ = 2048L
 private const val EXPECTED_PODCAST_DURATION_SECS = 3615L
 
-internal fun loadFeedsAndWireGoldenVectors(): FeedsAndWireGoldenVectors {
-    val vectorFile =
-        listOf(
-                File("../../testdata/cross_stack_vectors.json"),
-                File("../testdata/cross_stack_vectors.json"),
-                File("testdata/cross_stack_vectors.json"),
-            )
-            .firstOrNull { it.isFile }
-            ?: error("Unable to locate testdata/cross_stack_vectors.json")
-    return rocheJson.decodeFromString(
-        FeedsAndWireGoldenVectors.serializer(),
-        vectorFile.readText(Charsets.UTF_8),
-    )
-}
+internal fun loadFeedsAndWireGoldenVectors(): FeedsAndWireGoldenVectors =
+    loadCrossStackVectors(FeedsAndWireGoldenVectors.serializer())
