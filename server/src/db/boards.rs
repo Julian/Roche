@@ -826,7 +826,6 @@ impl<'a> BoardRepo<'a> {
         offset: usize,
         limit: usize,
     ) -> Result<BoardItemsSlice> {
-        let safe_limit = limit.max(1);
         let mut tx = crate::db::begin_read(self.pool).await?;
 
         let count_sql = if dismissed_only {
@@ -848,6 +847,30 @@ impl<'a> BoardRepo<'a> {
             sqlx::query_scalar(count_sql).bind(board_id).fetch_one(tx.conn()).await?;
         let total_buffered = usize::try_from(total_i64).unwrap_or(0);
 
+        let (views, has_more_buffered) = Self::fetch_items_view_in_conn(
+            tx.conn(),
+            board_id,
+            order_mode,
+            include_dismissed,
+            dismissed_only,
+            offset,
+            limit,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(BoardItemsSlice { items: views, total_buffered, has_more_buffered })
+    }
+
+    async fn fetch_items_view_in_conn(
+        conn: &mut SqliteConnection,
+        board_id: &str,
+        order_mode: BoardOrderMode,
+        include_dismissed: bool,
+        dismissed_only: bool,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<BoardItemView>, bool)> {
+        let safe_limit = limit.max(1);
         let order_clause = match order_mode {
             BoardOrderMode::Ranked => "ORDER BY bi.rank ASC, bi.external_id ASC",
             BoardOrderMode::Chronological => {
@@ -877,14 +900,13 @@ impl<'a> BoardRepo<'a> {
             .push_bind(fetch_limit)
             .push(" OFFSET ")
             .push_bind(fetch_offset);
-        let mut raw_items: Vec<BoardItem> = qb.build_query_as().fetch_all(tx.conn()).await?;
+        let mut raw_items: Vec<BoardItem> = qb.build_query_as().fetch_all(&mut *conn).await?;
 
         let has_more_buffered = raw_items.len() > safe_limit;
         raw_items.truncate(safe_limit);
 
-        let views = Self::hydrate_item_views_in_conn(tx.conn(), board_id, raw_items).await?;
-        tx.commit().await?;
-        Ok(BoardItemsSlice { items: views, total_buffered, has_more_buffered })
+        let views = Self::hydrate_item_views_in_conn(conn, board_id, raw_items).await?;
+        Ok((views, has_more_buffered))
     }
 
     /// Hydrates a list of [`BoardItem`]s (either from `board_items` or live-fetched pages) with
@@ -1155,9 +1177,12 @@ impl<'a> BoardRepo<'a> {
         Ok(state)
     }
 
-    pub async fn dismiss_item(&self, board_id: &str, external_id: &str) -> Result<BoardItemState> {
-        let now = now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+    async fn dismiss_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        board_id: &str,
+        external_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<BoardItemState> {
         let snap_ts =
             Self::resolve_snapshot_ts_in_tx(tx.conn(), board_id, external_id, now).await?;
         let hlc = tx.next_hlc().await?;
@@ -1186,9 +1211,49 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
-        let state = Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?;
+        Ok(Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?)
+    }
+
+    pub async fn dismiss_item(&self, board_id: &str, external_id: &str) -> Result<BoardItemState> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, now).await?;
         tx.commit().await?;
         Ok(state)
+    }
+
+    /// Atomically marks `external_id` dismissed and fetches the single backfill replacement at
+    /// `backfill_offset` inside the same serialized write transaction so concurrent dismisses
+    /// targeting the same slot never observe each other's writes and skip a backfill story.
+    pub async fn dismiss_item_with_backfill(
+        &self,
+        board_id: &str,
+        external_id: &str,
+        backfill_offset: usize,
+    ) -> Result<Option<(BoardItemState, Option<BoardItemView>)>> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let Some(order_mode): Option<BoardOrderMode> =
+            sqlx::query_scalar("SELECT order_mode FROM boards WHERE id = ?")
+                .bind(board_id)
+                .fetch_optional(tx.conn())
+                .await?
+        else {
+            return Ok(None);
+        };
+        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, now).await?;
+        let (backfill_items, _) = Self::fetch_items_view_in_conn(
+            tx.conn(),
+            board_id,
+            order_mode,
+            false,
+            false,
+            backfill_offset,
+            1,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some((state, backfill_items.into_iter().next())))
     }
 
     pub async fn undismiss_item(

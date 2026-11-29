@@ -916,7 +916,12 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     ).toBeVisible();
     await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
     await expect(undoBtn).toBeVisible();
-    await undoBtn.click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/undismiss-view')
+      ),
+      undoBtn.click(),
+    ]);
     await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
 
     // 5. Optimistic Star & + Queue toggles persist across reload and pass axe WCAG AA
