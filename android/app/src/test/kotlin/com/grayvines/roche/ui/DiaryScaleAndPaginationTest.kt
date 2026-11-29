@@ -424,7 +424,16 @@ class DiaryScaleAndPaginationTest {
     @Test
     fun `song only diary keeps hasAnyEntries and hasSongLogs under empty status filters`() =
         runTest {
+            // Recreate ViewModel after seeding so the first isLoaded emission observes the seeded
+            // song-only DB rather than racing an earlier empty-DB load from @BeforeEach.
+            viewModel.playerController.releaseController()
+            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             seedScaleFixture(songPlayCount = 40, bookCount = 0)
+            viewModel =
+                MainViewModel(
+                    repository = env.repository,
+                    settingsRepository = env.settings,
+                )
             val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
 
             val defaultView = viewModel.uiState.first { it.diary.isLoaded }
