@@ -540,23 +540,19 @@ impl BoardService<'_> {
         external_id: &str,
         backfill_offset: Option<usize>,
     ) -> Result<BoardDismissOutcome, AppError> {
-        let board = self.get(board_id).await?;
         let trimmed = external_id.trim();
         if trimmed.is_empty() {
             return Err(AppError::bad_request("external_id cannot be empty"));
         }
-        let state = self.service.db.boards().dismiss_item(&board.id, trimmed).await?;
         let offset = backfill_offset.unwrap_or(BOARD_DEFAULT_PAGE_SIZE.saturating_sub(1));
-        let backfill_slice = self
-            .service
-            .db
-            .boards()
-            .list_items_view(&board.id, board.order_mode, false, offset, 1)
-            .await?;
-        let replacement_item = backfill_slice.items.into_iter().next();
+        let Some((state, replacement_item)) =
+            self.service.db.boards().dismiss_item_with_backfill(board_id, trimmed, offset).await?
+        else {
+            return Err(AppError::not_found("Board not found"));
+        };
 
         Ok(BoardDismissOutcome {
-            board_id: board.id,
+            board_id: board_id.to_owned(),
             external_id: state.external_id,
             dismissed_at: state.dismissed_at.unwrap_or(state.updated_at),
             replacement_item,
@@ -1222,5 +1218,97 @@ Second paragraph of the abstract.</summary>
             "unfinish_board_entry must NOT forcibly insert promoted board story into Want to Read"
         );
         assert_eq!(after_unfinish.inbox_state, crate::domain::InboxState::None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_concurrent_board_dismisses_at_same_offset_return_distinct_backfills() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let temp_dir = std::env::temp_dir()
+            .join(format!("roche-boards-dismiss-test-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+        let _cleanup = TempDirGuard(temp_dir.clone());
+        let db_path = temp_dir.join("boards_concurrent_dismiss.db");
+        let db = Db::connect(&db_path).await.unwrap();
+        let service =
+            RocheService::new(db.clone(), MockHnServiceFetcher::default(), Config::default());
+
+        assert!(matches!(
+            service.boards().dismiss("missing-board", "40003", Some(29)).await,
+            Err(AppError::NotFound(_))
+        ));
+
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("Hacker News"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+        assert!(matches!(
+            service.boards().dismiss(&board.id, "   ", Some(29)).await,
+            Err(AppError::BadRequest(_))
+        ));
+
+        let batch = crate::db::BoardPollBatch {
+            items: (1..=32)
+                .map(|rank| crate::db::BoardPollCandidate {
+                    external_id: (40000 + rank).to_string(),
+                    rank,
+                    title: format!("Story #{rank}"),
+                    url: format!("https://stories.example.org/post-{rank}"),
+                    discussion_url: Some(format!(
+                        "https://news.ycombinator.com/item?id={}",
+                        40000 + rank
+                    )),
+                    author: Some("builder".to_owned()),
+                    domain: Some("stories.example.org".to_owned()),
+                    published_at: None,
+                    score: Some(200 - rank),
+                    comment_count: Some(rank),
+                    summary: None,
+                    self_text_html: None,
+                    metadata_json: "{}".to_owned(),
+                })
+                .collect(),
+        };
+        db.boards().record_poll_batch(&board.id, &batch).await.unwrap();
+
+        for _ in 0..10 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let s1 = service.clone();
+            let s2 = service.clone();
+            let b1 = board.id.clone();
+            let b2 = board.id.clone();
+            let bar1 = Arc::clone(&barrier);
+            let bar2 = Arc::clone(&barrier);
+            let h1 = tokio::spawn(async move {
+                bar1.wait().await;
+                s1.boards().dismiss(&b1, "40003", Some(29)).await
+            });
+            let h2 = tokio::spawn(async move {
+                bar2.wait().await;
+                s2.boards().dismiss(&b2, "40004", Some(29)).await
+            });
+            let (r1, r2) = tokio::join!(h1, h2);
+            let out1 = r1.unwrap().unwrap();
+            let out2 = r2.unwrap().unwrap();
+
+            let mut replacements = vec![
+                out1.replacement_item.expect("first dismiss must backfill").external_id,
+                out2.replacement_item.expect("second dismiss must backfill").external_id,
+            ];
+            replacements.sort();
+            assert_eq!(replacements, vec!["40031", "40032"]);
+
+            service.boards().undismiss(&board.id, "40003").await.unwrap();
+            service.boards().undismiss(&board.id, "40004").await.unwrap();
+        }
+
+        db.pool().close().await;
     }
 }

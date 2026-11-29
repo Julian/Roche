@@ -68,6 +68,7 @@
   let pendingBackfills = 0;
   let loadMoreEpoch = 0;
   let boardEpoch = 0;
+  let dismissQueue: Promise<void> = Promise.resolve();
   let loadController: AbortController | null = null;
 
   let viewMode = $derived(router.route.query.get('view') === 'dismissed' ? 'dismissed' : 'active');
@@ -142,6 +143,7 @@
     liveIds = new Set();
     busyStoryIds = new Set();
     pendingBackfills = 0;
+    dismissQueue = Promise.resolve();
     loadMoreEpoch += 1;
     boardEpoch += 1;
     try {
@@ -420,78 +422,94 @@
 
     const isLiveStory = liveIds.has(extId);
 
-    // Optimistically hide immediately so concurrent double-dismisses in the same tick
-    // compute consecutive backfill_offset slots!
+    // Optimistically hide immediately and serialize dismiss requests per board so backfills,
+    // sidebar counts, and undo toasts always settle in click order.
     const nextHidden = new Set(hiddenIds);
     nextHidden.add(extId);
     hiddenIds = nextHidden;
 
-    const remainingBuffered = items.filter(
-      (i) => !liveIds.has(i.external_id) && !nextHidden.has(i.external_id),
-    ).length;
-    const backfillOffset = isLiveStory ? null : remainingBuffered + pendingBackfills;
     const epochAtDismiss = loadMoreEpoch;
     if (!isLiveStory) {
       pendingBackfills += 1;
     }
 
-    let backfilledExtId: string | null = null;
-    try {
-      const res = await api.post<BoardDismissViewResponse>(
-        `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/dismiss-view`,
-        backfillOffset !== null ? { backfill_offset: backfillOffset } : {},
-      );
-      updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-      if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
-        return;
-      }
-      const rep = res.outcome.replacement_item;
-      if (rep && !items.some((i) => i.external_id === rep.external_id)) {
-        backfilledExtId = rep.external_id;
-        // Insert replacement before any live rows.
-        const firstLiveIdx = items.findIndex((i) => liveIds.has(i.external_id));
-        if (firstLiveIdx === -1) {
-          items = [...items, rep];
-        } else {
-          items = [...items.slice(0, firstLiveIdx), rep, ...items.slice(firstLiveIdx)];
+    const runDismiss = async (): Promise<void> => {
+      let backfilledExtId: string | null = null;
+      try {
+        if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
+          return;
         }
-      }
-    } catch (err) {
-      if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
-        const revert = new Set(hiddenIds);
-        revert.delete(extId);
-        hiddenIds = revert;
-      }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss story.', {
-        isError: true,
-      });
-      return;
-    } finally {
-      if (!isLiveStory && boardEpoch === expectedEpoch) {
-        pendingBackfills = Math.max(0, pendingBackfills - 1);
-      }
-    }
-
-    toast.show('Dismissed story', {
-      onUndo: async () => {
-        try {
-          const res = await api.post<BoardUndismissViewResponse>(
-            `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/undismiss-view`,
-          );
-          updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-          if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
-            const restored = new Set(hiddenIds);
-            restored.delete(extId);
-            hiddenIds = restored;
-            if (backfilledExtId && loadMoreEpoch === epochAtDismiss) {
-              items = items.filter((i) => i.external_id !== backfilledExtId);
-            }
+        const remainingBuffered = items.filter(
+          (i) => !liveIds.has(i.external_id) && !hiddenIds.has(i.external_id),
+        ).length;
+        const backfillOffset = isLiveStory
+          ? null
+          : remainingBuffered + Math.max(0, pendingBackfills - 1);
+        const res = await api.post<BoardDismissViewResponse>(
+          `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/dismiss-view`,
+          backfillOffset !== null ? { backfill_offset: backfillOffset } : {},
+        );
+        updateBoardCounts(bId, res.visible_count, res.dismissed_count);
+        if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
+          return;
+        }
+        const rep = res.outcome.replacement_item;
+        if (rep && !items.some((i) => i.external_id === rep.external_id)) {
+          backfilledExtId = rep.external_id;
+          // Insert replacement before any live rows.
+          const firstLiveIdx = items.findIndex((i) => liveIds.has(i.external_id));
+          if (firstLiveIdx === -1) {
+            items = [...items, rep];
+          } else {
+            items = [...items.slice(0, firstLiveIdx), rep, ...items.slice(firstLiveIdx)];
           }
-        } catch {
-          toast.show('Could not restore story.', { isError: true });
         }
-      },
-    });
+      } catch (err) {
+        if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+          const revert = new Set(hiddenIds);
+          revert.delete(extId);
+          hiddenIds = revert;
+        }
+        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss story.', {
+          isError: true,
+        });
+        return;
+      } finally {
+        if (!isLiveStory && boardEpoch === expectedEpoch) {
+          pendingBackfills = Math.max(0, pendingBackfills - 1);
+        }
+      }
+
+      toast.show('Dismissed story', {
+        onUndo: async () => {
+          const runUndo = async (): Promise<void> => {
+            try {
+              const res = await api.post<BoardUndismissViewResponse>(
+                `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/undismiss-view`,
+              );
+              updateBoardCounts(bId, res.visible_count, res.dismissed_count);
+              if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+                const restored = new Set(hiddenIds);
+                restored.delete(extId);
+                hiddenIds = restored;
+                if (backfilledExtId && loadMoreEpoch === epochAtDismiss) {
+                  items = items.filter((i) => i.external_id !== backfilledExtId);
+                }
+              }
+            } catch {
+              toast.show('Could not restore story.', { isError: true });
+            }
+          };
+          const nextUndo = dismissQueue.then(runUndo, runUndo);
+          dismissQueue = nextUndo;
+          await nextUndo;
+        },
+      });
+    };
+
+    const next = dismissQueue.then(runDismiss, runDismiss);
+    dismissQueue = next;
+    await next;
   }
 
   async function handleRestore(story: BoardItemView): Promise<void> {
