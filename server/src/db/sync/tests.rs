@@ -1201,6 +1201,7 @@ fn test_cross_stack_golden_vectors() {
     struct HlcVectors {
         sequence_steps: Vec<HlcStepVector>,
         total_order: HlcTotalOrderVector,
+        invalid_parses: Vec<String>,
     }
 
     #[derive(Deserialize)]
@@ -1258,7 +1259,7 @@ fn test_cross_stack_golden_vectors() {
     let raw = std::fs::read_to_string(&vectors_path).unwrap();
     let vectors: GoldenVectors = serde_json::from_str(&raw).unwrap();
 
-    assert!(vectors.canonical_urls.len() >= 6);
+    assert!(vectors.canonical_urls.len() >= 15);
     for case in &vectors.canonical_urls {
         assert_eq!(canonicalize_sync_url(&case.input), case.expected);
     }
@@ -1399,6 +1400,14 @@ fn test_cross_stack_golden_vectors() {
     parsed_hlcs.sort();
     let encoded_sorted: Vec<String> = parsed_hlcs.iter().map(HlcTimestamp::encode).collect();
     assert_eq!(encoded_sorted, vectors.hlc_vectors.total_order.expected_sorted);
+
+    assert!(vectors.hlc_vectors.invalid_parses.len() >= 5);
+    for invalid in &vectors.hlc_vectors.invalid_parses {
+        assert!(
+            HlcTimestamp::parse(invalid).is_none(),
+            "expected HlcTimestamp::parse to reject '{invalid}'"
+        );
+    }
 
     assert!(vectors.feed_phase_offsets.len() >= 5);
     for case in &vectors.feed_phase_offsets {

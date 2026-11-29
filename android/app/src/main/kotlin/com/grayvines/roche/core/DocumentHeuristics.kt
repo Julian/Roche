@@ -48,7 +48,7 @@ internal fun splitAuthorNames(raw: String): List<String> {
             .replace(AND_DELIMITER_REGEX, ";")
             .split(';', ',', '\n')
             .map { cleanSingleAuthor(it) }
-            .filter { it.isNotEmpty() && !isJunkPdfAuthor(it) }
+            .filter { it.isNotEmpty() && !isJunkPdfAuthor(it) && !containsAffiliationKeyword(it) }
     return chunks.distinctBy { it.lowercase(Locale.ROOT) }
 }
 
@@ -192,7 +192,11 @@ private fun extractAuthorsAndDate(
             }
         }
         if (authors.isEmpty() && looksLikeAuthorLine(text)) {
-            authors.addAll(splitAuthorNames(text))
+            authors.addAll(
+                splitAuthorNames(text).filter { candidate ->
+                    candidate.split(WS_SPLIT).count { it.isNotEmpty() } >= MIN_AUTHOR_WORDS
+                }
+            )
         }
     }
     return authors.distinctBy { it.lowercase(Locale.ROOT) } to foundDate
@@ -223,7 +227,24 @@ internal fun containsAffiliationKeyword(text: String): Boolean {
     return AFFILIATION_KEYWORDS.any { keyword -> hasWholeWordKeyword(lower, keyword) }
 }
 
-private fun looksLikeAffiliationLine(line: String): Boolean = containsAffiliationKeyword(line)
+private fun looksLikeAffiliationLine(line: String): Boolean {
+    val trimmed = line.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    val isContactOrFootnote =
+        '@' in trimmed ||
+            "http://" in lower ||
+            "https://" in lower ||
+            "orcid" in lower ||
+            trimmed.firstOrNull()?.let { it in AFFILIATION_PREFIX_SYMBOLS } == true
+    if (isContactOrFootnote || ',' !in trimmed && containsAffiliationKeyword(trimmed)) {
+        return true
+    }
+    val firstClean =
+        trimmed.substringBefore(',').trim().trimStart {
+            it in '0'..'9' || it in AFFILIATION_LEAD_CHARS
+        }
+    return containsAffiliationKeyword(firstClean)
+}
 
 private fun hasWholeWordKeyword(lower: String, keyword: String): Boolean {
     var searchStart = 0
@@ -277,6 +298,8 @@ private fun extractAbstractSummary(lines: List<PdfLayoutLine>, abstractIdx: Int)
 }
 
 private const val ABSTRACT_WORD = "abstract"
+private const val AFFILIATION_PREFIX_SYMBOLS = "*\u2217†‡"
+private const val AFFILIATION_LEAD_CHARS = "*\u2217†‡ "
 private const val DEFAULT_LINE_FONT_SIZE = 12f
 private const val MIN_TITLE_LEN = 4
 private const val MAX_TITLE_LEN = 260
@@ -311,25 +334,35 @@ private val AUTHOR_CONNECTOR_WORDS =
 private val AFFILIATION_KEYWORDS =
     listOf(
         "university",
+        "univ.",
+        "univ ",
+        "unsw",
         "institute",
         "department",
+        "dept.",
         "school of",
-        "laboratory",
         "college",
         "faculty",
-        "center for",
-        "centre for",
+        "laboratory",
+        "lab",
+        "labs",
         "research",
-        "corporation",
+        "center",
+        "centre",
         "google",
+        "deepmind",
         "microsoft",
         "meta",
+        "openai",
+        "anthropic",
+        "nvidia",
+        "ibm",
         "mit",
         "stanford",
-        "eth zurich",
-        "unsw",
-        "sydney",
-        "australia",
-        "email",
-        "correspondence",
+        "berkeley",
+        "harvard",
+        "oxford",
+        "cambridge",
+        "cnrs",
+        "inria",
     )

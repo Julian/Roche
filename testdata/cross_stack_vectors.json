@@ -31,6 +31,42 @@
     {
       "input": "https://bücher.example/feeds/../rss/my feed.xml",
       "expected": "https://xn--bcher-kva.example/rss/my%20feed.xml"
+    },
+    {
+      "input": "https://example.com/a//b",
+      "expected": "https://example.com/a//b"
+    },
+    {
+      "input": "https://example.com///",
+      "expected": "https://example.com///"
+    },
+    {
+      "input": "https://example.com/a//..",
+      "expected": "https://example.com/a/"
+    },
+    {
+      "input": "http://example.com:0/foo",
+      "expected": "http://example.com:0/foo"
+    },
+    {
+      "input": "http://example.com:/foo",
+      "expected": "http://example.com/foo"
+    },
+    {
+      "input": "http://[::1]:/foo",
+      "expected": "http://[::1]/foo"
+    },
+    {
+      "input": "http://[2001:0db8:0000:0000:0000:0000:0000:0001]:80/a",
+      "expected": "http://[2001:db8::1]/a"
+    },
+    {
+      "input": "http://[2001:0:0:1:0:0:2:3]/a",
+      "expected": "http://[2001::1:0:0:2:3]/a"
+    },
+    {
+      "input": "http://[::ffff:192.0.2.128]/a",
+      "expected": "http://[::ffff:c000:280]/a"
     }
   ],
   "entity_ids": [
@@ -610,6 +646,38 @@
         "remote_hlc": "001794920005000-000a-android-pixel",
         "now_ms": 1794920005000,
         "expected": "001794920005000-000d-server"
+      },
+      {
+        "node_id": "server",
+        "initial_hlc": null,
+        "op": "witness",
+        "remote_hlc": "001795920000000-0005-android-pixel",
+        "now_ms": 1794920000000,
+        "expected": "001794923600000-0001-server"
+      },
+      {
+        "node_id": "server",
+        "initial_hlc": "001795920000000-0009-server",
+        "op": "witness",
+        "remote_hlc": "001794920000500-0002-android-pixel",
+        "now_ms": 1794920000000,
+        "expected": "001794923600000-0001-server"
+      },
+      {
+        "node_id": "server",
+        "initial_hlc": null,
+        "op": "witness",
+        "remote_hlc": "001794923600000-ffff-android-pixel",
+        "now_ms": 1794920000000,
+        "expected": "001794923600000-ffff-server"
+      },
+      {
+        "node_id": "server",
+        "initial_hlc": null,
+        "op": "witness",
+        "remote_hlc": "001794920005000-ffff-android-pixel",
+        "now_ms": 1794920000000,
+        "expected": "001794920005001-0000-server"
       }
     ],
     "total_order": {
@@ -625,7 +693,16 @@
         "001794920005000-000a-android-pixel",
         "001794920005000-000a-server"
       ]
-    }
+    },
+    "invalid_parses": [
+      "001794920005000-0000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "001794920005000-0000-bad node",
+      "001794920005000-0000-peer@host",
+      "001794920005000-0000-bad\nnode",
+      "001794920005000-0000-pëer",
+      "001794920005000-000A-server",
+      "1794920005000-0000-server"
+    ]
   },
   "feed_phase_offsets": [
     {
@@ -3949,6 +4026,9 @@
           "duration_secs": 15140,
           "thumbnail_url": "https://cdn.example.com/acquired-cover.jpg",
           "author": "Ben Gilbert & David Rosenthal",
+          "authors": [
+            "Ben Gilbert & David Rosenthal"
+          ],
           "published_at": null,
           "description_contains": "CUDA Ecosystem",
           "expected_item_id": "82edd9f7-09f9-5980-88c0-018b33d71bb3"
@@ -3960,6 +4040,9 @@
           "duration_secs": 2895,
           "thumbnail_url": "https://cdn.example.com/episodes/linkless-art.png",
           "author": "Guest Host",
+          "authors": [
+            "Guest Host"
+          ],
           "published_at": null,
           "description_contains": "Episode without link tag",
           "expected_item_id": "7fa8c523-da64-500f-ae3e-4b6aa716d1cc"
@@ -3980,9 +4063,37 @@
           "duration_secs": null,
           "thumbnail_url": null,
           "author": "Jane Doe",
+          "authors": [
+            "Jane Doe"
+          ],
           "published_at": "2026-05-01T12:30:00Z",
           "description_contains": "Atom summary text",
           "expected_item_id": "1e06187f-07d6-5c4b-9178-50722598671e"
+        }
+      ]
+    },
+    {
+      "name": "atom_1_0_multi_author_and_ssrf_skip",
+      "feed_url": "https://example.org/atom-multi.xml",
+      "feed_type": "rss",
+      "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>Multi Author Feed</title>\n  <entry>\n    <title>Joint Work</title>\n    <id>urn:uuid:joint-work-1</id>\n    <link rel=\"alternate\" href=\"http://127.0.0.1/private-link\"/>\n    <link rel=\"alternate\" href=\"https://example.org/papers/joint-work\"/>\n    <author><name>Alice Smith</name></author>\n    <author><name>Bob Jones</name></author>\n    <author><name>Carol Lin</name></author>\n    <published>2026-05-02T09:15:00Z</published>\n    <summary>Collaborative research summary</summary>\n  </entry>\n</feed>",
+      "expected_feed_title": "Multi Author Feed",
+      "expected_items": [
+        {
+          "title": "Joint Work",
+          "url": "https://example.org/papers/joint-work",
+          "audio_url": null,
+          "duration_secs": null,
+          "thumbnail_url": null,
+          "author": "Alice Smith, Bob Jones, Carol Lin",
+          "authors": [
+            "Alice Smith",
+            "Bob Jones",
+            "Carol Lin"
+          ],
+          "published_at": "2026-05-02T09:15:00Z",
+          "description_contains": "Collaborative research summary",
+          "expected_item_id": "c5cc2947-b451-5346-81a4-b48ae618aced"
         }
       ]
     },
@@ -3998,8 +4109,9 @@
           "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
           "audio_url": null,
           "duration_secs": null,
-          "thumbnail_url": null,
+          "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
           "author": null,
+          "authors": [],
           "published_at": "2026-10-14T08:00:00Z",
           "description_contains": "A description mentioning secondVidId",
           "expected_item_id": "3b96f287-3f79-50ad-b1b6-743c7f922a0d"
@@ -4009,8 +4121,9 @@
           "url": "https://www.youtube.com/watch?v=secondVidId",
           "audio_url": null,
           "duration_secs": null,
-          "thumbnail_url": null,
+          "thumbnail_url": "https://i.ytimg.com/vi/secondVidId/hqdefault.jpg",
           "author": null,
+          "authors": [],
           "published_at": null,
           "description_contains": null,
           "expected_item_id": "f6b5a339-272c-54c8-9b15-760f72e399d2"
@@ -4031,6 +4144,9 @@
           "duration_secs": null,
           "thumbnail_url": null,
           "author": "Vaswani, Ashish",
+          "authors": [
+            "Vaswani, Ashish"
+          ],
           "published_at": null,
           "description_contains": "speculative decoding",
           "expected_item_id": "d08d527a-420f-5912-80bf-65a37783f5e4"
@@ -4042,6 +4158,7 @@
           "duration_secs": null,
           "thumbnail_url": null,
           "author": null,
+          "authors": [],
           "published_at": null,
           "description_contains": "Classic physics paper",
           "expected_item_id": "f0f88b53-780c-59e3-9e50-6a71e4cb3876"
@@ -4353,5 +4470,409 @@
       "url": "https://web.maths.unsw.edu.au/~davidharvey/research/subnlogn.pdf",
       "expected": false
     }
-  ]
+  ],
+  "board_item_states": [
+    {
+      "name": "incoming_higher_hlc_wins_and_undismisses",
+      "now": "2026-05-01T12:00:00Z",
+      "existing": {
+        "seen_at": "2026-05-01T09:00:00Z",
+        "dismissed_at": "2026-05-01T09:05:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T10:00:00Z",
+        "updated_at": "2026-05-01T09:05:00Z",
+        "hlc": "001777626300000-0000-server"
+      },
+      "incoming": {
+        "seen_at": "2026-05-01T11:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T11:30:00Z",
+        "updated_at": "2026-05-01T11:00:00Z",
+        "hlc": "001777633200000-0001-android-pixel"
+      },
+      "expected": {
+        "seen_at": "2026-05-01T11:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T11:30:00Z",
+        "updated_at": "2026-05-01T11:00:00Z",
+        "hlc": "001777633200000-0001-android-pixel"
+      }
+    },
+    {
+      "name": "incoming_lower_hlc_preserves_existing_but_advances_last_seen",
+      "now": "2026-05-01T12:00:00Z",
+      "existing": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": "2026-05-01T10:15:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T10:20:00Z",
+        "updated_at": "2026-05-01T10:15:00Z",
+        "hlc": "001777630500000-0002-server"
+      },
+      "incoming": {
+        "seen_at": "2026-05-01T08:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T11:45:00Z",
+        "updated_at": "2026-05-01T08:00:00Z",
+        "hlc": "001777622400000-0000-android-pixel"
+      },
+      "expected": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": "2026-05-01T10:15:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T11:45:00Z",
+        "updated_at": "2026-05-01T10:15:00Z",
+        "hlc": "001777630500000-0002-server"
+      }
+    },
+    {
+      "name": "equal_hlc_commutative_join",
+      "now": "2026-05-01T12:00:00Z",
+      "existing": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T10:00:00Z",
+        "updated_at": "2026-05-01T10:00:00Z",
+        "hlc": "001777629600000-0004-server"
+      },
+      "incoming": {
+        "seen_at": null,
+        "dismissed_at": "2026-05-01T10:30:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T10:45:00Z",
+        "updated_at": "2026-05-01T10:30:00Z",
+        "hlc": "001777629600000-0004-server"
+      },
+      "expected": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": "2026-05-01T10:30:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T10:45:00Z",
+        "updated_at": "2026-05-01T10:30:00Z",
+        "hlc": "001777629600000-0004-server"
+      }
+    },
+    {
+      "name": "far_future_incoming_timestamps_clamped_to_drift_cap",
+      "now": "2026-05-01T12:00:00Z",
+      "existing": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T10:00:00Z",
+        "updated_at": "2026-05-01T10:00:00Z",
+        "hlc": "001777629600000-0000-server"
+      },
+      "incoming": {
+        "seen_at": "2099-01-01T00:00:00Z",
+        "dismissed_at": "2099-01-01T00:00:00Z",
+        "last_seen_in_snapshot_at": "2099-01-01T00:00:00Z",
+        "updated_at": "2099-01-01T00:00:00Z",
+        "hlc": "001777636800000-0001-android-pixel"
+      },
+      "expected": {
+        "seen_at": "2026-05-01T13:00:00Z",
+        "dismissed_at": "2026-05-01T13:00:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T13:00:00Z",
+        "updated_at": "2026-05-01T13:00:00Z",
+        "hlc": "001777636800000-0001-android-pixel"
+      }
+    },
+    {
+      "name": "pre_epoch_incoming_timestamps_clamped_to_unix_epoch",
+      "now": "2026-05-01T12:00:00Z",
+      "existing": {
+        "seen_at": "2026-05-01T10:00:00Z",
+        "dismissed_at": null,
+        "last_seen_in_snapshot_at": "2026-05-01T10:00:00Z",
+        "updated_at": "2026-05-01T10:00:00Z",
+        "hlc": "001777629600000-0000-server"
+      },
+      "incoming": {
+        "seen_at": "1969-12-31T23:59:59Z",
+        "dismissed_at": "1960-01-01T00:00:00Z",
+        "last_seen_in_snapshot_at": "1969-12-31T00:00:00Z",
+        "updated_at": "1969-01-01T00:00:00Z",
+        "hlc": "001777636800000-0002-android-pixel"
+      },
+      "expected": {
+        "seen_at": "1970-01-01T00:00:00Z",
+        "dismissed_at": "1970-01-01T00:00:00Z",
+        "last_seen_in_snapshot_at": "2026-05-01T10:00:00Z",
+        "updated_at": "1970-01-01T00:00:00Z",
+        "hlc": "001777636800000-0002-android-pixel"
+      }
+    }
+  ],
+  "inline_math": [
+    {
+      "input": "Costs $5 and $10 today",
+      "expected": "Costs $5 and $10 today"
+    },
+    {
+      "input": "Complexity $O(n \\log n)$ and $o(n \\lg n)$",
+      "expected": "Complexity O(n log n) and o(n lg n)"
+    },
+    {
+      "input": "Operators $\\lcm(a,b)$ and $\\gcd(a,b)$",
+      "expected": "Operators lcm(a,b) and gcd(a,b)"
+    },
+    {
+      "input": "Linear $\\sgn(x)+\\rank(A)+\\tr(B)$",
+      "expected": "Linear sgn(x)+rank(A)+tr(B)"
+    },
+    {
+      "input": "Spaces $\\supp(f)$ and $\\hom(X,Y)$",
+      "expected": "Spaces supp(f) and hom(X,Y)"
+    },
+    {
+      "input": "Limits $x \\limsup n$ and $y \\liminf n$",
+      "expected": "Limits x lim sup n and y lim inf n"
+    },
+    {
+      "input": "Modulo $a \\bmod p$ and $b \\pmod q$",
+      "expected": "Modulo a mod p and b mod q"
+    },
+    {
+      "input": "Order $a \\ll b \\gg c$ and $\\alpha \\le \\beta$",
+      "expected": "Order a ≪ b ≫ c and α ≤ β"
+    },
+    {
+      "input": "Fraction $\\frac{1}{2}$ in $\\mathbb{R}$ and $$x^2+y^2=z^2$$",
+      "expected": "Fraction 1/2 in ℝ and x^2+y^2=z^2"
+    }
+  ],
+  "document_identifiers": {
+    "dois": [
+      {
+        "text": "bad 10.0/invalid,10.1145/123456; trailing",
+        "expected": "10.1145/123456"
+      },
+      {
+        "text": "See 10.12/bad;10.1000/valid.doi,2026.",
+        "expected": "10.1000/valid.doi"
+      },
+      {
+        "text": "Ref (10.1000/xyz(1)) here",
+        "expected": "10.1000/xyz(1)"
+      },
+      {
+        "text": "No valid DOI 10.12/short here",
+        "expected": null
+      }
+    ],
+    "arxiv_from_text": [
+      {
+        "text": "PDF at https://arxiv.org/pdf/2301.07041v2.PDF and arXiv:2401.00001",
+        "expected": "2301.07041v2"
+      },
+      {
+        "text": "İbrahim, arXiv:2301.07041",
+        "expected": "2301.07041"
+      },
+      {
+        "text": "İ arXiv:",
+        "expected": null
+      },
+      {
+        "text": "See arXiv:hep-th/9901001v2.",
+        "expected": "hep-th/9901001v2"
+      },
+      {
+        "text": "Invalid arXiv:2301.07041vfoo",
+        "expected": null
+      }
+    ],
+    "isbn_normalizations": [
+      {
+        "raw": "ISBN-13: 978-0-262-03384-8",
+        "expected": "9780262033848"
+      },
+      {
+        "raw": "ISBN 0-201-63361-2",
+        "expected": "0201633612"
+      },
+      {
+        "raw": "isbn-10: 0-8044-2957-x",
+        "expected": "080442957X"
+      },
+      {
+        "raw": "978-123",
+        "expected": null
+      }
+    ]
+  },
+  "document_heuristics": {
+    "plain_text_authors": [
+      {
+        "name": "preserves_smith_and_hamilton_while_filtering_mit_line",
+        "text": "Fast Algorithms for Modular Arithmetic\nAlice Smith and Margaret Hamilton\nMIT Computer Science Laboratory\nOctober 20, 2026\nAbstract\nWe present fast modular algorithms that run in near-linear time.",
+        "expected_authors": [
+          "Alice Smith",
+          "Margaret Hamilton"
+        ]
+      },
+      {
+        "name": "preserves_dmitri_while_filtering_university_line",
+        "text": "Spectral Methods for Sparse Graphs\nDmitri Ivanov and Jane Doe\nUniversity of Sydney\nAbstract\nWe analyze spectral bounds on sparse random graphs.",
+        "expected_authors": [
+          "Dmitri Ivanov",
+          "Jane Doe"
+        ]
+      },
+      {
+        "name": "strips_mit_affiliation_after_smith_on_same_line",
+        "text": "Zero Knowledge Proofs in Practice\nAlice Smith, MIT\nAbstract\nWe benchmark proof generation latencies.",
+        "expected_authors": [
+          "Alice Smith"
+        ]
+      },
+      {
+        "name": "ignores_contact_and_footnote_lines_and_keeps_sydney_author",
+        "text": "Genetic Regulation in Model Organisms\n*Equal contribution\nalice@example.org\nSydney Brenner and Alice Smith\nUniversity of Cambridge\nAbstract\nWe characterize regulatory mechanisms across developmental stages.",
+        "expected_authors": [
+          "Sydney Brenner",
+          "Alice Smith"
+        ]
+      }
+    ]
+  },
+  "board_adapters": {
+    "hacker_news_items": [
+      {
+        "name": "standard_external_story",
+        "raw_json": "{\"id\":42123456,\"type\":\"story\",\"by\":\"pg\",\"time\":1730000000,\"title\":\"Show HN: Fast SQLite Engine\",\"url\":\"https://www.example.org/sqlite\",\"score\":215,\"descendants\":84}",
+        "expected": {
+          "external_id": "42123456",
+          "title": "Show HN: Fast SQLite Engine",
+          "url": "https://www.example.org/sqlite",
+          "discussion_url": "https://news.ycombinator.com/item?id=42123456",
+          "author": "pg",
+          "domain": "example.org",
+          "score": 215,
+          "comment_count": 84,
+          "published_at": "2024-10-27T03:33:20Z"
+        }
+      },
+      {
+        "name": "arxiv_pdf_canonicalized_to_versionless_abs",
+        "raw_json": "{\"id\":42123457,\"type\":\"story\",\"by\":\"researcher\",\"time\":1730000100,\"title\":\"Attention Paper\",\"url\":\"https://arxiv.org/pdf/2301.07041v2.pdf\",\"score\":120,\"descendants\":30}",
+        "expected": {
+          "external_id": "42123457",
+          "title": "Attention Paper",
+          "url": "https://arxiv.org/abs/2301.07041",
+          "discussion_url": "https://news.ycombinator.com/item?id=42123457",
+          "author": "researcher",
+          "domain": "arxiv.org",
+          "score": 120,
+          "comment_count": 30,
+          "published_at": "2024-10-27T03:35:00Z"
+        }
+      },
+      {
+        "name": "ask_hn_uses_discussion_url_and_null_domain",
+        "raw_json": "{\"id\":42123458,\"type\":\"story\",\"by\":\"curious\",\"time\":1730000200,\"title\":\"Ask HN: Best systems books?\",\"text\":\"Looking for recommendations.\",\"score\":75,\"descendants\":42}",
+        "expected": {
+          "external_id": "42123458",
+          "title": "Ask HN: Best systems books?",
+          "url": "https://news.ycombinator.com/item?id=42123458",
+          "discussion_url": "https://news.ycombinator.com/item?id=42123458",
+          "author": "curious",
+          "domain": null,
+          "score": 75,
+          "comment_count": 42,
+          "published_at": "2024-10-27T03:36:40Z"
+        }
+      },
+      {
+        "name": "ssrf_external_url_skipped",
+        "raw_json": "{\"id\":42123459,\"type\":\"story\",\"by\":\"evil\",\"time\":1730000300,\"title\":\"Internal Admin\",\"url\":\"http://127.0.0.1/admin\",\"score\":10,\"descendants\":1}",
+        "expected": null
+      },
+      {
+        "name": "deleted_story_skipped",
+        "raw_json": "{\"id\":42123460,\"type\":\"story\",\"deleted\":true,\"title\":\"Deleted\"}",
+        "expected": null
+      },
+      {
+        "name": "dead_story_skipped",
+        "raw_json": "{\"id\":42123461,\"type\":\"story\",\"dead\":true,\"title\":\"Dead\"}",
+        "expected": null
+      },
+      {
+        "name": "comment_type_skipped",
+        "raw_json": "{\"id\":42123462,\"type\":\"comment\",\"by\":\"someone\",\"title\":\"Ignored\"}",
+        "expected": null
+      }
+    ],
+    "arxiv_canonical_urls": [
+      {
+        "input": "https://arxiv.org/pdf/2301.07041v2.pdf",
+        "expected": "https://arxiv.org/abs/2301.07041"
+      },
+      {
+        "input": "http://arxiv.org/pdf/2301.07041",
+        "expected": "https://arxiv.org/abs/2301.07041"
+      },
+      {
+        "input": "https://arxiv.org/abs/hep-th/9901001v3",
+        "expected": "https://arxiv.org/abs/hep-th/9901001"
+      },
+      {
+        "input": "ftp://arxiv.org/pdf/2301.07041.pdf",
+        "expected": null
+      },
+      {
+        "input": "https://example.com/pdf/2301.07041.pdf",
+        "expected": null
+      }
+    ],
+    "discussion_merges": [
+      {
+        "name": "dedups_canonical_urls_and_rejects_ssrf_or_non_http",
+        "existing": [
+          {
+            "source": "hacker_news",
+            "url": "https://news.ycombinator.com/item?id=42"
+          },
+          {
+            "source": "hacker_news",
+            "url": "http://127.0.0.1/item?id=1"
+          }
+        ],
+        "incoming": [
+          {
+            "source": "hacker_news",
+            "url": "HTTPS://News.YCombinator.COM:443/item?id=42",
+            "external_id": "42",
+            "label": "HN"
+          },
+          {
+            "source": "hacker_news",
+            "url": "http://nas.local/thread"
+          },
+          {
+            "source": "hacker_news",
+            "url": "https://user:pass@news.ycombinator.com/item?id=99"
+          },
+          {
+            "source": "hacker_news",
+            "url": "javascript:alert(1)"
+          },
+          {
+            "source": "lobsters",
+            "url": "https://lobste.rs/s/abc123/topic"
+          }
+        ],
+        "expected_items": [
+          {
+            "source": "hacker_news",
+            "url": "https://news.ycombinator.com/item?id=42",
+            "external_id": "42",
+            "label": "HN"
+          },
+          {
+            "source": "lobsters",
+            "url": "https://lobste.rs/s/abc123/topic",
+            "external_id": null,
+            "label": null
+          }
+        ]
+      }
+    ]
+  }
 }

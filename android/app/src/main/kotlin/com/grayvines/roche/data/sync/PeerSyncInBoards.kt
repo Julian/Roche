@@ -4,6 +4,7 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
 import com.grayvines.roche.core.boardNaturalKey
+import com.grayvines.roche.core.clampIncomingTimestampIso
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.isHttpOrHttpsUrl
@@ -439,9 +440,12 @@ private fun resolveMergedIncomingState(
     if (boardId.isEmpty() || externalId.isEmpty() || boardId !in knownBoardIds) return null
 
     val key = boardId to externalId
-    val lastSeenIso =
+    val nowInstant = Instant.ofEpochMilli(txCtx.nowMs)
+    val rawLastSeen =
         dto.lastSeenInSnapshotAt.trim().ifEmpty { dto.updatedAt.trim().ifEmpty { txCtx.nowIso } }
-    val updatedIso = dto.updatedAt.trim().ifEmpty { lastSeenIso }
+    val rawUpdated = dto.updatedAt.trim().ifEmpty { rawLastSeen }
+    val lastSeenIso = clampIncomingTimestampIso(rawLastSeen, nowInstant) ?: txCtx.nowIso
+    val updatedIso = clampIncomingTimestampIso(rawUpdated, nowInstant) ?: lastSeenIso
     if (key !in liveItemKeys && isExpiredBoardItemState(lastSeenIso, updatedIso, cutoffInstant)) {
         return null
     }
@@ -454,7 +458,7 @@ private fun resolveMergedIncomingState(
         stateHlc = stateHlc,
         lastSeenIso = lastSeenIso,
         updatedIso = updatedIso,
-        nowIso = txCtx.nowIso,
+        nowInstant = nowInstant,
     )
 }
 
@@ -467,6 +471,63 @@ private fun isExpiredBoardItemState(
     return latest.isBefore(cutoffInstant)
 }
 
+/** Pure value representation of a board item's user interaction state for CRDT merging. */
+internal data class BoardItemStateSnapshot(
+    val seenAt: String?,
+    val dismissedAt: String?,
+    val lastSeenInSnapshotAt: String,
+    val updatedAt: String,
+    val hlc: String,
+)
+
+/**
+ * Pure CRDT LWW + equal-HLC commutative join for `board_item_states`, mirroring Rust
+ * `core/src/crdt.rs::resolve_merged_board_item_state`.
+ */
+internal fun resolveMergedBoardItemState(
+    existing: BoardItemStateSnapshot?,
+    incoming: BoardItemStateSnapshot,
+    nowInstant: Instant,
+): BoardItemStateSnapshot {
+    val incSeen = clampIncomingTimestampIso(incoming.seenAt, nowInstant)
+    val incDismissed = clampIncomingTimestampIso(incoming.dismissedAt, nowInstant)
+    val incLastSeen =
+        clampIncomingTimestampIso(incoming.lastSeenInSnapshotAt, nowInstant)
+            ?: incoming.lastSeenInSnapshotAt
+    val incUpdated = clampIncomingTimestampIso(incoming.updatedAt, nowInstant) ?: incoming.updatedAt
+    val mergedLastSeen =
+        newerIsoTimestamp(existing?.lastSeenInSnapshotAt, incLastSeen) ?: incLastSeen
+    if (existing == null) {
+        return BoardItemStateSnapshot(
+            seenAt = incSeen,
+            dismissedAt = incDismissed,
+            lastSeenInSnapshotAt = mergedLastSeen,
+            updatedAt = incUpdated,
+            hlc = incoming.hlc,
+        )
+    }
+    val cmp = compareHlc(incoming.hlc, existing.hlc)
+    return when {
+        cmp > 0 ->
+            BoardItemStateSnapshot(
+                seenAt = incSeen,
+                dismissedAt = incDismissed,
+                lastSeenInSnapshotAt = mergedLastSeen,
+                updatedAt = incUpdated,
+                hlc = incoming.hlc,
+            )
+        cmp == 0 ->
+            BoardItemStateSnapshot(
+                seenAt = newerIsoTimestamp(existing.seenAt, incSeen),
+                dismissedAt = newerIsoTimestamp(existing.dismissedAt, incDismissed),
+                lastSeenInSnapshotAt = mergedLastSeen,
+                updatedAt = newerIsoTimestamp(existing.updatedAt, incUpdated) ?: incUpdated,
+                hlc = existing.hlc,
+            )
+        else -> existing.copy(lastSeenInSnapshotAt = mergedLastSeen)
+    }
+}
+
 @Suppress("LongParameterList")
 private fun mergeSingleBoardItemState(
     boardId: String,
@@ -476,71 +537,73 @@ private fun mergeSingleBoardItemState(
     stateHlc: String,
     lastSeenIso: String,
     updatedIso: String,
-    nowIso: String,
+    nowInstant: Instant,
 ): BoardItemStateEntity? {
-    val incomingSeen = dto.seenAt?.trim()?.takeIf { it.isNotEmpty() }
-    val incomingDismissed = dto.dismissedAt?.trim()?.takeIf { it.isNotEmpty() }
-    val mergedLastSeen = newerIsoTimestamp(existing?.lastSeenInSnapshotAt, lastSeenIso) ?: nowIso
-    if (existing == null) {
-        return BoardItemStateEntity(
-            boardId = boardId,
-            externalId = externalId,
-            seenAt = incomingSeen,
-            dismissedAt = incomingDismissed,
-            lastSeenInSnapshotAt = mergedLastSeen,
-            updatedAt = updatedIso,
-            hlc = stateHlc,
-            isLocalDirty = false,
+    val existingSnap = existing?.let {
+        BoardItemStateSnapshot(
+            seenAt = it.seenAt,
+            dismissedAt = it.dismissedAt,
+            lastSeenInSnapshotAt = it.lastSeenInSnapshotAt,
+            updatedAt = it.updatedAt,
+            hlc = it.hlc,
         )
     }
-    val cmp = if (existing.hlc.isBlank()) 1 else compareHlc(stateHlc, existing.hlc)
+    val clampedSeen = clampIncomingTimestampIso(dto.seenAt, nowInstant)
+    val clampedDismissed = clampIncomingTimestampIso(dto.dismissedAt, nowInstant)
+    val incomingSnap =
+        BoardItemStateSnapshot(
+            seenAt = clampedSeen,
+            dismissedAt = clampedDismissed,
+            lastSeenInSnapshotAt = lastSeenIso,
+            updatedAt = updatedIso,
+            hlc = stateHlc,
+        )
+    val merged = resolveMergedBoardItemState(existingSnap, incomingSnap, nowInstant)
+    if (existing == null) {
+        return merged.toEntity(boardId, externalId, isLocalDirty = false)
+    }
+    val cmp = compareHlc(stateHlc, existing.hlc)
     return when {
-        cmp > 0 ->
-            BoardItemStateEntity(
+        cmp > 0 -> merged.toEntity(boardId, externalId, isLocalDirty = false)
+        cmp == 0 ->
+            equalHlcBoardItemStateEntity(
                 boardId = boardId,
                 externalId = externalId,
-                seenAt = incomingSeen,
-                dismissedAt = incomingDismissed,
-                lastSeenInSnapshotAt = mergedLastSeen,
-                updatedAt = updatedIso,
-                hlc = stateHlc,
-                isLocalDirty = false,
+                merged = merged,
+                clampedSeen = clampedSeen,
+                clampedDismissed = clampedDismissed,
             )
-        cmp == 0 ->
-            mergeEqualHlcBoardItemState(
-                existing = existing,
-                incomingSeen = incomingSeen,
-                incomingDismissed = incomingDismissed,
-                mergedLastSeen = mergedLastSeen,
-                updatedIso = updatedIso,
-            )
-        mergedLastSeen != existing.lastSeenInSnapshotAt ->
-            existing.copy(lastSeenInSnapshotAt = mergedLastSeen)
+        merged.lastSeenInSnapshotAt != existing.lastSeenInSnapshotAt ->
+            existing.copy(lastSeenInSnapshotAt = merged.lastSeenInSnapshotAt)
         else -> null
     }
 }
 
-private fun mergeEqualHlcBoardItemState(
-    existing: BoardItemStateEntity,
-    incomingSeen: String?,
-    incomingDismissed: String?,
-    mergedLastSeen: String,
-    updatedIso: String,
+private fun equalHlcBoardItemStateEntity(
+    boardId: String,
+    externalId: String,
+    merged: BoardItemStateSnapshot,
+    clampedSeen: String?,
+    clampedDismissed: String?,
 ): BoardItemStateEntity {
-    val joinedSeen = newerIsoTimestamp(existing.seenAt, incomingSeen)
-    val joinedDismissed = newerIsoTimestamp(existing.dismissedAt, incomingDismissed)
-    val joinedUpdated = newerIsoTimestamp(existing.updatedAt, updatedIso) ?: updatedIso
     val matchesIncoming =
-        sameOptionalTimestamp(joinedSeen, incomingSeen) &&
-            sameOptionalTimestamp(joinedDismissed, incomingDismissed)
-    return BoardItemStateEntity(
-        boardId = existing.boardId,
-        externalId = existing.externalId,
-        seenAt = joinedSeen,
-        dismissedAt = joinedDismissed,
-        lastSeenInSnapshotAt = mergedLastSeen,
-        updatedAt = joinedUpdated,
-        hlc = existing.hlc,
-        isLocalDirty = !matchesIncoming,
-    )
+        sameOptionalTimestamp(merged.seenAt, clampedSeen) &&
+            sameOptionalTimestamp(merged.dismissedAt, clampedDismissed)
+    return merged.toEntity(boardId, externalId, isLocalDirty = !matchesIncoming)
 }
+
+private fun BoardItemStateSnapshot.toEntity(
+    boardId: String,
+    externalId: String,
+    isLocalDirty: Boolean,
+): BoardItemStateEntity =
+    BoardItemStateEntity(
+        boardId = boardId,
+        externalId = externalId,
+        seenAt = seenAt,
+        dismissedAt = dismissedAt,
+        lastSeenInSnapshotAt = lastSeenInSnapshotAt,
+        updatedAt = updatedAt,
+        hlc = hlc,
+        isLocalDirty = isLocalDirty,
+    )

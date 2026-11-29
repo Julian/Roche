@@ -4,9 +4,17 @@ use std::net::IpAddr;
 
 use chrono::{DateTime, TimeZone, Utc};
 use roche_core::{
+    boards::{hacker_news::parse_hn_item_json, merge_discussions_json_arrays},
+    crdt::{BoardItemStateSnapshot, resolve_merged_board_item_state},
+    document_meta::{
+        extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text,
+        normalize_isbn,
+    },
     feeds::{ArxivParser, RssParser, YouTubeParser},
     hrw::{FeedPollState, NetworkTier, PeerNode, should_peer_poll_feed},
     identity::{board_natural_key, deterministic_board_id, deterministic_item_id},
+    math::strip_inline_math_delimiters,
+    media_urls::canonical_arxiv_abstract_url,
 };
 use serde::Deserialize;
 use url::Url;
@@ -289,6 +297,7 @@ struct FeedXmlExpectedItemFixture {
     duration_secs: Option<i64>,
     thumbnail_url: Option<String>,
     author: Option<String>,
+    authors: Vec<String>,
     published_at: Option<String>,
     description_contains: Option<String>,
     expected_item_id: String,
@@ -326,6 +335,110 @@ struct PlaceholderTitleVector {
 }
 
 #[derive(Deserialize)]
+struct BoardItemStateFixture {
+    seen_at: Option<String>,
+    dismissed_at: Option<String>,
+    last_seen_in_snapshot_at: String,
+    updated_at: String,
+    hlc: String,
+}
+
+#[derive(Deserialize)]
+struct BoardItemStateScenarioVector {
+    name: String,
+    now: String,
+    existing: BoardItemStateFixture,
+    incoming: BoardItemStateFixture,
+    expected: BoardItemStateFixture,
+}
+
+#[derive(Deserialize)]
+struct InlineMathVector {
+    input: String,
+    expected: String,
+}
+
+#[derive(Deserialize)]
+struct TextIdentifierVector {
+    text: String,
+    expected: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IsbnVector {
+    raw: String,
+    expected: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DocumentIdentifiersSuite {
+    dois: Vec<TextIdentifierVector>,
+    arxiv_from_text: Vec<TextIdentifierVector>,
+    isbn_normalizations: Vec<IsbnVector>,
+}
+
+#[derive(Deserialize)]
+struct PlainTextAuthorsVector {
+    name: String,
+    text: String,
+    expected_authors: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DocumentHeuristicsSuite {
+    plain_text_authors: Vec<PlainTextAuthorsVector>,
+}
+
+#[derive(Deserialize)]
+struct ExpectedHnItemFixture {
+    external_id: String,
+    title: String,
+    url: String,
+    discussion_url: String,
+    author: Option<String>,
+    domain: Option<String>,
+    score: Option<i64>,
+    comment_count: Option<i64>,
+    published_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HackerNewsItemVector {
+    name: String,
+    raw_json: String,
+    expected: Option<ExpectedHnItemFixture>,
+}
+
+#[derive(Deserialize)]
+struct ArxivCanonicalUrlVector {
+    input: String,
+    expected: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExpectedDiscussionItemFixture {
+    source: String,
+    url: String,
+    external_id: Option<String>,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DiscussionMergeVector {
+    name: String,
+    existing: Vec<serde_json::Value>,
+    incoming: Vec<serde_json::Value>,
+    expected_items: Vec<ExpectedDiscussionItemFixture>,
+}
+
+#[derive(Deserialize)]
+struct BoardAdaptersSuite {
+    hacker_news_items: Vec<HackerNewsItemVector>,
+    arxiv_canonical_urls: Vec<ArxivCanonicalUrlVector>,
+    discussion_merges: Vec<DiscussionMergeVector>,
+}
+
+#[derive(Deserialize)]
 struct ExpandedCrossStackVectors {
     custom_collection_ids: Vec<CustomCollectionIdVector>,
     url_classification: Vec<UrlClassificationVector>,
@@ -339,6 +452,11 @@ struct ExpandedCrossStackVectors {
     wire_dto_roundtrip: WireDtoRoundtripSuite,
     board_ids: Vec<BoardIdVector>,
     placeholder_entry_titles: Vec<PlaceholderTitleVector>,
+    board_item_states: Vec<BoardItemStateScenarioVector>,
+    inline_math: Vec<InlineMathVector>,
+    document_identifiers: DocumentIdentifiersSuite,
+    document_heuristics: DocumentHeuristicsSuite,
+    board_adapters: BoardAdaptersSuite,
 }
 
 fn load_expanded_vectors() -> ExpandedCrossStackVectors {
@@ -940,6 +1058,12 @@ fn assert_youtube_xml_fixture(fixture: &FeedXmlFixtureVector) {
             fixture.name
         );
         assert_eq!(
+            roche_core::media_urls::youtube_thumbnail_url(&item.watch_url),
+            exp.thumbnail_url,
+            "{}",
+            fixture.name
+        );
+        assert_eq!(
             item.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
             exp.published_at,
             "{}",
@@ -971,12 +1095,9 @@ fn assert_arxiv_xml_fixture(fixture: &FeedXmlFixtureVector) {
             "{}",
             fixture.name
         );
-        assert_eq!(
-            item.authors.first().map(String::as_str),
-            exp.author.as_deref(),
-            "{}",
-            fixture.name
-        );
+        assert_eq!(item.authors, exp.authors, "{}", fixture.name);
+        let joined_authors = (!item.authors.is_empty()).then(|| item.authors.join(", "));
+        assert_eq!(joined_authors, exp.author, "{}", fixture.name);
         if let Some(ref needle) = exp.description_contains {
             assert!(
                 item.summary.contains(needle),
@@ -1011,12 +1132,9 @@ fn assert_rss_xml_fixture(fixture: &FeedXmlFixtureVector) {
         );
         assert_eq!(item.duration, exp.duration_secs, "{}", fixture.name);
         assert_eq!(item.thumbnail_url, exp.thumbnail_url, "{}", fixture.name);
-        assert_eq!(
-            item.authors.first().map(String::as_str),
-            exp.author.as_deref(),
-            "{}",
-            fixture.name
-        );
+        assert_eq!(item.authors, exp.authors, "{}", fixture.name);
+        let joined_authors = (!item.authors.is_empty()).then(|| item.authors.join(", "));
+        assert_eq!(joined_authors, exp.author, "{}", fixture.name);
         assert_eq!(
             item.pub_date.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
             exp.published_at,
@@ -1038,7 +1156,7 @@ fn assert_rss_xml_fixture(fixture: &FeedXmlFixtureVector) {
 #[test]
 fn test_cross_stack_feed_xml_fixtures() {
     let fixtures = load_expanded_vectors().feed_xml_fixtures;
-    assert!(fixtures.len() >= 4);
+    assert!(fixtures.len() >= 5);
 
     for fixture in &fixtures {
         match fixture.feed_type.as_str() {
@@ -1128,5 +1246,170 @@ fn test_cross_stack_placeholder_entry_titles() {
             case.title,
             case.url
         );
+    }
+}
+
+fn parse_utc_rfc3339(raw: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&Utc)
+}
+
+fn to_board_item_state_snapshot(fixture: &BoardItemStateFixture) -> BoardItemStateSnapshot {
+    BoardItemStateSnapshot {
+        seen_at: fixture.seen_at.as_deref().map(parse_utc_rfc3339),
+        dismissed_at: fixture.dismissed_at.as_deref().map(parse_utc_rfc3339),
+        last_seen_in_snapshot_at: parse_utc_rfc3339(&fixture.last_seen_in_snapshot_at),
+        updated_at: parse_utc_rfc3339(&fixture.updated_at),
+        hlc: fixture.hlc.clone(),
+    }
+}
+
+#[test]
+fn test_cross_stack_board_item_states() {
+    let vectors = load_expanded_vectors().board_item_states;
+    assert!(vectors.len() >= 5);
+    for case in &vectors {
+        let now = parse_utc_rfc3339(&case.now);
+        let existing = to_board_item_state_snapshot(&case.existing);
+        let incoming = to_board_item_state_snapshot(&case.incoming);
+        let expected = to_board_item_state_snapshot(&case.expected);
+        let actual = resolve_merged_board_item_state(&existing, &incoming, now);
+        assert_eq!(actual, expected, "board_item_states mismatch for '{}'", case.name);
+        if existing.hlc == incoming.hlc {
+            let reversed = resolve_merged_board_item_state(&incoming, &existing, now);
+            assert_eq!(
+                reversed, expected,
+                "board_item_states equal-HLC commutativity mismatch for '{}'",
+                case.name
+            );
+        }
+    }
+}
+
+#[test]
+fn test_cross_stack_inline_math() {
+    let vectors = load_expanded_vectors().inline_math;
+    assert!(vectors.len() >= 8);
+    for case in &vectors {
+        assert_eq!(
+            strip_inline_math_delimiters(&case.input),
+            case.expected,
+            "inline_math mismatch for '{}'",
+            case.input
+        );
+    }
+}
+
+#[test]
+fn test_cross_stack_document_identifiers_and_heuristics() {
+    let vectors = load_expanded_vectors();
+    let ids = vectors.document_identifiers;
+    assert!(ids.dois.len() >= 4);
+    for case in &ids.dois {
+        assert_eq!(
+            extract_doi_from_text(&case.text),
+            case.expected,
+            "doi mismatch for '{}'",
+            case.text
+        );
+    }
+    assert!(ids.arxiv_from_text.len() >= 5);
+    for case in &ids.arxiv_from_text {
+        assert_eq!(
+            extract_arxiv_id_from_text(&case.text),
+            case.expected,
+            "arxiv_from_text mismatch for '{}'",
+            case.text
+        );
+    }
+    assert!(ids.isbn_normalizations.len() >= 4);
+    for case in &ids.isbn_normalizations {
+        assert_eq!(normalize_isbn(&case.raw), case.expected, "isbn mismatch for '{}'", case.raw);
+    }
+
+    let heuristics = vectors.document_heuristics;
+    assert!(heuristics.plain_text_authors.len() >= 4);
+    for case in &heuristics.plain_text_authors {
+        let meta = extract_metadata_from_plain_text(&case.text);
+        assert_eq!(
+            meta.authors, case.expected_authors,
+            "document_heuristics mismatch for '{}'",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn test_cross_stack_board_adapters() {
+    let suite = load_expanded_vectors().board_adapters;
+    assert!(suite.hacker_news_items.len() >= 7);
+    for case in &suite.hacker_news_items {
+        let parsed = parse_hn_item_json(&case.raw_json).unwrap();
+        match (&parsed, &case.expected) {
+            (None, None) => {}
+            (Some(actual), Some(exp)) => {
+                assert_eq!(actual.external_id, exp.external_id, "{}", case.name);
+                assert_eq!(actual.title, exp.title, "{}", case.name);
+                assert_eq!(actual.url.as_str(), exp.url, "{}", case.name);
+                assert_eq!(actual.discussion_url, exp.discussion_url, "{}", case.name);
+                assert_eq!(actual.author, exp.author, "{}", case.name);
+                assert_eq!(actual.domain, exp.domain, "{}", case.name);
+                assert_eq!(actual.score, exp.score, "{}", case.name);
+                assert_eq!(actual.comment_count, exp.comment_count, "{}", case.name);
+                assert_eq!(
+                    actual.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                    exp.published_at,
+                    "{}",
+                    case.name
+                );
+            }
+            _ => panic!("hacker_news_items mismatch for '{}': got {parsed:?}", case.name),
+        }
+    }
+
+    assert!(suite.arxiv_canonical_urls.len() >= 5);
+    for case in &suite.arxiv_canonical_urls {
+        let actual = Url::parse(&case.input)
+            .ok()
+            .and_then(|u| canonical_arxiv_abstract_url(&u))
+            .map(String::from);
+        assert_eq!(actual, case.expected, "arxiv_canonical_urls mismatch for '{}'", case.input);
+    }
+
+    assert!(!suite.discussion_merges.is_empty());
+    for case in &suite.discussion_merges {
+        let merged = merge_discussions_json_arrays(&case.existing, &case.incoming);
+        assert_eq!(
+            merged.len(),
+            case.expected_items.len(),
+            "discussion_merges count mismatch for '{}'",
+            case.name
+        );
+        for (actual, exp) in merged.iter().zip(&case.expected_items) {
+            let obj = actual.as_object().unwrap();
+            assert_eq!(
+                obj.get("source").and_then(serde_json::Value::as_str),
+                Some(exp.source.as_str()),
+                "{}: source",
+                case.name
+            );
+            assert_eq!(
+                obj.get("url").and_then(serde_json::Value::as_str),
+                Some(exp.url.as_str()),
+                "{}: url",
+                case.name
+            );
+            assert_eq!(
+                obj.get("external_id").and_then(serde_json::Value::as_str),
+                exp.external_id.as_deref(),
+                "{}: external_id",
+                case.name
+            );
+            assert_eq!(
+                obj.get("label").and_then(serde_json::Value::as_str),
+                exp.label.as_deref(),
+                "{}: label",
+                case.name
+            );
+        }
     }
 }

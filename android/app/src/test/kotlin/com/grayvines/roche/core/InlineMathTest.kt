@@ -63,4 +63,19 @@ class InlineMathTest {
         assertTrue("n" in italicSlices)
         assertTrue(italicSlices.none { "log" in it })
     }
+
+    @Test
+    fun `named operator spacing handles accented bases and tight binary operators`() {
+        assertEquals(
+            "x\u0302 log n and y\u0303 log n and z\u0304 log n and v\u20D7 log n",
+            stripInlineMathDelimiters(
+                """${'$'}\hat{x}\log n${'$'} and ${'$'}\tilde{y}\log n${'$'} and """ +
+                    """${'$'}\bar{z}\log n${'$'} and ${'$'}\vec{v}\log n${'$'}"""
+            ),
+        )
+        assertEquals(
+            "sgn(x)+rank(A)+tr(B)",
+            stripInlineMathDelimiters("""${'$'}\sgn(x)+\rank(A)+\tr(B)${'$'}"""),
+        )
+    }
 }

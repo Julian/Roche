@@ -16,6 +16,7 @@ import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.time.Instant
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -180,7 +181,7 @@ class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : B
             rank: Int,
         ): BoardPollCandidate? {
             if (obj.boolOrFalse("deleted") || obj.boolOrFalse("dead")) return null
-            val itemType = obj.stringOrNull("type")?.lowercase()
+            val itemType = obj.stringOrNull("type")?.lowercase(Locale.ROOT)
             if (itemType != null && itemType in SKIPPED_HN_ITEM_TYPES) return null
             val id = obj.longOrNull("id")?.takeIf { it > 0L } ?: fallbackId?.takeIf { it > 0L }
             val title =

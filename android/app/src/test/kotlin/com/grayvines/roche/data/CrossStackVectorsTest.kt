@@ -34,9 +34,11 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import java.io.File
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -150,6 +152,7 @@ internal data class HlcTotalOrderVector(
 internal data class HlcVectorsFixture(
     @SerialName("sequence_steps") val sequenceSteps: List<HlcStepVector>,
     @SerialName("total_order") val totalOrder: HlcTotalOrderVector,
+    @SerialName("invalid_parses") val invalidParses: List<String> = emptyList(),
 )
 
 @Serializable
@@ -442,6 +445,11 @@ class CrossStackVectorsTest {
                 .sorted()
                 .map { it.encode() }
         assertEquals(vectors.totalOrder.expectedSorted, parsedSorted)
+
+        assertTrue(vectors.invalidParses.size >= MIN_HLC_INVALID_PARSE_VECTORS)
+        vectors.invalidParses.forEach { raw ->
+            assertNull(HlcTimestamp.parse(raw), "expected HlcTimestamp.parse to reject '$raw'")
+        }
     }
 
     @Test
@@ -506,7 +514,8 @@ class CrossStackVectorsTest {
     }
 }
 
-internal const val MIN_CANONICAL_URL_VECTORS = 6
+internal const val MIN_CANONICAL_URL_VECTORS = 15
+internal const val MIN_HLC_INVALID_PARSE_VECTORS = 5
 internal const val MIN_ENTITY_ID_VECTORS = 3
 internal const val MIN_HRW_ELECTION_VECTORS = 3
 internal const val MIN_FEED_PHASE_OFFSET_VECTORS = 5
@@ -516,7 +525,7 @@ internal const val MIN_THROUGHPUT_EWMA_VECTORS = 5
 internal const val DEFAULT_VECTOR_POLL_MINUTES = 30
 internal const val EWMA_FLOAT_EPSILON = 1e-9
 
-internal fun loadGoldenVectors(): CrossStackGoldenVectors {
+internal fun <T> loadCrossStackVectors(deserializer: DeserializationStrategy<T>): T {
     val vectorFile =
         listOf(
                 File("../../testdata/cross_stack_vectors.json"),
@@ -525,8 +534,8 @@ internal fun loadGoldenVectors(): CrossStackGoldenVectors {
             )
             .firstOrNull { it.isFile }
             ?: error("Unable to locate testdata/cross_stack_vectors.json")
-    return rocheJson.decodeFromString(
-        CrossStackGoldenVectors.serializer(),
-        vectorFile.readText(Charsets.UTF_8),
-    )
+    return rocheJson.decodeFromString(deserializer, vectorFile.readText(Charsets.UTF_8))
 }
+
+internal fun loadGoldenVectors(): CrossStackGoldenVectors =
+    loadCrossStackVectors(CrossStackGoldenVectors.serializer())
