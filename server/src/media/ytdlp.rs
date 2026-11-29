@@ -48,6 +48,80 @@ struct ValidatedDownload {
     metadata: VideoMetadata,
 }
 
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Abstraction for downloading video media and probing downloader availability so offline
+/// runtimes and tests can inject a null-object implementation with zero process/network activity.
+pub trait VideoDownloader: Send + Sync {
+    fn download_for_item<'a>(
+        &'a self,
+        media_repo: &'a MediaRepo<'_>,
+        item_id: &'a str,
+        url: &'a Url,
+    ) -> BoxFuture<'a, Result<(Vec<Media>, VideoMetadata)>>;
+
+    fn check_version(&self) -> BoxFuture<'_, Result<Option<String>>>;
+}
+
+/// Type-erased, cheaply cloneable [`VideoDownloader`] handle.
+#[derive(Clone)]
+pub struct DynVideoDownloader(std::sync::Arc<dyn VideoDownloader>);
+
+impl std::fmt::Debug for DynVideoDownloader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynVideoDownloader").finish_non_exhaustive()
+    }
+}
+
+impl DynVideoDownloader {
+    #[must_use]
+    pub fn new(downloader: impl VideoDownloader + 'static) -> Self {
+        Self(std::sync::Arc::new(downloader))
+    }
+
+    pub async fn download_for_item(
+        &self,
+        media_repo: &MediaRepo<'_>,
+        item_id: &str,
+        url: &Url,
+    ) -> Result<(Vec<Media>, VideoMetadata)> {
+        self.0.download_for_item(media_repo, item_id, url).await
+    }
+
+    pub async fn check_version(&self) -> Result<Option<String>> {
+        self.0.check_version().await
+    }
+}
+
+/// Fail-closed null-object [`VideoDownloader`] used in offline mode; never creates directories or
+/// spawns `yt-dlp`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OfflineVideoDownloader;
+
+impl VideoDownloader for OfflineVideoDownloader {
+    fn download_for_item<'a>(
+        &'a self,
+        _media_repo: &'a MediaRepo<'_>,
+        item_id: &'a str,
+        url: &'a Url,
+    ) -> BoxFuture<'a, Result<(Vec<Media>, VideoMetadata)>> {
+        let item_id = item_id.to_owned();
+        let url = url.clone();
+        Box::pin(async move {
+            tracing::error!(
+                item_id = %item_id,
+                url = %url,
+                "Blocked outbound yt-dlp download in offline mode"
+            );
+            anyhow::bail!("Outbound yt-dlp download for {url} blocked in offline mode")
+        })
+    }
+
+    fn check_version(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct YtDlpWorker {
     config: MediaConfig,
@@ -412,6 +486,21 @@ impl YtDlpWorker {
     }
 }
 
+impl VideoDownloader for YtDlpWorker {
+    fn download_for_item<'a>(
+        &'a self,
+        media_repo: &'a MediaRepo<'_>,
+        item_id: &'a str,
+        url: &'a Url,
+    ) -> BoxFuture<'a, Result<(Vec<Media>, VideoMetadata)>> {
+        Box::pin(Self::download_for_item(self, media_repo, item_id, url))
+    }
+
+    fn check_version(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move { Self::check_version(self).await.map(Some) })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -687,5 +776,19 @@ mod tests {
         assert_no_leftover_staging_dirs(&downloads_dir).await;
         let _ = tokio::fs::remove_dir_all(&temp_base).await;
         let _ = tokio::fs::remove_dir_all(&scripts_dir).await;
+    }
+
+    #[tokio::test]
+    async fn test_offline_video_downloader_blocks_downloads_without_spawning() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let downloader = DynVideoDownloader::new(OfflineVideoDownloader);
+        let watch_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+
+        assert_eq!(downloader.check_version().await.unwrap(), None);
+        let err = downloader
+            .download_for_item(&db.media(), "item-offline", &watch_url)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("offline mode"), "unexpected error: {err}");
     }
 }

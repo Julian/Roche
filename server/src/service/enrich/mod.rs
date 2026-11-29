@@ -78,7 +78,6 @@ impl EnrichAttemptCache {
 /// Instance-scoped background artist & album enrichment coordinator held on [`RocheService`].
 #[derive(Debug)]
 pub struct ArtistEnricher {
-    enabled: bool,
     http_client: Option<SafeHttpClient>,
     doc_http_client: Option<SafeHttpClient>,
     attempt_cache: Mutex<EnrichAttemptCache>,
@@ -86,16 +85,23 @@ pub struct ArtistEnricher {
 }
 
 impl ArtistEnricher {
+    /// Constructs an online enricher backed by live [`SafeHttpClient`] instances.
     #[must_use]
-    pub fn new(enabled: bool) -> Self {
-        let http_client =
-            if enabled { SafeHttpClient::new(Duration::from_millis(2_500)).ok() } else { None };
-        let doc_http_client =
-            if enabled { SafeHttpClient::new(Duration::from_secs(12)).ok() } else { None };
+    pub fn online() -> Self {
         Self {
-            enabled,
-            http_client,
-            doc_http_client,
+            http_client: SafeHttpClient::new(Duration::from_millis(2_500)).ok(),
+            doc_http_client: SafeHttpClient::new(Duration::from_secs(12)).ok(),
+            attempt_cache: Mutex::new(EnrichAttemptCache::default()),
+            semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
+        }
+    }
+
+    /// Constructs a null-object enricher with no HTTP clients so enrichment never touches the network.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            http_client: None,
+            doc_http_client: None,
             attempt_cache: Mutex::new(EnrichAttemptCache::default()),
             semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
         }
@@ -103,17 +109,17 @@ impl ArtistEnricher {
 
     #[must_use]
     pub fn default_for_runtime() -> Self {
-        Self::new(!cfg!(test))
+        if cfg!(test) { Self::disabled() } else { Self::online() }
     }
 
     #[must_use]
     pub const fn active_http_client(&self) -> Option<&SafeHttpClient> {
-        if self.enabled { self.http_client.as_ref() } else { None }
+        self.http_client.as_ref()
     }
 
     #[must_use]
     pub const fn active_doc_http_client(&self) -> Option<&SafeHttpClient> {
-        if self.enabled { self.doc_http_client.as_ref() } else { None }
+        self.doc_http_client.as_ref()
     }
 
     pub fn clear_attempt_key(&self, key: &str) {
@@ -164,20 +170,20 @@ impl EnrichService<'_> {
         let enricher = &self.service.artist_enricher;
         let key = match detail.entry.kind {
             EntryKind::Artist
-                if enricher.enabled
-                    && enricher.http_client.is_some()
-                    && should_attempt_enrichment(detail) =>
+                if enricher.active_http_client().is_some() && should_attempt_enrichment(detail) =>
             {
                 format!("on-demand|artist|{}", detail.entry.id)
             }
             EntryKind::Album
-                if enricher.enabled
-                    && enricher.http_client.is_some()
+                if enricher.active_http_client().is_some()
                     && should_attempt_album_tracklist_enrichment(detail) =>
             {
                 format!("on-demand|album|{}", detail.entry.id)
             }
-            EntryKind::Paper if enricher.enabled && should_auto_enrich_document(detail) => {
+            EntryKind::Paper
+                if enricher.active_doc_http_client().is_some()
+                    && should_auto_enrich_document(detail) =>
+            {
                 format!("on-demand|document|{}", detail.entry.id)
             }
             _ => return false,
@@ -257,7 +263,7 @@ impl EnrichService<'_> {
             .ok_or_else(|| AppError::not_found("Entry not found"))?;
 
         let enricher = &self.service.artist_enricher;
-        let client_opt = enricher.enabled.then_some(enricher.http_client.as_ref()).flatten();
+        let client_opt = enricher.active_http_client();
 
         match detail.entry.kind {
             EntryKind::Artist if should_attempt_enrichment(&detail) => {
@@ -588,8 +594,8 @@ mod tests {
 
     #[test]
     fn test_artist_enricher_instances_have_isolated_state_and_ttl() {
-        let enricher_a = ArtistEnricher::new(false);
-        let enricher_b = ArtistEnricher::new(false);
+        let enricher_a = ArtistEnricher::disabled();
+        let enricher_b = ArtistEnricher::disabled();
         let now = Instant::now();
         let ttl = Duration::from_secs(60);
 
@@ -601,5 +607,11 @@ mod tests {
         assert!(enricher_b.try_reserve_slot("artist-1|sp=false".to_owned(), now, ttl).is_some());
         assert_eq!(enricher_a.available_permits(), MAX_CONCURRENT_ENRICH_TASKS);
         assert_eq!(enricher_b.available_permits(), MAX_CONCURRENT_ENRICH_TASKS);
+        assert!(enricher_a.active_http_client().is_none());
+        assert!(enricher_a.active_doc_http_client().is_none());
+
+        let default_test_enricher = ArtistEnricher::default_for_runtime();
+        assert!(default_test_enricher.active_http_client().is_none());
+        assert!(default_test_enricher.active_doc_http_client().is_none());
     }
 }

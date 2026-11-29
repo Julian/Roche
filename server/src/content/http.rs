@@ -34,6 +34,9 @@ pub enum HttpFetchError {
 
     #[error("Upstream response from {url} is binary, not HTML")]
     BinaryHtmlResponse { url: String },
+
+    #[error("Outbound HTTP request to {url} blocked in offline mode")]
+    OfflineModeBlocked { url: String },
 }
 
 impl HttpFetchError {
@@ -73,7 +76,8 @@ impl HttpFetchError {
             | Self::ContentLengthExceeded { .. }
             | Self::BodyLimitExceeded { .. }
             | Self::InvalidPdfMagic { .. }
-            | Self::BinaryHtmlResponse { .. } => false,
+            | Self::BinaryHtmlResponse { .. }
+            | Self::OfflineModeBlocked { .. } => false,
         }
     }
 
@@ -92,28 +96,45 @@ impl HttpFetchError {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SafeDnsResolver;
 
+fn validate_resolved_addrs(
+    host: &str,
+    addrs: Vec<SocketAddr>,
+) -> Result<Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    if addrs.is_empty() {
+        return Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Host '{host}' did not resolve to any IP address"),
+        )));
+    }
+    for addr in &addrs {
+        if !is_global_ip(addr.ip()) {
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("Host '{host}' resolved to disallowed IP address {}", addr.ip()),
+            )));
+        }
+    }
+    let iter: Addrs = Box::new(addrs.into_iter());
+    Ok(iter)
+}
+
 impl Resolve for SafeDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             let host = name.as_str().to_owned();
-            let addrs: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            if addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Host '{host}' did not resolve to any IP address"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+            #[cfg(test)]
+            {
+                Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("Refused live DNS resolution for '{host}' during unit tests"),
+                )) as Box<dyn std::error::Error + Send + Sync>)
             }
-            for addr in &addrs {
-                if !is_global_ip(addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("Host '{host}' resolved to disallowed IP address {}", addr.ip()),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
+            #[cfg(not(test))]
+            {
+                let addrs: Vec<SocketAddr> =
+                    tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+                validate_resolved_addrs(&host, addrs)
             }
-            let iter: Addrs = Box::new(addrs.into_iter());
-            Ok(iter)
         })
     }
 }
@@ -170,6 +191,14 @@ impl SafeHttpClient {
         Ok(Self { client })
     }
 
+    #[cfg(test)]
+    fn reject_live_test_ip_literal(url: &Url) -> Result<(), HttpFetchError> {
+        if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
+            return Err(HttpFetchError::OfflineModeBlocked { url: url.to_string() });
+        }
+        Ok(())
+    }
+
     pub async fn fetch_bytes(
         &self,
         url: &Url,
@@ -199,6 +228,8 @@ impl SafeHttpClient {
         last_modified: Option<&str>,
     ) -> Result<ConditionalTextResponse, HttpFetchError> {
         validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
         let mut req = self.client.get(url.clone());
         let mut sent_conditional = false;
         for (header_name, raw_val) in [
@@ -308,6 +339,8 @@ impl SafeHttpClient {
         validation: FetchValidation,
     ) -> Result<Vec<u8>, HttpFetchError> {
         validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
         let response = self.client.get(url.clone()).send().await?;
         Self::read_validated_response_bytes(url, response, max_bytes, validation).await
     }
@@ -539,5 +572,44 @@ mod tests {
             "redirect target URL leaked: {scrubbed_redir}"
         );
         assert_eq!(scrubbed_redir, "Upstream redirect blocked or exceeded redirect limit");
+    }
+
+    #[tokio::test]
+    async fn test_unit_test_network_guards_block_external_dns_and_ip_literals() {
+        let youtube =
+            Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890").unwrap();
+        let online_in_test = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+
+        let dns_err = online_in_test.fetch_text(&youtube, 1024).await.unwrap_err();
+        assert!(!dns_err.is_retryable());
+        let dns_chain = format!("{:?}", anyhow::Error::from(dns_err));
+        assert!(
+            dns_chain.contains("Refused live DNS resolution"),
+            "expected unit-test DNS guard error, got: {dns_chain}"
+        );
+
+        let loopback_ip_url = Url::parse("http://127.0.0.1/secret").unwrap();
+        let ssrf_err = online_in_test.fetch_text(&loopback_ip_url, 1024).await.unwrap_err();
+        assert!(
+            matches!(ssrf_err, HttpFetchError::BlockedUrl(_)),
+            "private IP must still classify as SSRF BlockedUrl, got: {ssrf_err:?}"
+        );
+
+        let public_ip_url = Url::parse("https://93.184.216.34/feed.xml").unwrap();
+        let ip_err = online_in_test.fetch_text(&public_ip_url, 1024).await.unwrap_err();
+        assert!(matches!(ip_err, HttpFetchError::OfflineModeBlocked { .. }));
+        assert!(!ip_err.is_retryable());
+
+        // Verify validate_resolved_addrs rejects empty and private IPs while allowing global IPs.
+        assert!(validate_resolved_addrs("empty.example", Vec::new()).is_err());
+        assert!(
+            validate_resolved_addrs("priv.example", vec!["127.0.0.1:0".parse().unwrap()]).is_err()
+        );
+        assert_eq!(
+            validate_resolved_addrs("pub.example", vec!["93.184.216.34:0".parse().unwrap()])
+                .unwrap()
+                .count(),
+            1
+        );
     }
 }

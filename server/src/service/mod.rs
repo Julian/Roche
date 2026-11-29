@@ -68,10 +68,8 @@ use crate::{
         WantSearchMatch,
     },
     domain::EntryKind,
-    ingest::{
-        DynFeedFetcher, FeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext,
-    },
-    media::{MediaStore, ytdlp::YtDlpWorker},
+    ingest::{DynFeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext},
+    media::{MediaStore, ytdlp::DynVideoDownloader},
     util::{
         cache::SyncBoundedLruCache, clock::now_utc, media_urls::youtube_thumbnail_url,
         task_tracker::TaskTracker,
@@ -228,6 +226,14 @@ pub struct RefreshAllSourcesOutcome {
     pub total: usize,
 }
 
+/// Composed runtime dependencies injected into [`RocheService`] at server startup.
+pub struct ServiceRuntimeParts {
+    pub media_store: MediaStore,
+    pub fetcher: DynFeedFetcher,
+    pub video_downloader: DynVideoDownloader,
+    pub artist_enricher: ArtistEnricher,
+}
+
 /// Application service layer coordinating repositories, domain validation, and external fetchers.
 #[derive(Debug, Clone)]
 pub struct RocheService {
@@ -235,7 +241,7 @@ pub struct RocheService {
     fetcher: DynFeedFetcher,
     config: Config,
     media_store: MediaStore,
-    ytdlp_worker: YtDlpWorker,
+    video_downloader: DynVideoDownloader,
     download_semaphore: Arc<Semaphore>,
     poll_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
@@ -252,17 +258,15 @@ pub struct RocheService {
 
 impl RocheService {
     #[must_use]
-    pub fn new(db: Db, fetcher: impl FeedFetcher, config: Config) -> Self {
-        let media_store = MediaStore::new(&config.storage.media_dir);
-        let ytdlp_worker = YtDlpWorker::new(config.media.clone(), media_store.clone());
+    pub fn with_parts(db: Db, config: Config, parts: ServiceRuntimeParts) -> Self {
         let download_semaphore =
             Arc::new(Semaphore::new(config.media.max_concurrent_downloads.max(1)));
         Self {
             db,
-            fetcher: DynFeedFetcher::new(fetcher),
+            fetcher: parts.fetcher,
             config,
-            media_store,
-            ytdlp_worker,
+            media_store: parts.media_store,
+            video_downloader: parts.video_downloader,
             download_semaphore,
             poll_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
@@ -276,9 +280,26 @@ impl RocheService {
                 MAX_TRACKED_WEB_SESSION_TOUCHES,
                 WEB_SESSION_TOUCH_INTERVAL,
             ),
-            artist_enricher: Arc::new(ArtistEnricher::default_for_runtime()),
+            artist_enricher: Arc::new(parts.artist_enricher),
             node_identity: None,
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(db: Db, fetcher: impl crate::ingest::FeedFetcher, config: Config) -> Self {
+        let media_store = MediaStore::new(&config.storage.media_dir);
+        let video_downloader = DynVideoDownloader::new(crate::media::ytdlp::YtDlpWorker::new(
+            config.media.clone(),
+            media_store.clone(),
+        ));
+        let parts = ServiceRuntimeParts {
+            media_store,
+            fetcher: DynFeedFetcher::new(fetcher),
+            video_downloader,
+            artist_enricher: ArtistEnricher::default_for_runtime(),
+        };
+        Self::with_parts(db, config, parts)
     }
 
     /// Spawns a tracked background task tied to this service's shutdown lifecycle.
@@ -556,8 +577,8 @@ impl RocheService {
     }
 
     #[must_use]
-    pub fn ytdlp_worker(&self) -> YtDlpWorker {
-        self.ytdlp_worker.clone()
+    pub fn video_downloader(&self) -> DynVideoDownloader {
+        self.video_downloader.clone()
     }
 
     #[must_use]
@@ -569,7 +590,7 @@ impl RocheService {
         MediaIngestContext {
             db: &self.db,
             media_store: &self.media_store,
-            ytdlp_worker: Some(&self.ytdlp_worker),
+            video_downloader: Some(&self.video_downloader),
             download_semaphore: Some(&self.download_semaphore),
             fetcher: &self.fetcher,
         }
