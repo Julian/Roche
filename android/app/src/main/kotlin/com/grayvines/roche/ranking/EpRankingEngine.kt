@@ -261,12 +261,22 @@ object EpRankingEngine {
         forceRandomSeed: Boolean = false,
         seedPool: Collection<String>? = null,
         random: Random = Random.Default,
+        minConfusability: Double = MIN_CONFUSABILITY,
+        unrestrictedRandomSeed: Boolean = false,
     ): SelectedCluster {
         val cap = max(maxK, MIN_K)
         val candidates = resolveSeedCandidates(itemIds, seedPool)
         if (candidates.isEmpty()) return SelectedCluster(emptyList(), emptyList())
 
-        val seedId = pickSeedCandidate(candidates, scores, cap, forceRandomSeed, random)
+        val seedId =
+            pickSeedCandidate(
+                candidates = candidates,
+                scores = scores,
+                cap = cap,
+                forceRandomSeed = forceRandomSeed,
+                random = random,
+                unrestrictedRandomSeed = unrestrictedRandomSeed,
+            )
         val seedScore = scores[seedId] ?: Score()
         val neighbors =
             itemIds
@@ -283,7 +293,7 @@ object EpRankingEngine {
         val priorityIds = ArrayList<String>(cap)
         priorityIds.add(seedId)
         for ((conf, _, candId) in neighbors) {
-            if (priorityIds.size >= cap || conf < MIN_CONFUSABILITY) break
+            if (priorityIds.size >= cap || conf < minConfusability) break
             priorityIds.add(candId)
         }
         val orderedIds = priorityIds.sortedWith { a, b ->
@@ -305,26 +315,32 @@ object EpRankingEngine {
         return itemIds.filter { it in poolSet }
     }
 
+    @Suppress("LongParameterList")
     private fun pickSeedCandidate(
         candidates: List<String>,
         scores: Map<String, Score>,
         cap: Int,
         forceRandomSeed: Boolean,
         random: Random,
+        unrestrictedRandomSeed: Boolean = false,
     ): String {
         if (forceRandomSeed) {
-            val ranked =
-                candidates
-                    .map { id ->
-                        val variance = (scores[id] ?: Score()).variance
-                        Triple(variance, random.nextDouble(), id)
-                    }
-                    .sortedWith { a, b ->
-                        val c0 = b.first.compareTo(a.first)
-                        if (c0 != 0) c0 else b.second.compareTo(a.second)
-                    }
-                    .take(max(cap, MAX_K_DEFAULT))
-            return ranked[random.nextInt(ranked.size)].third
+            return if (unrestrictedRandomSeed) {
+                candidates[random.nextInt(candidates.size)]
+            } else {
+                val ranked =
+                    candidates
+                        .map { id ->
+                            val variance = (scores[id] ?: Score()).variance
+                            Triple(variance, random.nextDouble(), id)
+                        }
+                        .sortedWith { a, b ->
+                            val c0 = b.first.compareTo(a.first)
+                            if (c0 != 0) c0 else b.second.compareTo(a.second)
+                        }
+                        .take(max(cap, MAX_K_DEFAULT))
+                ranked[random.nextInt(ranked.size)].third
+            }
         }
         var bestVar = Double.NEGATIVE_INFINITY
         var bestTie = Double.NEGATIVE_INFINITY

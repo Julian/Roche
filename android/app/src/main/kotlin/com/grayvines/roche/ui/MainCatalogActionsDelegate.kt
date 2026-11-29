@@ -633,7 +633,11 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                         cur.excludedOpponents
                     }
                 val updated =
-                    cur.copy(targetClusterSize = clampedK, excludedOpponents = nextExcluded)
+                    cur.copy(
+                        targetClusterSize = clampedK,
+                        excludedOpponents = nextExcluded,
+                        inlineNotice = null,
+                    )
                 captured = updated
                 state.copy(rankSession = updated)
             }
@@ -666,6 +670,8 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                 targetClusterSize = clampedK,
                 loadedMaxK = clampedK,
                 cluster = reloaded.ifEmpty { cur.cluster },
+                skippedClusters = emptyList(),
+                inlineNotice = null,
                 settlement = null,
             )
         }
@@ -703,6 +709,7 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                 session.copy(
                     judgedClusters = session.judgedClusters + listOf(judgedSet),
                     skippedOpponents = emptySet(),
+                    skippedClusters = emptyList(),
                     excludedOpponents = nextExcluded,
                     history = session.history + undoStep,
                 ),
@@ -715,54 +722,40 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
         manualExcludedIds: Set<String> = emptySet(),
     ) {
         val session = host.currentTransientState().rankSession ?: return
-        val currentSet = activeEntryIds.ifEmpty { session.cluster.map { it.entryId } }.toSet()
-        val currentOpponents = currentSet.filterTo(HashSet()) { it != session.focusEntryId }
-        val combinedSkipped = session.skippedOpponents + currentOpponents
-        val nextExcluded = session.excludedOpponents + manualExcludedIds
-        val attempts =
-            listOf(
-                    combinedSkipped + nextExcluded to combinedSkipped,
-                    combinedSkipped to combinedSkipped,
-                    currentOpponents to currentOpponents,
-                    emptySet<String>() to emptySet(),
-                )
-                .distinctBy { it.first }
-        val chosen = pickSkipClusterAttempt(session, currentSet, attempts)
+        val chosen =
+            RankSkipClusterSelector.selectAlternate(
+                catalog = host.repository.catalog,
+                session = session,
+                activeEntryIds = activeEntryIds,
+                manualExcludedIds = manualExcludedIds,
+            )
         if (chosen == null) {
-            host.showStatusMessage("No other combinations to compare right now")
+            val notice =
+                RankSkipClusterSelector.buildNoAlternateNotice(
+                    session = session,
+                    activeEntryIds = activeEntryIds,
+                    manualExcludedIds = manualExcludedIds,
+                )
+            updateLiveRankSession(session) { cur ->
+                cur.copy(
+                    inlineNotice = notice,
+                    inlineNoticeSequence = cur.inlineNoticeSequence + 1L,
+                )
+            }
             return
         }
         updateLiveRankSession(session) { cur ->
             cur.copy(
                 loadedMaxK = cur.targetClusterSize,
-                cluster = chosen.first,
-                skippedOpponents = chosen.second,
-                excludedOpponents = nextExcluded,
+                cluster = chosen.cluster,
+                skippedOpponents = chosen.skippedOpponents,
+                skippedClusters = chosen.skippedClusters,
+                excludedOpponents = chosen.excludedOpponents,
+                skipCount = cur.skipCount + 1,
+                inlineNotice = null,
                 settlement = null,
             )
         }
-    }
-
-    private suspend fun pickSkipClusterAttempt(
-        session: ActiveRankSessionUiState,
-        currentSet: Set<String>,
-        attempts: List<Pair<Set<String>, Set<String>>>,
-    ): Pair<List<RankClusterCandidate>, Set<String>>? {
-        for ((excluded, nextSkipped) in attempts) {
-            val cluster =
-                host.repository.catalog.selectNextRankCluster(
-                    collectionIdOrSlug = session.collectionIdOrSlug,
-                    focusEntryId = session.focusEntryId,
-                    roundIndex = session.roundIndex,
-                    forceRandomNext = true,
-                    maxK = session.targetClusterSize,
-                    excludedOpponentIds = excluded,
-                )
-            if (cluster.isNotEmpty() && cluster.mapTo(HashSet()) { it.entryId } != currentSet) {
-                return cluster to nextSkipped
-            }
-        }
-        return null
     }
 
     suspend fun undoLastRound() {
@@ -795,8 +788,10 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                 cluster = lastStep.previousCluster,
                 judgedClusters = lastStep.previousJudgedClusters,
                 skippedOpponents = emptySet(),
+                skippedClusters = emptyList(),
                 excludedOpponents = lastStep.previousExcludedOpponents,
                 history = cur.history.dropLast(1),
+                inlineNotice = null,
                 settlement = null,
                 provisionalRank = provisionalRank,
             )
@@ -811,7 +806,12 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
             }
         if (settlement != null) {
             updateLiveRankSession(session) { cur ->
-                cur.copy(cluster = emptyList(), settlement = settlement)
+                cur.copy(
+                    cluster = emptyList(),
+                    skippedClusters = emptyList(),
+                    inlineNotice = null,
+                    settlement = settlement,
+                )
             }
         } else {
             host.updateTransient { it.copy(rankSession = null) }
@@ -838,6 +838,8 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                 cluster = nextCluster,
                 judgedClusters = emptyList(),
                 skippedOpponents = emptySet(),
+                skippedClusters = emptyList(),
+                inlineNotice = null,
                 settlement = null,
             )
         }
@@ -862,6 +864,7 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                     roundIndex = nextRound,
                     loadedMaxK = session.targetClusterSize,
                     cluster = nextCluster,
+                    inlineNotice = null,
                     settlement = null,
                     provisionalRank = provisionalRank,
                 )
@@ -877,6 +880,8 @@ internal class MainRankSessionDelegate(private val host: MainDelegateHost) {
                 session.copy(
                     roundIndex = nextRound,
                     cluster = emptyList(),
+                    skippedClusters = emptyList(),
+                    inlineNotice = null,
                     settlement = settlement,
                 )
             }

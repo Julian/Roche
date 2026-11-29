@@ -250,6 +250,8 @@ private fun reduceCatalogSheetUiAction(
             state.copy(drawNoteDialog = DrawNoteDialogState(action.collectionId, action.mode))
         MainAction.CloseDrawNoteDialog -> state.copy(drawNoteDialog = null)
         MainAction.CloseRankSession -> state.copy(rankSession = null)
+        MainAction.DismissRankInlineNotice ->
+            state.copy(rankSession = state.rankSession?.copy(inlineNotice = null))
         else -> state
     }
 

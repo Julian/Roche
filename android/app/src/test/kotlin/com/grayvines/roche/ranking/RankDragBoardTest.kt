@@ -72,7 +72,7 @@ class RankDragBoardTest {
             RankDropTarget(2, RankDropZone.AFTER),
             resolveRankDropTarget(500f, 0, bounds),
         )
-        // Top 28% of bucket 1 -> BEFORE 1
+        // Top 33% of bucket 1 -> BEFORE 1
         assertEquals(
             RankDropTarget(1, RankDropZone.BEFORE),
             resolveRankDropTarget(235f, 0, bounds),
@@ -87,7 +87,7 @@ class RankDragBoardTest {
             RankDropTarget(1, RankDropZone.BEFORE),
             resolveRankDropTarget(260f, 1, bounds),
         )
-        // Bottom 28% of bucket 1 -> AFTER 1
+        // Bottom 33% of bucket 1 -> AFTER 1
         assertEquals(
             RankDropTarget(1, RankDropZone.AFTER),
             resolveRankDropTarget(305f, 0, bounds),

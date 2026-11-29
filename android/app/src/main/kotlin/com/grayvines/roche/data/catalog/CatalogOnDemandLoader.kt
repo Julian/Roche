@@ -192,6 +192,8 @@ internal suspend fun selectNextRankClusterFromDao(
     maxK: Int,
     excludedOpponentIds: Set<String>,
     random: Random,
+    minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
+    unrestrictedRandomSeed: Boolean = false,
 ): List<RankClusterCandidate> {
     val resolvedFocus = focusEntryId?.let { followMergedIdInDao(dao, it) ?: it }
     val largeSource = resolveLargeBandedSource(dao, spec)
@@ -209,6 +211,8 @@ internal suspend fun selectNextRankClusterFromDao(
         maxK = maxK,
         excludedOpponentIds = excludedOpponentIds,
         random = random,
+        minConfusability = minConfusability,
+        unrestrictedRandomSeed = unrestrictedRandomSeed,
     )
 }
 
@@ -221,6 +225,8 @@ private fun pickClusterCandidates(
     maxK: Int,
     excludedOpponentIds: Set<String>,
     random: Random,
+    minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
+    unrestrictedRandomSeed: Boolean = false,
 ): List<RankClusterCandidate> {
     val filteredMembers =
         if (excludedOpponentIds.isEmpty()) {
@@ -250,6 +256,8 @@ private fun pickClusterCandidates(
             forceRandomSeed = forceRandom,
             seedPool = seedPool,
             random = random,
+            minConfusability = minConfusability,
+            unrestrictedRandomSeed = unrestrictedRandomSeed,
         )
     if (selected.orderedIds.size < EpRankingEngine.MIN_K) return emptyList()
     val priorityById = selected.priorityIds.withIndex().associate { (idx, id) -> id to idx }

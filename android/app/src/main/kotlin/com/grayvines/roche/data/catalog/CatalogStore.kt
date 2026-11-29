@@ -1030,6 +1030,8 @@ class CatalogStore(
         forceRandomNext: Boolean = false,
         maxK: Int = EpRankingEngine.MAX_K_DEFAULT,
         excludedOpponentIds: Set<String> = emptySet(),
+        minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
+        unrestrictedRandomSeed: Boolean = false,
     ): List<RankClusterCandidate> {
         ensureSystemSeeded()
         val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
@@ -1044,6 +1046,8 @@ class CatalogStore(
                 maxK = maxK,
                 excludedOpponentIds = excludedOpponentIds,
                 random = random,
+                minConfusability = minConfusability,
+                unrestrictedRandomSeed = unrestrictedRandomSeed,
             )
         }
     }
