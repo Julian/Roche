@@ -22,15 +22,15 @@ use url::Url;
 
 use crate::{
     content::{
-        ConditionalTextResponse, HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetcher,
-        classify_url,
+        ConditionalTextResponse, HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient,
+        TextFetcher, classify_url,
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url,
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
     domain::{ContentType, FeedType, MediaType},
     feeds::{ArxivParser, RssParser, YouTubeParser},
-    media::{MediaStore, ytdlp::YtDlpWorker},
+    media::{MediaStore, ytdlp::DynVideoDownloader},
     util::{media_urls::youtube_thumbnail_url, url_guard::validate_public_url},
 };
 
@@ -209,6 +209,40 @@ impl HttpFeedFetcher {
     }
 }
 
+/// Fail-closed null-object [`FeedFetcher`] used in offline mode; refuses every outbound HTTP
+/// request before touching DNS or sockets.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OfflineFeedFetcher;
+
+impl OfflineFeedFetcher {
+    fn reject(url: &Url) -> anyhow::Error {
+        tracing::error!(url = %url, "Blocked outbound HTTP request in offline mode");
+        HttpFetchError::OfflineModeBlocked { url: url.to_string() }.into()
+    }
+}
+
+impl FeedFetcher for OfflineFeedFetcher {
+    fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
+    fn fetch_feed_conditional(
+        &self,
+        url: &Url,
+        _validators: FeedFetchValidators<'_>,
+    ) -> impl Future<Output = Result<ConditionalFeedFetch>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
+    fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
+    fn fetch_pdf(&self, url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+}
+
 impl FeedFetcher for HttpFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
         Ok(self.client.fetch_text(url, MAX_FEED_BYTES).await?)
@@ -375,7 +409,7 @@ impl FeedPollLocks {
 pub struct MediaIngestContext<'a, F> {
     pub db: &'a Db,
     pub media_store: &'a MediaStore,
-    pub ytdlp_worker: Option<&'a YtDlpWorker>,
+    pub video_downloader: Option<&'a DynVideoDownloader>,
     pub download_semaphore: Option<&'a Arc<Semaphore>>,
     pub fetcher: &'a F,
 }
@@ -618,7 +652,7 @@ impl FeedIngester {
         item_id: &str,
         url: &Url,
     ) {
-        let Some(worker) = ctx.ytdlp_worker else {
+        let Some(downloader) = ctx.video_downloader else {
             return;
         };
         if validate_public_url(url).is_err() {
@@ -630,7 +664,7 @@ impl FeedIngester {
                 None => None,
             };
             let media_repo = ctx.db.media();
-            worker.download_for_item(&media_repo, item_id, url).await
+            downloader.download_for_item(&media_repo, item_id, url).await
         };
         match download_res {
             Ok((_, meta)) => {
@@ -1066,7 +1100,7 @@ mod tests {
         let ctx = MediaIngestContext {
             db: &db,
             media_store: &store,
-            ytdlp_worker: None,
+            video_downloader: None,
             download_semaphore: Some(&sem),
             fetcher: &PdfCapableFetcher,
         };
@@ -1176,7 +1210,7 @@ mod tests {
         let ctx = MediaIngestContext {
             db: &db,
             media_store: &store,
-            ytdlp_worker: None,
+            video_downloader: None,
             download_semaphore: None,
             fetcher: &fetcher,
         };
@@ -1603,5 +1637,51 @@ mod tests {
         let feed_last_err = feed_after.last_error.as_deref().unwrap_or("");
         assert_eq!(feed_last_err, "An unexpected database error occurred");
         assert!(!feed_last_err.contains("secret.sqlite"));
+    }
+
+    #[tokio::test]
+    async fn test_offline_feed_fetcher_blocks_all_fetch_methods() {
+        let fetcher = OfflineFeedFetcher;
+        let url =
+            Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890").unwrap();
+
+        let feed_err = FeedFetcher::fetch_feed(&fetcher, &url).await.unwrap_err();
+        assert!(
+            matches!(
+                feed_err.downcast_ref::<HttpFetchError>(),
+                Some(HttpFetchError::OfflineModeBlocked { .. })
+            ),
+            "expected OfflineModeBlocked, got: {feed_err}"
+        );
+
+        let cond_err =
+            FeedFetcher::fetch_feed_conditional(&fetcher, &url, FeedFetchValidators::default())
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(
+                cond_err.downcast_ref::<HttpFetchError>(),
+                Some(HttpFetchError::OfflineModeBlocked { .. })
+            ),
+            "expected OfflineModeBlocked, got: {cond_err}"
+        );
+
+        let html_err = FeedFetcher::fetch_html(&fetcher, &url).await.unwrap_err();
+        assert!(
+            matches!(
+                html_err.downcast_ref::<HttpFetchError>(),
+                Some(HttpFetchError::OfflineModeBlocked { .. })
+            ),
+            "expected OfflineModeBlocked, got: {html_err}"
+        );
+
+        let pdf_err = FeedFetcher::fetch_pdf(&fetcher, &url).await.unwrap_err();
+        assert!(
+            matches!(
+                pdf_err.downcast_ref::<HttpFetchError>(),
+                Some(HttpFetchError::OfflineModeBlocked { .. })
+            ),
+            "expected OfflineModeBlocked, got: {pdf_err}"
+        );
     }
 }

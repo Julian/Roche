@@ -1,6 +1,6 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page, type Request } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -16,6 +16,12 @@ const WCAG_TAGS = [
 ];
 
 const MAX_LOG_BYTES = 16 * 1024;
+const FORBIDDEN_SERVER_LOG_PATTERNS = [
+  'Blocked outbound HTTP request in offline mode',
+  'Blocked outbound yt-dlp download in offline mode',
+  'Feed poll failed',
+  'Board poll failed',
+] as const;
 
 function resolveServerBinary(): string {
   if (process.env.ROCHE_SERVER_BIN) {
@@ -100,32 +106,212 @@ async function waitForServer(
   }
 }
 
-async function stopServerGracefully(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null || child.signalCode !== null) {
+class ServerLogTracker {
+  private logs = '';
+  private readonly pending: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
+  private readonly outboundViolations: string[] = [];
+  private reportedViolationCount = 0;
+
+  append(stream: 'stdout' | 'stderr', chunk: Buffer): void {
+    const text = chunk.toString('utf8');
+    this.logs = appendBounded(this.logs, chunk);
+    const lines = (this.pending[stream] + text).split(/\r?\n/);
+    this.pending[stream] = lines.pop() ?? '';
+    for (const line of lines) {
+      this.recordLine(line);
+    }
+  }
+
+  flush(): void {
+    for (const stream of ['stdout', 'stderr'] as const) {
+      if (this.pending[stream].length > 0) {
+        this.recordLine(this.pending[stream]);
+        this.pending[stream] = '';
+      }
+    }
+  }
+
+  getRecentLogs(): string {
+    return this.logs;
+  }
+
+  drainNewOutboundViolations(): string[] {
+    const newViolations = this.outboundViolations.slice(this.reportedViolationCount);
+    this.reportedViolationCount = this.outboundViolations.length;
+    const pendingViolations = [this.pending.stdout, this.pending.stderr].filter((line) =>
+      matchesForbiddenServerLog(line)
+    );
+    return [...newViolations, ...pendingViolations];
+  }
+
+  assertNoNewOutboundViolations(contextLabel: string): void {
+    const allViolations = this.drainNewOutboundViolations();
+    expect(
+      allViolations,
+      `Server attempted outbound network access during ${contextLabel}:\n${allViolations.join('\n')}`
+    ).toEqual([]);
+  }
+
+  private recordLine(line: string): void {
+    if (matchesForbiddenServerLog(line)) {
+      this.outboundViolations.push(line);
+    }
+  }
+}
+
+function matchesForbiddenServerLog(line: string): boolean {
+  return FORBIDDEN_SERVER_LOG_PATTERNS.some((needle) => line.includes(needle));
+}
+
+async function stopServerGracefully(
+  child: ChildProcess | undefined,
+  closedPromise: Promise<void> | undefined
+): Promise<void> {
+  if (!child) {
     return;
   }
-  await new Promise<void>((resolve) => {
+  const waitForClose =
+    closedPromise ??
+    new Promise<void>((resolve) => {
+      child.once('close', () => resolve());
+      child.once('error', () => resolve());
+    });
+  if (child.exitCode === null && child.signalCode === null) {
     const killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
       }
     }, 5_000);
     killTimer.unref();
-    child.once('exit', () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
     child.kill('SIGTERM');
-  });
+    try {
+      await waitForClose;
+    } finally {
+      clearTimeout(killTimer);
+    }
+    return;
+  }
+  await waitForClose;
 }
 
-function rocheTestEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+function rocheTestEnv(dataDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith('ROCHE_')) {
+      cleanEnv[key] = value;
+    }
+  }
+  const configPath = path.join(dataDir, 'roche-test-config.toml');
+  if (!fs.existsSync(configPath)) {
+    fs.writeFileSync(configPath, '', 'utf8');
+  }
   return {
-    ...process.env,
+    ...cleanEnv,
+    ROCHE_CONFIG: configPath,
+    ROCHE_NETWORK_MODE: 'offline',
     ROCHE_TAILSCALE_ENABLED: 'false',
     ROCHE_BACKUP_ENABLED: 'false',
     ...extra,
   };
+}
+
+function runServerCli(
+  serverBin: string,
+  args: string[],
+  dataDir: string,
+  options: { input?: string } = {}
+): string {
+  const res = spawnSync(serverBin, args, {
+    input: options.input,
+    encoding: 'utf8',
+    env: rocheTestEnv(dataDir, { RUST_LOG: 'warn' }),
+  });
+  if (res.error) {
+    throw res.error;
+  }
+  const stdout = res.stdout ?? '';
+  const stderr = res.stderr ?? '';
+  if (res.status !== 0) {
+    throw new Error(
+      `roche-server ${args.join(' ')} failed (status=${res.status}, signal=${res.signal})\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`
+    );
+  }
+  const violations = `${stdout}\n${stderr}`
+    .split(/\r?\n/)
+    .filter((line) => matchesForbiddenServerLog(line));
+  expect(
+    violations,
+    `CLI command \`roche-server ${args.join(' ')}\` attempted outbound network access:\n${violations.join('\n')}`
+  ).toEqual([]);
+  return stdout;
+}
+
+type BrowserUrlPolicy = 'allow' | 'abort-expected-favicon' | 'block-unexpected';
+
+function classifyBrowserRequest(
+  rawUrl: string,
+  resourceType: string,
+  allowedOrigin: string
+): BrowserUrlPolicy {
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl.startsWith('about:')) {
+    return 'allow';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return 'block-unexpected';
+  }
+  if (parsed.origin === allowedOrigin) {
+    return 'allow';
+  }
+  // FeedFavicon.svelte attempts third-party DuckDuckGo icons with an onerror monogram fallback.
+  // Abort offline so tests never touch DuckDuckGo while exercising the fallback path.
+  if (resourceType === 'image' && parsed.origin === 'https://icons.duckduckgo.com') {
+    return 'abort-expected-favicon';
+  }
+  return 'block-unexpected';
+}
+
+async function installOfflineBrowserGuard(
+  context: BrowserContext,
+  baseUrl: string,
+  unexpectedExternalRequests: string[]
+): Promise<void> {
+  const allowedOrigin = new URL(baseUrl).origin;
+  const recordedRequests = new WeakSet<Request>();
+  const recordUnexpected = (req: Request) => {
+    if (recordedRequests.has(req)) {
+      return;
+    }
+    recordedRequests.add(req);
+    unexpectedExternalRequests.push(`${req.method()} ${req.resourceType()} ${req.url()}`);
+  };
+
+  // Also observe requests at the context event level so cross-origin HTTP 3xx redirects and
+  // popup navigations cannot bypass route interception silently.
+  context.on('request', (req) => {
+    if (classifyBrowserRequest(req.url(), req.resourceType(), allowedOrigin) === 'block-unexpected') {
+      recordUnexpected(req);
+    }
+  });
+
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    const policy = classifyBrowserRequest(req.url(), req.resourceType(), allowedOrigin);
+    try {
+      if (policy === 'allow') {
+        await route.continue();
+        return;
+      }
+      if (policy === 'block-unexpected') {
+        recordUnexpected(req);
+      }
+      await route.abort('blockedbyclient');
+    } catch {
+      // Ignore benign route races when a page or browser context closes while requests are in flight.
+    }
+  });
 }
 
 function formatServerDiagnostics(
@@ -145,8 +331,6 @@ function isAddrInUseError(err: unknown, logs: string): boolean {
 }
 
 function seedFixtures(serverBin: string, dataDir: string): void {
-  const env = rocheTestEnv();
-
   const batchPayload = {
     entries: [
       {
@@ -285,10 +469,8 @@ function seedFixtures(serverBin: string, dataDir: string): void {
     ],
   };
 
-  execFileSync(serverBin, ['--data-dir', dataDir, 'catalog', 'apply', '-'], {
+  runServerCli(serverBin, ['--data-dir', dataDir, 'catalog', 'apply', '-'], dataDir, {
     input: JSON.stringify(batchPayload),
-    encoding: 'utf8',
-    env,
   });
 
   const opmlPath = path.join(dataDir, 'seed.opml');
@@ -305,10 +487,7 @@ function seedFixtures(serverBin: string, dataDir: string): void {
     'utf8'
   );
 
-  execFileSync(serverBin, ['--data-dir', dataDir, 'import', opmlPath], {
-    encoding: 'utf8',
-    env,
-  });
+  runServerCli(serverBin, ['--data-dir', dataDir, 'import', opmlPath], dataDir);
 }
 
 function formatViolations(
@@ -354,16 +533,20 @@ async function gotoAndAssertOk(
 
 test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contrast)', () => {
   let serverProcess: ChildProcess | undefined;
+  let serverClosedPromise: Promise<void> | undefined;
   let dataDir: string | undefined;
   let baseUrl = '';
   let serverBin = '';
-  let serverLogs = '';
+  let serverLogTracker = new ServerLogTracker();
   let serverExitInfo: string | null = null;
   let sessionCookies: Awaited<ReturnType<Page['context']['cookies']>> = [];
   let pageErrors: string[] = [];
+  let unexpectedExternalRequests: string[] = [];
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ context, page }) => {
     pageErrors = [];
+    unexpectedExternalRequests = [];
+    await installOfflineBrowserGuard(context, baseUrl, unexpectedExternalRequests);
     page.on('pageerror', (err) => {
       pageErrors.push(`pageerror: ${err.message}`);
     });
@@ -383,10 +566,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     seedFixtures(serverBin, dataDir);
 
     // Mint the initial pairing code before spawning `serve` to avoid concurrent startup SQLite writes.
-    const pairingCode = execFileSync(serverBin, ['--data-dir', dataDir, 'pair'], {
-      encoding: 'utf8',
-      env: rocheTestEnv(),
-    }).trim();
+    const pairingCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
     expect(pairingCode.length).toBeGreaterThan(0);
 
     // Retry ephemeral port allocation on rare Linux TOCTOU `EADDRINUSE` races.
@@ -394,7 +574,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     for (let attempt = 1; attempt <= maxStartAttempts; attempt++) {
       const port = await getFreePort();
       baseUrl = `http://127.0.0.1:${port}`;
-      serverLogs = '';
+      serverLogTracker = new ServerLogTracker();
       serverExitInfo = null;
 
       const child = spawn(
@@ -402,15 +582,19 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
         ['--data-dir', dataDir, '--host', '127.0.0.1', '--port', String(port), 'serve'],
         {
           stdio: ['ignore', 'pipe', 'pipe'],
-          env: rocheTestEnv({ RUST_LOG: 'warn' }),
+          env: rocheTestEnv(dataDir, { RUST_LOG: 'warn' }),
         }
       );
       serverProcess = child;
+      serverClosedPromise = new Promise<void>((resolve) => {
+        child.once('close', () => resolve());
+        child.once('error', () => resolve());
+      });
       child.stdout?.on('data', (chunk: Buffer) => {
-        serverLogs = appendBounded(serverLogs, chunk);
+        serverLogTracker.append('stdout', chunk);
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        serverLogs = appendBounded(serverLogs, chunk);
+        serverLogTracker.append('stderr', chunk);
       });
       child.once('exit', (code, signal) => {
         serverExitInfo = `exit(code=${code}, signal=${signal})`;
@@ -420,19 +604,22 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       });
 
       try {
-        await waitForServer(baseUrl, child, () => serverLogs);
+        await waitForServer(baseUrl, child, () => serverLogTracker.getRecentLogs());
         break;
       } catch (err) {
-        await stopServerGracefully(child);
-        if (attempt < maxStartAttempts && isAddrInUseError(err, serverLogs)) {
+        await stopServerGracefully(child, serverClosedPromise);
+        serverLogTracker.flush();
+        if (attempt < maxStartAttempts && isAddrInUseError(err, serverLogTracker.getRecentLogs())) {
           continue;
         }
         throw err;
       }
     }
 
-    const authContext = await browser.newContext();
+    const authContext = await browser.newContext({ serviceWorkers: 'block' });
+    const authExternalRequests: string[] = [];
     try {
+      await installOfflineBrowserGuard(authContext, baseUrl, authExternalRequests);
       const authPage = await authContext.newPage();
       await authPage.goto(`${baseUrl}/login`, { waitUntil: 'load' });
       await authPage.fill('#pairing_code', pairingCode);
@@ -441,18 +628,24 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
         authPage.click('button[type="submit"]'),
       ]);
       sessionCookies = await authContext.cookies();
+      expect(
+        authExternalRequests,
+        `Unexpected outbound browser requests during login: ${authExternalRequests.join(', ')}`
+      ).toEqual([]);
+      serverLogTracker.assertNoNewOutboundViolations('beforeAll');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(
-        `beforeAll login failed against ${baseUrl}: ${msg}\n${formatServerDiagnostics(serverProcess, serverExitInfo, serverLogs)}`,
+        `beforeAll login failed against ${baseUrl}: ${msg}\n${formatServerDiagnostics(serverProcess, serverExitInfo, serverLogTracker.getRecentLogs())}`,
         { cause: err }
       );
     } finally {
+      await authContext.unrouteAll({ behavior: 'ignoreErrors' });
       await authContext.close();
     }
   });
 
-  test.afterEach(async ({ page }, testInfo) => {
+  test.afterEach(async ({ context, page }, testInfo) => {
     const cspViolations = await page
       .evaluate(
         () =>
@@ -461,7 +654,11 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       .catch(() => [] as string[]);
 
     if (testInfo.status !== testInfo.expectedStatus) {
-      const diag = formatServerDiagnostics(serverProcess, serverExitInfo, serverLogs);
+      const diag = formatServerDiagnostics(
+        serverProcess,
+        serverExitInfo,
+        serverLogTracker.getRecentLogs()
+      );
       await testInfo.attach('roche-server-diagnostics', {
         body: diag,
         contentType: 'text/plain',
@@ -471,14 +668,33 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       }
     }
 
-    expect(pageErrors, `Uncaught JS runtime errors in ${testInfo.title}`).toEqual([]);
-    expect(cspViolations, `CSP violations detected in ${testInfo.title}`).toEqual([]);
+    await context.unrouteAll({ behavior: 'ignoreErrors' });
+    const serverOutboundViolations = serverLogTracker.drainNewOutboundViolations();
+    expect.soft(pageErrors, `Uncaught JS runtime errors in ${testInfo.title}`).toEqual([]);
+    expect.soft(cspViolations, `CSP violations detected in ${testInfo.title}`).toEqual([]);
+    expect
+      .soft(
+        unexpectedExternalRequests,
+        `Unexpected outbound browser requests in ${testInfo.title}`
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        serverOutboundViolations,
+        `Server attempted outbound network access during ${testInfo.title}:\n${serverOutboundViolations.join('\n')}`
+      )
+      .toEqual([]);
   });
 
   test.afterAll(async () => {
-    await stopServerGracefully(serverProcess);
-    if (dataDir && fs.existsSync(dataDir)) {
-      fs.rmSync(dataDir, { recursive: true, force: true });
+    try {
+      await stopServerGracefully(serverProcess, serverClosedPromise);
+      serverLogTracker.flush();
+      serverLogTracker.assertNoNewOutboundViolations('afterAll');
+    } finally {
+      if (dataDir && fs.existsSync(dataDir)) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -700,10 +916,11 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
 
     // 2. Seed a deterministic populated Hacker News board via authenticated peer sync API
     //    (zero external network calls; includes Ask HN self-post, PDF fallback item, and 32 stories for backfill)
-    const apiPairCode = execFileSync(serverBin, ['--data-dir', dataDir!, 'pair'], {
-      encoding: 'utf8',
-      env: rocheTestEnv(),
-    }).trim();
+    const apiPairCode = runServerCli(
+      serverBin,
+      ['--data-dir', dataDir!, 'pair'],
+      dataDir!
+    ).trim();
     const pairRes = await fetch(`${baseUrl}/api/v1/auth/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

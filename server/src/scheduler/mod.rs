@@ -16,7 +16,7 @@ use crate::{
         FeedPollLocks, HttpFeedFetcher, MAX_CONCURRENT_POLLS, MediaIngestContext,
         board_poll_lock_key,
     },
-    media::{MediaStore, ytdlp::YtDlpWorker},
+    media::{MediaStore, ytdlp::DynVideoDownloader},
     util::clock::now_utc,
 };
 
@@ -75,7 +75,7 @@ pub struct PollScheduler<F = HttpFeedFetcher> {
     db: Db,
     fetcher: Arc<F>,
     media_store: Option<MediaStore>,
-    ytdlp_worker: Option<YtDlpWorker>,
+    video_downloader: Option<DynVideoDownloader>,
     download_semaphore: Arc<Semaphore>,
     semaphore: Arc<Semaphore>,
     feed_poll_locks: FeedPollLocks,
@@ -91,7 +91,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
             db,
             fetcher,
             media_store: None,
-            ytdlp_worker: None,
+            video_downloader: None,
             download_semaphore: Arc::new(Semaphore::new(2)),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             feed_poll_locks: FeedPollLocks::new(),
@@ -117,11 +117,11 @@ impl<F: FeedFetcher> PollScheduler<F> {
     pub fn with_media(
         mut self,
         media_store: MediaStore,
-        ytdlp_worker: YtDlpWorker,
+        video_downloader: DynVideoDownloader,
         download_semaphore: Arc<Semaphore>,
     ) -> Self {
         self.media_store = Some(media_store);
-        self.ytdlp_worker = Some(ytdlp_worker);
+        self.video_downloader = Some(video_downloader);
         self.download_semaphore = download_semaphore;
         self
     }
@@ -286,7 +286,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
         let db = self.db.clone();
         let fetcher = Arc::clone(&self.fetcher);
         let media_store = self.media_store.clone();
-        let ytdlp_worker = self.ytdlp_worker.clone();
+        let video_downloader = self.video_downloader.clone();
         let download_semaphore = Arc::clone(&self.download_semaphore);
         let semaphore = Arc::clone(&self.semaphore);
         let conditional_cache = self.conditional_cache.clone();
@@ -329,7 +329,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
                 let ctx = MediaIngestContext {
                     db: &db,
                     media_store: store,
-                    ytdlp_worker: ytdlp_worker.as_ref(),
+                    video_downloader: video_downloader.as_ref(),
                     download_semaphore: Some(&download_semaphore),
                     fetcher: fetcher.as_ref(),
                 };
@@ -345,7 +345,7 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::{db::Db, domain::FeedType};
+    use crate::{db::Db, domain::FeedType, media::ytdlp::YtDlpWorker};
 
     #[tokio::test]
     async fn test_throughput_ewma_convergence_failure_exclusion_and_seeding_persistence() {
@@ -483,7 +483,10 @@ mod tests {
         let temp_dir =
             std::env::temp_dir().join(format!("roche-lock-release-{}", uuid::Uuid::new_v4()));
         let store = MediaStore::new(&temp_dir);
-        let ytdlp = YtDlpWorker::new(crate::config::MediaConfig::default(), store.clone());
+        let ytdlp = DynVideoDownloader::new(YtDlpWorker::new(
+            crate::config::MediaConfig::default(),
+            store.clone(),
+        ));
         let fetcher = Arc::new(SlowPdfFetcher {
             pdf_started: Arc::clone(&pdf_started),
             pdf_release: Arc::clone(&pdf_release),
@@ -558,7 +561,7 @@ mod tests {
             .with_poll_semaphore(service.poll_semaphore())
             .with_media(
                 service.media_store(),
-                service.ytdlp_worker(),
+                service.video_downloader(),
                 service.download_semaphore(),
             );
 
@@ -811,7 +814,10 @@ mod tests {
         let temp_dir =
             std::env::temp_dir().join(format!("roche-board-sched-{}", uuid::Uuid::new_v4()));
         let store = MediaStore::new(&temp_dir);
-        let ytdlp = YtDlpWorker::new(crate::config::MediaConfig::default(), store.clone());
+        let ytdlp = DynVideoDownloader::new(YtDlpWorker::new(
+            crate::config::MediaConfig::default(),
+            store.clone(),
+        ));
 
         let scheduler = PollScheduler::with_arc_fetcher(
             db.clone(),

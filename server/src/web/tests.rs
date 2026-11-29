@@ -1736,7 +1736,7 @@ fn test_enrich_attempt_cache_ttl() {
 
 #[test]
 fn test_try_reserve_enrichment_slot_bounds_concurrency_before_marking_cache() {
-    let enricher = ArtistEnricher::new(false);
+    let enricher = ArtistEnricher::disabled();
     let now = Instant::now();
     let ttl = Duration::from_secs(60);
 

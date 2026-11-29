@@ -20,11 +20,22 @@ pub struct Config {
     pub tailscale: TailscaleConfig,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    #[default]
+    Online,
+    Offline,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
+    /// Selects live network adapters (`online`) or fail-closed offline null objects (`offline`)
+    /// at server composition time. Intended for air-gapped deployments and hermetic test suites.
+    pub network_mode: NetworkMode,
 }
 
 impl ServerConfig {
@@ -61,7 +72,7 @@ pub fn is_valid_dns_label(label: &str) -> bool {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { host: "127.0.0.1".to_string(), port: 8080 }
+        Self { host: "127.0.0.1".to_string(), port: 8080, network_mode: NetworkMode::Online }
     }
 }
 
@@ -323,47 +334,50 @@ impl Config {
         true
     }
 
+    fn map_env_key(raw: &str) -> std::borrow::Cow<'static, str> {
+        match raw.to_ascii_lowercase().as_str() {
+            "host" | "interface" | "server_host" => "server.host".into(),
+            "port" | "server_port" => "server.port".into(),
+            "network_mode" | "server_network_mode" => "server.network_mode".into(),
+            "data_dir" | "storage_data_dir" => "storage.data_dir".into(),
+            "database_path" | "storage_database_path" => "storage.database_path".into(),
+            "media_dir" | "storage_media_dir" => "storage.media_dir".into(),
+            "backup_enabled" => "backup.enabled".into(),
+            "backup_dir" => "backup.dir".into(),
+            "backup_interval_hours" => "backup.interval_hours".into(),
+            "backup_compress" => "backup.compress".into(),
+            "backup_compression_level" => "backup.compression_level".into(),
+            "backup_include_media" => "backup.include_media".into(),
+            "backup_keep_daily" => "backup.keep_daily".into(),
+            "backup_keep_weekly" => "backup.keep_weekly".into(),
+            "backup_keep_monthly" => "backup.keep_monthly".into(),
+            "default_poll_interval" | "feeds_default_poll_interval" => {
+                "feeds.default_poll_interval".into()
+            }
+            "max_poll_interval" | "feeds_max_poll_interval" => "feeds.max_poll_interval".into(),
+            "min_poll_interval" | "feeds_min_poll_interval" => "feeds.min_poll_interval".into(),
+            "ytdlp_path" | "media_ytdlp_path" => "media.ytdlp_path".into(),
+            "download_dir" | "media_download_dir" => "media.download_dir".into(),
+            "max_concurrent_downloads" | "media_max_concurrent_downloads" => {
+                "media.max_concurrent_downloads".into()
+            }
+            "max_video_size_mb" | "media_max_video_size_mb" => "media.max_video_size_mb".into(),
+            "op_log_prune_after" | "sync_op_log_prune_after" => "sync.op_log_prune_after".into(),
+            "pairing_code_ttl" | "auth_pairing_code_ttl" => "auth.pairing_code_ttl".into(),
+            "token_length" | "auth_token_length" => "auth.token_length".into(),
+            "tailscale_enabled" => "tailscale.enabled".into(),
+            "tailscale_bin" | "tailscale_tailscale_bin" => "tailscale.tailscale_bin".into(),
+            "tailscale_advertise_service" => "tailscale.advertise_service".into(),
+            "tailscale_auto_auth_users" => "tailscale.auto_auth_users".into(),
+            other => other.replace("__", ".").into(),
+        }
+    }
+
     #[must_use]
     pub fn env_provider() -> Env {
-        Env::prefixed("ROCHE_").ignore(&["CONFIG"]).map(|key| {
-            match key.as_str().to_ascii_lowercase().as_str() {
-                "host" | "interface" | "server_host" => "server.host".into(),
-                "port" | "server_port" => "server.port".into(),
-                "data_dir" | "storage_data_dir" => "storage.data_dir".into(),
-                "database_path" | "storage_database_path" => "storage.database_path".into(),
-                "media_dir" | "storage_media_dir" => "storage.media_dir".into(),
-                "backup_enabled" => "backup.enabled".into(),
-                "backup_dir" => "backup.dir".into(),
-                "backup_interval_hours" => "backup.interval_hours".into(),
-                "backup_compress" => "backup.compress".into(),
-                "backup_compression_level" => "backup.compression_level".into(),
-                "backup_include_media" => "backup.include_media".into(),
-                "backup_keep_daily" => "backup.keep_daily".into(),
-                "backup_keep_weekly" => "backup.keep_weekly".into(),
-                "backup_keep_monthly" => "backup.keep_monthly".into(),
-                "default_poll_interval" | "feeds_default_poll_interval" => {
-                    "feeds.default_poll_interval".into()
-                }
-                "max_poll_interval" | "feeds_max_poll_interval" => "feeds.max_poll_interval".into(),
-                "min_poll_interval" | "feeds_min_poll_interval" => "feeds.min_poll_interval".into(),
-                "ytdlp_path" | "media_ytdlp_path" => "media.ytdlp_path".into(),
-                "download_dir" | "media_download_dir" => "media.download_dir".into(),
-                "max_concurrent_downloads" | "media_max_concurrent_downloads" => {
-                    "media.max_concurrent_downloads".into()
-                }
-                "max_video_size_mb" | "media_max_video_size_mb" => "media.max_video_size_mb".into(),
-                "op_log_prune_after" | "sync_op_log_prune_after" => {
-                    "sync.op_log_prune_after".into()
-                }
-                "pairing_code_ttl" | "auth_pairing_code_ttl" => "auth.pairing_code_ttl".into(),
-                "token_length" | "auth_token_length" => "auth.token_length".into(),
-                "tailscale_enabled" => "tailscale.enabled".into(),
-                "tailscale_bin" | "tailscale_tailscale_bin" => "tailscale.tailscale_bin".into(),
-                "tailscale_advertise_service" => "tailscale.advertise_service".into(),
-                "tailscale_auto_auth_users" => "tailscale.auto_auth_users".into(),
-                other => other.replace("__", ".").into(),
-            }
-        })
+        Env::prefixed("ROCHE_")
+            .ignore(&["CONFIG"])
+            .map(|key| Self::map_env_key(key.as_str()).into())
     }
 
     pub fn from_toml_str(contents: &str) -> Result<Self> {
@@ -627,14 +641,33 @@ host = "127.0.0.1"
 
     #[test]
     fn test_server_config_listen_addr_brackets_ipv6() {
-        let v4 = ServerConfig { host: "0.0.0.0".to_string(), port: 8080 };
+        let v4 =
+            ServerConfig { host: "0.0.0.0".to_string(), port: 8080, ..ServerConfig::default() };
         assert_eq!(v4.listen_addr(), "0.0.0.0:8080");
 
-        let v6 = ServerConfig { host: "::".to_string(), port: 8080 };
+        let v6 = ServerConfig { host: "::".to_string(), port: 8080, ..ServerConfig::default() };
         assert_eq!(v6.listen_addr(), "[::]:8080");
 
-        let bracketed_v6 = ServerConfig { host: "[::1]".to_string(), port: 9090 };
+        let bracketed_v6 =
+            ServerConfig { host: "[::1]".to_string(), port: 9090, ..ServerConfig::default() };
         assert_eq!(bracketed_v6.listen_addr(), "[::1]:9090");
+    }
+
+    #[test]
+    fn test_server_network_mode_defaults_online_and_parses_from_toml_and_figment() {
+        assert_eq!(Config::default().server.network_mode, NetworkMode::Online);
+
+        let from_toml = Config::from_toml_str("[server]\nnetwork_mode = \"offline\"\n").unwrap();
+        assert_eq!(from_toml.server.network_mode, NetworkMode::Offline);
+
+        let from_figment =
+            Config::from_figment(&Figment::new().merge(("server.network_mode", "offline")))
+                .unwrap();
+        assert_eq!(from_figment.server.network_mode, NetworkMode::Offline);
+
+        for env_key in ["NETWORK_MODE", "SERVER_NETWORK_MODE", "SERVER__NETWORK_MODE"] {
+            assert_eq!(Config::map_env_key(env_key), "server.network_mode");
+        }
     }
 
     #[test]
