@@ -1021,6 +1021,7 @@ internal fun buildModalStateFlow(
             deps.rankSessionFeature.session,
             deps.catalogDetailFeature.loadedState,
             deps.catalogDetailFeature.editingEntryState,
+            deps.catalogDetailFeature.contextMembershipState,
             deps.diaryFeature.detailLogsState,
             deps.boardsFeature.state
                 .map { it.paginationByBoardId to it.refreshingBoardIds }
@@ -1060,6 +1061,7 @@ internal fun assembleModalUiState(
         rankSession = deps.rankSessionFeature.session.value,
         catalogDetail = loadedDetail.detail,
         catalogDetailParsedMetadata = loadedDetail.parsedMetadata,
+        catalogEntryContextMembership = deps.catalogDetailFeature.contextMembershipState.value,
         catalogDetailLogs = deps.diaryFeature.detailLogsState.value,
         editingCatalogEntry = deps.catalogDetailFeature.editingEntryState.value,
         enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,

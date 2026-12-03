@@ -172,7 +172,11 @@ internal fun InProgressReaderRow(
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
                 .heightIn(min = 52.dp)
-                .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = onLongPress,
+                    onLongClickLabel = "More entry actions",
+                )
                 .semantics { role = Role.Button }
                 .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
@@ -357,6 +361,7 @@ internal fun InProgressStartedCatalogRow(
         title = item.title,
         onClick = onOpen,
         onLongClick = { menuExpanded = true },
+        onLongClickLabel = "More options",
         formatTitleMath = true,
         titleMaxLines = 2,
         titleLineHeight = 19.sp,

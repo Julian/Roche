@@ -31,6 +31,7 @@ import com.grayvines.roche.data.local.deleteCollectionGeneratorWithTombstone
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
+import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
@@ -720,6 +721,14 @@ class CatalogStore(
                 }
             val existing = dao.getCollectionSpecBySlug(derived.slug)
             if (existing != null) {
+                require(
+                    !existing.isDynamic &&
+                        existing.role.equals(role.wireValue, ignoreCase = true) &&
+                        existing.collectionId != STARRED_COLLECTION_ID &&
+                        existing.collectionId != UP_NEXT_COLLECTION_ID
+                ) {
+                    "\"$cleanTitle\" is a reserved list name"
+                }
                 ensureCollectionEntryRow(existing.collectionId, cleanTitle)
                 existing.collectionId
             } else {
@@ -793,11 +802,8 @@ class CatalogStore(
     ) {
         mutationMutex.withLock {
             ensureSystemSeeded()
-            val spec =
-                resolveCollectionSpec(collectionIdOrSlug)
-                    ?: error("Collection not found: $collectionIdOrSlug")
-            val resolvedEntry =
-                followMergedId(entryId) ?: error("Catalog entry not found: $entryId")
+            val spec = requireCollectionSpec(collectionIdOrSlug)
+            val resolvedEntry = requireCatalogEntryId(entryId)
             val nodeId = resolveLocalPeerId()
             dao.executeInTransaction {
                 addCollectionMemberInDao(
@@ -823,8 +829,7 @@ class CatalogStore(
         if (distinctIds.isEmpty()) return emptyList()
         val addedIds = mutationMutex.withLock {
             ensureSystemSeeded()
-            val resolvedEntry =
-                followMergedId(entryId) ?: error("Catalog entry not found: $entryId")
+            val resolvedEntry = requireCatalogEntryId(entryId)
             val specs =
                 distinctIds
                     .mapNotNull { colId ->
@@ -869,9 +874,7 @@ class CatalogStore(
     ): Boolean {
         val removed = mutationMutex.withLock {
             ensureSystemSeeded()
-            val spec =
-                resolveCollectionSpec(collectionIdOrSlug)
-                    ?: error("Collection not found: $collectionIdOrSlug")
+            val spec = requireCollectionSpec(collectionIdOrSlug)
             val specTitle = lookupSpecTitle(spec)
             val reason = spec.immutableReason()
             require(reason == null) {
@@ -948,6 +951,173 @@ class CatalogStore(
             notifyLocalMutation()
         }
         return removedIds
+    }
+
+    suspend fun findMemberCollectionIds(entryId: String): Set<String> {
+        ensureSystemSeeded()
+        val resolved = followMergedId(entryId) ?: entryId.trim()
+        if (resolved.isEmpty()) return emptySet()
+        return dao.getCollectionEntriesForEntry(resolved).mapTo(HashSet()) { it.collectionId }
+    }
+
+    suspend fun moveCollectionEntry(
+        fromCollectionIdOrSlug: String,
+        toCollectionIdOrSlug: String,
+        entryId: String,
+    ): MoveCollectionEntryResult {
+        val result = mutationMutex.withLock {
+            ensureSystemSeeded()
+            val specs = resolveMutableMoveSpecs(fromCollectionIdOrSlug, toCollectionIdOrSlug)
+            val resolvedEntry = requireCatalogEntryId(entryId)
+            executeMoveInTx(specs, resolvedEntry)
+        }
+        if (result.removedFromSource || !result.alreadyInTarget) {
+            notifyLocalMutation()
+        }
+        return result
+    }
+
+    private suspend fun resolveMutableMoveSpecs(
+        fromCollectionIdOrSlug: String,
+        toCollectionIdOrSlug: String,
+    ): MoveCollectionSpecs {
+        val fromSpec = requireCollectionSpec(fromCollectionIdOrSlug)
+        val toSpec = requireCollectionSpec(toCollectionIdOrSlug)
+        val fromTitle = lookupSpecTitle(fromSpec)
+        val toTitle = lookupSpecTitle(toSpec)
+        require(fromSpec.collectionId != toSpec.collectionId) {
+            "Source and destination lists must differ"
+        }
+        validateMovableListSpec(fromSpec, fromTitle)
+        validateMovableListSpec(toSpec, toTitle)
+        return MoveCollectionSpecs(fromSpec, fromTitle, toSpec, toTitle)
+    }
+
+    private suspend fun validateMovableListSpec(spec: CollectionSpecEntity, title: String) {
+        val reason = spec.immutableReason()
+        require(reason == null) {
+            "Cannot manually modify entries of $reason collection '$title'"
+        }
+        require(
+            spec.role.equals(CollectionRole.LIST.wireValue, ignoreCase = true) &&
+                spec.collectionId != STARRED_COLLECTION_ID &&
+                spec.collectionId != UP_NEXT_COLLECTION_ID
+        ) {
+            "Cannot move entries with reserved collection '$title'"
+        }
+        require(dao.getCollectionGenerator(spec.collectionId) == null) {
+            "Cannot move entries with draw collection '$title'"
+        }
+    }
+
+    private suspend fun executeMoveInTx(
+        specs: MoveCollectionSpecs,
+        resolvedEntry: String,
+    ): MoveCollectionEntryResult {
+        val nowIso = nowUtcIso()
+        val nodeId = resolveLocalPeerId()
+        return dao.executeInTransaction {
+            val hadSource =
+                dao.hasCollectionMembership(specs.fromSpec.collectionId, resolvedEntry) > 0
+            val hadTarget =
+                dao.hasCollectionMembership(specs.toSpec.collectionId, resolvedEntry) > 0
+            if (!hadTarget) {
+                addCollectionMemberInDao(
+                    dao = dao,
+                    spec = specs.toSpec,
+                    entryId = resolvedEntry,
+                    position = null,
+                    nowIso = nowIso,
+                    markDirty = true,
+                    nodeId = nodeId,
+                )
+            }
+            if (hadSource) {
+                val removeHlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                dao.deleteMemberWithTombstoneInTx(
+                    collectionId = specs.fromSpec.collectionId,
+                    entryId = resolvedEntry,
+                    nowIso = nowIso,
+                    hlc = removeHlc,
+                )
+            }
+            MoveCollectionEntryResult(
+                fromCollectionId = specs.fromSpec.collectionId,
+                fromCollectionTitle = specs.fromTitle,
+                toCollectionId = specs.toSpec.collectionId,
+                toCollectionTitle = specs.toTitle,
+                entryId = resolvedEntry,
+                removedFromSource = hadSource,
+                alreadyInTarget = hadTarget,
+            )
+        }
+    }
+
+    suspend fun undoMoveCollectionEntry(
+        fromCollectionId: String,
+        toCollectionId: String,
+        entryId: String,
+        removeFromTarget: Boolean,
+    ): Boolean {
+        val restored = mutationMutex.withLock {
+            ensureSystemSeeded()
+            val resolvedEntry = followMergedId(entryId)
+            val fromSpec =
+                resolveCollectionSpec(fromCollectionId)?.takeIf { it.immutableReason() == null }
+            val toSpec =
+                if (removeFromTarget) {
+                    resolveCollectionSpec(toCollectionId)?.takeIf {
+                        it.immutableReason() == null && it.collectionId != fromSpec?.collectionId
+                    }
+                } else {
+                    null
+                }
+            val canRestore = fromSpec != null && resolvedEntry != null
+            if (canRestore) {
+                executeUndoMoveInTx(fromSpec, toSpec, resolvedEntry)
+                true
+            } else {
+                false
+            }
+        }
+        if (restored) {
+            notifyLocalMutation()
+        }
+        return restored
+    }
+
+    private suspend fun executeUndoMoveInTx(
+        fromSpec: CollectionSpecEntity,
+        toSpec: CollectionSpecEntity?,
+        resolvedEntry: String,
+    ) {
+        val nowIso = nowUtcIso()
+        val nodeId = resolveLocalPeerId()
+        dao.executeInTransaction {
+            if (dao.hasCollectionMembership(fromSpec.collectionId, resolvedEntry) == 0) {
+                addCollectionMemberInDao(
+                    dao = dao,
+                    spec = fromSpec,
+                    entryId = resolvedEntry,
+                    position = null,
+                    nowIso = nowIso,
+                    markDirty = true,
+                    nodeId = nodeId,
+                )
+            }
+            if (
+                toSpec != null &&
+                    dao.hasCollectionMembership(toSpec.collectionId, resolvedEntry) > 0
+            ) {
+                val removeHlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                dao.deleteMemberWithTombstoneInTx(
+                    collectionId = toSpec.collectionId,
+                    entryId = resolvedEntry,
+                    nowIso = nowIso,
+                    hlc = removeHlc,
+                )
+            }
+        }
     }
 
     suspend fun recordComparison(
@@ -1245,6 +1415,12 @@ class CatalogStore(
         return normalizedSlug?.let { dao.getCollectionSpecBySlug(it) }
     }
 
+    private suspend fun requireCollectionSpec(idOrSlug: String): CollectionSpecEntity =
+        resolveCollectionSpec(idOrSlug) ?: error("Collection not found: $idOrSlug")
+
+    private suspend fun requireCatalogEntryId(entryId: String): String =
+        followMergedId(entryId) ?: error("Catalog entry not found: $entryId")
+
     internal suspend fun followMergedId(entryId: String): String? =
         followMergedIdInDao(dao, entryId)
 
@@ -1310,6 +1486,13 @@ class CatalogStore(
         }
     }
 }
+
+private data class MoveCollectionSpecs(
+    val fromSpec: CollectionSpecEntity,
+    val fromTitle: String,
+    val toSpec: CollectionSpecEntity,
+    val toTitle: String,
+)
 
 internal data class ResolvedOverviewSnapshot(
     val stamp: CatalogStampRow,

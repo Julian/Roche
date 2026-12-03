@@ -53,6 +53,8 @@ import com.grayvines.roche.ui.boards.RetainedBoardReaderEntry
 import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogDetailParsedMetadata
+import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.CatalogProjections
 import com.grayvines.roche.ui.catalog.buildCatalogProjections
 import com.grayvines.roche.ui.diary.DiaryUiState
@@ -156,6 +158,14 @@ sealed interface UndoActionKind {
         val collectionIds: List<String> = listOf(collectionId),
     ) : UndoActionKind
 
+    data class UndoMoveCollectionEntry(
+        val fromCollectionId: String,
+        val fromCollectionTitle: String,
+        val toCollectionId: String,
+        val entryId: String,
+        val removeFromTargetOnUndo: Boolean,
+    ) : UndoActionKind
+
     data class RestoreQueueItem(
         val entryId: String,
         val previousIndex: Int,
@@ -179,6 +189,7 @@ data class UndoActionEvent(
                 is UndoActionKind.RestoreEntryArchive -> kind.itemId
                 is UndoActionKind.RestoreBatchArchive -> kind.batchSnapshots.firstOrNull()?.itemId
                 is UndoActionKind.RestoreCollectionEntry -> kind.entryId
+                is UndoActionKind.UndoMoveCollectionEntry -> kind.entryId
                 is UndoActionKind.RestoreQueueItem -> kind.entryId
                 is UndoActionKind.RestoreOfflineCache -> kind.entryId
                 is UndoActionKind.RestoreBoardDismiss -> kind.externalId
@@ -260,11 +271,14 @@ data class MainUiState(
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val catalogDetail: CatalogEntryDetailResult? = null,
     val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
+    val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
     val resolvingMusicEntryId: String? = null,
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
+    val catalogEntryContextTarget: CatalogEntryContextTarget? =
+        activeModal.catalogEntryContextTarget,
     val catalogDetailEntryId: String? = activeModal.catalogDetailEntryId,
     val catalogDetailStack: List<String> =
         if (activeModal is ActiveModalSheet.CatalogDetail) {
@@ -338,6 +352,7 @@ data class MainUiState(
                 isAddBoardSheetOpen ||
                 editBoardSheetId != null ||
                 boardContextSheetTarget != null ||
+                catalogEntryContextTarget != null ||
                 drawNoteDialog != null ||
                 rankSession != null ||
                 catalogDetailEntryId != null ||
@@ -699,6 +714,10 @@ sealed interface MainAction {
 
     data object CloseCatalogDetailSheet : CatalogUi
 
+    data class OpenCatalogEntryContextSheet(val target: CatalogEntryContextTarget) : CatalogUi
+
+    data object CloseCatalogEntryContextSheet : CatalogUi
+
     data class OpenEditEntrySheet(val entryId: String) : CatalogUi
 
     data object CloseEditEntrySheet : CatalogUi
@@ -796,6 +815,18 @@ sealed interface MainAction {
     data class AddCatalogEntryToList(
         val collectionId: String,
         val entryId: String,
+    ) : CatalogMutation
+
+    data class MoveCatalogEntryToList(
+        val fromCollectionId: String,
+        val toCollectionId: String,
+        val entryId: String,
+    ) : CatalogMutation
+
+    data class CreateCustomListWithEntry(
+        val title: String,
+        val entryId: String,
+        val moveFromCollectionId: String? = null,
     ) : CatalogMutation
 
     data class RefreshCatalogEntryMetadata(val entryId: String) : CatalogMutation
@@ -987,6 +1018,9 @@ internal data class TransientUiState(
 
     val editingCatalogEntryId: String?
         get() = activeModal.editingCatalogEntryId
+
+    val catalogEntryContextEntryId: String?
+        get() = activeModal.catalogEntryContextEntryId
 }
 
 internal data class FeatureUiSlices(
@@ -1157,6 +1191,7 @@ internal data class OnDemandCatalogUiState(
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val catalogDetail: CatalogEntryDetailResult? = null,
     val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
+    val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
 )
@@ -1273,12 +1308,14 @@ internal fun assembleMainUiState(
         activeWantQueue = onDemandCatalog.activeWantQueue,
         catalogDetail = onDemandCatalog.catalogDetail,
         catalogDetailParsedMetadata = onDemandCatalog.catalogDetailParsedMetadata,
+        catalogEntryContextMembership = onDemandCatalog.catalogEntryContextMembership,
         editingCatalogEntry = onDemandCatalog.editingCatalogEntry,
         catalogBrowseSearch = onDemandCatalog.catalogBrowseSearch,
         resolvingMusicEntryId = resolvingMusicEntryId,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
         activeModal = modal,
+        catalogEntryContextTarget = modal.catalogEntryContextTarget,
         catalogDetailEntryId = modal.catalogDetailEntryId,
         catalogDetailStack = modal.catalogDetailStack,
         editingCatalogEntryId = modal.editingCatalogEntryId,

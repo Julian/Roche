@@ -57,7 +57,8 @@ import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
-import com.grayvines.roche.ui.components.RocheSheetActionRow
+import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
+import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -186,34 +187,6 @@ internal fun ContextSheetTagsEditor(
     )
 }
 
-private data class ContextActionSpec(
-    val label: String,
-    val onClick: () -> Unit,
-    val textColor: Color? = null,
-    val isLoading: Boolean = false,
-    val modifier: Modifier = Modifier,
-)
-
-@Composable
-private fun ContextActionCardGroup(actions: List<ContextActionSpec>) {
-    if (actions.isEmpty()) return
-    val colors = LocalRocheColors.current
-    RocheSurfaceCard {
-        actions.forEachIndexed { idx, spec ->
-            if (idx > 0) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
-            RocheSheetActionRow(
-                label = spec.label,
-                textColor = spec.textColor ?: colors.textPrimary,
-                isLoading = spec.isLoading,
-                onClick = spec.onClick,
-                modifier = spec.modifier,
-            )
-        }
-    }
-}
-
 @Suppress("LongParameterList")
 @Composable
 private fun ContextSheetActionsList(
@@ -253,11 +226,11 @@ private fun ContextSheetActionsList(
         )
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ContextActionCardGroup(primaryGroup)
-        ContextActionCardGroup(secondaryGroup)
-        ContextActionCardGroup(
+        RocheSheetActionCardGroup(primaryGroup)
+        RocheSheetActionCardGroup(secondaryGroup)
+        RocheSheetActionCardGroup(
             listOf(
-                ContextActionSpec(
+                RocheSheetActionSpec(
                     label = "Delete Entry",
                     textColor = colors.accentIndianRed,
                     onClick = { confirmDeleteEntry = true },
@@ -285,9 +258,9 @@ private fun buildEntrySecondaryActions(
     onAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-): List<ContextActionSpec> = buildList {
+): List<RocheSheetActionSpec> = buildList {
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             label = "Edit Details…",
             onClick = { onAction(MainAction.OpenEditEntrySheet(entry.id)) },
             modifier = Modifier.testTag("context_edit_entry_btn"),
@@ -299,7 +272,7 @@ private fun buildEntrySecondaryActions(
             entry.entryKind == EntryKind.BOOK
     ) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "↻ Refresh Metadata",
                 onClick = {
                     onAction(MainAction.CloseContextSheet)
@@ -311,18 +284,18 @@ private fun buildEntrySecondaryActions(
     }
     if (entry.feedId != null) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Filter Inbox by ${entry.feedTitle}",
                 onClick = { onAction(MainAction.FilterByFeed(entry.feedId)) },
             )
         )
     }
     if (!isLocalPdf) {
-        add(ContextActionSpec(label = "Share…", onClick = onShare))
+        add(RocheSheetActionSpec(label = "Share…", onClick = onShare))
     }
     if (!isLocalPdf && entry.url.isNotBlank()) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Open Original URL ↗",
                 onClick = { onOpenExternalUrl(entry.url) },
             )
@@ -330,7 +303,7 @@ private fun buildEntrySecondaryActions(
     }
     visibleExternalDiscussions(entry).forEach { link ->
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Open ${link.displayLabel} Discussion ↗",
                 onClick = { onOpenExternalUrl(link.url) },
             )
@@ -349,11 +322,11 @@ private fun buildEntryPrimaryActions(
     accentBlue: Color,
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
-): List<ContextActionSpec> = buildList {
+): List<RocheSheetActionSpec> = buildList {
     addEntryPlaybackActions(entry, isPlayableAudio, isAudioOnly, accentBlue, onAction)
     addEntryTriageActions(entry, accentVerdigris, onAction)
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             label = if (isInQueue) "Remove from Queue" else "Add to Queue",
             onClick = { onAction(MainAction.ToggleWantToRead(entry.id)) },
             modifier = Modifier.testTag("context_toggle_queue_btn"),
@@ -361,14 +334,14 @@ private fun buildEntryPrimaryActions(
     )
     if (isPlayableAudio) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Play Next",
                 onClick = { onAction(MainAction.AddToQueue(entry.id, playNext = true)) },
                 modifier = Modifier.testTag("context_audio_play_next_btn"),
             )
         )
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label =
                     if (isInAudioUpNext) {
                         "Remove from Audio Up Next"
@@ -391,7 +364,7 @@ private fun buildEntryPrimaryActions(
     )
 }
 
-private fun MutableList<ContextActionSpec>.addEntryPlaybackActions(
+private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
     entry: InboxEntry,
     isPlayableAudio: Boolean,
     isAudioOnly: Boolean,
@@ -401,7 +374,7 @@ private fun MutableList<ContextActionSpec>.addEntryPlaybackActions(
     if (isPlayableAudio) {
         val playLabel = if (entry.isPodcastEpisode) "Play Episode Now" else "Play Audio Now"
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 playLabel,
                 { onAction(MainAction.PlayAudioEntry(entry.id, true)) },
                 accentBlue,
@@ -410,7 +383,7 @@ private fun MutableList<ContextActionSpec>.addEntryPlaybackActions(
     }
     if (isAudioOnly) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 "Open Full Show Notes in Reader",
                 { onAction(MainAction.OpenReader(entry.id, forceArticleView = true)) },
             )
@@ -418,35 +391,35 @@ private fun MutableList<ContextActionSpec>.addEntryPlaybackActions(
     }
 }
 
-private fun MutableList<ContextActionSpec>.addEntryTriageActions(
+private fun MutableList<RocheSheetActionSpec>.addEntryTriageActions(
     entry: InboxEntry,
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
 ) {
     if (entry.isFinished) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 "Undo Finished (Mark New)",
                 { onAction(MainAction.UnfinishFeedEntry(entry.id)) },
             )
         )
     } else {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 "✓ Mark Finished",
                 { onAction(MainAction.MarkFeedEntryFinished(entry.id, rankImmediately = false)) },
                 accentVerdigris,
             )
         )
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 "Finish & Rank",
                 { onAction(MainAction.MarkFeedEntryFinished(entry.id, rankImmediately = true)) },
             )
         )
     }
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             if (entry.isDismissed) "Mark New" else "Dismiss",
             { onAction(MainAction.ToggleArchive(entry)) },
         )
@@ -459,14 +432,14 @@ private fun buildOfflineActionSpec(
     isDownloadingOffline: Boolean,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
-): ContextActionSpec {
+): RocheSheetActionSpec {
     val label =
         if (isDownloadingOffline) {
             if (isAudio) "Downloading Audio…" else "Saving Offline Copy…"
         } else {
             resolveOfflineActionLabel(entry, isAudio)
         }
-    return ContextActionSpec(
+    return RocheSheetActionSpec(
         label = label,
         onClick = {
             if (!isDownloadingOffline) {
@@ -820,10 +793,10 @@ internal fun FeedContextActionsList(
     var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
     val feedActions = buildFeedPrimaryActions(feed, onAction, onOpenExternalUrl)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ContextActionCardGroup(feedActions)
-        ContextActionCardGroup(
+        RocheSheetActionCardGroup(feedActions)
+        RocheSheetActionCardGroup(
             listOf(
-                ContextActionSpec(
+                RocheSheetActionSpec(
                     label = "Unsubscribe from Feed",
                     textColor = colors.accentIndianRed,
                     onClick = { confirmDeleteFeed = true },
@@ -851,16 +824,16 @@ private fun buildFeedPrimaryActions(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-): List<ContextActionSpec> = buildList {
+): List<RocheSheetActionSpec> = buildList {
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             label = "View Feed Items (${feed.unreadCount} new)",
             onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
         )
     )
     if (feed.unreadCount > 0) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Dismiss All New in Feed (${feed.unreadCount})",
                 onClick = { onAction(MainAction.ArchiveFeedUnread(feed.id)) },
                 modifier = Modifier.testTag("feed_archive_unread_btn"),
@@ -869,7 +842,7 @@ private fun buildFeedPrimaryActions(
     }
     if (!feed.isPaused) {
         add(
-            ContextActionSpec(
+            RocheSheetActionSpec(
                 label = "Refresh Feed Now",
                 onClick = {
                     onAction(MainAction.CloseFeedContextSheet)
@@ -879,7 +852,7 @@ private fun buildFeedPrimaryActions(
         )
     }
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             label = "Open Feed / Site URL ↗",
             onClick = {
                 onAction(MainAction.CloseFeedContextSheet)
@@ -888,7 +861,7 @@ private fun buildFeedPrimaryActions(
         )
     )
     add(
-        ContextActionSpec(
+        RocheSheetActionSpec(
             label = if (feed.isPaused) "Resume Feed" else "Pause Feed",
             onClick = { onAction(MainAction.ToggleFeedArchive(feed.id)) },
             modifier = Modifier.testTag("toggle_archive_feed_${feed.id}"),

@@ -65,6 +65,7 @@ import com.grayvines.roche.ui.boards.BoardsTabContent
 import com.grayvines.roche.ui.boards.EditBoardBottomSheet
 import com.grayvines.roche.ui.boards.resolveLiveBoardReaderItem
 import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
+import com.grayvines.roche.ui.catalog.CatalogEntryContextBottomSheet
 import com.grayvines.roche.ui.catalog.CollectionDrawNoteModalSheet
 import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
 import com.grayvines.roche.ui.catalog.MediaCompanionScreen
@@ -654,6 +655,7 @@ internal fun MainOverlaySheets(
     MainCatalogOverlaySheets(
         state = state,
         onAction = onAction,
+        onShareLink = onShareLink,
         onOpenCollectionDraw = onOpenCollectionDraw,
         onOpenExternalUrl = onOpenExternalUrl,
     )
@@ -670,6 +672,7 @@ internal fun MainOverlaySheets(
 private fun MainCatalogOverlaySheets(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -687,6 +690,17 @@ private fun MainCatalogOverlaySheets(
         FocusedRankBottomSheet(
             session = activeRankSession,
             onAction = onAction,
+        )
+    }
+
+    val catalogEntryContext = state.catalogEntryContextTarget
+    if (catalogEntryContext != null) {
+        CatalogEntryContextBottomSheet(
+            target = catalogEntryContext,
+            state = state,
+            onAction = onAction,
+            onShareLink = onShareLink,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
     }
 

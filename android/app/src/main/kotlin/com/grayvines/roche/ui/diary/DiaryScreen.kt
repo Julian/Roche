@@ -523,6 +523,7 @@ private fun DiaryLogRow(
         title = diary.title,
         onClick = onOpen ?: onEdit,
         onLongClick = onEdit,
+        onLongClickLabel = "Edit diary entry",
         contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         horizontalSpacing = 8.dp,
         metaSpacing = 1.dp,

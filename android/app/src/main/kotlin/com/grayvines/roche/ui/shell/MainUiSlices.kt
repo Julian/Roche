@@ -27,6 +27,7 @@ import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.boards.RetainedBoardReaderEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogDetailParsedMetadata
+import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.diary.DiaryUiState
 
 data class ShellUiState(
@@ -241,6 +242,7 @@ data class ModalUiState(
     val rankSession: ActiveRankSessionUiState? = null,
     val catalogDetail: CatalogEntryDetailResult? = null,
     val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
+    val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
     val catalogDetailLogs: EntryDiaryLogsResult? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val enrichingCatalogEntryIds: Set<String> = emptySet(),

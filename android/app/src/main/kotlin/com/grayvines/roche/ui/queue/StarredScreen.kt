@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -125,6 +126,7 @@ fun StarredTabContent(
         StarredTabBody(
             visibleRows = presentation.visibleRows,
             activeChip = presentation.activeChip,
+            canRankInStars = presentation.totalCount >= 2,
             state = state,
             activeAudioEntryId = activeAudioEntryId,
             onAction = onAction,
@@ -149,6 +151,7 @@ private fun dispatchStarredChipAction(chip: StarredFilterChipSpec, onAction: (Ma
 private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
+    canRankInStars: Boolean,
     state: MainUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
@@ -181,6 +184,7 @@ private fun StarredTabBody(
     }
     StarredEntriesList(
         rows = visibleRows,
+        canRankInStars = canRankInStars,
         state = state,
         activeAudioEntryId = activeAudioEntryId,
         hasMore = state.starredCollection.hasMore,
@@ -270,6 +274,7 @@ private fun StarredTypeFilterStrip(
 @Composable
 private fun StarredEntriesList(
     rows: List<StarredDisplayRow>,
+    canRankInStars: Boolean,
     state: MainUiState,
     activeAudioEntryId: String?,
     hasMore: Boolean,
@@ -341,11 +346,17 @@ private fun StarredEntriesList(
                                     )
                                 )
                             },
-                            onRank = {
+                            onOpenContextSheet = {
                                 onAction(
-                                    MainAction.StartRankingSession(
-                                        STARRED_COLLECTION_ID,
-                                        catItem.entry.id,
+                                    MainAction.OpenCatalogEntryContextSheet(
+                                        CatalogEntryContextTarget(
+                                            entry = catItem.entry,
+                                            sourceCollectionId = STARRED_COLLECTION_ID,
+                                            sourceCollectionTitle = "Stars",
+                                            canModifySourceList = false,
+                                            canRankInSourceList = canRankInStars,
+                                            tier = catItem.tier,
+                                        )
                                     )
                                 )
                             },
@@ -373,13 +384,14 @@ private fun StarredCatalogEntryRow(
     item: RankedCatalogEntry,
     onOpen: (() -> Unit)?,
     onUnstar: () -> Unit,
-    onRank: () -> Unit,
+    onOpenContextSheet: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     RocheCatalogEntryRow(
         title = item.entry.title,
-        onClick = onOpen ?: onRank,
-        onLongClick = onRank,
+        onClick = onOpen ?: onOpenContextSheet,
+        onLongClick = onOpenContextSheet,
+        onLongClickLabel = "More entry actions",
         titleMaxLines = 2,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         horizontalSpacing = 8.dp,

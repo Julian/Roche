@@ -602,6 +602,7 @@ private fun WantQueueRow(
         title = item.entry.title,
         onClick = onOpen ?: { menuExpanded = true },
         onLongClick = { menuExpanded = true },
+        onLongClickLabel = "More queue actions",
         formatTitleMath = true,
         titleMaxLines = 2,
         contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),

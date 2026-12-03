@@ -165,7 +165,9 @@ class MainViewModel(
             catalog = repository.catalog,
             settingsRepository = settingsRepository,
             onShowStatusMessage = ::showStatusMessage,
-            onSessionOpened = { updateActiveModal { it.closeCatalogDetail() } },
+            onSessionOpened = {
+                updateActiveModal { it.closeCatalogDetail().clearCatalogEntryContext() }
+            },
         )
     private val queueFeature =
         QueueFeatureModel(
@@ -271,6 +273,7 @@ class MainViewModel(
             snapshotFlow = sharedSnapshotFlow,
             detailStackFlow = transientState.map { it.catalogDetailStack },
             editingEntryIdFlow = transientState.map { it.editingCatalogEntryId },
+            contextEntryIdFlow = transientState.map { it.catalogEntryContextEntryId },
         )
         viewModelScope.launch {
             migrateLegacyNonAudioQueue(

@@ -684,7 +684,11 @@ private fun InboxEntryRowSurface(
             Modifier.fillMaxWidth()
                 .background(rowBackground)
                 .drawLeftAccentBar(leftAccentColor)
-                .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = onLongPress,
+                    onLongClickLabel = "More entry actions",
+                )
                 .semantics {
                     if (rowStateLabel.isNotEmpty()) {
                         stateDescription = rowStateLabel

@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 
 /**
  * Typed representation of the single active modal bottom sheet overlay, replacing 23 flat boolean
@@ -27,6 +28,8 @@ sealed interface ActiveModalSheet {
     data class EditBoard(val boardId: String) : ActiveModalSheet
 
     data class BoardStoryContext(val target: BoardStoryContextTarget) : ActiveModalSheet
+
+    data class CatalogEntryContext(val target: CatalogEntryContextTarget) : ActiveModalSheet
 
     data class DrawNote(val dialog: DrawNoteDialogState) : ActiveModalSheet
 
@@ -73,6 +76,12 @@ internal val ActiveModalSheet?.editBoardId: String?
 
 internal val ActiveModalSheet?.boardContextTarget: BoardStoryContextTarget?
     get() = (this as? ActiveModalSheet.BoardStoryContext)?.target
+
+internal val ActiveModalSheet?.catalogEntryContextTarget: CatalogEntryContextTarget?
+    get() = (this as? ActiveModalSheet.CatalogEntryContext)?.target
+
+internal val ActiveModalSheet?.catalogEntryContextEntryId: String?
+    get() = catalogEntryContextTarget?.entry?.id
 
 internal val ActiveModalSheet?.drawNoteDialog: DrawNoteDialogState?
     get() = (this as? ActiveModalSheet.DrawNote)?.dialog
@@ -149,6 +158,7 @@ internal fun ActiveModalSheet?.clearForRemovedEntries(
 ): ActiveModalSheet? =
     when (this) {
         is ActiveModalSheet.EntryContext -> takeUnless { it.entryId in removedIds }
+        is ActiveModalSheet.CatalogEntryContext -> takeUnless { it.target.entry.id in removedIds }
         is ActiveModalSheet.EditCatalogEntry -> takeUnless { it.entryId in removedIds }
         is ActiveModalSheet.CatalogDetail ->
             if (editingEntryId in removedIds) copy(editingEntryId = null) else this
@@ -201,6 +211,16 @@ internal fun ActiveModalSheet?.clearEditBoardIfMatching(boardId: String): Active
 
 internal fun ActiveModalSheet?.clearBoardContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.BoardStoryContext) null else this
+
+internal fun ActiveModalSheet?.clearCatalogEntryContext(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.CatalogEntryContext) null else this
+
+internal fun ActiveModalSheet?.clearCatalogContextIfMatching(entryId: String): ActiveModalSheet? =
+    if (this is ActiveModalSheet.CatalogEntryContext && target.entry.id == entryId) {
+        null
+    } else {
+        this
+    }
 
 internal fun ActiveModalSheet?.clearQuickLog(): ActiveModalSheet? =
     if (this is ActiveModalSheet.QuickLog) null else this

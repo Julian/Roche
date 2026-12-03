@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +44,21 @@ data class CatalogDetailParsedMetadata(
     val tracks: List<AlbumTrackItem> = emptyList(),
     val externalDiscography: List<DiscographyAlbumItem> = emptyList(),
     val wikiUrl: String? = null,
+)
+
+data class CatalogEntryContextTarget(
+    val entry: CatalogEntryItem,
+    val sourceCollectionId: String? = null,
+    val sourceCollectionTitle: String? = null,
+    val canModifySourceList: Boolean = false,
+    val canRankInSourceList: Boolean = false,
+    val rank: Int? = null,
+    val tier: Char? = null,
+)
+
+data class CatalogEntryContextMembership(
+    val entryId: String,
+    val collectionIds: Set<String> = emptySet(),
 )
 
 internal data class CatalogDetailLoadedState(
@@ -89,13 +105,19 @@ internal class CatalogDetailFeatureModel(
     private val _editingEntryState = MutableStateFlow<CatalogEntryItem?>(null)
     val editingEntryState: StateFlow<CatalogEntryItem?> = _editingEntryState.asStateFlow()
 
+    private val _contextMembershipState = MutableStateFlow<CatalogEntryContextMembership?>(null)
+    val contextMembershipState: StateFlow<CatalogEntryContextMembership?> =
+        _contextMembershipState.asStateFlow()
+
     fun startObserving(
         snapshotFlow: Flow<RepositorySnapshot>,
         detailStackFlow: Flow<List<String>>,
         editingEntryIdFlow: Flow<String?>,
+        contextEntryIdFlow: Flow<String?> = emptyFlow(),
     ) {
         observeDetailSheet(snapshotFlow, detailStackFlow)
         observeEditingEntry(snapshotFlow, editingEntryIdFlow)
+        observeContextMembership(snapshotFlow, contextEntryIdFlow)
     }
 
     private fun observeDetailSheet(
@@ -178,6 +200,36 @@ internal class CatalogDetailFeatureModel(
         }
         val loaded = runSuspendCatching { catalog.loadCatalogEntry(entryId) }.getOrNull()
         _editingEntryState.value = loaded
+    }
+
+    private fun observeContextMembership(
+        snapshotFlow: Flow<RepositorySnapshot>,
+        contextEntryIdFlow: Flow<String?>,
+    ) {
+        val targetIdFlow = contextEntryIdFlow.distinctUntilChanged()
+        scope.launch {
+            combine(
+                    snapshotFlow.map { it.catalogRevisionStamp }.distinctUntilChanged(),
+                    targetIdFlow,
+                ) { rev, entryId ->
+                    rev to entryId
+                }
+                .collectLatest { (_, rawId) -> refreshContextMembership(rawId) }
+        }
+    }
+
+    private suspend fun refreshContextMembership(rawId: String?) {
+        val entryId = rawId?.trim()?.takeIf { it.isNotEmpty() }
+        if (entryId == null) {
+            _contextMembershipState.value = null
+            return
+        }
+        val memberIds = runSuspendCatching {
+            catalog.findMemberCollectionIds(entryId)
+        }
+            .getOrDefault(emptySet())
+        _contextMembershipState.value =
+            CatalogEntryContextMembership(entryId = entryId, collectionIds = memberIds)
     }
 }
 

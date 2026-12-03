@@ -311,6 +311,16 @@ data class CollectionRankMeta(
     val memberCount: Int = 0,
 )
 
+data class MoveCollectionEntryResult(
+    val fromCollectionId: String,
+    val fromCollectionTitle: String,
+    val toCollectionId: String,
+    val toCollectionTitle: String,
+    val entryId: String,
+    val removedFromSource: Boolean,
+    val alreadyInTarget: Boolean,
+)
+
 internal fun isGeneratorEligible(spec: CollectionSpecEntity): Boolean =
     spec.collectionId != STARRED_COLLECTION_ID &&
         !spec.isDynamic &&

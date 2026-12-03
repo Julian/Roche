@@ -43,6 +43,7 @@ import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.HomeCollectionDrawWidget
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
@@ -466,7 +467,11 @@ private fun HomeInboxPreviewRow(
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
                 .heightIn(min = 48.dp)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = "More entry actions",
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -679,6 +684,17 @@ private fun HomeWantQueuePreviewList(
             item = item,
             isCompactColumn = isCompactColumn,
             onClick = resolveHomeWantItemClick(item, state, onAction, onOpenExternalUrl),
+            onLongClick = {
+                if (item.entry.id in state.readableEntryIds) {
+                    onAction(MainAction.OpenContextSheet(item.entry.id))
+                } else {
+                    onAction(
+                        MainAction.OpenCatalogEntryContextSheet(
+                            CatalogEntryContextTarget(entry = item.entry)
+                        )
+                    )
+                }
+            },
         )
     }
 }
@@ -699,11 +715,13 @@ private fun resolveHomeWantItemClick(
         onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
     ) ?: { onAction(MainAction.OpenWantQueue()) }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeWantCatalogPreviewRow(
     item: RankedCatalogEntry,
     isCompactColumn: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
@@ -725,7 +743,11 @@ private fun HomeWantCatalogPreviewRow(
         modifier =
             Modifier.fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(onClick = onClick)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = "More entry actions",
+                )
                 .padding(horizontal = horizontalPadding, vertical = 9.dp)
                 .testTag("home_want_item_${item.entry.id}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
