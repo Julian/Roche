@@ -34,6 +34,8 @@ import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 internal class CatalogSeeder(
     private val dao: RocheDao,
@@ -46,8 +48,10 @@ internal class CatalogSeeder(
         if (systemSeeded) return
         writeLock.withLock {
             if (!systemSeeded) {
-                seedSystemSpecs()
-                systemSeeded = true
+                withContext(NonCancellable) {
+                    seedSystemSpecs()
+                    systemSeeded = true
+                }
             }
         }
     }
