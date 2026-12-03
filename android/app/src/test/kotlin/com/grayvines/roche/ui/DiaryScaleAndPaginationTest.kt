@@ -44,23 +44,30 @@ class DiaryScaleAndPaginationTest {
     @TempDir lateinit var tempDir: File
 
     private lateinit var env: TestRocheEnv
-    private lateinit var viewModel: MainViewModel
+    private var viewModelOrNull: MainViewModel? = null
+
+    private val viewModel: MainViewModel
+        get() =
+            viewModelOrNull
+                ?: MainViewModel(
+                        repository = env.repository,
+                        settingsRepository = env.settings,
+                    )
+                    .also { viewModelOrNull = it }
 
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         env = TestRocheEnv(tempDir, "diary_scale_pagination_test.preferences_pb")
-        viewModel =
-            MainViewModel(
-                repository = env.repository,
-                settingsRepository = env.settings,
-            )
     }
 
     @AfterEach
     fun tearDown() {
-        viewModel.playerController.releaseController()
-        runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        viewModelOrNull?.let { vm ->
+            vm.playerController.releaseController()
+            runBlocking { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        }
+        viewModelOrNull = null
         env.close()
         Dispatchers.resetMain()
     }
@@ -424,16 +431,7 @@ class DiaryScaleAndPaginationTest {
     @Test
     fun `song only diary keeps hasAnyEntries and hasSongLogs under empty status filters`() =
         runTest {
-            // Recreate ViewModel after seeding so the first isLoaded emission observes the seeded
-            // song-only DB rather than racing an earlier empty-DB load from @BeforeEach.
-            viewModel.playerController.releaseController()
-            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             seedScaleFixture(songPlayCount = 40, bookCount = 0)
-            viewModel =
-                MainViewModel(
-                    repository = env.repository,
-                    settingsRepository = env.settings,
-                )
             val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
 
             val defaultView = viewModel.uiState.first { it.diary.isLoaded }

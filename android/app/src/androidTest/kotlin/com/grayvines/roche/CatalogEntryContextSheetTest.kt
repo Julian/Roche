@@ -9,14 +9,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
-import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
@@ -143,11 +143,12 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             isSearchOpen = true,
-                            searchQuery = "",
-                            catalogBrowseSearch =
-                                CatalogSearchPageResult(
-                                    matches = listOf(CatalogSearchEntryMatch(entry, 'A')),
-                                    totalCount = 1,
+                            searchQuery = "Solaris",
+                            workspaceSearch =
+                                WorkspaceSearchResult(
+                                    matchedCatalogEntries =
+                                        listOf(CatalogSearchEntryMatch(entry, 'A')),
+                                    catalogTotalCount = 1,
                                 ),
                         ),
                     onAction = { actions.add(it) },
@@ -225,31 +226,44 @@ class CatalogEntryContextSheetTest {
         composeRule.onNodeWithTag("catalog_ctx_pick_list_col-scifi").assertDoesNotExist()
         composeRule.onNodeWithTag("catalog_ctx_pick_list_col-draw").assertDoesNotExist()
         composeRule.onNodeWithText("In list").assertExists()
-        composeRule.onNodeWithTag("catalog_ctx_pick_list_col-summer").performClick()
+        composeRule
+            .onNodeWithTag("catalog_ctx_pick_list_col-summer")
+            .performScrollTo()
+            .performClick()
         assertTrue(
             MainAction.MoveCatalogEntryToList("col-scifi", "col-summer", "book-1") in actions
         )
 
         // Reserved/source title validation keeps submit disabled and surfaces inline error.
-        composeRule.onNodeWithTag("catalog_ctx_new_list_input").performTextInput("Up Next")
-        composeRule.onNodeWithTag("catalog_ctx_new_list_error").assertExists()
+        composeRule
+            .onNodeWithTag("catalog_ctx_new_list_input")
+            .performScrollTo()
+            .performTextInput("Up Next")
+        composeRule
+            .onNodeWithTag("catalog_ctx_new_list_error", useUnmergedTree = true)
+            .assertExists()
         composeRule.onNodeWithTag("catalog_ctx_new_list_submit_btn").assertIsNotEnabled()
-        composeRule.onNodeWithTag("catalog_ctx_new_list_input").performTextClearance()
-        composeRule.onNodeWithTag("catalog_ctx_new_list_input").performTextInput("Favorites")
-        composeRule.onNodeWithTag("catalog_ctx_new_list_submit_btn").performClick()
+        composeRule.onNodeWithTag("catalog_ctx_new_list_input").performTextReplacement("Favorites")
+        composeRule
+            .onNodeWithTag("catalog_ctx_new_list_submit_btn")
+            .performScrollTo()
+            .performClick()
         assertTrue(
             MainAction.CreateCustomListWithEntry("Favorites", "book-1", "col-scifi") in actions
         )
 
         // Return to main menu and test Add picker (excludes already-member col-winter).
-        composeRule.onNodeWithTag("catalog_ctx_picker_back_btn").performClick()
+        composeRule.onNodeWithTag("catalog_ctx_picker_back_btn").performScrollTo().performClick()
         composeRule.onNodeWithTag("catalog_ctx_add_to_list_btn").performScrollTo().performClick()
         composeRule.onNodeWithText("Add to List").assertExists()
         composeRule.onNodeWithTag("catalog_ctx_pick_list_col-winter").assertDoesNotExist()
-        composeRule.onNodeWithTag("catalog_ctx_pick_list_col-summer").performClick()
+        composeRule
+            .onNodeWithTag("catalog_ctx_pick_list_col-summer")
+            .performScrollTo()
+            .performClick()
         assertTrue(MainAction.AddCatalogEntryToList("col-summer", "book-1") in actions)
 
-        composeRule.onNodeWithTag("catalog_ctx_picker_back_btn").performClick()
+        composeRule.onNodeWithTag("catalog_ctx_picker_back_btn").performScrollTo().performClick()
         composeRule
             .onNodeWithTag("catalog_ctx_remove_from_list_btn")
             .performScrollTo()
