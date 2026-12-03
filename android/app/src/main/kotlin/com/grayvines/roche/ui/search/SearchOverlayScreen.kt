@@ -67,6 +67,7 @@ import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.extractSearchMatchSnippet
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
@@ -401,6 +402,7 @@ private fun SearchResultsList(
                     totalCount = catalogTotalCount,
                     onShowMore = onShowMoreCatalog,
                     onOpenEntry = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+                    onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
                 )
             }
         }
@@ -639,6 +641,7 @@ private fun SearchCatalogMatchesSection(
     totalCount: Int,
     onShowMore: (() -> Unit)?,
     onOpenEntry: (String) -> Unit,
+    onLongPressEntry: (CatalogSearchEntryMatch) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val isTruncated = totalCount > matches.size
@@ -662,7 +665,11 @@ private fun SearchCatalogMatchesSection(
                 if (idx > 0) {
                     HorizontalDivider(color = colors.border, thickness = 1.dp)
                 }
-                SearchCatalogMatchRow(match = match, onClick = { onOpenEntry(match.entry.id) })
+                SearchCatalogMatchRow(
+                    match = match,
+                    onClick = { onOpenEntry(match.entry.id) },
+                    onLongClick = { onLongPressEntry(match) },
+                )
             }
             if (isTruncated && onShowMore != null) {
                 RocheLoadMoreFooter(
@@ -682,6 +689,7 @@ private fun SearchCatalogMatchesSection(
 private fun SearchCatalogMatchRow(
     match: CatalogSearchEntryMatch,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val entry = match.entry
     val sub =
@@ -694,6 +702,8 @@ private fun SearchCatalogMatchRow(
         title = entry.title,
         subtitle = sub,
         onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = "More entry actions",
         formatTitleMath = true,
         modifier = Modifier.testTag("search_catalog_match_${entry.id}"),
         leadingContent = {
@@ -893,5 +903,12 @@ private fun SearchQuickTagChip(
         }
     }
 }
+
+private fun searchCatalogContextAction(
+    match: CatalogSearchEntryMatch
+): MainAction.OpenCatalogEntryContextSheet =
+    MainAction.OpenCatalogEntryContextSheet(
+        CatalogEntryContextTarget(entry = match.entry, tier = match.tier)
+    )
 
 private const val MAX_DIARY_SEARCH_RESULTS = 20

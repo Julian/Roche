@@ -159,6 +159,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
             deps.catalogCollectionFeature.catalogBrowseState,
             deps.catalogDetailFeature.loadedState,
             deps.catalogDetailFeature.editingEntryState,
+            deps.catalogDetailFeature.contextMembershipState,
         )
 
     val shellState: StateFlow<ShellUiState> = buildShellStateFlow(deps, redactedSettingsFlow)
@@ -364,6 +365,8 @@ internal fun buildRootUiStateInput(
                 activeWantQueue = deps.catalogCollectionFeature.activeWantQueueState.value,
                 catalogDetail = loadedDetail.detail,
                 catalogDetailParsedMetadata = loadedDetail.parsedMetadata,
+                catalogEntryContextMembership =
+                    deps.catalogDetailFeature.contextMembershipState.value,
                 editingCatalogEntry = deps.catalogDetailFeature.editingEntryState.value,
                 catalogBrowseSearch = deps.catalogCollectionFeature.catalogBrowseState.value,
             ),

@@ -21,6 +21,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.buildCatalogDetailModel
 import com.grayvines.roche.ui.catalog.matches
 import com.grayvines.roche.ui.catalog.parseCatalogDetailMetadata
@@ -197,8 +198,9 @@ class UiFeatureModelsAndModalSheetTest {
     }
 
     @Test
-    fun `MainUiState constructor defaults flat modal fields from all 12 ActiveModalSheet variants`() {
+    fun `MainUiState constructor defaults flat modal fields from all 13 ActiveModalSheet variants`() {
         val boardTarget = sampleBoardStoryTarget()
+        val catalogTarget = sampleCatalogContextTarget()
         assertEquals(
             "e-1",
             MainUiState(activeModal = ActiveModalSheet.EntryContext("e-1")).contextSheetEntryId,
@@ -221,6 +223,11 @@ class UiFeatureModelsAndModalSheetTest {
             boardTarget,
             MainUiState(activeModal = ActiveModalSheet.BoardStoryContext(boardTarget))
                 .boardContextSheetTarget,
+        )
+        assertEquals(
+            catalogTarget,
+            MainUiState(activeModal = ActiveModalSheet.CatalogEntryContext(catalogTarget))
+                .catalogEntryContextTarget,
         )
         val note = DrawNoteDialogState("col-1", DrawNoteDialogMode.ABANDON)
         assertEquals(
@@ -248,6 +255,27 @@ class UiFeatureModelsAndModalSheetTest {
                 .activePlayerDrawerTab,
         )
     }
+
+    private fun sampleCatalogContextTarget(): CatalogEntryContextTarget =
+        CatalogEntryContextTarget(
+            entry =
+                CatalogEntryItem(
+                    id = "book-1",
+                    kind = EntryKind.BOOK,
+                    title = "Dune",
+                    creators = listOf("Frank Herbert"),
+                    url = null,
+                    publishedAt = null,
+                    releaseYear = 1965,
+                    summary = null,
+                    thumbnailUrl = null,
+                    identifiers = emptyList(),
+                ),
+            sourceCollectionId = "col-1",
+            sourceCollectionTitle = "Sci-Fi",
+            canModifySourceList = true,
+            canRankInSourceList = true,
+        )
 
     private fun sampleBoardStoryTarget(): BoardStoryContextTarget =
         BoardStoryContextTarget(

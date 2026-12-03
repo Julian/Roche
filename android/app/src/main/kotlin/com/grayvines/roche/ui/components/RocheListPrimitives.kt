@@ -212,6 +212,7 @@ internal fun RocheCatalogEntryRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     subtitle: String? = null,
     formatTitleMath: Boolean = false,
     titleMaxLines: Int = 1,
@@ -226,7 +227,11 @@ internal fun RocheCatalogEntryRow(
     val colors = LocalRocheColors.current
     val clickModifier =
         if (onLongClick != null) {
-            Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            Modifier.combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = onLongClickLabel,
+            )
         } else {
             Modifier.clickable(onClick = onClick)
         }

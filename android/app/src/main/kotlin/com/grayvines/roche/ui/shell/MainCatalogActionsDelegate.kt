@@ -81,7 +81,21 @@ internal class MainCatalogActionsDelegate(
             is MainAction.ToggleWantToRead -> performToggleWantToRead(action.entryId)
             is MainAction.SkipStartedEntry -> performSkipStartedEntry(action.entryId)
             is MainAction.AddCatalogEntryToList ->
-                performAddCatalogEntryToList(action.collectionId, action.entryId)
+                addCatalogEntryToList(host, action.collectionId, action.entryId)
+            is MainAction.MoveCatalogEntryToList ->
+                moveCatalogEntryToList(
+                    host,
+                    action.fromCollectionId,
+                    action.toCollectionId,
+                    action.entryId,
+                )
+            is MainAction.CreateCustomListWithEntry ->
+                createCustomListWithEntry(
+                    host,
+                    action.title,
+                    action.entryId,
+                    action.moveFromCollectionId,
+                )
             is MainAction.CreateCustomCatalogList -> performCreateCustomList(action.title)
             is MainAction.CompleteWantEntry ->
                 performCompleteWantEntry(action.entryId, action.rankImmediately)
@@ -190,32 +204,30 @@ internal class MainCatalogActionsDelegate(
     }
 
     private suspend fun performToggleCatalogStar(entryId: String) {
-        val isStarred = host.repository.catalog.isEntryStarred(entryId)
-        if (isStarred) {
-            performRemoveWantEntry(STARRED_COLLECTION_ID, entryId)
-            return
-        }
-        runSuspendCatching {
-            host.repository.catalog.addCollectionEntry(STARRED_COLLECTION_ID, entryId)
-        }
-            .onSuccess { host.showStatusMessage("Added to Stars") }
-            .onFailure { err ->
-                host.showStatusMessage("Could not star (${err.message ?: "error"})")
-            }
+        toggleCatalogStarWithHost(host, entryId, ::performRemoveWantEntry)
     }
 
     private suspend fun performToggleCatalogWant(entryId: String) {
         val existingWantCols = host.repository.catalog.findWantCollectionsForEntry(entryId)
         if (existingWantCols.isNotEmpty()) {
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
         }
         runSuspendCatching { host.repository.catalog.wantExistingEntry(entryId) }
             .onSuccess { pair ->
+                host.updateTransient {
+                    it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+                }
                 val title = pair?.second ?: DEFAULT_QUEUE_LABEL
                 host.showStatusMessage("Added to $title")
             }
             .onFailure { err ->
+                host.updateTransient {
+                    it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+                }
                 host.showStatusMessage("Could not queue (${err.message ?: "error"})")
             }
     }
@@ -274,20 +286,6 @@ internal class MainCatalogActionsDelegate(
             .onSuccess { host.showStatusMessage("Marked skipped") }
             .onFailure { err ->
                 host.showStatusMessage("Could not skip item (${err.message ?: "error"})")
-            }
-    }
-
-    private suspend fun performAddCatalogEntryToList(collectionId: String, entryId: String) {
-        val meta =
-            host.repository.catalog.resolveCollectionRankMeta(
-                collectionId,
-                includeMemberCount = false,
-            )
-        val title = meta?.title ?: "list"
-        runSuspendCatching { host.repository.catalog.addCollectionEntry(collectionId, entryId) }
-            .onSuccess { host.showStatusMessage("Added to $title") }
-            .onFailure { err ->
-                host.showStatusMessage("Could not add to list (${err.message ?: "error"})")
             }
     }
 
@@ -502,7 +500,10 @@ internal class MainCatalogActionsDelegate(
         }
             .onSuccess {
                 host.updateTransient { cur ->
-                    cur.copy(optimisticFavorites = cur.optimisticFavorites - entryId)
+                    cur.copy(
+                        activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
+                        optimisticFavorites = cur.optimisticFavorites - entryId,
+                    )
                 }
                 host.showUndoAction(
                     UndoActionEvent(
@@ -512,7 +513,153 @@ internal class MainCatalogActionsDelegate(
                 )
             }
             .onFailure { err ->
+                host.updateTransient { cur ->
+                    cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
+                }
                 host.showStatusMessage("Could not remove (${err.message ?: "error"})")
             }
+    }
+}
+
+internal suspend fun toggleCatalogStarWithHost(
+    host: MainDelegateHost,
+    entryId: String,
+    removeFromCollection: suspend (collectionId: String, entryId: String) -> Unit,
+) {
+    if (host.latestEntries().any { it.id == entryId }) {
+        runSuspendCatching { host.repository.toggleStar(itemId = entryId) }
+            .onSuccess { starred ->
+                host.updateTransient { cur ->
+                    cur.copy(
+                        activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
+                        optimisticFavorites = cur.optimisticFavorites - entryId,
+                    )
+                }
+                host.showStatusMessage(if (starred) "Added to Stars" else "Removed from Stars")
+            }
+            .onFailure { err ->
+                host.updateTransient { cur ->
+                    cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
+                }
+                host.showStatusMessage("Could not update star (${err.message ?: "error"})")
+            }
+        return
+    }
+    if (host.repository.catalog.isEntryStarred(entryId)) {
+        removeFromCollection(STARRED_COLLECTION_ID, entryId)
+        return
+    }
+    runSuspendCatching {
+        host.repository.catalog.addCollectionEntry(STARRED_COLLECTION_ID, entryId)
+    }
+        .onSuccess {
+            host.updateTransient { cur ->
+                cur.copy(
+                    activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
+                    optimisticFavorites = cur.optimisticFavorites - entryId,
+                )
+            }
+            host.showStatusMessage("Added to Stars")
+        }
+        .onFailure { err ->
+            host.updateTransient { cur ->
+                cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            host.showStatusMessage("Could not star (${err.message ?: "error"})")
+        }
+}
+
+internal suspend fun addCatalogEntryToList(
+    host: MainDelegateHost,
+    collectionId: String,
+    entryId: String,
+) {
+    val meta =
+        host.repository.catalog.resolveCollectionRankMeta(
+            collectionId,
+            includeMemberCount = false,
+        )
+    val title = meta?.title ?: "list"
+    runSuspendCatching { host.repository.catalog.addCollectionEntry(collectionId, entryId) }
+        .onSuccess {
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            host.showStatusMessage("Added to $title")
+        }
+        .onFailure { err ->
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            host.showStatusMessage("Could not add to list (${err.message ?: "error"})")
+        }
+}
+
+internal suspend fun moveCatalogEntryToList(
+    host: MainDelegateHost,
+    fromCollectionId: String,
+    toCollectionId: String,
+    entryId: String,
+) {
+    runSuspendCatching {
+        host.repository.catalog.moveCollectionEntry(fromCollectionId, toCollectionId, entryId)
+    }
+        .onSuccess { moved ->
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            when {
+                moved.removedFromSource ->
+                    host.showUndoAction(
+                        UndoActionEvent(
+                            message = "Moved to ${moved.toCollectionTitle}",
+                            kind =
+                                UndoActionKind.UndoMoveCollectionEntry(
+                                    fromCollectionId = moved.fromCollectionId,
+                                    fromCollectionTitle = moved.fromCollectionTitle,
+                                    toCollectionId = moved.toCollectionId,
+                                    entryId = moved.entryId,
+                                    removeFromTargetOnUndo = !moved.alreadyInTarget,
+                                ),
+                        )
+                    )
+                moved.alreadyInTarget ->
+                    host.showStatusMessage("Already in ${moved.toCollectionTitle}")
+                else -> host.showStatusMessage("Added to ${moved.toCollectionTitle}")
+            }
+        }
+        .onFailure { err ->
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            host.showStatusMessage("Could not move entry (${err.message ?: "error"})")
+        }
+}
+
+internal suspend fun createCustomListWithEntry(
+    host: MainDelegateHost,
+    rawTitle: String,
+    entryId: String,
+    moveFromCollectionId: String?,
+) {
+    val cleanTitle = rawTitle.trim()
+    if (cleanTitle.isEmpty()) {
+        host.showStatusMessage("Enter a list title")
+        return
+    }
+    val targetId = runSuspendCatching {
+        host.repository.catalog.createCustomList(cleanTitle)
+    }
+        .getOrElse { err ->
+            host.updateTransient {
+                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
+            }
+            host.showStatusMessage("Could not create list (${err.message ?: "error"})")
+            return
+        }
+    if (moveFromCollectionId != null) {
+        moveCatalogEntryToList(host, moveFromCollectionId, targetId, entryId)
+    } else {
+        addCatalogEntryToList(host, targetId, entryId)
     }
 }

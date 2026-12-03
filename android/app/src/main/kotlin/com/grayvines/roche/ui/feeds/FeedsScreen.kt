@@ -721,7 +721,11 @@ private fun ArchivedFeedRow(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = onOpenMenu)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onOpenMenu,
+                    onLongClickLabel = "More feed actions",
+                )
                 .semantics { role = Role.Button }
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
                 .testTag("archived_feed_row_${feed.id}"),
@@ -767,7 +771,11 @@ private fun SubscribedFeedRow(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = onOpenMenu)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onOpenMenu,
+                    onLongClickLabel = "More feed actions",
+                )
                 .semantics { role = Role.Button }
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
                 .testTag("feed_row_${feed.id}"),

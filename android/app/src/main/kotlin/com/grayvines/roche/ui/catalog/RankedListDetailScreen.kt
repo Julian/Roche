@@ -125,6 +125,7 @@ internal fun RankedListDetailPane(
             activeList = activeList,
             activeDraw = activeDraw,
             canEditManualList = canEditManualList,
+            canRankInList = effectiveTotalCount >= 2,
             collectionState = collectionState,
             readableIds = state.readableEntryIds,
             listState = listState,
@@ -340,6 +341,7 @@ private fun RankedDetailBody(
     activeList: CatalogListSummary,
     activeDraw: CollectionDrawSnapshot?,
     canEditManualList: Boolean,
+    canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
     readableIds: Set<String>,
     listState: LazyListState,
@@ -371,7 +373,7 @@ private fun RankedDetailBody(
         RankedDetailLazyColumn(
             activeList = activeList,
             activeDraw = activeDraw,
-            canEditManualList = canEditManualList,
+            canRankInList = canRankInList,
             collectionState = collectionState,
             readableIds = readableIds,
             isWide = maxWidth >= LISTS_WIDE_BREAKPOINT,
@@ -388,7 +390,7 @@ private fun RankedDetailBody(
 private fun RankedDetailLazyColumn(
     activeList: CatalogListSummary,
     activeDraw: CollectionDrawSnapshot?,
-    canEditManualList: Boolean,
+    canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
     readableIds: Set<String>,
     isWide: Boolean,
@@ -422,7 +424,7 @@ private fun RankedDetailLazyColumn(
             RankedLazyCardRowItem(
                 item = item,
                 activeList = activeList,
-                canEditManualList = canEditManualList,
+                canRankInList = canRankInList,
                 readableIds = readableIds,
                 isWide = isWide,
                 isFirst = idx == 0,
@@ -480,7 +482,7 @@ private fun RankedDetailEmptyCard(
 private fun RankedLazyCardRowItem(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
-    canEditManualList: Boolean,
+    canRankInList: Boolean,
     readableIds: Set<String>,
     isWide: Boolean,
     isFirst: Boolean,
@@ -500,12 +502,20 @@ private fun RankedLazyCardRowItem(
             entryKind = item.entry.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
         )
+    val canModifySourceList = isManualMutableUserList(activeList)
     val removeAction =
-        if (canEditManualList && !activeList.hasGenerator) {
+        if (canModifySourceList) {
             { onAction(MainAction.RemoveWantEntry(activeList.collectionId, item.entry.id)) }
         } else {
             null
         }
+    val openContextSheet = {
+        onAction(
+            MainAction.OpenCatalogEntryContextSheet(
+                buildRankedRowContextTarget(item, activeList, canModifySourceList, canRankInList)
+            )
+        )
+    }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -527,13 +537,27 @@ private fun RankedLazyCardRowItem(
             isWide = isWide,
             showQualityMeta = !activeList.isPriorityScoped,
             onOpen = onOpen,
-            onFocusRank = {
-                onAction(MainAction.StartRankingSession(activeList.collectionId, item.entry.id))
-            },
+            onOpenContextSheet = openContextSheet,
             onRemoveFromList = removeAction,
         )
     }
 }
+
+private fun buildRankedRowContextTarget(
+    item: RankedCatalogEntry,
+    activeList: CatalogListSummary,
+    canModifySourceList: Boolean,
+    canRankInList: Boolean,
+): CatalogEntryContextTarget =
+    CatalogEntryContextTarget(
+        entry = item.entry,
+        sourceCollectionId = activeList.collectionId,
+        sourceCollectionTitle = activeList.title,
+        canModifySourceList = canModifySourceList,
+        canRankInSourceList = canRankInList,
+        rank = item.rank,
+        tier = item.tier,
+    )
 
 @Composable
 private fun RankedEntryTableRow(
@@ -541,15 +565,16 @@ private fun RankedEntryTableRow(
     isWide: Boolean,
     showQualityMeta: Boolean,
     onOpen: (() -> Unit)?,
-    onFocusRank: () -> Unit,
+    onOpenContextSheet: () -> Unit,
     onRemoveFromList: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
     RocheCatalogEntryRow(
         title = item.entry.title,
         subtitle = item.entry.subtitleLine,
-        onClick = onOpen ?: onFocusRank,
-        onLongClick = onFocusRank,
+        onClick = onOpen ?: onOpenContextSheet,
+        onLongClick = onOpenContextSheet,
+        onLongClickLabel = "More entry actions",
         metaSpacing = 1.dp,
         modifier = Modifier.testTag("ranked_entry_row_${item.entry.id}"),
         leadingContent = {
@@ -634,3 +659,9 @@ private fun RankedScoreMark(scoreOutOfTen: Double, variance: Double) {
 
 internal fun isEditableManualUserList(list: CatalogListSummary?): Boolean =
     list != null && !list.isDynamic && list.role == CollectionRole.LIST && !list.isPriorityScoped
+
+internal fun isManualMutableUserList(list: CatalogListSummary?): Boolean =
+    isEditableManualUserList(list) &&
+        list != null &&
+        !list.hasGenerator &&
+        list.collectionId != STARRED_COLLECTION_ID

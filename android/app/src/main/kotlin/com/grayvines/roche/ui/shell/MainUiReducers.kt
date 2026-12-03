@@ -148,6 +148,10 @@ private fun reduceCatalogSheetUiAction(
             state.copy(activeModal = state.activeModal.popCatalogDetail())
         MainAction.CloseCatalogDetailSheet ->
             state.copy(activeModal = state.activeModal.closeCatalogDetail())
+        is MainAction.OpenCatalogEntryContextSheet ->
+            state.copy(activeModal = ActiveModalSheet.CatalogEntryContext(action.target))
+        MainAction.CloseCatalogEntryContextSheet ->
+            state.copy(activeModal = state.activeModal.clearCatalogEntryContext())
         is MainAction.OpenEditEntrySheet ->
             state.copy(activeModal = state.activeModal.openEditEntry(action.entryId))
         MainAction.CloseEditEntrySheet ->

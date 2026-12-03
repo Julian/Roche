@@ -402,6 +402,9 @@ internal class MainInboxReaderDelegate(
                     }
                 host.showStatusMessage(msg)
             }
+            is UndoActionKind.UndoMoveCollectionEntry -> {
+                executeUndoMoveCollectionEntry(host, kind)
+            }
             is UndoActionKind.RestoreQueueItem -> {
                 queueFeature.restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
                 host.showStatusMessage("Restored to Audio Up Next")
@@ -598,4 +601,26 @@ internal class MainInboxReaderDelegate(
             host.playerController.setPlaybackSpeed(clamped)
         }
     }
+}
+
+internal suspend fun executeUndoMoveCollectionEntry(
+    host: InboxReaderHost,
+    kind: UndoActionKind.UndoMoveCollectionEntry,
+) {
+    val restored = runSuspendCatching {
+        host.repository.catalog.undoMoveCollectionEntry(
+            fromCollectionId = kind.fromCollectionId,
+            toCollectionId = kind.toCollectionId,
+            entryId = kind.entryId,
+            removeFromTarget = kind.removeFromTargetOnUndo,
+        )
+    }
+        .getOrDefault(false)
+    val msg =
+        if (restored) {
+            "Moved back to ${kind.fromCollectionTitle}"
+        } else {
+            "Could not restore to ${kind.fromCollectionTitle}"
+        }
+    host.showStatusMessage(msg)
 }

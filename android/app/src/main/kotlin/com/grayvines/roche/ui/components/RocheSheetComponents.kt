@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -100,6 +101,34 @@ internal fun RocheSheetActionRow(
             )
         }
         Text(text = label, color = textColor, fontSize = 14.sp)
+    }
+}
+
+internal data class RocheSheetActionSpec(
+    val label: String,
+    val onClick: () -> Unit,
+    val textColor: Color? = null,
+    val isLoading: Boolean = false,
+    val modifier: Modifier = Modifier,
+)
+
+@Composable
+internal fun RocheSheetActionCardGroup(actions: List<RocheSheetActionSpec>) {
+    if (actions.isEmpty()) return
+    val colors = LocalRocheColors.current
+    RocheSurfaceCard {
+        actions.forEachIndexed { idx, spec ->
+            if (idx > 0) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+            }
+            RocheSheetActionRow(
+                label = spec.label,
+                textColor = spec.textColor ?: colors.textPrimary,
+                isLoading = spec.isLoading,
+                onClick = spec.onClick,
+                modifier = spec.modifier,
+            )
+        }
     }
 }
 
