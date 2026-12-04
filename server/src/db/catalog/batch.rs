@@ -423,13 +423,17 @@ impl CatalogRepo<'_> {
             && cur_url.as_deref() != Some(next_url)
         {
             let hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET url = ?, updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(next_url)
-                .bind(now)
-                .bind(&hlc)
-                .bind(entry_id)
-                .execute(tx.conn())
-                .await?;
+            let match_key = roche_core::identity::canonicalize_url_match_key(next_url);
+            sqlx::query(
+                "UPDATE entries SET url = ?, url_match_key = ?, updated_at = ?, hlc = ? WHERE id = ?",
+            )
+            .bind(next_url)
+            .bind(match_key.as_deref())
+            .bind(now)
+            .bind(&hlc)
+            .bind(entry_id)
+            .execute(tx.conn())
+            .await?;
             let norm_url = normalize_identifier_value(kind, "url", next_url);
             if !norm_url.is_empty() {
                 entries_core::upsert_entry_identifier_in_tx(tx.conn(), entry_id, "url", &norm_url)

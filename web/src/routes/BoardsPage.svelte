@@ -21,6 +21,7 @@
     formatRelativeAge,
     safeHttpHref,
   } from '../lib/utils/format';
+  import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
 
   interface Props {
@@ -81,7 +82,9 @@
     return items.filter((item) => {
       if (hiddenIds.has(item.external_id)) return false;
       if (!q) return true;
-      return `${item.title} ${item.domain ?? ''} ${item.author ?? ''}`.toLowerCase().includes(q);
+      return `${item.title} ${item.domain ?? ''} ${item.author ?? ''} ${item.linked_feed_title ?? ''}`
+        .toLowerCase()
+        .includes(q);
     });
   });
 
@@ -89,6 +92,27 @@
   let dismissedCount = $derived(
     selectedBoard ? Math.max(0, selectedBoard.item_count - selectedBoard.visible_count) : 0,
   );
+
+  function storyReaderHref(story: BoardItemView, bId: string): string {
+    const returnTo = encodeURIComponent(router.fullPath);
+    if (story.linked_entry_id && story.linked_feed_id) {
+      return `/reader/${encodeURIComponent(story.linked_entry_id)}?return_to=${returnTo}`;
+    }
+    return `/boards/${encodeURIComponent(bId)}/read/${encodeURIComponent(story.external_id)}?return_to=${returnTo}`;
+  }
+
+  function markFeedBackedStorySeen(story: BoardItemView, bId: string): void {
+    if (!story.linked_entry_id || !story.linked_feed_id || story.is_seen) return;
+    const nowIso = new Date().toISOString();
+    items = items.map((i) =>
+      i.external_id === story.external_id ? { ...i, is_seen: true, seen_at: nowIso } : i,
+    );
+    void api
+      .post(
+        `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(story.external_id)}/seen`,
+      )
+      .catch(() => {});
+  }
 
   function sourceBadgeLabel(b: Board): string {
     switch (b.source_key) {
@@ -188,8 +212,8 @@
       boards = boards.map((b) => (b.id === pageRes.board.id ? pageRes.board : b));
       items =
         viewMode === 'dismissed'
-          ? pageRes.items.filter((i) => Boolean(i.dismissed_at))
-          : pageRes.items.filter((i) => !i.dismissed_at);
+          ? pageRes.items.filter((i) => i.is_dismissed)
+          : pageRes.items.filter((i) => !i.is_dismissed);
       liveIds = pageRes.is_live_page
         ? new Set(items.map((i) => i.external_id))
         : new Set();
@@ -268,9 +292,8 @@
       } else if ((e.key === 'o' || e.key === 'Enter') && selectedIdx >= 0 && list[selectedIdx] && selectedBoard) {
         e.preventDefault();
         const story = list[selectedIdx]!;
-        router.navigate(
-          `/boards/${encodeURIComponent(selectedBoard.id)}/read/${encodeURIComponent(story.external_id)}?return_to=${encodeURIComponent(router.fullPath)}`,
-        );
+        markFeedBackedStorySeen(story, selectedBoard.id);
+        router.navigate(storyReaderHref(story, selectedBoard.id));
       } else if (e.key === 'd' && selectedIdx >= 0 && list[selectedIdx]) {
         const discHref = safeHttpHref(list[selectedIdx]?.discussion_url);
         if (discHref) {
@@ -447,7 +470,9 @@
           : remainingBuffered + Math.max(0, pendingBackfills - 1);
         const res = await api.post<BoardDismissViewResponse>(
           `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/dismiss-view`,
-          backfillOffset !== null ? { backfill_offset: backfillOffset } : {},
+          backfillOffset !== null
+            ? { backfill_offset: backfillOffset, url: story.url }
+            : { url: story.url },
         );
         updateBoardCounts(bId, res.visible_count, res.dismissed_count);
         if (boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
@@ -486,6 +511,7 @@
             try {
               const res = await api.post<BoardUndismissViewResponse>(
                 `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/undismiss-view`,
+                { url: story.url },
               );
               updateBoardCounts(bId, res.visible_count, res.dismissed_count);
               if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
@@ -519,6 +545,7 @@
     try {
       const res = await api.post<BoardUndismissViewResponse>(
         `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(story.external_id)}/undismiss-view`,
+        { url: story.url },
       );
       updateBoardCounts(bId, res.visible_count, res.dismissed_count);
       if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
@@ -972,16 +999,21 @@
       {:else}
         <ol id="roche-board-list" class="board-list">
           {#each visibleItems as story, idx (story.external_id)}
-            {@const readerHref = `/boards/${encodeURIComponent(selectedBoard.id)}/read/${encodeURIComponent(story.external_id)}?return_to=${encodeURIComponent(router.fullPath)}`}
+            {@const readerHref = storyReaderHref(story, selectedBoard.id)}
             {@const discHref = safeHttpHref(story.discussion_url)}
             {@const isLive = liveIds.has(story.external_id)}
+            {@const isInFeed = Boolean(story.linked_feed_id)}
+            {@const storyProgress = story.linked_read_progress ?? 0}
+            {@const showProgress = !story.is_finished && storyProgress >= 0.03 && storyProgress < 0.98}
             {@const storyBusy = busyStoryIds.has(story.external_id)}
             <li
               class="board-row js-kbd-row"
               class:board-seen={Boolean(story.seen_at)}
+              class:board-in-feed={isInFeed}
               class:is-kbd-selected={idx === selectedIdx}
               data-external-id={story.external_id}
               data-live-row={isLive ? '1' : undefined}
+              data-in-feed={isInFeed ? '1' : undefined}
             >
               <span class="board-rank-col">{story.rank}</span>
 
@@ -999,7 +1031,27 @@
 
               <div class="board-body">
                 <div class="board-title-line">
-                  <a class="board-title js-kbd-open" href={readerHref}>{story.title}</a>
+                  <a
+                    class="board-title js-kbd-open"
+                    href={readerHref}
+                    onclick={() => markFeedBackedStorySeen(story, story.board_id)}
+                  >
+                    {story.title}
+                  </a>
+                  {#if story.linked_feed_id}
+                    <a
+                      class="board-feed-pill"
+                      href={`/inbox?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
+                      title={`In your subscribed feed: ${story.linked_feed_title ?? 'Subscribed feed'}`}
+                    >
+                      <FeedFavicon
+                        title={story.linked_feed_title ?? story.domain ?? 'Feed'}
+                        url={story.linked_feed_url ?? story.url}
+                        size="sm"
+                      />
+                      <span class="board-feed-pill-label">{story.linked_feed_title ?? 'In Feed'}</span>
+                    </a>
+                  {/if}
                   {#if story.is_finished}
                     <span class="badge badge-finished">✓ Finished</span>
                   {/if}
@@ -1024,6 +1076,9 @@
                     >
                       {formatCommentsLabel(story.comment_count)}
                     </a>
+                  {/if}
+                  {#if showProgress}
+                    <span class="board-meta-progress">{Math.round(storyProgress * 100)}% read</span>
                   {/if}
                   {#if story.author}
                     <span>by {story.author}</span>
@@ -1260,7 +1315,13 @@
     color: var(--ink-soft);
   }
 
-  li.board-row.is-kbd-selected {
+  li.board-row.board-in-feed {
+    background: color-mix(in srgb, var(--accent) 4.5%, var(--paper));
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  li.board-row.is-kbd-selected,
+  li.board-row.board-in-feed.is-kbd-selected {
     background: var(--paper-deep);
     box-shadow: inset 3px 0 0 var(--accent);
   }
@@ -1354,6 +1415,50 @@
       min-height: 40px;
       padding: 0.25rem 0.65rem;
     }
+  }
+
+  .board-feed-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-height: 24px;
+    max-width: 14rem;
+    padding: 0.08rem 0.42rem 0.08rem 0.24rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--rule));
+    border-radius: 999px;
+    background: var(--paper-deep);
+    color: var(--ink);
+    font-family: var(--serif);
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.25;
+    text-decoration: none;
+    vertical-align: middle;
+  }
+
+  @media (pointer: coarse) {
+    .board-feed-pill {
+      min-height: 40px;
+      padding: 0.25rem 0.65rem 0.25rem 0.45rem;
+    }
+  }
+
+  .board-feed-pill:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--paper);
+  }
+
+  .board-feed-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .board-meta-progress {
+    color: var(--accent);
+    font-weight: 600;
+    font-variant-numeric: lining-nums tabular-nums;
   }
 
   .badge-queued {

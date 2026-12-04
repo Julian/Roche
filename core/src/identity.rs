@@ -2,6 +2,63 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
+use crate::{
+    media_urls::{extract_youtube_video_id, is_arxiv_host, is_valid_arxiv_id, strip_arxiv_version},
+    url_guard::decode_percent_utf8,
+};
+
+const TRACKING_QUERY_KEYS: [&str; 28] = [
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "yclid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "mc_cid",
+    "mc_eid",
+    "_hsenc",
+    "_hsmi",
+    "hsctatracking",
+    "mkt_tok",
+    "vero_id",
+    "oly_enc_id",
+    "oly_anon_id",
+    "ck_subscriber_id",
+    "igshid",
+    "si",
+    "ref_src",
+    "ref_url",
+    "guccounter",
+    "guce_referrer",
+    "guce_referrer_sig",
+    "spm",
+];
+
+const TRACKING_REF_VALUES: [&str; 18] = [
+    "rss",
+    "feed",
+    "hn",
+    "hackernews",
+    "hacker-news",
+    "ycombinator",
+    "newsletter",
+    "email",
+    "twitter",
+    "x",
+    "reddit",
+    "lobsters",
+    "producthunt",
+    "substack",
+    "dailydev",
+    "homepage",
+    "home",
+    "blog",
+];
+
 /// Generates a deterministic RFC 4122 v5-shaped UUID from `(kind, natural_key)` using SHA-256
 /// so every peer (Rust, Android, CLI, Web) derives the exact same UUID for the same entity.
 #[must_use]
@@ -23,6 +80,132 @@ pub fn deterministic_entity_uuid(kind: &str, natural_key: &str) -> String {
 pub fn canonicalize_sync_url(raw: &str) -> String {
     let trimmed = raw.trim();
     Url::parse(trimmed).map_or_else(|_| trimmed.to_ascii_lowercase(), String::from)
+}
+
+fn is_tracking_query_param(raw_key: &str, raw_value: Option<&str>) -> bool {
+    let key_lower = decode_percent_utf8(raw_key).trim().to_ascii_lowercase();
+    if key_lower.is_empty() {
+        return false;
+    }
+    if key_lower.starts_with("utm_") || TRACKING_QUERY_KEYS.contains(&key_lower.as_str()) {
+        return true;
+    }
+    if key_lower == "ref" {
+        let val_lower = raw_value.map(|v| decode_percent_utf8(v).trim().to_ascii_lowercase());
+        return match val_lower.as_deref() {
+            None | Some("") => true,
+            Some(v) => {
+                TRACKING_REF_VALUES.contains(&v)
+                    || v.starts_with("hn")
+                    || v.starts_with("rss")
+                    || v.starts_with("feed")
+            }
+        };
+    }
+    false
+}
+
+fn canonical_arxiv_match_key(parsed: &Url) -> Option<String> {
+    if !is_arxiv_host(parsed.host_str()) {
+        return None;
+    }
+    let path = parsed.path();
+    let rest = path
+        .strip_prefix("/abs/")
+        .or_else(|| path.strip_prefix("/pdf/"))
+        .or_else(|| path.strip_prefix("/html/"))?;
+    let trimmed = rest.trim_matches('/');
+    let without_pdf = if trimmed.len() > 4
+        && trimmed.as_bytes()[trimmed.len() - 4..].eq_ignore_ascii_case(b".pdf")
+    {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let versionless = strip_arxiv_version(without_pdf);
+    is_valid_arxiv_id(versionless).then(|| format!("https://arxiv.org/abs/{versionless}"))
+}
+
+/// Computes a loose canonical HTTP(S) match key for linking equivalent URLs across feeds, boards,
+/// and saved entries without altering sync identity (`canonicalize_sync_url`).
+///
+/// Normalizes scheme (`http` -> `https`), strips trailing dot and leading `www.`, drops default
+/// HTTP(S) ports, strips fragments and trailing slashes on non-root paths, filters common tracking
+/// query parameters, sorts remaining query parameters, and collapses arXiv (`/abs/`, `/pdf/`,
+/// `/html/`, version suffixes) and `YouTube` (`youtu.be`, `m.youtube.com`, `/shorts/`, `/embed/`)
+/// variants to a single canonical key.
+#[must_use]
+pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let raw_host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    if raw_host.is_empty() {
+        return None;
+    }
+
+    if let Some(arxiv_key) = canonical_arxiv_match_key(&parsed) {
+        return Some(arxiv_key);
+    }
+    if let Some(video_id) = extract_youtube_video_id(&parsed) {
+        return Some(format!("https://youtube.com/watch?v={video_id}"));
+    }
+
+    let host = raw_host
+        .strip_prefix("www.")
+        .filter(|rest| rest.contains('.'))
+        .unwrap_or(raw_host.as_str());
+    let port_part = match parsed.port() {
+        Some(port) if port != 80 && port != 443 => format!(":{port}"),
+        _ => String::new(),
+    };
+    let raw_path = parsed.path();
+    let trimmed_path = raw_path.trim_end_matches('/');
+    let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
+
+    let mut kept_params: Vec<(&str, Option<&str>)> = parsed.query().map_or_default(|q| {
+        q.split('&')
+            .filter(|seg| !seg.is_empty())
+            .filter_map(|seg| {
+                let (k, v) = match seg.split_once('=') {
+                    Some((k, v)) => (k, Some(v)),
+                    None => (seg, None),
+                };
+                (!is_tracking_query_param(k, v)).then_some((k, v))
+            })
+            .collect()
+    });
+    kept_params.sort_unstable();
+
+    let mut out = String::with_capacity(
+        "https://".len() + host.len() + port_part.len() + norm_path.len() + 32,
+    );
+    out.push_str("https://");
+    out.push_str(host);
+    out.push_str(&port_part);
+    out.push_str(norm_path);
+    if !kept_params.is_empty() {
+        out.push('?');
+        for (idx, (k, v)) in kept_params.into_iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            out.push_str(k);
+            if let Some(val) = v {
+                out.push('=');
+                out.push_str(val);
+            }
+        }
+    }
+    Some(out)
 }
 
 #[must_use]
@@ -204,5 +387,144 @@ mod tests {
         ] {
             assert_eq!(canonicalize_sync_url(malformed), malformed, "malformed={malformed}");
         }
+    }
+
+    #[test]
+    fn test_canonicalize_url_match_key_normalizes_feed_and_board_variants() {
+        // Scheme, www., trailing slash, tracking query params, fragment
+        assert_eq!(
+            canonicalize_url_match_key(
+                "http://www.Example.com/2026/post/?utm_source=rss&utm_medium=feed&ref=hn#comments"
+            )
+            .as_deref(),
+            Some("https://example.com/2026/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://example.com/2026/post").as_deref(),
+            Some("https://example.com/2026/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://example.com").as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("http://www.example.com:80/").as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://www.com/page/").as_deref(),
+            Some("https://www.com/page")
+        );
+        // Preserves non-default port, path case, and meaningful query params (sorted)
+        assert_eq!(
+            canonicalize_url_match_key(
+                "http://example.com:8080/CasePath/?b=2&utm_campaign=x&a=1&fbclid=zzz"
+            )
+            .as_deref(),
+            Some("https://example.com:8080/CasePath?a=1&b=2")
+        );
+        // Preserves non-tracking ref (e.g. git branch) while stripping referrer ref
+        assert_eq!(
+            canonicalize_url_match_key("https://github.com/org/repo?ref=main").as_deref(),
+            Some("https://github.com/org/repo?ref=main")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://blog.example.com/post?ref=rss").as_deref(),
+            Some("https://blog.example.com/post")
+        );
+        // Preserves HN item IDs so Ask HN posts never collide
+        assert_eq!(
+            canonicalize_url_match_key("https://news.ycombinator.com/item?id=42001").as_deref(),
+            Some("https://news.ycombinator.com/item?id=42001")
+        );
+        // arXiv abs/pdf/html and version suffixes all collapse
+        for arxiv in [
+            "http://arxiv.org/abs/2301.07041v2",
+            "https://arxiv.org/pdf/2301.07041v3.pdf",
+            "https://arxiv.org/html/2301.07041v1/",
+            "https://export.arxiv.org/abs/2301.07041",
+        ] {
+            assert_eq!(
+                canonicalize_url_match_key(arxiv).as_deref(),
+                Some("https://arxiv.org/abs/2301.07041"),
+                "arxiv={arxiv}"
+            );
+        }
+        // YouTube short/mobile/shorts/embed/timestamp variants all collapse
+        for yt in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?si=abc&t=42",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ&feature=share",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+        ] {
+            assert_eq!(
+                canonicalize_url_match_key(yt).as_deref(),
+                Some("https://youtube.com/watch?v=dQw4w9WgXcQ"),
+                "yt={yt}"
+            );
+        }
+        // Non-HTTP, localpdf, credentialed, or invalid URLs return None
+        assert_eq!(canonicalize_url_match_key("localpdf://abc"), None);
+        assert_eq!(canonicalize_url_match_key("https://user:pass@example.com/post"), None);
+        assert_eq!(canonicalize_url_match_key("https://user:@example.com/post"), None);
+        assert_eq!(canonicalize_url_match_key("https://:pass@example.com/post"), None);
+        assert_eq!(canonicalize_url_match_key("not a url"), None);
+        assert_eq!(canonicalize_url_match_key(""), None);
+    }
+
+    #[test]
+    fn test_canonicalize_url_match_key_cross_stack_parity_edge_cases() {
+        assert_eq!(
+            canonicalize_url_match_key("https://@example.com/post").as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://:@example.com/post").as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://example.com:443/post").as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("http://example.com:0/post").as_deref(),
+            Some("https://example.com:0/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("http://[2001:0db8::1]:80/post/").as_deref(),
+            Some("https://[2001:db8::1]/post")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://arxiv.org/pdf/2301.07041V2.PDF").as_deref(),
+            Some("https://arxiv.org/abs/2301.07041")
+        );
+        // Special-query percent-encoding parity (WHATWG: ' -> %27, []^`{|}\ stay raw)
+        assert_eq!(
+            canonicalize_url_match_key("https://example.com/search?q=a'b&f=[1]|{2}^`\\").as_deref(),
+            Some("https://example.com/search?f=[1]|{2}^`\\&q=a%27b")
+        );
+        // YouTube edge cases: unencoded query/fragment chars, dot segments, multiple v=, double slash
+        assert_eq!(
+            canonicalize_url_match_key("https://youtu.be/dQw4w9WgXcQ?si=a|b#[frag]").as_deref(),
+            Some("https://youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://www.youtube.com/a/../watch?v=dQw4w9WgXcQ&t=42")
+                .as_deref(),
+            Some("https://youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://www.youtube.com/watch?v=&v=dQw4w9WgXcQ").as_deref(),
+            Some("https://youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://youtu.be//dQw4w9WgXcQ").as_deref(),
+            Some("https://youtu.be//dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            canonicalize_url_match_key("https://www.youtube.com//shorts/dQw4w9WgXcQ").as_deref(),
+            Some("https://youtube.com//shorts/dQw4w9WgXcQ")
+        );
     }
 }

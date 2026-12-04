@@ -74,14 +74,14 @@ pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(
 )";
 
 const INSERT_ENTRY_SQL: &str = "INSERT INTO entries
-    (id, kind, title, creators_json, url, published_at, release_year, summary,
+    (id, kind, title, creators_json, url, url_match_key, published_at, release_year, summary,
      thumbnail_url, metadata_json, merged_into_id, created_at, updated_at, hlc)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 const INSERT_ENTRY_OR_IGNORE_SQL: &str = "INSERT OR IGNORE INTO entries
-    (id, kind, title, creators_json, url, published_at, release_year, summary,
+    (id, kind, title, creators_json, url, url_match_key, published_at, release_year, summary,
      thumbnail_url, metadata_json, merged_into_id, created_at, updated_at, hlc)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 /// Canonical parameter bundle for inserting a new row into the unified `entries` table.
 #[derive(Debug, Clone, Copy)]
@@ -183,32 +183,141 @@ struct EntryBackfillSnapshot {
     metadata_json: String,
 }
 
-/// Resolves an existing canonical entry ID by deterministic ID, arXiv identifier, or canonical
-/// URL identifier (following multi-hop `merged_into_id` chains).
+/// Container entry kinds excluded from reader/board URL deduplication so a publication or
+/// channel homepage never steals an article/video/paper URL match.
+pub const DEDUP_CONTAINER_KINDS_SQL: &str =
+    "('publication', 'podcast', 'channel', 'collection', 'artist')";
+
+/// Unified 5-tier dedup candidate priority shared across Board hydration, Board actions, and
+/// URL/identifier deduplication (requires `entries e` and `LEFT JOIN entry_state es ON es.entry_id = e.id`):
+/// 0. Subscribed feed entry + finished
+/// 1. Any finished entry
+/// 2. Subscribed feed entry + unread
+/// 3. Any subscribed feed entry
+/// 4. Other non-container entry
+///
+/// Tie-breaker: `e.created_at ASC, e.id ASC`.
+pub const DEDUP_CANDIDATE_ORDER_SQL: &str = "CASE
+    WHEN EXISTS (
+        SELECT 1 FROM consumption_log cl_c
+        WHERE cl_c.entry_id = e.id AND cl_c.status = 'consumed'
+    ) AND EXISTS (
+        SELECT 1 FROM collection_entries ce_f
+        JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+        WHERE ce_f.entry_id = e.id
+    ) THEN 0
+    WHEN EXISTS (
+        SELECT 1 FROM consumption_log cl_c
+        WHERE cl_c.entry_id = e.id AND cl_c.status = 'consumed'
+    ) THEN 1
+    WHEN es.inbox_state = 'unread' AND EXISTS (
+        SELECT 1 FROM collection_entries ce_f
+        JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+        WHERE ce_f.entry_id = e.id
+    ) THEN 2
+    WHEN EXISTS (
+        SELECT 1 FROM collection_entries ce_f
+        JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+        WHERE ce_f.entry_id = e.id
+    ) THEN 3
+    ELSE 4
+END ASC,
+e.created_at ASC,
+e.id ASC";
+
+/// Picks the best live non-container entry among `candidate_ids` using [`DEDUP_CANDIDATE_ORDER_SQL`].
+pub async fn pick_best_dedup_entry_id_in_tx(
+    conn: &mut SqliteConnection,
+    candidate_ids: &[String],
+) -> std::result::Result<Option<String>, sqlx::Error> {
+    if candidate_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT e.id
+         FROM entries e
+         LEFT JOIN entry_state es ON es.entry_id = e.id
+         WHERE e.merged_into_id IS NULL
+           AND e.kind NOT IN ",
+    );
+    qb.push(DEDUP_CONTAINER_KINDS_SQL).push(" AND e.id IN (");
+    let mut sep = qb.separated(", ");
+    for id in candidate_ids {
+        sep.push_bind(id);
+    }
+    qb.push(") ORDER BY ").push(DEDUP_CANDIDATE_ORDER_SQL).push(" LIMIT 1");
+    qb.build_query_scalar().fetch_optional(&mut *conn).await
+}
+
+/// Resolves an existing canonical entry ID by deterministic ID, arXiv identifier, canonical
+/// URL identifier, or loose `url_match_key` (following multi-hop `merged_into_id` chains and
+/// ranking all candidates with [`DEDUP_CANDIDATE_ORDER_SQL`]).
 pub async fn resolve_dedup_entry_id(
     conn: &mut SqliteConnection,
     det_id: &str,
     canon_url: &str,
     arxiv_id: Option<&str>,
 ) -> std::result::Result<Option<String>, sqlx::Error> {
-    if let Some(found) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, det_id).await? {
-        return Ok(Some(found));
+    let mut candidates: Vec<String> = Vec::with_capacity(4);
+    let mut push_unique = |id: String| {
+        if !candidates.iter().any(|existing| existing == &id) {
+            candidates.push(id);
+        }
+    };
+
+    if !det_id.is_empty()
+        && let Some(found) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, det_id).await?
+    {
+        push_unique(found);
     }
 
     if let Some(aid) = arxiv_id
         && let Some(raw_id) = find_entry_id_by_identifier_in_tx(&mut *conn, "arxiv", aid).await?
         && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
     {
-        return Ok(Some(canon));
+        push_unique(canon);
     }
 
-    if let Some(raw_id) = find_entry_id_by_identifier_in_tx(&mut *conn, "url", canon_url).await?
+    if !canon_url.is_empty()
+        && let Some(raw_id) =
+            find_entry_id_by_identifier_in_tx(&mut *conn, "url", canon_url).await?
         && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
     {
-        return Ok(Some(canon));
+        push_unique(canon);
     }
 
-    Ok(None)
+    if let Some(match_key) = roche_core::identity::canonicalize_url_match_key(canon_url)
+        && let Some(found) =
+            find_best_entry_id_by_url_match_key_in_tx(&mut *conn, &match_key).await?
+    {
+        push_unique(found);
+    }
+
+    pick_best_dedup_entry_id_in_tx(&mut *conn, &candidates).await
+}
+
+/// Finds the best live non-container entry owning `match_key` using [`DEDUP_CANDIDATE_ORDER_SQL`].
+pub async fn find_best_entry_id_by_url_match_key_in_tx(
+    conn: &mut SqliteConnection,
+    match_key: &str,
+) -> std::result::Result<Option<String>, sqlx::Error> {
+    if match_key.is_empty() {
+        return Ok(None);
+    }
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT e.id
+         FROM entries e
+         LEFT JOIN entry_state es ON es.entry_id = e.id
+         WHERE e.merged_into_id IS NULL
+           AND e.url_match_key = ",
+    );
+    qb.push_bind(match_key)
+        .push(" AND e.kind NOT IN ")
+        .push(DEDUP_CONTAINER_KINDS_SQL)
+        .push(" ORDER BY ")
+        .push(DEDUP_CANDIDATE_ORDER_SQL)
+        .push(" LIMIT 1");
+    qb.build_query_scalar().fetch_optional(&mut *conn).await
 }
 
 /// Touches `entries.updated_at` so `entries_sync_seq_au` advances `sync_seq` for delta sync
@@ -364,12 +473,14 @@ async fn execute_entry_insert_in_tx(
         Some(explicit) if !explicit.is_empty() => explicit.to_owned(),
         _ => tx.next_hlc().await?,
     };
+    let url_match_key = params.url.and_then(roche_core::identity::canonicalize_url_match_key);
     let res = sqlx::query(sql)
         .bind(params.id)
         .bind(params.kind)
         .bind(params.title)
         .bind(params.creators_json)
         .bind(params.url)
+        .bind(url_match_key.as_deref())
         .bind(params.published_at)
         .bind(params.release_year)
         .bind(params.summary)

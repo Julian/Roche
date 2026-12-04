@@ -3,12 +3,14 @@ package com.grayvines.roche.data.boards
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
+import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
@@ -18,6 +20,20 @@ import com.grayvines.roche.model.BoardOrderMode
 internal val BOARD_DEDUP_CONTAINER_KINDS =
     setOf("publication", "podcast", "channel", "collection", "artist")
 private const val BOARD_DEDUP_CHUNK_SIZE = 450
+private const val RANK_FEED_FINISHED = 0
+private const val RANK_FINISHED = 1
+private const val RANK_FEED_UNREAD = 2
+private const val RANK_FEED_OTHER = 3
+private const val RANK_OTHER = 4
+
+internal fun entryDedupRank(inFeed: Boolean, isFinished: Boolean, isUnread: Boolean): Int =
+    when {
+        inFeed && isFinished -> RANK_FEED_FINISHED
+        isFinished -> RANK_FINISHED
+        inFeed && isUnread -> RANK_FEED_UNREAD
+        inFeed -> RANK_FEED_OTHER
+        else -> RANK_OTHER
+    }
 
 internal data class RawBoardTables(
     val boards: List<BoardEntity> = emptyList(),
@@ -37,13 +53,23 @@ internal data class BoardDedupKey(
     val externalId: String,
 )
 
+internal data class BoardLinkedFeedMeta(
+    val feedId: String,
+    val feedTitle: String,
+)
+
+@Suppress("LongParameterList")
 internal data class BoardDedupLookup(
+    val entryIdByMatchKey: Map<String, String> = emptyMap(),
     val entryIdByUrl: Map<String, String> = emptyMap(),
     val entryIdByArxiv: Map<String, String> = emptyMap(),
     val entryIdByHn: Map<String, String> = emptyMap(),
     val inQueueEntryIds: Set<String> = emptySet(),
     val starredEntryIds: Set<String> = emptySet(),
     val finishedEntryIds: Set<String> = emptySet(),
+    val feedByEntryId: Map<String, BoardLinkedFeedMeta> = emptyMap(),
+    val inboxStateByEntryId: Map<String, String> = emptyMap(),
+    val readProgressByEntryId: Map<String, Double> = emptyMap(),
 )
 
 internal fun BoardDedupLookup.resolveLinkedEntryId(
@@ -51,46 +77,74 @@ internal fun BoardDedupLookup.resolveLinkedEntryId(
     url: String,
     externalId: String,
 ): String? {
-    val byArxiv = extractArxivIdentifier(url)?.let { entryIdByArxiv[it] }
-    val byUrl = canonicalizeSyncUrl(url).takeIf { it.isNotEmpty() }?.let { entryIdByUrl[it] }
-    val byHn =
-        if (adapterType == SCHEME_HACKER_NEWS) {
-            extractHackerNewsItemId(externalId)?.let { entryIdByHn[it] }
-        } else {
-            null
+    val candidates = ArrayList<String>()
+    canonicalizeUrlMatchKey(url)?.let { mk -> entryIdByMatchKey[mk]?.let(candidates::add) }
+    extractArxivIdentifier(url)?.let { aid -> entryIdByArxiv[aid]?.let(candidates::add) }
+    canonicalizeSyncUrl(url)
+        .takeIf { it.isNotEmpty() }
+        ?.let { cu ->
+            entryIdByUrl[cu]?.let(candidates::add)
         }
-    return byArxiv ?: byUrl ?: byHn
+    if (adapterType == SCHEME_HACKER_NEWS) {
+        extractHackerNewsItemId(externalId)?.let { hn -> entryIdByHn[hn]?.let(candidates::add) }
+    }
+    return when (candidates.size) {
+        0 -> null
+        1 -> candidates.first()
+        else ->
+            candidates.minWithOrNull(
+                compareBy<String> {
+                    entryDedupRank(
+                        inFeed = it in feedByEntryId,
+                        isFinished = it in finishedEntryIds,
+                        isUnread = inboxStateByEntryId[it] == "unread",
+                    )
+                }
+            )
+    }
+}
+
+internal fun BoardDedupLookup.isDismissedInFeed(entryId: String?): Boolean {
+    if (entryId == null) return false
+    if (entryId !in feedByEntryId) return false
+    if (entryId in finishedEntryIds) return false
+    return inboxStateByEntryId[entryId] == "dismissed"
 }
 
 private data class ResolvedScopedEntries(
     val redirects: Map<String, String>,
     val kindById: Map<String, String>,
+    val createdAtById: Map<String, String>,
 )
 
-/**
- * Loads deduplication links and badges ONLY for the provided active board [keys], using PK
- * `(scheme, value)` lookups on `entry_identifiers` and targeted `IN` badge queries instead of
- * scanning full catalog tables.
- */
-internal suspend fun loadScopedBoardDedupLookup(
-    dao: RocheDao,
-    keys: List<BoardDedupKey>,
-): BoardDedupLookup {
-    if (keys.isEmpty()) return BoardDedupLookup()
-    val matchedIdents = queryScopedIdentifiers(dao, keys)
-    if (matchedIdents.isEmpty()) return BoardDedupLookup()
+private data class ScopedEntryStateMaps(
+    val inboxStateByEntryId: Map<String, String>,
+    val readProgressByEntryId: Map<String, Double>,
+)
 
-    val rawEntryIds = matchedIdents.mapTo(LinkedHashSet()) { it.entryId }
-    val resolved = resolveScopedEntryRedirects(dao, rawEntryIds)
-    val scopedRedirects = MergeRedirectIndex(resolved.redirects)
+private data class IndexedScopedCandidates(
+    val entryIdByUrl: Map<String, String>,
+    val entryIdByArxiv: Map<String, String>,
+    val entryIdByHn: Map<String, String>,
+    val matchKeyCandidates: Map<String, List<String>>,
+    val canonicalOwnerIds: Set<String>,
+)
+
+private fun indexScopedLookupCandidates(
+    matchedIdents: List<EntryIdentifierEntity>,
+    matchedByKeyEntries: List<EntryEntity>,
+    scopedRedirects: MergeRedirectIndex,
+    kindById: Map<String, String>,
+): IndexedScopedCandidates {
     val entryIdByUrl = HashMap<String, String>()
     val entryIdByArxiv = HashMap<String, String>()
     val entryIdByHn = HashMap<String, String>()
-    val canonicalOwnerIds = HashSet<String>(rawEntryIds.size)
+    val matchKeyCandidates = HashMap<String, MutableList<String>>()
+    val canonicalOwnerIds = HashSet<String>()
 
     for (ident in matchedIdents) {
         val owner = scopedRedirects.resolve(ident.entryId)
-        val kind = resolved.kindById[owner]
+        val kind = kindById[owner]
         if (kind != null && kind !in BOARD_DEDUP_CONTAINER_KINDS) {
             canonicalOwnerIds.add(owner)
             when (ident.scheme) {
@@ -100,23 +154,194 @@ internal suspend fun loadScopedBoardDedupLookup(
             }
         }
     }
-    if (canonicalOwnerIds.isEmpty()) return BoardDedupLookup()
+    for (entry in matchedByKeyEntries) {
+        val matchKey = entry.urlMatchKey ?: continue
+        val owner = scopedRedirects.resolve(entry.id)
+        val kind = kindById[owner]
+        if (kind != null && kind !in BOARD_DEDUP_CONTAINER_KINDS) {
+            canonicalOwnerIds.add(owner)
+            val list = matchKeyCandidates.getOrPut(matchKey) { ArrayList() }
+            if (owner !in list) list.add(owner)
+        }
+    }
+    return IndexedScopedCandidates(
+        entryIdByUrl = entryIdByUrl,
+        entryIdByArxiv = entryIdByArxiv,
+        entryIdByHn = entryIdByHn,
+        matchKeyCandidates = matchKeyCandidates,
+        canonicalOwnerIds = canonicalOwnerIds,
+    )
+}
+
+/**
+ * Loads deduplication links, feed ownership, reading progress, and library badges ONLY for the
+ * provided active board [keys], using indexed `urlMatchKey` and PK `(scheme, value)` lookups
+ * instead of scanning full catalog tables.
+ */
+internal suspend fun loadScopedBoardDedupLookup(
+    dao: RocheDao,
+    keys: List<BoardDedupKey>,
+): BoardDedupLookup {
+    if (keys.isEmpty()) return BoardDedupLookup()
+    val matchedIdents = queryScopedIdentifiers(dao, keys)
+    val matchedByKeyEntries = queryScopedMatchKeyEntries(dao, keys)
+    if (matchedIdents.isEmpty() && matchedByKeyEntries.isEmpty()) return BoardDedupLookup()
+
+    val rawEntryIds = LinkedHashSet<String>(matchedIdents.size + matchedByKeyEntries.size)
+    matchedIdents.mapTo(rawEntryIds) { it.entryId }
+    matchedByKeyEntries.mapTo(rawEntryIds) { it.id }
+
+    val resolved = resolveScopedEntryRedirects(dao, rawEntryIds)
+    val scopedRedirects = MergeRedirectIndex(resolved.redirects)
+    val indexed =
+        indexScopedLookupCandidates(
+            matchedIdents = matchedIdents,
+            matchedByKeyEntries = matchedByKeyEntries,
+            scopedRedirects = scopedRedirects,
+            kindById = resolved.kindById,
+        )
+    if (indexed.canonicalOwnerIds.isEmpty()) return BoardDedupLookup()
 
     val allRedirects = scopedRedirects.mergedWith(MergeRedirectIndex.load(dao))
-    val badgeQueryIds = collectBadgeQueryIds(rawEntryIds, canonicalOwnerIds, allRedirects)
+    val badgeQueryIds = collectBadgeQueryIds(rawEntryIds, indexed.canonicalOwnerIds, allRedirects)
     val inQueueIds = loadBadgeEntryIds(badgeQueryIds, allRedirects) { dao.getWantEntryIdsIn(it) }
     val starredIds = loadBadgeEntryIds(badgeQueryIds, allRedirects) { dao.getStarredEntryIdsIn(it) }
     val finishedIds =
         loadBadgeEntryIds(badgeQueryIds, allRedirects) { dao.getConsumedEntryIdsIn(it) }
+    val stateMaps = loadScopedEntryStateMaps(dao, badgeQueryIds, allRedirects)
+    val feedByEntryId = loadScopedFeedMetaMap(dao, badgeQueryIds, allRedirects)
+    val entryIdByMatchKey =
+        rankMatchKeyCandidates(
+            matchKeyCandidates = indexed.matchKeyCandidates,
+            feedByEntryId = feedByEntryId,
+            finishedIds = finishedIds,
+            inboxStateByEntryId = stateMaps.inboxStateByEntryId,
+            createdAtById = resolved.createdAtById,
+        )
 
     return BoardDedupLookup(
-        entryIdByUrl = entryIdByUrl,
-        entryIdByArxiv = entryIdByArxiv,
-        entryIdByHn = entryIdByHn,
+        entryIdByMatchKey = entryIdByMatchKey,
+        entryIdByUrl = indexed.entryIdByUrl,
+        entryIdByArxiv = indexed.entryIdByArxiv,
+        entryIdByHn = indexed.entryIdByHn,
         inQueueEntryIds = inQueueIds,
         starredEntryIds = starredIds,
         finishedEntryIds = finishedIds,
+        feedByEntryId = feedByEntryId,
+        inboxStateByEntryId = stateMaps.inboxStateByEntryId,
+        readProgressByEntryId = stateMaps.readProgressByEntryId,
     )
+}
+
+private suspend fun queryScopedMatchKeyEntries(
+    dao: RocheDao,
+    keys: List<BoardDedupKey>,
+): List<EntryEntity> {
+    val matchKeys = keys.mapNotNull { canonicalizeUrlMatchKey(it.url) }.distinct()
+    if (matchKeys.isEmpty()) return emptyList()
+    val matched = ArrayList<EntryEntity>()
+    for (chunk in matchKeys.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
+        matched.addAll(dao.getEntriesByUrlMatchKeys(chunk))
+    }
+    return matched
+}
+
+private fun rankMatchKeyCandidates(
+    matchKeyCandidates: Map<String, List<String>>,
+    feedByEntryId: Map<String, BoardLinkedFeedMeta>,
+    finishedIds: Set<String>,
+    inboxStateByEntryId: Map<String, String>,
+    createdAtById: Map<String, String>,
+): Map<String, String> {
+    val comparator =
+        compareBy<String>(
+            {
+                entryDedupRank(
+                    inFeed = it in feedByEntryId,
+                    isFinished = it in finishedIds,
+                    isUnread = inboxStateByEntryId[it] == "unread",
+                )
+            },
+            { createdAtById[it].orEmpty() },
+            { it },
+        )
+    return matchKeyCandidates
+        .mapNotNull { (matchKey, candidates) ->
+            val winner =
+                if (candidates.size == 1) {
+                    candidates.first()
+                } else {
+                    candidates.minWithOrNull(comparator)
+                }
+            winner?.let { matchKey to it }
+        }
+        .toMap()
+}
+
+private suspend fun loadScopedEntryStateMaps(
+    dao: RocheDao,
+    entryIds: List<String>,
+    redirects: MergeRedirectIndex,
+): ScopedEntryStateMaps {
+    val inboxStateByEntryId = HashMap<String, String>()
+    val readProgressByEntryId = HashMap<String, Double>()
+    for (chunk in entryIds.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
+        for (state in dao.getEntryStatesByIds(chunk)) {
+            val owner = redirects.resolve(state.entryId)
+            val prevInbox = inboxStateByEntryId[owner]
+            if (prevInbox == null || state.entryId == owner) {
+                inboxStateByEntryId[owner] = state.inboxState
+            }
+            val prevProgress = readProgressByEntryId[owner] ?: 0.0
+            readProgressByEntryId[owner] = maxOf(prevProgress, state.progress)
+        }
+    }
+    return ScopedEntryStateMaps(
+        inboxStateByEntryId = inboxStateByEntryId,
+        readProgressByEntryId = readProgressByEntryId,
+    )
+}
+
+private suspend fun loadScopedFeedMetaMap(
+    dao: RocheDao,
+    entryIds: List<String>,
+    redirects: MergeRedirectIndex,
+): Map<String, BoardLinkedFeedMeta> {
+    val feedSources = dao.getAllFeedSources()
+    if (feedSources.isEmpty()) return emptyMap()
+    val feedSourcesById = feedSources.associateBy { it.collectionId }
+    val feedIdsNeedingTitle =
+        feedSources.filter { it.feedTitle.isNullOrBlank() }.map { it.collectionId }
+    val entryTitlesById =
+        if (feedIdsNeedingTitle.isEmpty()) {
+            emptyMap()
+        } else {
+            feedIdsNeedingTitle
+                .chunked(BOARD_DEDUP_CHUNK_SIZE)
+                .flatMap { dao.getEntryTitlesByIds(it) }
+                .associate { it.id to it.title }
+        }
+    val bestMemberByOwner = HashMap<String, Pair<String, String>>()
+    for (chunk in entryIds.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
+        for (member in dao.getMembershipsByEntryIds(chunk)) {
+            if (member.collectionId !in feedSourcesById) continue
+            val owner = redirects.resolve(member.entryId)
+            val key = "${member.addedAt}|${member.collectionId}"
+            val prev = bestMemberByOwner[owner]
+            if (prev == null || key < prev.first) {
+                bestMemberByOwner[owner] = key to member.collectionId
+            }
+        }
+    }
+    return bestMemberByOwner.mapValues { (_, pair) ->
+        val feedId = pair.second
+        val source = feedSourcesById[feedId]
+        val title =
+            source?.feedTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: entryTitlesById[feedId]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: source?.feedUrl.orEmpty()
+        BoardLinkedFeedMeta(feedId = feedId, feedTitle = title)
+    }
 }
 
 private suspend fun queryScopedIdentifiers(
@@ -158,6 +383,7 @@ private suspend fun resolveScopedEntryRedirects(
 ): ResolvedScopedEntries {
     val redirects = HashMap<String, String>()
     val kindById = HashMap<String, String>(initialIds.size)
+    val createdAtById = HashMap<String, String>(initialIds.size)
     val visited = HashSet<String>(initialIds.size)
     var frontier: List<String> = initialIds.toList()
     while (frontier.isNotEmpty()) {
@@ -168,17 +394,24 @@ private suspend fun resolveScopedEntryRedirects(
                 dao = dao,
                 toFetch = toFetch,
                 kindById = kindById,
+                createdAtById = createdAtById,
                 redirects = redirects,
                 visited = visited,
             )
     }
-    return ResolvedScopedEntries(redirects = redirects, kindById = kindById)
+    return ResolvedScopedEntries(
+        redirects = redirects,
+        kindById = kindById,
+        createdAtById = createdAtById,
+    )
 }
 
+@Suppress("LongParameterList")
 private suspend fun fetchRedirectFrontier(
     dao: RocheDao,
     toFetch: List<String>,
     kindById: MutableMap<String, String>,
+    createdAtById: MutableMap<String, String>,
     redirects: MutableMap<String, String>,
     visited: Set<String>,
 ): List<String> {
@@ -186,6 +419,7 @@ private suspend fun fetchRedirectFrontier(
     for (chunk in toFetch.chunked(BOARD_DEDUP_CHUNK_SIZE)) {
         for (entry in dao.getEntriesByIds(chunk)) {
             kindById[entry.id] = entry.kind
+            createdAtById[entry.id] = entry.createdAt
             val target = entry.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() && it != entry.id }
             if (target != null) {
                 redirects[entry.id] = target
@@ -282,6 +516,7 @@ internal fun projectBoardItemView(
     dedup: BoardDedupLookup,
 ): BoardItemView {
     val linkedId = dedup.resolveLinkedEntryId(board.adapterType, item.url, item.externalId)
+    val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
     return BoardItemView(
         boardId = item.boardId,
         externalId = item.externalId,
@@ -304,6 +539,11 @@ internal fun projectBoardItemView(
         isInQueue = linkedId != null && linkedId in dedup.inQueueEntryIds,
         isStarred = linkedId != null && linkedId in dedup.starredEntryIds,
         isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
+        linkedFeedId = linkedFeed?.feedId,
+        linkedFeedTitle = linkedFeed?.feedTitle,
+        linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
+        linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
+        isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
         isEphemeralPageItem = false,
     )
 }
@@ -318,6 +558,7 @@ internal fun projectBoardCandidateView(
 ): BoardItemView {
     val linkedId =
         dedup.resolveLinkedEntryId(board.adapterType, candidate.url, candidate.externalId)
+    val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
     return BoardItemView(
         boardId = board.id,
         externalId = candidate.externalId,
@@ -340,6 +581,11 @@ internal fun projectBoardCandidateView(
         isInQueue = linkedId != null && linkedId in dedup.inQueueEntryIds,
         isStarred = linkedId != null && linkedId in dedup.starredEntryIds,
         isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
+        linkedFeedId = linkedFeed?.feedId,
+        linkedFeedTitle = linkedFeed?.feedTitle,
+        linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
+        linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
+        isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
         isEphemeralPageItem = isEphemeralPageItem,
     )
 }

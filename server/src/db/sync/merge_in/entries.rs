@@ -1454,12 +1454,15 @@ impl SyncRepo<'_> {
         let inc_newer = lww_incoming_wins(target.entry_hlc, &existing.hlc);
         let (merged, changed, authority) = compute_merged_entry_row(&existing, prep, target);
         if changed {
+            let merged_url_match_key =
+                merged.url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
             sqlx::query(
                 "UPDATE entries
                  SET kind = ?,
                      title = ?,
                      creators_json = ?,
                      url = ?,
+                     url_match_key = ?,
                      published_at = ?,
                      release_year = ?,
                      summary = ?,
@@ -1473,6 +1476,7 @@ impl SyncRepo<'_> {
             .bind(&merged.title)
             .bind(&merged.creators_json)
             .bind(merged.url.as_deref())
+            .bind(merged_url_match_key.as_deref())
             .bind(merged.published_at)
             .bind(merged.release_year)
             .bind(merged.summary.as_deref())

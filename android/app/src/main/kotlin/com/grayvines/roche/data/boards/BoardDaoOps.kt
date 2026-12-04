@@ -15,6 +15,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.boardNaturalKey
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.deterministicItemId
@@ -276,16 +277,27 @@ internal suspend fun RocheDao.markBoardItemSeenInTx(
     return true
 }
 
+@Suppress("LongParameterList")
 internal suspend fun RocheDao.setBoardItemDismissedInTx(
     boardId: String,
     externalId: String,
     dismissed: Boolean,
     itemFetchedAt: String? = null,
+    fallbackUrl: String? = null,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 ): Boolean {
     if (getBoardById(boardId) == null) return false
     val existing = getBoardItemState(boardId, externalId)
-    val currentlyDismissed = !existing?.dismissedAt.isNullOrBlank()
+    val linkedFeeds = resolveBoardLinkedFeedsInTx(boardId, externalId, fallbackUrl)
+    val hasUnreadFeed = linkedFeeds.any {
+        it.inboxState.equals(INBOX_STATE_UNREAD, ignoreCase = true)
+    }
+    val dismissedInFeed =
+        !hasUnreadFeed &&
+            linkedFeeds.any {
+                it.inboxState.equals(INBOX_STATE_DISMISSED, ignoreCase = true) && !it.isFinished
+            }
+    val currentlyDismissed = !existing?.dismissedAt.isNullOrBlank() || dismissedInFeed
     if (currentlyDismissed == dismissed) return false
     val nowIso = nowUtcIso()
     val hlc = PersistedHlcClock.tickInTx(this, nodeId)
@@ -306,6 +318,12 @@ internal suspend fun RocheDao.setBoardItemDismissedInTx(
             isLocalDirty = true,
         )
     )
+    syncFeedDismissalFromBoardInTx(
+        linkedFeeds = linkedFeeds,
+        dismissed = dismissed,
+        nowIso = nowIso,
+        nodeId = nodeId,
+    )
     return true
 }
 
@@ -317,23 +335,93 @@ internal suspend fun pruneExpiredBoardStatesInDao(
     return dao.pruneExpiredBoardItemStates(cutoffIso)
 }
 
-internal suspend fun resolveDedupEntryIdInDao(
+internal suspend fun collectDedupEntryIdsInDao(
     dao: RocheDao,
     url: String,
     hackerNewsExternalId: String? = null,
-): String? {
+): List<String> {
     val cleanUrl = url.trim()
     val targetUrl = canonicalArxivAbstractUrl(cleanUrl) ?: cleanUrl
     val arxivId = targetUrl.takeIf { it.isNotEmpty() }?.let(::extractArxivIdentifier)
     val canonUrl = canonicalizeSyncUrl(targetUrl)
     val hnDigits = hackerNewsExternalId?.let(::extractHackerNewsItemId)
-    val byArxiv = lookupActiveByIdent(dao, SCHEME_ARXIV, arxivId)
-    val byUrl = byArxiv ?: lookupActiveByIdent(dao, SCHEME_URL, canonUrl)
-    val byHn = byUrl ?: lookupActiveByIdent(dao, SCHEME_HACKER_NEWS, hnDigits)
-    return byHn
-        ?: canonUrl
-            .takeIf { it.isNotEmpty() }
-            ?.let { resolveActiveEntryId(dao, deterministicItemId(null, targetUrl)) }
+    val matchKey = canonicalizeUrlMatchKey(targetUrl)
+
+    val candidateIds = LinkedHashSet<String>()
+    lookupActiveByIdent(dao, SCHEME_ARXIV, arxivId)?.let(candidateIds::add)
+    lookupActiveByIdent(dao, SCHEME_URL, canonUrl)?.let(candidateIds::add)
+    lookupActiveByIdent(dao, SCHEME_HACKER_NEWS, hnDigits)?.let(candidateIds::add)
+    if (canonUrl.isNotEmpty()) {
+        resolveActiveEntryId(dao, deterministicItemId(null, targetUrl))?.let(candidateIds::add)
+    }
+    if (!matchKey.isNullOrBlank()) {
+        for (entry in dao.getEntriesByUrlMatchKeys(listOf(matchKey))) {
+            if (entry.mergedIntoId.isNullOrBlank() && entry.kind !in BOARD_DEDUP_CONTAINER_KINDS) {
+                candidateIds.add(entry.id)
+            }
+        }
+    }
+    return candidateIds.toList()
+}
+
+internal suspend fun resolveDedupEntryIdInDao(
+    dao: RocheDao,
+    url: String,
+    hackerNewsExternalId: String? = null,
+): String? {
+    val candidateIds = collectDedupEntryIdsInDao(dao, url, hackerNewsExternalId)
+    return pickBestDedupEntryInDao(dao, candidateIds)
+}
+
+internal suspend fun findBestEntryByMatchKeyInDao(
+    dao: RocheDao,
+    matchKey: String,
+): String? {
+    if (matchKey.isBlank()) return null
+    val ids =
+        dao.getEntriesByUrlMatchKeys(listOf(matchKey))
+            .filter { it.mergedIntoId.isNullOrBlank() && it.kind !in BOARD_DEDUP_CONTAINER_KINDS }
+            .map { it.id }
+    return pickBestDedupEntryInDao(dao, ids)
+}
+
+internal suspend fun pickBestDedupEntryInDao(
+    dao: RocheDao,
+    candidateIds: List<String>,
+): String? {
+    if (candidateIds.isEmpty()) return null
+    val candidates =
+        dao.getEntriesByIds(candidateIds).filter {
+            it.mergedIntoId.isNullOrBlank() && it.kind !in BOARD_DEDUP_CONTAINER_KINDS
+        }
+    if (candidates.isEmpty()) return null
+    if (candidates.size == 1) return candidates.first().id
+    val ids = candidates.map { it.id }
+    val feedIds = dao.getAllFeedSources().mapTo(HashSet()) { it.collectionId }
+    val feedEntryIds =
+        dao.getMembershipsByEntryIds(ids)
+            .filter { it.collectionId in feedIds }
+            .mapTo(HashSet()) { it.entryId }
+    val consumedEntryIds = dao.getConsumedLogsForEntries(ids).mapTo(HashSet()) { it.entryId }
+    val unreadEntryIds =
+        dao.getEntryStatesByIds(ids)
+            .filter { it.inboxState == INBOX_STATE_UNREAD }
+            .mapTo(HashSet()) { it.entryId }
+    return candidates
+        .minWithOrNull(
+            compareBy<EntryEntity>(
+                {
+                    entryDedupRank(
+                        inFeed = it.id in feedEntryIds,
+                        isFinished = it.id in consumedEntryIds,
+                        isUnread = it.id in unreadEntryIds,
+                    )
+                },
+                { it.createdAt },
+                { it.id },
+            )
+        )
+        ?.id
 }
 
 private suspend fun lookupActiveByIdent(

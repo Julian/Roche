@@ -187,10 +187,12 @@ impl CatalogRepo<'_> {
         );
         let meta_changed = merged_meta != canon_meta_str;
         let backfill_hlc = tx.next_hlc().await?;
+        let dup_url_match_key = dup_url.and_then(roche_core::identity::canonicalize_url_match_key);
         sqlx::query(
             "UPDATE entries
              SET creators_json = CASE WHEN creators_json = '[]' AND ? != '[]' THEN ? ELSE creators_json END,
                  url = COALESCE(url, ?),
+                 url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
                  published_at = COALESCE(published_at, ?),
                  release_year = COALESCE(release_year, ?),
                  summary = COALESCE(summary, ?),
@@ -213,6 +215,7 @@ impl CatalogRepo<'_> {
         .bind(&dup_row.creators_json)
         .bind(&dup_row.creators_json)
         .bind(dup_url)
+        .bind(dup_url_match_key.as_deref())
         .bind(dup_row.published_at)
         .bind(dup_row.release_year)
         .bind(dup_summary)

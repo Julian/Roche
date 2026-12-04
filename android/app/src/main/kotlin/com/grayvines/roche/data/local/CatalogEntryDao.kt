@@ -8,6 +8,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 
 @Dao
 interface CatalogEntryDao {
@@ -292,17 +293,25 @@ interface CatalogEntryDao {
 
     @Update suspend fun updateEntries(entries: List<EntryEntity>)
 
+    @Query("SELECT * FROM entries WHERE urlMatchKey IN (:matchKeys)")
+    suspend fun getEntriesByUrlMatchKeys(matchKeys: List<String>): List<EntryEntity>
+
     @Transaction
     suspend fun upsertEntry(entry: EntryEntity) {
-        if (insertEntryIgnore(entry) == -1L) {
-            updateEntry(entry)
+        val normalized = entry.copy(urlMatchKey = entry.url?.let(::canonicalizeUrlMatchKey))
+        if (insertEntryIgnore(normalized) == -1L) {
+            updateEntry(normalized)
         }
     }
 
     @Transaction
     suspend fun upsertEntries(entries: List<EntryEntity>) {
         if (entries.isEmpty()) return
-        val deduped = entries.associateBy { it.id }.values.toList()
+        val deduped =
+            entries
+                .associateBy { it.id }
+                .values
+                .map { it.copy(urlMatchKey = it.url?.let(::canonicalizeUrlMatchKey)) }
         val rowIds = insertEntriesIgnore(deduped)
         val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
         if (existing.isNotEmpty()) {

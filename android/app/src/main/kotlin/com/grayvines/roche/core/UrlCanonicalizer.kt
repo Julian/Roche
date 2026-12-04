@@ -154,7 +154,7 @@ private fun canonicalizeAuthorityHost(rawHost: String): String? =
         }
     }
 
-private fun normalizeUrlPath(rawPath: String, defaultSlashIfEmpty: Boolean): String {
+internal fun normalizeUrlPath(rawPath: String, defaultSlashIfEmpty: Boolean): String {
     if (rawPath.isEmpty()) return if (defaultSlashIfEmpty) "/" else ""
     val out = ArrayList<String>()
     val rawSegments = rawPath.removePrefix("/").split('/')
@@ -192,7 +192,7 @@ private fun isDoubleDotSegment(seg: String): Boolean =
         seg.equals("%2e.", ignoreCase = true) ||
         seg.equals("%2e%2e", ignoreCase = true)
 
-private fun percentEncodeUrlText(input: String, safeAsciiChars: String): String = buildString {
+internal fun percentEncodeUrlText(input: String, safeAsciiChars: String): String = buildString {
     var i = 0
     while (i < input.length) {
         if (isPercentTripletAt(input, i)) {

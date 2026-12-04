@@ -324,12 +324,17 @@ private fun dispatchBoardReaderPromote(
                 )
             BoardPromoteKind.DISMISS ->
                 if (target.isDismissed) {
-                    MainAction.UndismissBoardItem(bundle.boardId, bundle.externalId)
+                    MainAction.UndismissBoardItem(
+                        bundle.boardId,
+                        bundle.externalId,
+                        itemUrl = target.url,
+                    )
                 } else {
                     MainAction.DismissBoardItem(
                         boardId = bundle.boardId,
                         externalId = bundle.externalId,
                         title = target.title,
+                        itemUrl = target.url,
                         closeReaderIfOpen = true,
                     )
                 }

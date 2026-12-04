@@ -8,6 +8,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 
 @Dao
 interface BoardDao {
@@ -78,6 +79,53 @@ interface BoardDao {
     )
     suspend fun getBoardItem(boardId: String, externalId: String): BoardItemEntity?
 
+    @Query("SELECT * FROM board_items WHERE urlMatchKey IN (:matchKeys)")
+    suspend fun getBoardItemsByUrlMatchKeys(matchKeys: List<String>): List<BoardItemEntity>
+
+    @Query(
+        "SELECT bi.* FROM board_items bi " +
+            "INNER JOIN boards b ON b.id = bi.boardId " +
+            "WHERE b.isActive = 1 AND b.adapterType = 'hacker_news' " +
+            "AND bi.externalId IN (:externalIds)"
+    )
+    suspend fun getActiveHnBoardItemsByIds(externalIds: List<String>): List<BoardItemEntity>
+
+    @Suppress("FunctionNameMaxLength")
+    @Query(
+        "SELECT EXISTS (" +
+            "SELECT 1 FROM board_items bi " +
+            "INNER JOIN board_item_states bis " +
+            "  ON bis.boardId = bi.boardId AND bis.externalId = bi.externalId " +
+            "INNER JOIN boards b ON b.id = bi.boardId " +
+            "WHERE b.isActive = 1 AND bi.urlMatchKey = :matchKey " +
+            "AND bis.dismissedAt IS NOT NULL AND bis.dismissedAt != ''" +
+            ")"
+    )
+    suspend fun isUrlMatchKeyDismissedOnActiveBoard(matchKey: String): Boolean
+
+    @Suppress("FunctionNameMaxLength")
+    @Query(
+        "SELECT bis.* FROM board_item_states bis " +
+            "INNER JOIN board_items bi " +
+            "  ON bi.boardId = bis.boardId AND bi.externalId = bis.externalId " +
+            "WHERE bi.urlMatchKey = :matchKey " +
+            "AND bis.dismissedAt IS NOT NULL AND bis.dismissedAt != ''"
+    )
+    suspend fun getDismissedBoardStatesByUrlMatchKey(matchKey: String): List<BoardItemStateEntity>
+
+    @Suppress("FunctionNameMaxLength")
+    @Query(
+        "SELECT bis.* FROM board_item_states bis " +
+            "INNER JOIN board_items bi " +
+            "  ON bi.boardId = bis.boardId AND bi.externalId = bis.externalId " +
+            "INNER JOIN boards b ON b.id = bi.boardId " +
+            "WHERE b.adapterType = 'hacker_news' AND bi.externalId IN (:externalIds) " +
+            "AND bis.dismissedAt IS NOT NULL AND bis.dismissedAt != ''"
+    )
+    suspend fun getDismissedHnBoardStatesByExternalIds(
+        externalIds: List<String>
+    ): List<BoardItemStateEntity>
+
     @Query("SELECT COUNT(*) FROM board_items WHERE boardId = :boardId")
     suspend fun countBoardItems(boardId: String): Int
 
@@ -95,8 +143,9 @@ interface BoardDao {
     ) {
         deleteBoardItemsForBoard(boardId)
         if (items.isNotEmpty()) {
-            insertBoardItems(items)
-            val externalIds = items.map { it.externalId }.distinct()
+            val normalized = items.map { it.copy(urlMatchKey = canonicalizeUrlMatchKey(it.url)) }
+            insertBoardItems(normalized)
+            val externalIds = normalized.map { it.externalId }.distinct()
             for (chunk in externalIds.chunked(SQLITE_DELETE_CHUNK_SIZE)) {
                 touchBoardStatesInSnapshot(boardId, chunk, snapshotFetchedAt)
             }

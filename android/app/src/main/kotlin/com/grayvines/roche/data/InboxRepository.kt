@@ -4,9 +4,11 @@ import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.itemNaturalKey
+import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.deleteConsumedLogsInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
@@ -64,7 +66,13 @@ internal constructor(
         val cleanId = entryId.trim()
         if (cleanId.isEmpty()) return null
         val row = dao.getItemById(cleanId) ?: return null
-        return toInboxEntry(row, dao.getTagNamesForItem(row.id))
+        val entry = toInboxEntry(row, dao.getTagNamesForItem(row.id))
+        val liveDiscussions = findLiveBoardDiscussions(dao, row.id, row.url)
+        return if (liveDiscussions.isEmpty()) {
+            entry
+        } else {
+            entry.copy(discussions = mergeDiscussionLinkLists(liveDiscussions, entry.discussions))
+        }
     }
 
     internal suspend fun loadInboxEntriesByIds(entryIds: List<String>): List<InboxEntry> {

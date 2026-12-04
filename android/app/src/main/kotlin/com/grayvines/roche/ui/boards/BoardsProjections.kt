@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.boards
 
 import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.parseIsoInstant
@@ -11,10 +12,12 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
+import com.grayvines.roche.data.boards.entryDedupRank
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
@@ -72,8 +75,10 @@ internal data class VisibleBoardStream(
 )
 
 private data class EphemeralDedupSets(
+    val entryIdByMatchKey: Map<String, String>,
     val entryIdByCanonUrl: Map<String, String>,
     val entryIdByArxiv: Map<String, String>,
+    val entriesById: Map<String, InboxEntry>,
     val starredIds: Set<String>,
     val inQueueIds: Set<String>,
     val finishedIds: Set<String>,
@@ -139,7 +144,8 @@ internal fun matchesBoardFilterQuery(item: BoardItemView, normalizedQuery: Strin
     return item.title.contains(normalizedQuery, ignoreCase = true) ||
         item.displayDomain.contains(normalizedQuery, ignoreCase = true) ||
         item.author?.contains(normalizedQuery, ignoreCase = true) == true ||
-        item.summary?.contains(normalizedQuery, ignoreCase = true) == true
+        item.summary?.contains(normalizedQuery, ignoreCase = true) == true ||
+        item.linkedFeedTitle?.contains(normalizedQuery, ignoreCase = true) == true
 }
 
 internal fun reconcileBoardPaginationMap(
@@ -168,31 +174,42 @@ internal fun reconcileBoardPaginationMap(
     return if (anyBoardChanged) mapped else paginationByBoardId
 }
 
+private val EPHEMERAL_ENTRY_ORDER =
+    compareBy<InboxEntry> {
+        entryDedupRank(
+            inFeed = !it.feedId.isNullOrBlank(),
+            isFinished = it.isFinished,
+            isUnread = it.inFeedInbox && it.status == ItemStatus.UNREAD,
+        )
+    }
+
 private fun buildEphemeralDedupSets(snapshot: RepositorySnapshot): EphemeralDedupSets {
+    val byMatchKey = HashMap<String, String>(snapshot.entries.size)
     val byCanonUrl = HashMap<String, String>(snapshot.entries.size)
     val byArxiv = HashMap<String, String>()
-    val finishedIds = HashSet<String>()
+    val entriesById = HashMap<String, InboxEntry>(snapshot.entries.size)
+    val finishedIds =
+        snapshot.catalog.recentDiaryEntries
+            .filter { it.status == ConsumptionStatus.CONSUMED }
+            .mapTo(HashSet()) { it.entryId }
     val starredIds = HashSet<String>(snapshot.catalog.starredEntryIds)
-    for (entry in snapshot.entries) {
-        val canon = canonicalizeSyncUrl(entry.url)
-        if (canon.isNotEmpty()) {
-            byCanonUrl.putIfAbsent(canon, entry.id)
+    for (entry in snapshot.entries.sortedWith(EPHEMERAL_ENTRY_ORDER)) {
+        entriesById[entry.id] = entry
+        canonicalizeUrlMatchKey(entry.url)?.let { byMatchKey.putIfAbsent(it, entry.id) }
+        canonicalizeSyncUrl(entry.url).takeIf(String::isNotEmpty)?.let {
+            byCanonUrl.putIfAbsent(it, entry.id)
         }
-        extractArxivIdentifier(entry.url)?.let { arxiv -> byArxiv.putIfAbsent(arxiv, entry.id) }
+        extractArxivIdentifier(entry.url)?.let { byArxiv.putIfAbsent(it, entry.id) }
         if (entry.isFinished) finishedIds.add(entry.id)
         if (entry.isFavorite) starredIds.add(entry.id)
     }
-    for (diary in snapshot.catalog.recentDiaryEntries) {
-        if (diary.status == ConsumptionStatus.CONSUMED) {
-            finishedIds.add(diary.entryId)
-        }
-    }
-    val inQueueIds = snapshot.catalog.wantEntryIds
     return EphemeralDedupSets(
+        entryIdByMatchKey = byMatchKey,
         entryIdByCanonUrl = byCanonUrl,
         entryIdByArxiv = byArxiv,
+        entriesById = entriesById,
         starredIds = starredIds,
-        inQueueIds = inQueueIds,
+        inQueueIds = snapshot.catalog.wantEntryIds,
         finishedIds = finishedIds,
     )
 }
@@ -216,6 +233,14 @@ private fun reconcileEphemeralList(
     return if (anyItemChanged) mapped else items
 }
 
+private fun resolveEphemeralLinkedId(item: BoardItemView, dedup: EphemeralDedupSets): String? =
+    item.linkedEntryId
+        ?: canonicalizeUrlMatchKey(item.url)?.let { dedup.entryIdByMatchKey[it] }
+        ?: extractArxivIdentifier(item.url)?.let { dedup.entryIdByArxiv[it] }
+        ?: canonicalizeSyncUrl(item.url).takeIf(String::isNotEmpty)?.let {
+            dedup.entryIdByCanonUrl[it]
+        }
+
 private fun reconcileSingleEphemeralItem(
     boardId: String,
     item: BoardItemView,
@@ -223,23 +248,57 @@ private fun reconcileSingleEphemeralItem(
     dedup: EphemeralDedupSets,
 ): BoardItemView {
     val state = snapshot.boardItemStates[boardId to item.externalId]
-    val resolvedLinkedId =
-        item.linkedEntryId
-            ?: extractArxivIdentifier(item.url)?.let { dedup.entryIdByArxiv[it] }
-            ?: canonicalizeSyncUrl(item.url)
-                .takeIf { it.isNotEmpty() }
-                ?.let {
-                    dedup.entryIdByCanonUrl[it]
-                }
+    val resolvedLinkedId = resolveEphemeralLinkedId(item, dedup)
+    val linkedEntry = resolvedLinkedId?.let { dedup.entriesById[it] }
+    val isFinished = resolveEphemeralFinished(linkedEntry, resolvedLinkedId, item, dedup)
+    val linkedFeedId = linkedEntry?.feedId ?: item.linkedFeedId
+    val linkedInboxState = resolveEntryInboxState(linkedEntry) ?: item.linkedInboxState
     return item.copy(
         seenAt = state?.seenAt ?: item.seenAt,
         dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
         linkedEntryId = resolvedLinkedId,
-        isStarred = resolvedLinkedId?.let { it in dedup.starredIds } ?: item.isStarred,
-        isInQueue = resolvedLinkedId?.let { it in dedup.inQueueIds } ?: item.isInQueue,
-        isFinished = item.isFinished || resolvedLinkedId?.let { it in dedup.finishedIds } == true,
+        isStarred =
+            resolvedLinkedId in dedup.starredIds || resolvedLinkedId == null && item.isStarred,
+        isInQueue =
+            resolvedLinkedId in dedup.inQueueIds || resolvedLinkedId == null && item.isInQueue,
+        isFinished = isFinished,
+        linkedFeedId = linkedFeedId,
+        linkedFeedTitle = resolveLinkedFeedTitle(linkedEntry, item),
+        linkedInboxState = linkedInboxState,
+        linkedReadProgress = linkedEntry?.readProgress ?: item.linkedReadProgress,
+        isDismissedInFeed = isEphemeralDismissedInFeed(linkedFeedId, linkedInboxState, isFinished),
     )
 }
+
+private fun resolveEphemeralFinished(
+    linkedEntry: InboxEntry?,
+    resolvedLinkedId: String?,
+    item: BoardItemView,
+    dedup: EphemeralDedupSets,
+): Boolean =
+    if (linkedEntry != null) {
+        linkedEntry.isFinished || resolvedLinkedId in dedup.finishedIds
+    } else {
+        resolvedLinkedId in dedup.finishedIds || item.isFinished
+    }
+
+private fun resolveEntryInboxState(entry: InboxEntry?): String? =
+    when {
+        entry == null -> null
+        !entry.inFeedInbox -> "none"
+        entry.status == ItemStatus.ARCHIVED -> "dismissed"
+        else -> "unread"
+    }
+
+private fun isEphemeralDismissedInFeed(
+    linkedFeedId: String?,
+    linkedInboxState: String?,
+    isFinished: Boolean,
+): Boolean = !linkedFeedId.isNullOrBlank() && linkedInboxState == "dismissed" && !isFinished
+
+private fun resolveLinkedFeedTitle(linkedEntry: InboxEntry?, fallback: BoardItemView): String? =
+    linkedEntry?.takeIf { !it.feedId.isNullOrBlank() }?.feedTitle?.takeIf(String::isNotBlank)
+        ?: fallback.linkedFeedTitle
 
 internal fun resolveLiveBoardReaderItem(
     state: MainUiState,

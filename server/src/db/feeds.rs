@@ -273,8 +273,10 @@ struct ExistingFeedPollMeta {
 }
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 struct ExistingPollItemSnapshot {
     inbox_state: Option<InboxState>,
+    is_consumed: bool,
     already_linked: bool,
     has_thumb: bool,
     has_creators: bool,
@@ -1334,6 +1336,7 @@ impl<'a> FeedRepo<'a> {
 
             let det_id = deterministic_item_id(feed_url.as_deref(), item_url_str);
             let canon_url = canonicalize_sync_url(item_url_str);
+            let url_match_key = roche_core::identity::canonicalize_url_match_key(item_url_str);
             let arxiv_id = extract_arxiv_id(item_url_str);
             let clean_duration = item.duration.filter(|&d| d > 0);
 
@@ -1342,6 +1345,10 @@ impl<'a> FeedRepo<'a> {
             {
                 let snapshot: Option<ExistingPollItemSnapshot> = sqlx::query_as(
                     "SELECT es.inbox_state AS inbox_state,
+                            EXISTS (
+                                SELECT 1 FROM consumption_log cl
+                                WHERE cl.entry_id = e.id AND cl.status = 'consumed'
+                            ) AS is_consumed,
                             EXISTS (
                                 SELECT 1 FROM collection_entries ce
                                 WHERE ce.collection_id = ? AND ce.entry_id = e.id
@@ -1377,6 +1384,7 @@ impl<'a> FeedRepo<'a> {
                 }
 
                 let existing_state = snapshot.as_ref().and_then(|s| s.inbox_state);
+                let is_consumed = snapshot.as_ref().is_some_and(|s| s.is_consumed);
                 if existing_state.is_none() {
                     let clean_summary =
                         Some(item.summary.as_str()).filter(|s| !s.trim().is_empty());
@@ -1385,6 +1393,7 @@ impl<'a> FeedRepo<'a> {
                     sqlx::query(
                         "UPDATE entries
                          SET url = COALESCE(url, ?),
+                             url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
                              published_at = COALESCE(published_at, ?),
                              release_year = COALESCE(release_year, ?),
                              summary = COALESCE(summary, ?),
@@ -1403,6 +1412,7 @@ impl<'a> FeedRepo<'a> {
                            AND json_extract(metadata_json, '$.edited_hlc') IS NULL",
                     )
                     .bind(item_url_str)
+                    .bind(url_match_key.as_deref())
                     .bind(item.published_at)
                     .bind(item_release_year)
                     .bind(clean_summary)
@@ -1430,10 +1440,21 @@ impl<'a> FeedRepo<'a> {
                     .execute(tx.conn())
                     .await?;
 
+                    let initial_inbox = if is_consumed
+                        || Self::is_dismissed_on_any_board_in_tx(
+                            tx.conn(),
+                            url_match_key.as_deref(),
+                        )
+                        .await?
+                    {
+                        InboxState::Dismissed
+                    } else {
+                        InboxState::Unread
+                    };
                     entries_core::ensure_entry_state_in_tx(
                         &mut tx,
                         &existing_id,
-                        InboxState::Unread,
+                        initial_inbox,
                         now,
                     )
                     .await?;
@@ -1474,7 +1495,66 @@ impl<'a> FeedRepo<'a> {
                         now,
                     )
                     .await?;
-                    inserted.push((existing_id, item.clone()));
+                    if initial_inbox != InboxState::Dismissed {
+                        inserted.push((existing_id, item.clone()));
+                    }
+                } else if existing_state == Some(InboxState::None) {
+                    // Existing non-inbox entry (e.g., previously promoted/finished from a Board
+                    // or manually saved) now arrived in a subscribed feed: link it into Feed Inbox
+                    // while preserving finished/dismissed status and progress.
+                    let next_inbox = if is_consumed
+                        || Self::is_dismissed_on_any_board_in_tx(
+                            tx.conn(),
+                            url_match_key.as_deref(),
+                        )
+                        .await?
+                    {
+                        InboxState::Dismissed
+                    } else {
+                        InboxState::Unread
+                    };
+                    let state_hlc = tx.next_hlc().await?;
+                    sqlx::query(
+                        "UPDATE entry_state
+                         SET inbox_state = ?,
+                             read_at = CASE WHEN ? = 'unread' THEN NULL ELSE read_at END,
+                             updated_at = ?,
+                             hlc = ?
+                         WHERE entry_id = ? AND inbox_state = 'none'",
+                    )
+                    .bind(next_inbox)
+                    .bind(next_inbox)
+                    .bind(now)
+                    .bind(&state_hlc)
+                    .bind(&existing_id)
+                    .execute(tx.conn())
+                    .await?;
+                    entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &existing_id, now).await?;
+                    entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+                        tx.conn(),
+                        &existing_id,
+                        &canon_url,
+                        arxiv_id.as_deref(),
+                    )
+                    .await?;
+                    Self::backfill_existing_poll_item_in_tx(
+                        &mut tx,
+                        &existing_id,
+                        parent_feed_type,
+                        item,
+                        clean_duration,
+                        now,
+                        snapshot.as_ref(),
+                    )
+                    .await?;
+                    SyncRepo::record_activity(
+                        tx.conn(),
+                        ActivityEntityType::Item,
+                        &existing_id,
+                        ActivityAction::Update,
+                        now,
+                    )
+                    .await?;
                 } else {
                     Self::backfill_existing_poll_item_in_tx(
                         &mut tx,
@@ -1521,13 +1601,18 @@ impl<'a> FeedRepo<'a> {
                     )
                     .await?;
 
-                    entries_core::ensure_entry_state_in_tx(
-                        &mut tx,
-                        &det_id,
-                        InboxState::Unread,
-                        now,
+                    let initial_inbox = if Self::is_dismissed_on_any_board_in_tx(
+                        tx.conn(),
+                        url_match_key.as_deref(),
                     )
-                    .await?;
+                    .await?
+                    {
+                        InboxState::Dismissed
+                    } else {
+                        InboxState::Unread
+                    };
+                    entries_core::ensure_entry_state_in_tx(&mut tx, &det_id, initial_inbox, now)
+                        .await?;
 
                     entries_core::upsert_url_and_arxiv_identifiers_in_tx(
                         tx.conn(),
@@ -1566,13 +1651,39 @@ impl<'a> FeedRepo<'a> {
                         now,
                     )
                     .await?;
-                    inserted.push((det_id, item.clone()));
+                    if initial_inbox != InboxState::Dismissed {
+                        inserted.push((det_id, item.clone()));
+                    }
                 }
             }
         }
 
         tx.commit().await?;
         Ok(inserted)
+    }
+
+    async fn is_dismissed_on_any_board_in_tx(
+        conn: &mut SqliteConnection,
+        match_key: Option<&str>,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let Some(mk) = match_key.filter(|s| !s.is_empty()) else {
+            return Ok(false);
+        };
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1
+             FROM board_items bi
+             JOIN board_item_states bis
+               ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
+             JOIN boards b ON b.id = bi.board_id
+             WHERE b.is_active = 1
+               AND bi.url_match_key = ?
+               AND bis.dismissed_at IS NOT NULL
+             LIMIT 1",
+        )
+        .bind(mk)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(found.is_some())
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2410,5 +2521,197 @@ mod tests {
         assert!(reinserted.is_empty());
         let item = db.items().get(&item_id).await.unwrap().unwrap();
         assert_eq!(item.content_html.as_deref(), Some("<p>hi</p>"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
+            roche_core::boards::HackerNewsSection::Top,
+        );
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+
+        let finished_story_url = "https://blog.example.com/posts/finished-on-hn";
+        let dismissed_story_url = "https://blog.example.com/posts/dismissed-on-hn";
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![
+                        crate::db::BoardPollCandidate {
+                            external_id: "501".to_owned(),
+                            rank: 1,
+                            title: "Finished On HN".to_owned(),
+                            url: finished_story_url.to_owned(),
+                            discussion_url: Some(
+                                "https://news.ycombinator.com/item?id=501".to_owned(),
+                            ),
+                            author: Some("alice".to_owned()),
+                            domain: Some("blog.example.com".to_owned()),
+                            published_at: None,
+                            score: Some(100),
+                            comment_count: Some(25),
+                            summary: None,
+                            self_text_html: None,
+                            metadata_json: "{}".to_owned(),
+                        },
+                        crate::db::BoardPollCandidate {
+                            external_id: "502".to_owned(),
+                            rank: 2,
+                            title: "Dismissed On HN".to_owned(),
+                            url: dismissed_story_url.to_owned(),
+                            discussion_url: Some(
+                                "https://news.ycombinator.com/item?id=502".to_owned(),
+                            ),
+                            author: Some("bob".to_owned()),
+                            domain: Some("blog.example.com".to_owned()),
+                            published_at: None,
+                            score: Some(80),
+                            comment_count: Some(10),
+                            summary: None,
+                            self_text_html: None,
+                            metadata_json: "{}".to_owned(),
+                        },
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        // 1. User finishes story 501 directly on HN board (creates entry with inbox_state='none' + consumed log)
+        //    and dismisses story 502 on HN board (creates board_item_states.dismissed_at, no entry yet).
+        let item_501 = db.boards().get_item(&board.id, "501").await.unwrap().unwrap();
+        let promoted = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item_501,
+                &crate::db::BoardPromoteContent::default(),
+                &crate::db::BoardPromoteAction::Finish { notes: None },
+            )
+            .await
+            .unwrap();
+        assert_eq!(promoted.item.inbox_state, crate::db::InboxState::None);
+        assert!(promoted.item.is_finished);
+
+        let _ = db.boards().dismiss_item(&board.id, "502").await.unwrap();
+
+        // 2. Later, user's RSS feed polls both URLs with tracking/www variants.
+        let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed =
+            db.feeds().create(FeedType::Rss, &feed_url, Some("My Blog"), None).await.unwrap();
+        let batch = PollBatch {
+            title: Some("My Blog".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                PollItemCandidate {
+                    title: "Finished On HN".to_owned(),
+                    url: Url::parse(
+                        "https://www.blog.example.com/posts/finished-on-hn/?utm_source=rss",
+                    )
+                    .unwrap(),
+                    creators: Vec::new(),
+                    published_at: None,
+                    summary: "Full RSS summary".to_owned(),
+                    content_html: Some("<p>RSS body</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: None,
+                    content_type: ContentType::Article,
+                },
+                PollItemCandidate {
+                    title: "Dismissed On HN".to_owned(),
+                    url: Url::parse(
+                        "https://blog.example.com/posts/dismissed-on-hn?utm_medium=feed",
+                    )
+                    .unwrap(),
+                    creators: Vec::new(),
+                    published_at: None,
+                    summary: "Dismissed summary".to_owned(),
+                    content_html: None,
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: None,
+                    content_type: ContentType::Article,
+                },
+            ],
+        };
+        let inserted_items = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+        assert!(
+            inserted_items.is_empty(),
+            "board-dismissed items must not be counted as newly unread or queued for enrichment"
+        );
+
+        // 3. Finished story was deduplicated into the exact promoted entry, linked to feed,
+        //    transitioned to inbox_state='dismissed' with is_finished=true (NOT unread!).
+        let finished_after = db.items().get(&promoted.entry_id).await.unwrap().unwrap();
+        assert_eq!(finished_after.feed_id.as_deref(), Some(feed.id.as_str()));
+        assert!(finished_after.is_finished);
+        assert_eq!(finished_after.inbox_state, crate::db::InboxState::Dismissed);
+
+        // No duplicate entries created for the finished story!
+        let finished_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM entries WHERE url_match_key = 'https://blog.example.com/posts/finished-on-hn'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(finished_count, 1);
+
+        // 4. Story dismissed on HN before feed poll arrived already Dismissed (not unread)!
+        assert_eq!(db.items().count_unread().await.unwrap(), 0);
+        let feed_items = db.items().list(None, Some(&feed.id), None).await.unwrap();
+        assert_eq!(feed_items.len(), 2);
+        let dismissed_item = feed_items.iter().find(|i| i.title == "Dismissed On HN").unwrap();
+        assert_eq!(dismissed_item.inbox_state, crate::db::InboxState::Dismissed);
+        assert!(!dismissed_item.is_finished);
+
+        // 5. Existing inbox_state='none' entry with stale read_at transitions to unread with
+        //    read_at cleared when polled in a subscribed feed!
+        let manual_url = Url::parse("https://blog.example.com/posts/manual-saved").unwrap();
+        let manual = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Manually Saved",
+                url: &manual_url,
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        let stale_read_at = chrono::Utc::now();
+        sqlx::query("UPDATE entry_state SET inbox_state = 'none', read_at = ? WHERE entry_id = ?")
+            .bind(stale_read_at)
+            .bind(&manual.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let manual_batch = PollBatch {
+            title: Some("My Blog".to_owned()),
+            description: None,
+            language: None,
+            items: vec![PollItemCandidate {
+                title: "Manually Saved".to_owned(),
+                url: Url::parse("https://www.blog.example.com/posts/manual-saved/?utm_source=rss")
+                    .unwrap(),
+                creators: Vec::new(),
+                published_at: None,
+                summary: "Summary".to_owned(),
+                content_html: None,
+                thumbnail_url: None,
+                audio_url: None,
+                duration: None,
+                content_type: ContentType::Article,
+            }],
+        };
+        let _ = db.feeds().record_poll_batch(&feed.id, &manual_batch).await.unwrap();
+        let manual_after = db.items().get(&manual.id).await.unwrap().unwrap();
+        assert_eq!(manual_after.inbox_state, crate::db::InboxState::Unread);
+        assert!(manual_after.read_at.is_none());
     }
 }

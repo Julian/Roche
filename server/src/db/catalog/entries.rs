@@ -678,12 +678,15 @@ impl CatalogRepo<'_> {
         let next_metadata_json =
             roche_core::crdt::stamp_entry_edited_hlc(&raw.metadata_json, &edit_hlc);
 
+        let target_url_match_key =
+            target_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
                  title = ?,
                  creators_json = ?,
                  url = ?,
+                 url_match_key = ?,
                  published_at = ?,
                  release_year = ?,
                  summary = ?,
@@ -697,6 +700,7 @@ impl CatalogRepo<'_> {
         .bind(&target_title)
         .bind(&target_creators_json)
         .bind(target_url.as_deref())
+        .bind(target_url_match_key.as_deref())
         .bind(target_published_at)
         .bind(target_release_year)
         .bind(target_summary.as_deref())
@@ -1151,11 +1155,14 @@ impl CatalogRepo<'_> {
                 _ => tx.next_hlc().await?,
             };
             let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
+            let clean_url_match_key =
+                clean_url_ref.and_then(roche_core::identity::canonicalize_url_match_key);
             let upd_res = sqlx::query(
                 "UPDATE entries
                  SET title = COALESCE(?, title),
                      creators_json = CASE WHEN creators_json = '[]' AND ? != '[]' THEN ? ELSE creators_json END,
                      url = COALESCE(url, ?),
+                     url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
                      published_at = COALESCE(published_at, ?),
                      release_year = COALESCE(release_year, ?),
                      summary = COALESCE(summary, ?),
@@ -1183,6 +1190,7 @@ impl CatalogRepo<'_> {
             .bind(&creators_json)
             .bind(&creators_json)
             .bind(clean_url_ref)
+            .bind(clean_url_match_key.as_deref())
             .bind(input.published_at)
             .bind(effective_release_year)
             .bind(clean_summary)

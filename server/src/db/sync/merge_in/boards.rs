@@ -367,18 +367,20 @@ impl SyncRepo<'_> {
         let fetched_at = clamp_incoming_timestamp(item.fetched_at, now);
         let published_at = clamp_incoming_timestamp_opt(item.published_at, now);
 
+        let url_match_key = roche_core::identity::canonicalize_url_match_key(&item.url);
         sqlx::query(
             "INSERT INTO board_items
-             (board_id, external_id, rank, title, url, discussion_url, author, domain,
-              published_at, score, comment_count, summary, self_text_html, metadata_json,
+             (board_id, external_id, rank, title, url, url_match_key, discussion_url, author,
+              domain, published_at, score, comment_count, summary, self_text_html, metadata_json,
               fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(board_id)
         .bind(ext_id)
         .bind(rank)
         .bind(&item.title)
         .bind(&item.url)
+        .bind(url_match_key.as_deref())
         .bind(item.discussion_url.as_deref())
         .bind(item.author.as_deref())
         .bind(item.domain.as_deref())

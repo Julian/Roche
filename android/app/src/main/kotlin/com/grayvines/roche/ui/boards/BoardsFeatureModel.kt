@@ -127,7 +127,9 @@ internal class BoardsFeatureModel(
 
     fun restoreDismissedBoardItem(boardId: String, externalId: String) {
         _state.update { current ->
-            patchBoardItemInState(current, boardId, externalId) { it.copy(dismissedAt = null) }
+            patchBoardItemInState(current, boardId, externalId) {
+                it.copy(dismissedAt = null, isDismissedInFeed = false)
+            }
         }
     }
 
@@ -183,9 +185,11 @@ internal class BoardsFeatureModel(
 
     private suspend fun executeItemMutation(action: MainAction.BoardMutation) {
         when (action) {
+            is MainAction.MarkBoardItemSeen ->
+                boardRepository.markBoardItemSeen(action.boardId, action.externalId)
             is MainAction.DismissBoardItem -> performDismissItem(action)
             is MainAction.UndismissBoardItem ->
-                performUndismissItem(action.boardId, action.externalId)
+                performUndismissItem(action.boardId, action.externalId, action.itemUrl)
             is MainAction.ToggleBoardItemStar -> performToggleStar(action)
             is MainAction.ToggleBoardItemQueue -> performToggleQueue(action)
             is MainAction.FinishBoardItem -> performFinishItem(action)
@@ -420,7 +424,9 @@ internal class BoardsFeatureModel(
     }
 
     private suspend fun performDismissItem(action: MainAction.DismissBoardItem) {
-        boardRepository.dismissBoardItem(action.boardId, action.externalId)
+        val effectiveUrl =
+            action.itemUrl ?: resolveCurrentItem(action.boardId, action.externalId, null)?.url
+        boardRepository.dismissBoardItem(action.boardId, action.externalId, effectiveUrl)
         val dismissedIso = nowUtcIso()
         val closingReader =
             action.closeReaderIfOpen &&
@@ -459,13 +465,19 @@ internal class BoardsFeatureModel(
                     UndoActionKind.RestoreBoardDismiss(
                         boardId = action.boardId,
                         externalId = action.externalId,
+                        itemUrl = effectiveUrl,
                     ),
             )
         )
     }
 
-    private suspend fun performUndismissItem(boardId: String, externalId: String) {
-        boardRepository.undismissBoardItem(boardId, externalId)
+    private suspend fun performUndismissItem(
+        boardId: String,
+        externalId: String,
+        itemUrl: String? = null,
+    ) {
+        val effectiveUrl = itemUrl ?: resolveCurrentItem(boardId, externalId, null)?.url
+        boardRepository.undismissBoardItem(boardId, externalId, effectiveUrl)
         restoreDismissedBoardItem(boardId, externalId)
         onCloseBoardContext(boardId, externalId)
         onShowStatusMessage("Restored story")

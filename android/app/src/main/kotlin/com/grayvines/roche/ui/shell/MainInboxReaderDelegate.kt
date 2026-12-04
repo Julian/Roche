@@ -416,7 +416,11 @@ internal class MainInboxReaderDelegate(
                 host.showStatusMessage(msg)
             }
             is UndoActionKind.RestoreBoardDismiss -> {
-                host.repository.undismissBoardItem(kind.boardId, kind.externalId)
+                host.repository.undismissBoardItem(
+                    boardId = kind.boardId,
+                    externalId = kind.externalId,
+                    itemUrl = kind.itemUrl,
+                )
                 boardsFeature.restoreDismissedBoardItem(kind.boardId, kind.externalId)
                 host.showStatusMessage("Restored story")
             }
