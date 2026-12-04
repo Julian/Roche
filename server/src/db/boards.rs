@@ -8,8 +8,8 @@ use roche_core::{
     },
     classify::classify_url,
     identity::{
-        board_natural_key, canonicalize_sync_url, deterministic_board_id, deterministic_item_id,
-        item_natural_key,
+        board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
+        deterministic_board_id, deterministic_item_id, item_natural_key,
     },
     media_urls::{canonical_arxiv_abstract_url, extract_arxiv_id, strip_arxiv_version},
 };
@@ -115,6 +115,77 @@ impl From<RawBoardRow> for Board {
     }
 }
 
+/// Correlated SQL predicate matching `board_items bi` whose URL maps to a subscribed feed entry
+/// that is explicitly **Dismissed** (`inbox_state = 'dismissed'` and NOT `'consumed'`), while
+/// ensuring any already-finished entry (feed or standalone) or still-unread subscribed feed entry
+/// sharing the same `url_match_key` never hides the board story.
+macro_rules! board_item_feed_dismissed_sql {
+    () => {
+        "(bi.url_match_key IS NOT NULL
+          AND EXISTS (
+              SELECT 1
+              FROM entries e_fd
+              JOIN entry_state es_fd ON es_fd.entry_id = e_fd.id
+              WHERE e_fd.url_match_key = bi.url_match_key
+                AND e_fd.merged_into_id IS NULL
+                AND e_fd.kind NOT IN ('publication', 'podcast', 'channel', 'collection', 'artist')
+                AND es_fd.inbox_state = 'dismissed'
+                AND NOT EXISTS (
+                    SELECT 1 FROM consumption_log cl_fd
+                    WHERE cl_fd.entry_id = e_fd.id AND cl_fd.status = 'consumed'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM collection_entries ce_fd
+                    JOIN feed_sources fs_fd ON fs_fd.collection_id = ce_fd.collection_id
+                    WHERE ce_fd.entry_id = e_fd.id
+                )
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM entries e_fa
+              LEFT JOIN entry_state es_fa ON es_fa.entry_id = e_fa.id
+              WHERE e_fa.url_match_key = bi.url_match_key
+                AND e_fa.merged_into_id IS NULL
+                AND e_fa.kind NOT IN ('publication', 'podcast', 'channel', 'collection', 'artist')
+                AND (
+                    EXISTS (
+                        SELECT 1 FROM consumption_log cl_fa
+                        WHERE cl_fa.entry_id = e_fa.id AND cl_fa.status = 'consumed'
+                    )
+                    OR (
+                        es_fa.inbox_state = 'unread'
+                        AND EXISTS (
+                            SELECT 1 FROM collection_entries ce_fa
+                            JOIN feed_sources fs_fa ON fs_fa.collection_id = ce_fa.collection_id
+                            WHERE ce_fa.entry_id = e_fa.id
+                        )
+                    )
+                )
+          ))"
+    };
+}
+
+const BOARD_ITEM_FEED_DISMISSED_SQL: &str = board_item_feed_dismissed_sql!();
+
+const COUNT_DISMISSED_BOARD_ITEMS_SQL: &str = concat!(
+    "SELECT COUNT(*)
+     FROM board_items bi
+     LEFT JOIN board_item_states bis
+       ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
+     WHERE bi.board_id = ? AND (bis.dismissed_at IS NOT NULL OR ",
+    board_item_feed_dismissed_sql!(),
+    ")"
+);
+
+const COUNT_VISIBLE_BOARD_ITEMS_SQL: &str = concat!(
+    "SELECT COUNT(*)
+     FROM board_items bi
+     LEFT JOIN board_item_states bis
+       ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
+     WHERE bi.board_id = ? AND bis.dismissed_at IS NULL AND NOT ",
+    board_item_feed_dismissed_sql!()
+);
+
 macro_rules! board_select_sql {
     ($suffix:literal) => {
         concat!(
@@ -141,7 +212,9 @@ macro_rules! board_select_sql {
         FROM board_items bi
         LEFT JOIN board_item_states bis
           ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
-        WHERE bi.board_id = b.id AND bis.dismissed_at IS NULL) AS visible_count
+        WHERE bi.board_id = b.id AND bis.dismissed_at IS NULL AND NOT ",
+            board_item_feed_dismissed_sql!(),
+            ") AS visible_count
 FROM boards b ",
             $suffix
         )
@@ -230,6 +303,30 @@ pub struct BoardItemView {
     pub in_want_to_read: bool,
     pub is_favorite: bool,
     pub is_finished: bool,
+    #[serde(default)]
+    pub linked_feed_id: Option<String>,
+    #[serde(default)]
+    pub linked_feed_title: Option<String>,
+    #[serde(default)]
+    pub linked_feed_url: Option<String>,
+    #[serde(default)]
+    pub linked_inbox_state: Option<InboxState>,
+    #[serde(default)]
+    pub linked_read_progress: f64,
+    #[serde(default)]
+    pub dismissed_in_feed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveBoardDiscussion {
+    pub board_id: String,
+    pub board_title: String,
+    pub adapter_type: BoardType,
+    pub external_id: String,
+    pub discussion_url: String,
+    pub comment_count: Option<i64>,
+    pub score: Option<i64>,
+    pub rank: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -322,12 +419,44 @@ pub struct BoardPromoteOutcome {
     pub item: Item,
 }
 
+struct ItemLookupKeys {
+    match_key: Option<String>,
+    canon_url: String,
+    arxiv_exact: Option<String>,
+    arxiv_base: Option<String>,
+}
+
 #[derive(sqlx::FromRow)]
 struct EntryStatusFlags {
     id: String,
     in_want_to_read: bool,
     is_favorite: bool,
     is_finished: bool,
+    inbox_state: Option<InboxState>,
+    read_progress: f64,
+    feed_id: Option<String>,
+    feed_title: Option<String>,
+    feed_url: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LinkedFeedEntryState {
+    id: String,
+    inbox_state: InboxState,
+    progress: f64,
+    is_finished: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct RawLiveDiscussionRow {
+    board_id: String,
+    board_title: String,
+    adapter_type: BoardType,
+    external_id: String,
+    discussion_url: Option<String>,
+    comment_count: Option<i64>,
+    score: Option<i64>,
+    rank: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -667,17 +796,20 @@ impl<'a> BoardRepo<'a> {
             } else {
                 item.metadata_json.as_str()
             };
+            let url_match_key = canonicalize_url_match_key(&item.url);
             sqlx::query(
                 "INSERT INTO board_items
-                 (board_id, external_id, rank, title, url, discussion_url, author, domain,
-                  published_at, score, comment_count, summary, self_text_html, metadata_json, fetched_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (board_id, external_id, rank, title, url, url_match_key, discussion_url, author,
+                  domain, published_at, score, comment_count, summary, self_text_html,
+                  metadata_json, fetched_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(board_id)
             .bind(ext_id)
             .bind(rank)
             .bind(&item.title)
             .bind(&item.url)
+            .bind(url_match_key.as_deref())
             .bind(item.discussion_url.as_deref())
             .bind(item.author.as_deref())
             .bind(item.domain.as_deref())
@@ -829,19 +961,11 @@ impl<'a> BoardRepo<'a> {
         let mut tx = crate::db::begin_read(self.pool).await?;
 
         let count_sql = if dismissed_only {
-            "SELECT COUNT(*)
-             FROM board_items bi
-             INNER JOIN board_item_states bis
-               ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
-             WHERE bi.board_id = ? AND bis.dismissed_at IS NOT NULL"
+            COUNT_DISMISSED_BOARD_ITEMS_SQL
         } else if include_dismissed {
             "SELECT COUNT(*) FROM board_items bi WHERE bi.board_id = ?"
         } else {
-            "SELECT COUNT(*)
-             FROM board_items bi
-             LEFT JOIN board_item_states bis
-               ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
-             WHERE bi.board_id = ? AND bis.dismissed_at IS NULL"
+            COUNT_VISIBLE_BOARD_ITEMS_SQL
         };
         let total_i64: i64 =
             sqlx::query_scalar(count_sql).bind(board_id).fetch_one(tx.conn()).await?;
@@ -890,9 +1014,11 @@ impl<'a> BoardRepo<'a> {
         );
         qb.push_bind(board_id);
         if dismissed_only {
-            qb.push(" AND bis.dismissed_at IS NOT NULL");
+            qb.push(" AND (bis.dismissed_at IS NOT NULL OR ")
+                .push(BOARD_ITEM_FEED_DISMISSED_SQL)
+                .push(")");
         } else if !include_dismissed {
-            qb.push(" AND bis.dismissed_at IS NULL");
+            qb.push(" AND bis.dismissed_at IS NULL AND NOT ").push(BOARD_ITEM_FEED_DISMISSED_SQL);
         }
         qb.push(" ")
             .push(order_clause)
@@ -923,6 +1049,7 @@ impl<'a> BoardRepo<'a> {
         Ok(views)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn hydrate_item_views_in_conn(
         conn: &mut SqliteConnection,
         board_id: &str,
@@ -934,13 +1061,22 @@ impl<'a> BoardRepo<'a> {
 
         let ext_ids: Vec<String> = items.iter().map(|i| i.external_id.clone()).collect();
         let states_map = Self::load_item_states_map_in_conn(conn, board_id, &ext_ids).await?;
+        let board_adapter: Option<BoardType> =
+            sqlx::query_scalar("SELECT adapter_type FROM boards WHERE id = ? LIMIT 1")
+                .bind(board_id)
+                .fetch_optional(&mut *conn)
+                .await?;
 
+        let mut match_keys: Vec<String> = Vec::with_capacity(items.len());
         let mut url_keys: Vec<String> = Vec::with_capacity(items.len());
         let mut arxiv_keys: Vec<String> = Vec::new();
-        let mut item_lookup_keys: Vec<(String, Option<String>, Option<String>)> =
-            Vec::with_capacity(items.len());
+        let mut item_lookup_keys: Vec<ItemLookupKeys> = Vec::with_capacity(items.len());
 
         for item in &items {
+            let match_key = canonicalize_url_match_key(&item.url);
+            if let Some(ref mk) = match_key {
+                match_keys.push(mk.clone());
+            }
             let canon_url = canonicalize_sync_url(&item.url);
             if !canon_url.is_empty() {
                 url_keys.push(canon_url.clone());
@@ -957,46 +1093,118 @@ impl<'a> BoardRepo<'a> {
             if let Some(ref base) = arxiv_base {
                 arxiv_keys.push(base.clone());
             }
-            item_lookup_keys.push((canon_url, arxiv_exact, arxiv_base));
+            item_lookup_keys.push(ItemLookupKeys { match_key, canon_url, arxiv_exact, arxiv_base });
         }
 
+        let match_key_to_entry =
+            Self::lookup_best_entry_ids_by_url_match_key_in_conn(conn, &match_keys).await?;
         let url_to_entry = Self::lookup_entry_ids_by_scheme_in_conn(conn, "url", &url_keys).await?;
         let arxiv_to_entry =
             Self::lookup_entry_ids_by_scheme_in_conn(conn, "arxiv", &arxiv_keys).await?;
+        let hn_to_entry = if board_adapter == Some(BoardType::HackerNews) {
+            let hn_ids: Vec<String> =
+                ext_ids.iter().filter_map(|id| extract_hn_item_id(id)).collect();
+            Self::lookup_entry_ids_by_scheme_in_conn(conn, "hacker_news", &hn_ids).await?
+        } else {
+            HashMap::new()
+        };
 
-        let mut resolved_entry_ids: Vec<Option<String>> = Vec::with_capacity(items.len());
+        let mut merged_cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut per_item_candidates: Vec<Vec<String>> = Vec::with_capacity(items.len());
         let mut unique_entry_ids: HashSet<String> = HashSet::new();
-        for (canon_url, arxiv_exact, arxiv_base) in &item_lookup_keys {
-            let raw_entry_id = arxiv_exact
-                .as_deref()
-                .and_then(|aid| arxiv_to_entry.get(aid))
-                .or_else(|| arxiv_base.as_deref().and_then(|aid| arxiv_to_entry.get(aid)))
-                .or_else(|| url_to_entry.get(canon_url))
-                .cloned();
-            let canonical_id = match raw_entry_id {
-                Some(ref raw_id) => CatalogRepo::follow_merged_id_in_tx(&mut *conn, raw_id).await?,
-                None => None,
-            };
-            if let Some(ref cid) = canonical_id {
-                unique_entry_ids.insert(cid.clone());
+
+        for (item, ItemLookupKeys { match_key, canon_url, arxiv_exact, arxiv_base }) in
+            items.iter().zip(&item_lookup_keys)
+        {
+            let mut raw_candidates: Vec<&str> = Vec::with_capacity(5);
+            if let Some(id) = match_key.as_deref().and_then(|mk| match_key_to_entry.get(mk)) {
+                raw_candidates.push(id.as_str());
             }
-            resolved_entry_ids.push(canonical_id);
+            if let Some(id) = arxiv_exact.as_deref().and_then(|aid| arxiv_to_entry.get(aid)) {
+                raw_candidates.push(id.as_str());
+            }
+            if let Some(id) = arxiv_base.as_deref().and_then(|aid| arxiv_to_entry.get(aid)) {
+                raw_candidates.push(id.as_str());
+            }
+            if let Some(id) = url_to_entry.get(canon_url) {
+                raw_candidates.push(id.as_str());
+            }
+            if let Some(hn_id) = extract_hn_item_id(&item.external_id)
+                && let Some(id) = hn_to_entry.get(&hn_id)
+            {
+                raw_candidates.push(id.as_str());
+            }
+
+            let mut resolved_candidates: Vec<String> = Vec::new();
+            for raw_id in raw_candidates {
+                let canon_opt = if let Some(cached) = merged_cache.get(raw_id) {
+                    cached.clone()
+                } else {
+                    let followed = CatalogRepo::follow_merged_id_in_tx(&mut *conn, raw_id).await?;
+                    merged_cache.insert(raw_id.to_owned(), followed.clone());
+                    followed
+                };
+                if let Some(cid) = canon_opt
+                    && !resolved_candidates.iter().any(|existing| existing == &cid)
+                {
+                    unique_entry_ids.insert(cid.clone());
+                    resolved_candidates.push(cid);
+                }
+            }
+            per_item_candidates.push(resolved_candidates);
         }
 
         let entry_id_list: Vec<String> = unique_entry_ids.into_iter().collect();
         let flags_map = Self::load_entry_status_flags_in_conn(conn, &entry_id_list).await?;
 
         let mut out = Vec::with_capacity(items.len());
-        for (item, linked_entry_id) in items.into_iter().zip(resolved_entry_ids) {
+        for (item, candidates) in items.into_iter().zip(per_item_candidates) {
             let state = states_map.get(&item.external_id);
             let seen_at = state.and_then(|s| s.seen_at);
             let dismissed_at = state.and_then(|s| s.dismissed_at);
-            let (in_want_to_read, is_favorite, is_finished) = linked_entry_id
-                .as_deref()
-                .and_then(|eid| flags_map.get(eid))
-                .map_or((false, false, false), |f| {
-                    (f.in_want_to_read, f.is_favorite, f.is_finished)
+
+            let best_flags =
+                candidates.iter().filter_map(|cid| flags_map.get(cid.as_str())).min_by_key(|f| {
+                    match (
+                        f.feed_id.is_some(),
+                        f.is_finished,
+                        f.inbox_state == Some(InboxState::Unread),
+                    ) {
+                        (true, true, _) => 0u8,
+                        (false, true, _) => 1u8,
+                        (true, false, true) => 2u8,
+                        (true, false, false) => 3u8,
+                        (false, false, _) => 4u8,
+                    }
                 });
+
+            let linked_entry_id = best_flags.map(|f| f.id.clone());
+            let (
+                in_want_to_read,
+                is_favorite,
+                is_finished,
+                linked_feed_id,
+                linked_feed_title,
+                linked_feed_url,
+                linked_inbox_state,
+                linked_read_progress,
+            ) = best_flags.map_or((false, false, false, None, None, None, None, 0.0), |f| {
+                (
+                    f.in_want_to_read,
+                    f.is_favorite,
+                    f.is_finished,
+                    f.feed_id.clone(),
+                    f.feed_title.clone(),
+                    f.feed_url.clone(),
+                    f.inbox_state,
+                    f.read_progress,
+                )
+            });
+            let dismissed_in_feed = linked_feed_id.is_some()
+                && linked_inbox_state == Some(InboxState::Dismissed)
+                && !is_finished;
+            let is_dismissed = dismissed_at.is_some() || dismissed_in_feed;
+
             out.push(BoardItemView {
                 board_id: item.board_id,
                 external_id: item.external_id,
@@ -1014,13 +1222,51 @@ impl<'a> BoardRepo<'a> {
                 fetched_at: item.fetched_at,
                 is_seen: seen_at.is_some(),
                 seen_at,
-                is_dismissed: dismissed_at.is_some(),
+                is_dismissed,
                 dismissed_at,
                 linked_entry_id,
                 in_want_to_read,
                 is_favorite,
                 is_finished,
+                linked_feed_id,
+                linked_feed_title,
+                linked_feed_url,
+                linked_inbox_state,
+                linked_read_progress,
+                dismissed_in_feed,
             });
+        }
+        Ok(out)
+    }
+
+    async fn lookup_best_entry_ids_by_url_match_key_in_conn(
+        conn: &mut SqliteConnection,
+        match_keys: &[String],
+    ) -> Result<HashMap<String, String>> {
+        let mut unique: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for key in match_keys {
+            if !key.is_empty() && seen.insert(key.as_str()) {
+                unique.push(key.as_str());
+            }
+        }
+        let rows: Vec<(String, String)> = fetch_chunked_with_builder(conn, &unique, |chunk| {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT e.url_match_key, e.id
+                 FROM entries e
+                 LEFT JOIN entry_state es ON es.entry_id = e.id
+                 WHERE e.merged_into_id IS NULL
+                   AND e.kind NOT IN ",
+            );
+            qb.push(entries_core::DEDUP_CONTAINER_KINDS_SQL).push(" AND e.url_match_key IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(") ORDER BY ").push(entries_core::DEDUP_CANDIDATE_ORDER_SQL);
+            qb
+        })
+        .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for (match_key, entry_id) in rows {
+            out.entry(match_key).or_insert(entry_id);
         }
         Ok(out)
     }
@@ -1099,10 +1345,32 @@ impl<'a> BoardRepo<'a> {
                 )
                 .push(entries_core::IS_CONSUMED_ENTRY_SQL)
                 .push(
-                    " AS is_finished
+                    " AS is_finished,
+                        es.inbox_state AS inbox_state,
+                        COALESCE(es.progress, 0.0) AS read_progress,
+                        fs_primary.collection_id AS feed_id,
+                        COALESCE(
+                            NULLIF(TRIM(fs_primary.feed_title), ''),
+                            NULLIF(TRIM(fe_primary.title), ''),
+                            fs_primary.feed_url
+                        ) AS feed_title,
+                        fs_primary.feed_url AS feed_url
                  FROM entries e
-                 WHERE e.merged_into_id IS NULL AND e.id IN (",
-                );
+                 LEFT JOIN entry_state es ON es.entry_id = e.id
+                 LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
+                     SELECT ce_f.collection_id
+                     FROM collection_entries ce_f
+                     JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+                     WHERE ce_f.entry_id = e.id
+                     ORDER BY ce_f.added_at ASC, ce_f.collection_id ASC
+                     LIMIT 1
+                 )
+                 LEFT JOIN entries fe_primary ON fe_primary.id = fs_primary.collection_id
+                 WHERE e.merged_into_id IS NULL
+                   AND e.kind NOT IN ",
+                )
+                .push(entries_core::DEDUP_CONTAINER_KINDS_SQL)
+                .push(" AND e.id IN (");
             push_bound_id_list(&mut qb, chunk);
             qb.push(")");
             qb
@@ -1177,10 +1445,144 @@ impl<'a> BoardRepo<'a> {
         Ok(state)
     }
 
+    async fn collect_board_item_candidate_ids_in_tx(
+        conn: &mut SqliteConnection,
+        board_id: &str,
+        external_id: &str,
+        fallback_url: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let board_item: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT url, url_match_key FROM board_items WHERE board_id = ? AND external_id = ? LIMIT 1",
+        )
+        .bind(board_id)
+        .bind(external_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        let (effective_url, stored_match_key) = match board_item {
+            Some((url, mk)) => (Some(url), mk),
+            None => {
+                (fallback_url.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned), None)
+            }
+        };
+
+        let mut candidate_ids: Vec<String> = Vec::new();
+        let mut push_unique = |id: String| {
+            if !candidate_ids.iter().any(|existing| existing == &id) {
+                candidate_ids.push(id);
+            }
+        };
+
+        if let Some(ref url) = effective_url {
+            let match_key = stored_match_key.or_else(|| canonicalize_url_match_key(url));
+            if let Some(ref mk) = match_key {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT id FROM entries WHERE merged_into_id IS NULL AND url_match_key = ",
+                );
+                qb.push_bind(mk)
+                    .push(" AND kind NOT IN ")
+                    .push(entries_core::DEDUP_CONTAINER_KINDS_SQL);
+                let matched_by_key: Vec<String> =
+                    qb.build_query_scalar().fetch_all(&mut *conn).await?;
+                for id in matched_by_key {
+                    push_unique(id);
+                }
+            }
+            let canon_url = canonicalize_sync_url(url);
+            let arxiv_id = extract_arxiv_id(url);
+            let det_id = deterministic_item_id(None, url);
+            if let Some(found) =
+                resolve_dedup_entry_id(&mut *conn, &det_id, &canon_url, arxiv_id.as_deref()).await?
+            {
+                push_unique(found);
+            }
+        }
+
+        let board_adapter: Option<BoardType> =
+            sqlx::query_scalar("SELECT adapter_type FROM boards WHERE id = ? LIMIT 1")
+                .bind(board_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if board_adapter == Some(BoardType::HackerNews)
+            && let Some(hn_id) = extract_hn_item_id(external_id)
+            && let Some(raw_id) = sqlx::query_scalar::<_, String>(
+                "SELECT entry_id FROM entry_identifiers WHERE scheme = 'hacker_news' AND value = ? LIMIT 1",
+            )
+            .bind(&hn_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(&mut *conn, &raw_id).await?
+        {
+            push_unique(canon);
+        }
+
+        Ok(candidate_ids)
+    }
+
+    async fn resolve_linked_feed_entries_state_in_tx(
+        conn: &mut SqliteConnection,
+        board_id: &str,
+        external_id: &str,
+        fallback_url: Option<&str>,
+    ) -> Result<Vec<LinkedFeedEntryState>> {
+        let candidate_ids =
+            Self::collect_board_item_candidate_ids_in_tx(conn, board_id, external_id, fallback_url)
+                .await?;
+        if candidate_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // If any matching entry (feed or standalone) is already finished/consumed, never mutate
+        // feed inbox state when dismissing or undismissing the board story.
+        let mut consumed_qb = QueryBuilder::<Sqlite>::new(
+            "SELECT 1
+             FROM entries e
+             WHERE e.merged_into_id IS NULL
+               AND e.kind NOT IN ",
+        );
+        consumed_qb.push(entries_core::DEDUP_CONTAINER_KINDS_SQL).push(" AND e.id IN (");
+        push_bound_id_list(&mut consumed_qb, &candidate_ids);
+        consumed_qb.push(
+            ") AND EXISTS (
+                 SELECT 1 FROM consumption_log cl
+                 WHERE cl.entry_id = e.id AND cl.status = 'consumed'
+             ) LIMIT 1",
+        );
+        if consumed_qb.build_query_scalar::<i64>().fetch_optional(&mut *conn).await?.is_some() {
+            return Ok(Vec::new());
+        }
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT e.id,
+                    COALESCE(es.inbox_state, 'none') AS inbox_state,
+                    COALESCE(es.progress, 0.0) AS progress, ",
+        );
+        qb.push(entries_core::IS_CONSUMED_ENTRY_SQL).push(
+            " AS is_finished
+             FROM entries e
+             LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.id IN (",
+        );
+        push_bound_id_list(&mut qb, &candidate_ids);
+        qb.push(") AND e.merged_into_id IS NULL AND e.kind NOT IN ")
+            .push(entries_core::DEDUP_CONTAINER_KINDS_SQL)
+            .push(
+                " AND EXISTS (
+                      SELECT 1 FROM collection_entries ce_f
+                      JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+                      WHERE ce_f.entry_id = e.id
+                  )
+             ORDER BY e.created_at ASC, e.id ASC",
+            );
+        let rows: Vec<LinkedFeedEntryState> = qb.build_query_as().fetch_all(&mut *conn).await?;
+        Ok(rows)
+    }
+
     async fn dismiss_item_in_tx(
         tx: &mut WriteTx<'_>,
         board_id: &str,
         external_id: &str,
+        fallback_url: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<BoardItemState> {
         let snap_ts =
@@ -1211,13 +1613,48 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
+        // Couple Board dismissal with Feed Inbox dismissal for unread non-finished feed entries.
+        // Never touch `consumption_log` or `read_at` if any linked entry is already finished.
+        let linked_entries = Self::resolve_linked_feed_entries_state_in_tx(
+            tx.conn(),
+            board_id,
+            external_id,
+            fallback_url,
+        )
+        .await?;
+        for linked in linked_entries {
+            if linked.inbox_state == InboxState::Unread && !linked.is_finished {
+                entries_core::upsert_entry_state_in_tx(
+                    tx,
+                    &EntryStateUpsert {
+                        entry_id: &linked.id,
+                        inbox_state: InboxState::Dismissed,
+                        read_at: None,
+                        progress: linked.progress,
+                        interaction_updated_at: Some(now),
+                        updated_at: now,
+                    },
+                )
+                .await?;
+                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
+                SyncRepo::record_activity(
+                    tx.conn(),
+                    ActivityEntityType::Item,
+                    &linked.id,
+                    ActivityAction::Archive,
+                    now,
+                )
+                .await?;
+            }
+        }
+
         Ok(Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?)
     }
 
     pub async fn dismiss_item(&self, board_id: &str, external_id: &str) -> Result<BoardItemState> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, now).await?;
+        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, None, now).await?;
         tx.commit().await?;
         Ok(state)
     }
@@ -1230,6 +1667,7 @@ impl<'a> BoardRepo<'a> {
         board_id: &str,
         external_id: &str,
         backfill_offset: usize,
+        fallback_url: Option<&str>,
     ) -> Result<Option<(BoardItemState, Option<BoardItemView>)>> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1241,7 +1679,8 @@ impl<'a> BoardRepo<'a> {
         else {
             return Ok(None);
         };
-        let state = Self::dismiss_item_in_tx(&mut tx, board_id, external_id, now).await?;
+        let state =
+            Self::dismiss_item_in_tx(&mut tx, board_id, external_id, fallback_url, now).await?;
         let (backfill_items, _) = Self::fetch_items_view_in_conn(
             tx.conn(),
             board_id,
@@ -1260,6 +1699,15 @@ impl<'a> BoardRepo<'a> {
         &self,
         board_id: &str,
         external_id: &str,
+    ) -> Result<BoardItemState> {
+        self.undismiss_item_with_url(board_id, external_id, None).await
+    }
+
+    pub async fn undismiss_item_with_url(
+        &self,
+        board_id: &str,
+        external_id: &str,
+        fallback_url: Option<&str>,
     ) -> Result<BoardItemState> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1290,9 +1738,205 @@ impl<'a> BoardRepo<'a> {
         .execute(tx.conn())
         .await?;
 
+        // Restore coupled Feed Inbox dismissal for non-finished feed entries.
+        let linked_entries = Self::resolve_linked_feed_entries_state_in_tx(
+            tx.conn(),
+            board_id,
+            external_id,
+            fallback_url,
+        )
+        .await?;
+        for linked in linked_entries {
+            if linked.inbox_state == InboxState::Dismissed && !linked.is_finished {
+                entries_core::upsert_entry_state_in_tx(
+                    &mut tx,
+                    &EntryStateUpsert {
+                        entry_id: &linked.id,
+                        inbox_state: InboxState::Unread,
+                        read_at: None,
+                        progress: linked.progress,
+                        interaction_updated_at: Some(now),
+                        updated_at: now,
+                    },
+                )
+                .await?;
+                entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &linked.id, now).await?;
+                SyncRepo::record_activity(
+                    tx.conn(),
+                    ActivityEntityType::Item,
+                    &linked.id,
+                    ActivityAction::Unarchive,
+                    now,
+                )
+                .await?;
+            }
+        }
+
         let state = Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?;
         tx.commit().await?;
         Ok(state)
+    }
+
+    /// Clears `board_item_states.dismissed_at` (with a fresh causal HLC) on any board story
+    /// (active or paused) matching `entry_id` when that feed entry is restored back to Unread.
+    pub(crate) async fn clear_board_dismissals_for_entry_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let entry_row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ? LIMIT 1")
+                .bind(entry_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let match_key = entry_row.and_then(|(url, stored_mk)| {
+            stored_mk.or_else(|| url.as_deref().and_then(canonicalize_url_match_key))
+        });
+        let hn_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'hacker_news'",
+        )
+        .bind(entry_id)
+        .fetch_all(tx.conn())
+        .await?;
+
+        if match_key.is_none() && hn_ids.is_empty() {
+            return Ok(());
+        }
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT DISTINCT bis.board_id, bis.external_id
+             FROM board_item_states bis
+             JOIN board_items bi
+               ON bi.board_id = bis.board_id AND bi.external_id = bis.external_id
+             JOIN boards b ON b.id = bi.board_id
+             WHERE bis.dismissed_at IS NOT NULL AND (",
+        );
+        let pushed_clause = match_key.as_deref().is_some_and(|mk| {
+            qb.push("bi.url_match_key = ").push_bind(mk);
+            true
+        });
+        if !hn_ids.is_empty() {
+            if pushed_clause {
+                qb.push(" OR ");
+            }
+            qb.push("(b.adapter_type = 'hacker_news' AND bi.external_id IN (");
+            push_bound_id_list(&mut qb, &hn_ids);
+            qb.push("))");
+        }
+        qb.push(")");
+
+        let matched: Vec<(String, String)> = qb.build_query_as().fetch_all(tx.conn()).await?;
+        for (board_id, external_id) in matched {
+            let hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "UPDATE board_item_states
+                 SET dismissed_at = NULL,
+                     updated_at = ?,
+                     hlc = ?
+                 WHERE board_id = ? AND external_id = ?",
+            )
+            .bind(now)
+            .bind(&hlc)
+            .bind(&board_id)
+            .bind(&external_id)
+            .execute(tx.conn())
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Finds live board discussion threads (e.g., Hacker News comments) for any entry whose URL
+    /// or `hacker_news` identifier is currently present on an active board.
+    pub async fn find_live_discussions_for_entry(
+        &self,
+        entry_id: &str,
+        entry_url: Option<&str>,
+    ) -> Result<Vec<LiveBoardDiscussion>> {
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let entry_row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT url, url_match_key FROM entries WHERE id = ? LIMIT 1")
+                .bind(entry_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let match_key = entry_row
+            .and_then(|(url, stored_mk)| {
+                stored_mk.or_else(|| url.as_deref().and_then(canonicalize_url_match_key))
+            })
+            .or_else(|| entry_url.and_then(canonicalize_url_match_key));
+        let hn_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'hacker_news'",
+        )
+        .bind(entry_id)
+        .fetch_all(tx.conn())
+        .await?;
+
+        if match_key.is_none() && hn_ids.is_empty() {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT bi.board_id,
+                    b.title AS board_title,
+                    b.adapter_type,
+                    bi.external_id,
+                    bi.discussion_url,
+                    bi.comment_count,
+                    bi.score,
+                    bi.rank
+             FROM board_items bi
+             JOIN boards b ON b.id = bi.board_id
+             WHERE b.is_active = 1 AND (",
+        );
+        let pushed_clause = match_key.as_deref().is_some_and(|mk| {
+            qb.push("bi.url_match_key = ").push_bind(mk);
+            true
+        });
+        if !hn_ids.is_empty() {
+            if pushed_clause {
+                qb.push(" OR ");
+            }
+            qb.push("(b.adapter_type = 'hacker_news' AND bi.external_id IN (");
+            push_bound_id_list(&mut qb, &hn_ids);
+            qb.push("))");
+        }
+        qb.push(") ORDER BY COALESCE(bi.comment_count, -1) DESC, bi.rank ASC, bi.external_id ASC");
+
+        let rows: Vec<RawLiveDiscussionRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
+        tx.commit().await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        let mut seen_urls = HashSet::new();
+        for row in rows {
+            let discussion_url = row
+                .discussion_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    (row.adapter_type == BoardType::HackerNews)
+                        .then(|| DiscussionLink::hacker_news(&row.external_id).map(|l| l.url))
+                        .flatten()
+                });
+            let Some(disc_url) = discussion_url else {
+                continue;
+            };
+            if !seen_urls.insert(canonicalize_sync_url(&disc_url)) {
+                continue;
+            }
+            out.push(LiveBoardDiscussion {
+                board_id: row.board_id,
+                board_title: row.board_title,
+                adapter_type: row.adapter_type,
+                external_id: row.external_id,
+                discussion_url: disc_url,
+                comment_count: row.comment_count,
+                score: row.score,
+                rank: row.rank,
+            });
+        }
+        Ok(out)
     }
 
     async fn load_single_state_in_tx(
@@ -1392,9 +2036,27 @@ impl<'a> BoardRepo<'a> {
         )
         .await?;
 
+        let mut promote_candidates: Vec<String> = Vec::with_capacity(2);
+        if let Some(dedup_id) =
+            resolve_dedup_entry_id(tx.conn(), &det_item_id, &canon_url, arxiv_id.as_deref()).await?
+        {
+            promote_candidates.push(dedup_id);
+        }
+        if board.adapter_type == BoardType::HackerNews
+            && let Some(hn_id) = extract_hn_item_id(&item.external_id)
+            && let Some(raw_id) = sqlx::query_scalar::<_, String>(
+                "SELECT entry_id FROM entry_identifiers WHERE scheme = 'hacker_news' AND value = ? LIMIT 1",
+            )
+            .bind(&hn_id)
+            .fetch_optional(tx.conn())
+            .await?
+            && let Some(canon) = CatalogRepo::follow_merged_id_in_tx(tx.conn(), &raw_id).await?
+            && !promote_candidates.iter().any(|existing| existing == &canon)
+        {
+            promote_candidates.push(canon);
+        }
         let existing_dedup =
-            resolve_dedup_entry_id(tx.conn(), &det_item_id, &canon_url, arxiv_id.as_deref())
-                .await?;
+            entries_core::pick_best_dedup_entry_id_in_tx(tx.conn(), &promote_candidates).await?;
 
         let (entry_id, created_new, has_html_after) = if let Some(existing_id) = existing_dedup {
             let has_html = Self::enrich_existing_promoted_entry_in_tx(
@@ -2162,5 +2824,401 @@ mod tests {
         assert!(views_after.items[0].in_want_to_read);
         assert!(views_after.items[1].is_finished);
         assert!(views_after.items[2].is_favorite);
+    }
+
+    #[tokio::test]
+    async fn test_board_feed_matching_coupled_dismiss_finish_and_live_discussions() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed = db
+            .feeds()
+            .create(crate::db::FeedType::Rss, &feed_url, Some("Example Blog"), None)
+            .await
+            .unwrap();
+
+        // Feed entry uses http + www + trailing slash + utm tracking param.
+        let feed_item_url =
+            Url::parse("http://www.blog.example.com/posts/deep-dive/?utm_source=rss").unwrap();
+        let feed_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Deep Dive Post",
+                url: &feed_item_url,
+                author: Some("Alice"),
+                published_at: None,
+                summary: Some("Feed summary"),
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        // Set partial reading progress on the feed entry.
+        db.items()
+            .update(&feed_item.id, None, None, Some(0.42), crate::db::ReadAtPatch::Unchanged)
+            .await
+            .unwrap();
+
+        let finished_feed_url = Url::parse("https://blog.example.com/posts/already-read").unwrap();
+        let finished_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Already Read Post",
+                url: &finished_feed_url,
+                author: Some("Alice"),
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        let _ = db.items().finish_reader_item(&finished_item.id, None).await.unwrap().unwrap();
+
+        // HN board has clean https/non-www/no-tracking URLs for both stories.
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+        let mut c1 = sample_candidate(
+            "9001",
+            1,
+            "Deep Dive Post (HN)",
+            "https://blog.example.com/posts/deep-dive",
+            1_700_000_500,
+        );
+        c1.comment_count = Some(142);
+        let mut c2 = sample_candidate(
+            "9002",
+            2,
+            "Already Read Post (HN)",
+            "https://www.blog.example.com/posts/already-read/",
+            1_700_000_400,
+        );
+        c2.comment_count = Some(12);
+        db.boards()
+            .record_poll_batch(&board.id, &BoardPollBatch { items: vec![c1, c2] })
+            .await
+            .unwrap();
+
+        // 1. Loose URL matching populates feed badge, read progress, and finished status (WITHOUT hiding finished item!).
+        let slice = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(slice.items.len(), 2);
+        assert_eq!(slice.total_buffered, 2);
+        let b_meta = db.boards().get(&board.id).await.unwrap().unwrap();
+        assert_eq!(b_meta.visible_count, 2);
+
+        let v1 = &slice.items[0];
+        assert_eq!(v1.linked_entry_id.as_deref(), Some(feed_item.id.as_str()));
+        assert_eq!(v1.linked_feed_id.as_deref(), Some(feed.id.as_str()));
+        assert_eq!(v1.linked_feed_title.as_deref(), Some("Example Blog"));
+        assert_eq!(v1.linked_inbox_state, Some(InboxState::Unread));
+        assert!((v1.linked_read_progress - 0.42).abs() < 1e-6);
+        assert!(!v1.is_finished);
+        assert!(!v1.is_dismissed);
+        assert!(!v1.dismissed_in_feed);
+
+        let v2 = &slice.items[1];
+        assert_eq!(v2.linked_entry_id.as_deref(), Some(finished_item.id.as_str()));
+        assert_eq!(v2.linked_feed_id.as_deref(), Some(feed.id.as_str()));
+        assert!(v2.is_finished);
+        assert!(!v2.is_dismissed, "finishing a feed item must NOT dismiss it on the board");
+        assert!(!v2.dismissed_in_feed);
+
+        // 2. Dismissing feed_item in Feed Inbox hides it from Board active list & shows in dismissed_only.
+        assert!(db.items().dismiss(&feed_item.id).await.unwrap());
+        let active_after_feed_dismiss = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(active_after_feed_dismiss.items.len(), 1);
+        assert_eq!(active_after_feed_dismiss.items[0].external_id, "9002");
+        assert_eq!(db.boards().get(&board.id).await.unwrap().unwrap().visible_count, 1);
+
+        let dismissed_slice = db
+            .boards()
+            .list_items_view_filtered(&board.id, BoardOrderMode::Ranked, false, true, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(dismissed_slice.items.len(), 1);
+        assert_eq!(dismissed_slice.items[0].external_id, "9001");
+        assert!(dismissed_slice.items[0].dismissed_in_feed);
+        assert!(dismissed_slice.items[0].is_dismissed);
+
+        // 3. Undismissing from Board restores the feed entry back to Unread in Feed Inbox!
+        let _ = db.boards().undismiss_item(&board.id, "9001").await.unwrap();
+        let restored_feed_item = db.items().get(&feed_item.id).await.unwrap().unwrap();
+        assert_eq!(restored_feed_item.inbox_state, InboxState::Unread);
+        assert!((restored_feed_item.read_progress - 0.42).abs() < 1e-6);
+
+        // 4. Dismissing from Board also dismisses the linked Unread feed entry, and unarchiving
+        //    in Feed Inbox clears board_item_states.dismissed_at so it reappears on the Board!
+        let _ = db.boards().dismiss_item(&board.id, "9001").await.unwrap();
+        let after_board_dismiss = db.items().get(&feed_item.id).await.unwrap().unwrap();
+        assert_eq!(after_board_dismiss.inbox_state, InboxState::Dismissed);
+        assert!(!after_board_dismiss.is_finished);
+
+        assert!(db.items().unarchive(&feed_item.id).await.unwrap());
+        let reappeared = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(reappeared.items.len(), 2);
+        assert!(!reappeared.items[0].is_dismissed);
+        assert!(reappeared.items[0].dismissed_at.is_none());
+
+        // 5. Dismissing an ALREADY-FINISHED feed story on Board hides it on Board WITHOUT
+        //    deleting its consumption_log!
+        let _ = db.boards().dismiss_item(&board.id, "9002").await.unwrap();
+        let still_finished = db.items().get(&finished_item.id).await.unwrap().unwrap();
+        assert!(
+            still_finished.is_finished,
+            "dismissing an already-finished board story must never delete consumption_log"
+        );
+
+        // 6. Live board discussions are discovered for pure RSS feed entries without promotion!
+        let live_discs = db
+            .boards()
+            .find_live_discussions_for_entry(&feed_item.id, Some(feed_item.url.as_str()))
+            .await
+            .unwrap();
+        assert_eq!(live_discs.len(), 1);
+        assert_eq!(live_discs[0].external_id, "9001");
+        assert_eq!(live_discs[0].comment_count, Some(142));
+        assert_eq!(live_discs[0].discussion_url, "https://news.ycombinator.com/item?id=9001");
+    }
+
+    #[tokio::test]
+    async fn test_live_paged_board_dismissal_couples_via_fallback_url() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed = db
+            .feeds()
+            .create(crate::db::FeedType::Rss, &feed_url, Some("Example Blog"), None)
+            .await
+            .unwrap();
+
+        let live_url = Url::parse("https://blog.example.com/live-page-post").unwrap();
+        let live_feed_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Live Page Post",
+                url: &live_url,
+                author: Some("Alice"),
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        assert_eq!(live_feed_item.inbox_state, InboxState::Unread);
+
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("Hacker News"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+
+        let _ = db
+            .boards()
+            .dismiss_item_with_backfill(
+                &board.id,
+                "99901",
+                29,
+                Some("https://www.blog.example.com/live-page-post/?utm_source=hn"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let after_dismiss = db.items().get(&live_feed_item.id).await.unwrap().unwrap();
+        assert_eq!(after_dismiss.inbox_state, InboxState::Dismissed);
+
+        let _ = db
+            .boards()
+            .undismiss_item_with_url(
+                &board.id,
+                "99901",
+                Some("https://www.blog.example.com/live-page-post/?utm_source=hn"),
+            )
+            .await
+            .unwrap();
+        let after_undismiss = db.items().get(&live_feed_item.id).await.unwrap().unwrap();
+        assert_eq!(after_undismiss.inbox_state, InboxState::Unread);
+    }
+
+    #[tokio::test]
+    async fn test_mixed_duplicate_finished_standalone_beats_dismissed_feed() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed = db
+            .feeds()
+            .create(crate::db::FeedType::Rss, &feed_url, Some("Example Blog"), None)
+            .await
+            .unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("Hacker News"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+
+        let mixed_url = "https://blog.example.com/mixed-dup";
+        let standalone_id = "standalone-finished-dup";
+        let feed_dup_id = "feed-dismissed-dup";
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
+             VALUES (?, 'article', 'Standalone Finished', ?, ?, ?, ?, '1-0001-t'),
+                    (?, 'article', 'Feed Dismissed', ?, ?, ?, ?, '1-0002-t')",
+        )
+        .bind(standalone_id)
+        .bind(mixed_url)
+        .bind(mixed_url)
+        .bind(now)
+        .bind(now)
+        .bind(feed_dup_id)
+        .bind("https://www.blog.example.com/mixed-dup/?utm_source=rss")
+        .bind(mixed_url)
+        .bind(now)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+             VALUES (?, ?, ?, '1-0003-t')",
+        )
+        .bind(&feed.id)
+        .bind(feed_dup_id)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, updated_at, hlc)
+             VALUES (?, 'none', 1.0, ?, '1-0004-t'),
+                    (?, 'dismissed', 0.0, ?, '1-0005-t')",
+        )
+        .bind(standalone_id)
+        .bind(now)
+        .bind(feed_dup_id)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO consumption_log (id, entry_id, status, ts, created_at, hlc)
+             VALUES ('cl-mixed-1', ?, 'consumed', ?, ?, '1-0006-t')",
+        )
+        .bind(standalone_id)
+        .bind(now)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let _ = db
+            .boards()
+            .record_poll_batch(
+                &board.id,
+                &BoardPollBatch {
+                    items: vec![BoardPollCandidate {
+                        external_id: "99902".to_owned(),
+                        rank: 1,
+                        title: "Mixed Dup Story".to_owned(),
+                        url: mixed_url.to_owned(),
+                        discussion_url: Some(
+                            "https://news.ycombinator.com/item?id=99902".to_owned(),
+                        ),
+                        author: Some("alice".to_owned()),
+                        domain: Some("blog.example.com".to_owned()),
+                        published_at: None,
+                        score: Some(90),
+                        comment_count: Some(12),
+                        summary: None,
+                        self_text_html: None,
+                        metadata_json: "{}".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        let visible = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(visible.items.len(), 1);
+        assert_eq!(visible.items[0].linked_entry_id.as_deref(), Some(standalone_id));
+        assert!(visible.items[0].is_finished);
+        assert!(!visible.items[0].dismissed_in_feed);
+        assert!(!visible.items[0].is_dismissed);
+        assert_eq!(db.boards().get(&board.id).await.unwrap().unwrap().visible_count, 1);
+    }
+
+    #[tokio::test]
+    async fn test_dedup_ranking_prefers_subscribed_feed_over_standalone() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed = db
+            .feeds()
+            .create(crate::db::FeedType::Rss, &feed_url, Some("Example Blog"), None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let dual_url = "https://blog.example.com/dual-rank";
+        let standalone_unread_id = deterministic_item_id(None, dual_url);
+        let feed_unread_id = "feed-unread-winner";
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
+             VALUES (?, 'article', 'Standalone Copy', ?, ?, ?, ?, '1-0007-t'),
+                    (?, 'article', 'Feed Copy', ?, ?, ?, ?, '1-0008-t')",
+        )
+        .bind(&standalone_unread_id)
+        .bind(dual_url)
+        .bind(dual_url)
+        .bind(now)
+        .bind(now)
+        .bind(feed_unread_id)
+        .bind("https://www.blog.example.com/dual-rank/")
+        .bind(dual_url)
+        .bind(now)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+             VALUES (?, ?, ?, '1-0009-t')",
+        )
+        .bind(&feed.id)
+        .bind(feed_unread_id)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, updated_at, hlc)
+             VALUES (?, 'none', 0.0, ?, '1-0010-t'),
+                    (?, 'unread', 0.0, ?, '1-0011-t')",
+        )
+        .bind(&standalone_unread_id)
+        .bind(now)
+        .bind(feed_unread_id)
+        .bind(now)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let mut conn = db.pool().acquire().await.unwrap();
+        let resolved =
+            resolve_dedup_entry_id(&mut conn, &standalone_unread_id, dual_url, None).await.unwrap();
+        assert_eq!(resolved.as_deref(), Some(feed_unread_id));
     }
 }

@@ -176,6 +176,7 @@ sealed interface UndoActionKind {
     data class RestoreBoardDismiss(
         val boardId: String,
         val externalId: String,
+        val itemUrl: String? = null,
     ) : UndoActionKind
 }
 
@@ -940,16 +941,20 @@ sealed interface MainAction {
 
     data class LoadMoreBoardItems(val boardId: String) : BoardMutation
 
+    data class MarkBoardItemSeen(val boardId: String, val externalId: String) : BoardMutation
+
     data class DismissBoardItem(
         val boardId: String,
         val externalId: String,
         val title: String,
         val closeReaderIfOpen: Boolean = false,
+        val itemUrl: String? = null,
     ) : BoardMutation
 
     data class UndismissBoardItem(
         val boardId: String,
         val externalId: String,
+        val itemUrl: String? = null,
     ) : BoardMutation
 
     data class ToggleBoardItemStar(

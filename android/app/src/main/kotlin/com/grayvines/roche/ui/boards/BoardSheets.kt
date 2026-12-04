@@ -716,7 +716,13 @@ private fun BoardStoryContextDismissCard(
                 label = "Restore Story",
                 textColor = colors.accentBlue,
                 onClick = {
-                    onAction(MainAction.UndismissBoardItem(item.boardId, item.externalId))
+                    onAction(
+                        MainAction.UndismissBoardItem(
+                            item.boardId,
+                            item.externalId,
+                            itemUrl = item.url,
+                        )
+                    )
                 },
                 modifier = Modifier.testTag("board_ctx_restore"),
             )
@@ -730,6 +736,7 @@ private fun BoardStoryContextDismissCard(
                             boardId = item.boardId,
                             externalId = item.externalId,
                             title = item.title,
+                            itemUrl = item.url,
                             closeReaderIfOpen = false,
                         )
                     )

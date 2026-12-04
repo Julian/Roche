@@ -488,11 +488,19 @@ internal constructor(
     suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean =
         boards.markBoardItemSeen(boardId = boardId, externalId = externalId)
 
-    suspend fun dismissBoardItem(boardId: String, externalId: String): Boolean =
-        boards.dismissBoardItem(boardId = boardId, externalId = externalId)
+    suspend fun dismissBoardItem(
+        boardId: String,
+        externalId: String,
+        itemUrl: String? = null,
+    ): Boolean =
+        boards.dismissBoardItem(boardId = boardId, externalId = externalId, itemUrl = itemUrl)
 
-    suspend fun undismissBoardItem(boardId: String, externalId: String): Boolean =
-        boards.undismissBoardItem(boardId = boardId, externalId = externalId)
+    suspend fun undismissBoardItem(
+        boardId: String,
+        externalId: String,
+        itemUrl: String? = null,
+    ): Boolean =
+        boards.undismissBoardItem(boardId = boardId, externalId = externalId, itemUrl = itemUrl)
 
     suspend fun loadBoardItemReader(
         boardId: String,

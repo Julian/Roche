@@ -20,7 +20,7 @@ use crate::{
     content::{HtmlSanitizer, HttpFetchError, document::fetch_arxiv_atom_record},
     db::{
         Board, BoardItem, BoardItemState, BoardItemView, BoardPromoteAction, BoardPromoteContent,
-        Item,
+        Item, LiveBoardDiscussion,
     },
     domain::ContentType,
     ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, board_poll_lock_key},
@@ -521,6 +521,14 @@ impl BoardService<'_> {
         }
     }
 
+    pub async fn find_live_discussions_for_entry(
+        &self,
+        entry_id: &str,
+        entry_url: Option<&str>,
+    ) -> Result<Vec<LiveBoardDiscussion>, AppError> {
+        Ok(self.service.db.boards().find_live_discussions_for_entry(entry_id, entry_url).await?)
+    }
+
     pub async fn mark_seen(
         &self,
         board_id: &str,
@@ -539,14 +547,19 @@ impl BoardService<'_> {
         board_id: &str,
         external_id: &str,
         backfill_offset: Option<usize>,
+        fallback_url: Option<&str>,
     ) -> Result<BoardDismissOutcome, AppError> {
         let trimmed = external_id.trim();
         if trimmed.is_empty() {
             return Err(AppError::bad_request("external_id cannot be empty"));
         }
         let offset = backfill_offset.unwrap_or(BOARD_DEFAULT_PAGE_SIZE.saturating_sub(1));
-        let Some((state, replacement_item)) =
-            self.service.db.boards().dismiss_item_with_backfill(board_id, trimmed, offset).await?
+        let Some((state, replacement_item)) = self
+            .service
+            .db
+            .boards()
+            .dismiss_item_with_backfill(board_id, trimmed, offset, fallback_url)
+            .await?
         else {
             return Err(AppError::not_found("Board not found"));
         };
@@ -563,13 +576,19 @@ impl BoardService<'_> {
         &self,
         board_id: &str,
         external_id: &str,
+        fallback_url: Option<&str>,
     ) -> Result<BoardItemState, AppError> {
         let _ = self.get(board_id).await?;
         let trimmed = external_id.trim();
         if trimmed.is_empty() {
             return Err(AppError::bad_request("external_id cannot be empty"));
         }
-        Ok(self.service.db.boards().undismiss_item(board_id, trimmed).await?)
+        Ok(self
+            .service
+            .db
+            .boards()
+            .undismiss_item_with_url(board_id, trimmed, fallback_url)
+            .await?)
     }
 
     pub async fn promote(
@@ -1010,7 +1029,7 @@ mod tests {
         assert_eq!(html_calls.load(Ordering::SeqCst), 3);
 
         // Dismiss item 101 with backfill_offset = 1 -> returns next visible item (rank #3 -> 105).
-        let dismissed = service.boards().dismiss(&board.id, "101", Some(1)).await.unwrap();
+        let dismissed = service.boards().dismiss(&board.id, "101", Some(1), None).await.unwrap();
         assert_eq!(dismissed.external_id, "101");
         assert_eq!(
             dismissed.replacement_item.as_ref().map(|v| v.external_id.as_str()),
@@ -1018,7 +1037,7 @@ mod tests {
         );
 
         // Undismiss restores 101 at rank #1.
-        let undismissed = service.boards().undismiss(&board.id, "101").await.unwrap();
+        let undismissed = service.boards().undismiss(&board.id, "101", None).await.unwrap();
         assert!(undismissed.dismissed_at.is_none());
 
         // Promote cached item 101 to Queue: reuses cached HTML without refetching, inbox_state='none'.
@@ -1239,7 +1258,7 @@ Second paragraph of the abstract.</summary>
             RocheService::new(db.clone(), MockHnServiceFetcher::default(), Config::default());
 
         assert!(matches!(
-            service.boards().dismiss("missing-board", "40003", Some(29)).await,
+            service.boards().dismiss("missing-board", "40003", Some(29), None).await,
             Err(AppError::NotFound(_))
         ));
 
@@ -1250,7 +1269,7 @@ Second paragraph of the abstract.</summary>
             .await
             .unwrap();
         assert!(matches!(
-            service.boards().dismiss(&board.id, "   ", Some(29)).await,
+            service.boards().dismiss(&board.id, "   ", Some(29), None).await,
             Err(AppError::BadRequest(_))
         ));
 
@@ -1288,11 +1307,11 @@ Second paragraph of the abstract.</summary>
             let bar2 = Arc::clone(&barrier);
             let h1 = tokio::spawn(async move {
                 bar1.wait().await;
-                s1.boards().dismiss(&b1, "40003", Some(29)).await
+                s1.boards().dismiss(&b1, "40003", Some(29), None).await
             });
             let h2 = tokio::spawn(async move {
                 bar2.wait().await;
-                s2.boards().dismiss(&b2, "40004", Some(29)).await
+                s2.boards().dismiss(&b2, "40004", Some(29), None).await
             });
             let (r1, r2) = tokio::join!(h1, h2);
             let out1 = r1.unwrap().unwrap();
@@ -1305,8 +1324,8 @@ Second paragraph of the abstract.</summary>
             replacements.sort();
             assert_eq!(replacements, vec!["40031", "40032"]);
 
-            service.boards().undismiss(&board.id, "40003").await.unwrap();
-            service.boards().undismiss(&board.id, "40004").await.unwrap();
+            service.boards().undismiss(&board.id, "40003", None).await.unwrap();
+            service.boards().undismiss(&board.id, "40004", None).await.unwrap();
         }
 
         db.pool().close().await;

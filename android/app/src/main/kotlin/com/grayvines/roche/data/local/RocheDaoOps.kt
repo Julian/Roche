@@ -43,6 +43,7 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.stampEntryEditedHlc
+import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
 import com.grayvines.roche.model.ContentType
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
@@ -53,6 +54,8 @@ internal const val LIST_PREVIEW_SUMMARY_CHARS = 1_024
 internal const val LIST_PREVIEW_TEXT_CHARS = 2_048
 internal const val LIST_PREVIEW_HTML_CHARS = 2_048
 internal const val MAX_FTS_QUERY_TOKENS = 16
+private const val INBOX_STATE_DISMISSED = "dismissed"
+private const val INBOX_STATE_UNREAD = "unread"
 
 internal suspend fun RocheDao.deleteMemberWithTombstoneInTx(
     collectionId: String,
@@ -488,8 +491,8 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
     val inboxState =
         when {
             bounded.inboxState.equals("none", ignoreCase = true) -> "none"
-            bounded.status.equals("archived", ignoreCase = true) -> "dismissed"
-            else -> "unread"
+            bounded.status.equals("archived", ignoreCase = true) -> INBOX_STATE_DISMISSED
+            else -> INBOX_STATE_UNREAD
         }
     upsertEntryState(
         EntryStateEntity(
@@ -995,8 +998,8 @@ private suspend fun RocheDao.applyItemStatusAndReadAtInTx(
     val inboxState =
         when {
             isNonFeed -> "none"
-            isArchived -> "dismissed"
-            else -> "unread"
+            isArchived -> INBOX_STATE_DISMISSED
+            else -> INBOX_STATE_UNREAD
         }
     val effectiveReadAt =
         if (isNonFeed && isArchived) readAt ?: existing.readAt ?: nowIso else readAt
@@ -1011,8 +1014,38 @@ private suspend fun RocheDao.applyItemStatusAndReadAtInTx(
             isLocalDirty = isSyncable || existing.isLocalDirty,
         )
     )
+    syncStatusSideEffectsInTx(
+        itemId = itemId,
+        previousInboxState = existing.inboxState,
+        nextInboxState = inboxState,
+        isArchived = isArchived,
+        restoreToWantToRead = restoreToWantToRead,
+        nowIso = nowIso,
+        hlc = hlc,
+        nodeId = nodeId,
+    )
+}
+
+@Suppress("LongParameterList")
+private suspend fun RocheDao.syncStatusSideEffectsInTx(
+    itemId: String,
+    previousInboxState: String,
+    nextInboxState: String,
+    isArchived: Boolean,
+    restoreToWantToRead: Boolean,
+    nowIso: String,
+    hlc: String,
+    nodeId: String,
+) {
+    val isNonFeed = previousInboxState.equals("none", ignoreCase = true)
     if (isNonFeed && (isArchived || restoreToWantToRead)) {
         syncNonFeedWantArchive(itemId, isArchived, nowIso, hlc, nodeId)
+    } else if (
+        !isNonFeed &&
+            previousInboxState.equals(INBOX_STATE_DISMISSED, ignoreCase = true) &&
+            nextInboxState == INBOX_STATE_UNREAD
+    ) {
+        clearBoardDismissalsInTx(itemId, nowIso, nodeId)
     }
 }
 

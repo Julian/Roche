@@ -17,7 +17,7 @@ async fn test_startup_maintenance_marks_completion_and_skips_on_reconnect() {
             .fetch_one(db1.pool())
             .await
             .unwrap();
-    assert_eq!(recorded_count, 3);
+    assert_eq!(recorded_count, 4);
 
     // Simulate a legacy database needing one-shot task execution
     let url1 = Url::parse("https://example.com/legacy-post").unwrap();
@@ -59,7 +59,7 @@ async fn test_startup_maintenance_marks_completion_and_skips_on_reconnect() {
     assert_eq!(normalized_item.thumbnail_url.as_deref(), Some("https://example.com/hero.jpg"));
 
     let first_runs = list_maintenance_runs(&db2).await;
-    assert_eq!(first_runs.len(), 4);
+    assert_eq!(first_runs.len(), 5);
 
     // Inject raw unnormalized state while maintenance_runs already marks tasks completed
     let url2 = Url::parse("https://example.com/post-after-maint").unwrap();

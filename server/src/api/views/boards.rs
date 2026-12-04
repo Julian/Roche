@@ -78,6 +78,14 @@ pub(in crate::api) async fn board_reader_view_get(
 pub(in crate::api) struct BoardDismissViewRequest {
     #[serde(default)]
     backfill_offset: Option<usize>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct BoardUndismissViewRequest {
+    #[serde(default)]
+    url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -92,7 +100,10 @@ pub(in crate::api) async fn board_dismiss_view_post(
     ProblemPath((board_id, external_id)): ProblemPath<(String, String)>,
     OptionalProblemJson(req): OptionalProblemJson<BoardDismissViewRequest>,
 ) -> Result<Json<BoardDismissViewResponse>, ApiError> {
-    let outcome = service.boards().dismiss(&board_id, &external_id, req.backfill_offset).await?;
+    let outcome = service
+        .boards()
+        .dismiss(&board_id, &external_id, req.backfill_offset, req.url.as_deref())
+        .await?;
     let board = service.boards().get(&board_id).await?;
     Ok(Json(BoardDismissViewResponse {
         outcome,
@@ -111,8 +122,9 @@ pub(in crate::api) struct BoardUndismissViewResponse {
 pub(in crate::api) async fn board_undismiss_view_post(
     State(service): State<Arc<RocheService>>,
     ProblemPath((board_id, external_id)): ProblemPath<(String, String)>,
+    OptionalProblemJson(req): OptionalProblemJson<BoardUndismissViewRequest>,
 ) -> Result<Json<BoardUndismissViewResponse>, ApiError> {
-    let state = service.boards().undismiss(&board_id, &external_id).await?;
+    let state = service.boards().undismiss(&board_id, &external_id, req.url.as_deref()).await?;
     let board = service.boards().get(&board_id).await?;
     Ok(Json(BoardUndismissViewResponse {
         state,

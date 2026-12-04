@@ -135,6 +135,7 @@ private fun hydrateBoardItemView(
     dedup: BoardDedupLookup,
 ): BoardItemView {
     val linkedId = dedup.resolveLinkedEntryId(board.adapterType, item.url, item.externalId)
+    val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
     return item.copy(
         boardId = board.id,
         seenAt = if (state != null) state.seenAt else item.seenAt,
@@ -143,6 +144,11 @@ private fun hydrateBoardItemView(
         isInQueue = linkedId != null && linkedId in dedup.inQueueEntryIds,
         isStarred = linkedId != null && linkedId in dedup.starredEntryIds,
         isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
+        linkedFeedId = linkedFeed?.feedId,
+        linkedFeedTitle = linkedFeed?.feedTitle,
+        linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
+        linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
+        isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
     )
 }
 

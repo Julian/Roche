@@ -3,12 +3,9 @@
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
-import com.grayvines.roche.core.DEFAULT_SAVED_HOST
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
 import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
-import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.decodeHtmlEntities
-import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeChannelId
@@ -17,28 +14,20 @@ import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isDirectAudioUrl
-import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeUrl
-import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.FeedRow
-import com.grayvines.roche.data.local.InboxItemRow
-import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
-import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
-import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.upsertFeed
-import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
-import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.net.URI
 import java.time.Instant
@@ -299,163 +288,15 @@ internal object LocalFeedPoller {
         nowIso: String,
         markDirty: Boolean,
         nodeId: String,
-    ): Int {
-        val existingItems = dao.getItemsForFeed(feedId = feed.id, feedUrl = feed.url)
-        val tombstones =
-            dao.getAllTombstones()
-                .filter { it.entityType.equals("item", ignoreCase = true) }
-                .map { it.naturalKey }
-                .toSet()
-        val byNaturalUrl = existingItems.associateBy { canonicalizeSyncUrl(it.url) }.toMutableMap()
-        val byId = existingItems.associateBy { it.id }.toMutableMap()
-
-        var newCount = 0
-        val toUpsert = ArrayList<InboxItemRow>()
-        val validCandidates = candidates.filter { candidate ->
-            val cleanUrl = candidate.url.trim()
-            cleanUrl.isNotBlank() && itemNaturalKey(feed.url, cleanUrl) !in tombstones
-        }
-        for (candidate in validCandidates) {
-            val cleanUrl = candidate.url.trim()
-            val canonicalUrlKey = canonicalizeSyncUrl(cleanUrl)
-            val detId = deterministicItemId(feed.url, cleanUrl)
-            val existing = byNaturalUrl[canonicalUrlKey] ?: byId[detId]
-            if (existing != null) {
-                val isUserEdited =
-                    dao.getEntryById(existing.id)?.metadataJson?.let(::isEntryUserEdited) == true
-                val merged = mergePolledCandidate(existing, feed, candidate, isUserEdited)
-                if (merged != existing) {
-                    toUpsert.add(merged)
-                }
-            } else {
-                val created = buildNewPolledItemEntity(detId, feed, candidate, cleanUrl, nowIso)
-                toUpsert.add(created)
-                byNaturalUrl[canonicalUrlKey] = created
-                byId[detId] = created
-                newCount++
-            }
-        }
-        if (toUpsert.isNotEmpty()) {
-            dao.upsertItems(toUpsert, markDirty = markDirty, nodeId = nodeId)
-        }
-        return newCount
-    }
-
-    private fun buildNewPolledItemEntity(
-        detId: String,
-        feed: FeedRow,
-        candidate: ParsedFeedCandidateItem,
-        cleanUrl: String,
-        nowIso: String,
-    ): InboxItemRow =
-        InboxItemRow(
-            id = detId,
-            feedId = feed.id,
-            feedUrl = feed.url,
-            feedTitle = feed.title,
-            title = candidate.title.ifBlank { cleanUrl },
-            url = cleanUrl,
-            author = candidate.author,
-            summary = candidate.summary.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_SUMMARY_CHARS),
-            contentText = null,
-            contentHtml = candidate.contentHtml?.take(MAX_SQLITE_HTML_CHARS),
-            contentType =
-                if (
-                    feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) &&
-                        !candidate.audioUrl.isNullOrBlank()
-                ) {
-                    CONTENT_TYPE_AUDIO
-                } else {
-                    candidate.contentType
-                },
-            status = ItemStatus.UNREAD.wireValue,
-            isFavorite = false,
-            isCachedOffline = false,
-            publishedAt = candidate.publishedAt,
-            createdAt = nowIso,
-            readProgress = 0.0,
-            thumbnailMediaId = null,
-            duration = candidate.duration,
-            readAt = null,
-            thumbnailUrl = candidate.thumbnailUrl,
-            interactionUpdatedAt = null,
-            audioUrl = candidate.audioUrl,
+    ): Int =
+        upsertPolledFeedItems(
+            dao = dao,
+            feed = feed,
+            candidates = candidates,
+            nowIso = nowIso,
+            markDirty = markDirty,
+            nodeId = nodeId,
         )
-
-    private fun mergePolledCandidate(
-        existing: InboxItemRow,
-        feed: FeedRow,
-        candidate: ParsedFeedCandidateItem,
-        isUserEdited: Boolean = false,
-    ): InboxItemRow {
-        val richerSummary =
-            if (isUserEdited) {
-                existing.summary
-            } else {
-                pickRicherString(existing.summary, candidate.summary)
-                    ?.take(MAX_SQLITE_SUMMARY_CHARS)
-            }
-        val richerText =
-            existing.contentText
-                ?.takeIf { it.isNotBlank() && it != existing.summary }
-                ?.take(MAX_SQLITE_TEXT_CHARS)
-        val richerHtml =
-            pickRicherString(existing.contentHtml, candidate.contentHtml)
-                ?.take(MAX_SQLITE_HTML_CHARS)
-        val mergedAudioUrl = existing.audioUrl?.takeIf { it.isNotBlank() } ?: candidate.audioUrl
-        val isPodcastFeed = feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
-        val mergedContentType =
-            if (isPodcastFeed && !mergedAudioUrl.isNullOrBlank()) {
-                CONTENT_TYPE_AUDIO
-            } else {
-                existing.contentType
-            }
-        return existing.copy(
-            feedId = existing.feedId ?: feed.id,
-            feedUrl = existing.feedUrl ?: feed.url,
-            feedTitle = resolveMergedFeedTitle(existing.feedTitle, feed),
-            title =
-                if (isUserEdited) existing.title else existing.title.ifBlank { candidate.title },
-            author =
-                if (isUserEdited) {
-                    existing.author
-                } else {
-                    existing.author?.takeIf { it.isNotBlank() } ?: candidate.author
-                },
-            publishedAt =
-                if (isUserEdited) {
-                    existing.publishedAt
-                } else {
-                    existing.publishedAt?.takeIf { it.isNotBlank() } ?: candidate.publishedAt
-                },
-            summary = richerSummary,
-            contentText = richerText,
-            contentHtml = richerHtml,
-            thumbnailUrl =
-                existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: candidate.thumbnailUrl,
-            audioUrl = mergedAudioUrl,
-            duration = resolveMergedDuration(existing.duration, candidate.duration),
-            contentType = mergedContentType,
-        )
-    }
-
-    private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String =
-        existingTitle.takeIf {
-            it.isNotBlank() &&
-                it != DEFAULT_SAVED_HOST &&
-                !it.equals(extractHostTitle(feed.url), ignoreCase = true) &&
-                it != "YouTube Channel"
-        } ?: feed.title
-
-    private fun resolveMergedDuration(
-        existingDuration: String?,
-        candidateDuration: String?,
-    ): String? =
-        when {
-            parseDurationToSecondsLong(existingDuration) != null -> existingDuration
-            parseDurationToSecondsLong(candidateDuration) != null -> candidateDuration
-            else -> existingDuration?.takeIf { it.isNotBlank() } ?: candidateDuration
-        }
 
     internal fun parseFeedXml(
         xml: String,
@@ -1107,7 +948,7 @@ private const val XML_TAG_AUTHOR = "author"
 private const val XML_TAG_ENCLOSURE = "enclosure"
 private const val XML_TAG_IMAGE = "image"
 private const val CONTENT_TYPE_AUDIO = "audio"
-private const val FEED_TYPE_PODCAST = "podcast"
+internal const val FEED_TYPE_PODCAST = "podcast"
 private const val MIME_AUDIO_PREFIX = "audio/"
 private const val MIME_IMAGE_PREFIX = "image/"
 private const val ATTR_URL = "url"

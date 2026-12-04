@@ -2,6 +2,7 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
+import com.grayvines.roche.data.boards.mergeLiveBoardDiscussions
 import com.grayvines.roche.data.boards.projectBoardsSnapshot
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
@@ -156,6 +157,7 @@ internal class UnifiedSnapshotLoader(
         activePeers: List<PeerNodeDto>,
     ): RepositorySnapshot =
         inboxBase.copy(
+            entries = mergeLiveBoardDiscussions(inboxBase.entries, boardsProjection),
             activePeers = activePeers,
             catalog = catalogSnap,
             boards = boardsProjection.boards,
@@ -253,6 +255,8 @@ internal data class BoardsInputStamp(
     val specsStamp: Long,
     val membersStamp: Long,
     val logsStamp: Long,
+    val statesStamp: Long,
+    val feedsStamp: Long,
 )
 
 internal data class CachedBoardTablesState(
@@ -296,4 +300,6 @@ internal fun RepositoryStampRow.toBoardsInputStamp(): BoardsInputStamp =
         specsStamp = specsStamp,
         membersStamp = membersStamp,
         logsStamp = logsStamp,
+        statesStamp = statesStamp,
+        feedsStamp = feedsStamp,
     )

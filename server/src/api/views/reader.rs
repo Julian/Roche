@@ -16,7 +16,7 @@ use crate::{
         http_media,
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
-    db::{Feed, Item, canonicalize_sync_url},
+    db::{Feed, Item, LiveBoardDiscussion, canonicalize_sync_url},
     domain::{EntryTriageState, MediaType},
     service::{ItemDetail, RocheService},
     web::links::sanitize_non_local_href,
@@ -56,9 +56,33 @@ pub(in crate::api) struct ItemReaderPayload {
     discussions: Vec<ReaderDiscussionLink>,
 }
 
-fn extract_item_discussions(item: &Item) -> Vec<ReaderDiscussionLink> {
+fn format_live_board_discussion_label(disc: &LiveBoardDiscussion) -> String {
+    let base = disc.adapter_type.display_label();
+    match disc.comment_count {
+        Some(1) => format!("{base} (1 comment)"),
+        Some(n) if n > 1 => format!("{base} ({n} comments)"),
+        _ => base.to_owned(),
+    }
+}
+
+fn merge_item_discussions(
+    item: &Item,
+    live_discussions: &[LiveBoardDiscussion],
+) -> Vec<ReaderDiscussionLink> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    for disc in live_discussions {
+        let Some(safe_href) = sanitize_non_local_href(&disc.discussion_url) else {
+            continue;
+        };
+        if !seen.insert(canonicalize_sync_url(safe_href)) {
+            continue;
+        }
+        out.push(ReaderDiscussionLink {
+            label: format_live_board_discussion_label(disc),
+            url: safe_href.to_owned(),
+        });
+    }
     for disc in &item.discussions {
         let Some(safe_href) = sanitize_non_local_href(&disc.url) else {
             continue;
@@ -161,7 +185,12 @@ pub(in crate::api) async fn item_reader_get(
 
     let title_html = render_inline_math_html(&detail.item.title);
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
-    let discussions = extract_item_discussions(&detail.item);
+    let live_discussions = service
+        .boards()
+        .find_live_discussions_for_entry(&id, Some(detail.item.url.as_str()))
+        .await
+        .unwrap_or_default();
+    let discussions = merge_item_discussions(&detail.item, &live_discussions);
 
     Ok(Json(ItemReaderPayload {
         detail,

@@ -14,6 +14,7 @@ impl Db {
         const CANONICALIZE_URL_IDENTIFIERS_TASK: &str = "canonicalize_entry_url_identifiers";
         const REPAIR_IMPLICIT_PODCASTS_TASK: &str = "repair_implicit_podcast_misclassifications_v1";
         const DECOUPLE_RSS_AUDIO_ENTRIES_TASK: &str = "decouple_rss_audio_entries_v1";
+        const BACKFILL_URL_MATCH_KEYS_TASK: &str = "backfill_url_match_keys_v1";
 
         self.run_maintenance_task_once(CANONICALIZE_URL_IDENTIFIERS_TASK, async {
             self.canonicalize_entry_url_identifiers().await
@@ -25,6 +26,10 @@ impl Db {
         .await;
         self.run_maintenance_task_once(DECOUPLE_RSS_AUDIO_ENTRIES_TASK, async {
             self.decouple_rss_audio_entries().await
+        })
+        .await;
+        self.run_maintenance_task_once(BACKFILL_URL_MATCH_KEYS_TASK, async {
+            self.backfill_url_match_keys().await
         })
         .await;
     }
@@ -305,6 +310,52 @@ impl Db {
             .await?;
         }
 
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn backfill_url_match_keys(&self) -> Result<()> {
+        let entry_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, url FROM entries
+             WHERE url IS NOT NULL AND TRIM(url) != '' AND url_match_key IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let board_rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT board_id, external_id, url FROM board_items
+             WHERE TRIM(url) != '' AND url_match_key IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        if entry_rows.is_empty() && board_rows.is_empty() {
+            return Ok(());
+        }
+
+        let mut tx = begin_write(&self.pool, &self.write_lock).await?;
+        for (entry_id, raw_url) in entry_rows {
+            if let Some(key) = roche_core::identity::canonicalize_url_match_key(&raw_url) {
+                sqlx::query("UPDATE entries SET url_match_key = ? WHERE id = ?")
+                    .bind(&key)
+                    .bind(&entry_id)
+                    .execute(tx.conn())
+                    .await?;
+            }
+        }
+        for (board_id, external_id, raw_url) in board_rows {
+            if let Some(key) = roche_core::identity::canonicalize_url_match_key(&raw_url) {
+                sqlx::query(
+                    "UPDATE board_items SET url_match_key = ?
+                     WHERE board_id = ? AND external_id = ?",
+                )
+                .bind(&key)
+                .bind(&board_id)
+                .bind(&external_id)
+                .execute(tx.conn())
+                .await?;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }

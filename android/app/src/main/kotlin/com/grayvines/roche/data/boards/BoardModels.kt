@@ -250,13 +250,21 @@ data class BoardItemView(
     val isInQueue: Boolean = false,
     val isStarred: Boolean = false,
     val isFinished: Boolean = false,
+    val linkedFeedId: String? = null,
+    val linkedFeedTitle: String? = null,
+    val linkedInboxState: String? = null,
+    val linkedReadProgress: Double = 0.0,
+    val isDismissedInFeed: Boolean = false,
     val isEphemeralPageItem: Boolean = false,
 ) {
+    val isInFeed: Boolean
+        get() = !linkedFeedId.isNullOrBlank()
+
     val isSeen: Boolean
         get() = !seenAt.isNullOrBlank()
 
     val isDismissed: Boolean
-        get() = !dismissedAt.isNullOrBlank()
+        get() = !dismissedAt.isNullOrBlank() || isDismissedInFeed
 
     val isSelfPost: Boolean
         get() =

@@ -34,9 +34,9 @@ struct ExistingItemStateRow {
 use crate::domain::FeedType;
 use crate::{
     db::{
-        ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionLogView, ConsumptionStatus,
-        ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, Tag,
-        TagRepo, WriteTx,
+        ActivityAction, ActivityEntityType, BoardRepo, CatalogRepo, ConsumptionLogView,
+        ConsumptionStatus, ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch,
+        SyncRepo, Tag, TagRepo, WriteTx,
         entries_core::{
             self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
             EntryStateUpsert, resolve_dedup_entry_id,
@@ -912,6 +912,10 @@ impl ItemRepo<'_> {
         .await?;
 
         entries_core::touch_entry_sync_seq_in_tx(tx.conn(), id, now).await?;
+
+        if cur_inbox == InboxState::Dismissed && target_inbox == InboxState::Unread {
+            BoardRepo::clear_board_dismissals_for_entry_in_tx(tx, id, now).await?;
+        }
 
         if fav_changed {
             set_favorite_membership_in_tx(tx, id, target_favorite, now).await?;

@@ -965,7 +965,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
         metadata_json: '{}',
         fetched_at: snapIso,
       },
-      ...Array.from({ length: 30 }, (_, idx) => {
+      ...Array.from({ length: 31 }, (_, idx) => {
         const rank = idx + 3;
         const extId = String(40000 + rank);
         return {
@@ -987,6 +987,10 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       }),
     ];
 
+    const feedId = 'a11y-feed-systems-digest';
+    const feedUnreadEntryId = 'a11y-feed-entry-40005';
+    const feedDismissedEntryId = 'a11y-feed-entry-40033';
+
     const syncRes = await fetch(`${baseUrl}/api/v1/sync/peer`, {
       method: 'POST',
       headers: {
@@ -996,6 +1000,81 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       body: JSON.stringify({
         peer_id: 'a11y-seeder',
         since_seq: 0,
+        entries: [
+          {
+            id: feedId,
+            kind: 'publication',
+            title: 'Systems Digest',
+            url: 'https://stories.example.org/feed.xml',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0002-a11y-seeder`,
+            collection_spec: { role: 'feed' },
+            feed_source: {
+              feed_url: 'https://stories.example.org/feed.xml',
+              source_type: 'rss',
+              feed_title: 'Systems Digest',
+              poll_interval: 60,
+              is_active: true,
+              hlc: `${hlcMs}-0002-a11y-seeder`,
+            },
+          },
+          {
+            id: feedUnreadEntryId,
+            kind: 'article',
+            title: 'Ranked Engineering Story #5',
+            url: 'https://www.stories.example.org/post-5/?utm_source=rss',
+            summary: 'Subscribed feed version of story #5.',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0003-a11y-seeder`,
+            content: {
+              content_type: 'article',
+              content_html:
+                '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
+            },
+            state: {
+              inbox_state: 'unread',
+              progress: 0.42,
+              interaction_updated_at: snapIso,
+              hlc: `${hlcMs}-0003-a11y-seeder`,
+            },
+          },
+          {
+            id: feedDismissedEntryId,
+            kind: 'article',
+            title: 'Ranked Engineering Story #33',
+            url: 'https://stories.example.org/post-33',
+            summary: 'Dismissed in feed inbox before opening board.',
+            created_at: snapIso,
+            updated_at: snapIso,
+            hlc: `${hlcMs}-0004-a11y-seeder`,
+            content: {
+              content_type: 'article',
+              content_html: '<article><p>Dismissed in feed inbox.</p></article>',
+            },
+            state: {
+              inbox_state: 'dismissed',
+              progress: 0.0,
+              interaction_updated_at: snapIso,
+              hlc: `${hlcMs}-0004-a11y-seeder`,
+            },
+          },
+        ],
+        collection_entries: [
+          {
+            collection_id: feedId,
+            entry_id: feedUnreadEntryId,
+            added_at: snapIso,
+            hlc: `${hlcMs}-0005-a11y-seeder`,
+          },
+          {
+            collection_id: feedId,
+            entry_id: feedDismissedEntryId,
+            added_at: snapIso,
+            hlc: `${hlcMs}-0006-a11y-seeder`,
+          },
+        ],
         boards: [
           {
             id: '',
@@ -1039,6 +1118,10 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
     await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
     await expect(page.locator('.board-comments-link').first()).toContainText('38 comments');
+    const feedMatchedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');
+    await expect(feedMatchedRow).toHaveClass(/board-in-feed/);
+    await expect(feedMatchedRow.locator('.board-feed-pill')).toContainText('Systems Digest');
+    await expect(feedMatchedRow.locator('.board-meta-progress')).toContainText('42% read');
     await assertNoHorizontalOverflow('/boards (populated)');
     await assertAccessible(page, '/boards (populated light)');
 
@@ -1165,23 +1248,39 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await expect(reloadedFirstRow.locator('.inbox-star-btn')).toHaveAttribute('aria-pressed', 'true');
     await expect(reloadedFirstRow.locator('button[data-board-action="unqueue"]')).toContainText('In Queue');
 
-    // 6. Dismissed view passes axe WCAG AA & restoring last item reveals empty state cleanly
+    // 6. Dismissed view shows both board-dismissed and feed-dismissed stories, passes axe WCAG AA,
+    //    and restoring all dismissed stories reveals empty state cleanly
     await gotoAndAssertOk(
       page,
       baseUrl,
       `/boards/${boardId}?view=dismissed`,
       `/boards/${boardId}`
     );
-    const restoreBtn = page
-      .locator('#roche-board-list button[data-board-action="board-restore"]')
-      .first();
-    await expect(restoreBtn).toBeVisible();
+    await expect(
+      page.locator('#roche-board-list .board-row[data-external-id="40033"]')
+    ).toBeVisible();
+    const restoreBtns = page.locator('#roche-board-list button[data-board-action="board-restore"]');
+    await expect(restoreBtns).toHaveCount(2);
     await assertAccessible(page, '/boards (dismissed view)');
-    await restoreBtn.click();
+    await restoreBtns.first().click();
+    await expect(restoreBtns).toHaveCount(1);
+    await restoreBtns.first().click();
     await expect(page.locator('#roche-board-dismissed-empty')).toBeVisible();
     await assertAccessible(page, '/boards (dismissed empty after restore)');
 
-    // 7. On-demand Board Reader: Ask HN prose view + tailored PDF fallback card pass axe WCAG AA
+    // 7. Feed-backed board story routes directly to regular Reader with live HN discussion link
+    await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
+    const linkedStoryTitle = page.locator(
+      '#roche-board-list .board-row[data-external-id="40005"] .board-title'
+    );
+    await expect(linkedStoryTitle).toHaveAttribute('href', /^\/reader\/[^/?]+\?return_to=/);
+    await linkedStoryTitle.click();
+    await expect(page).toHaveURL(/\/reader\/[^/?]+/);
+    await expect(page.locator('.reader-prose')).toContainText('live Hacker News comments link');
+    await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (12 comments)');
+    await assertAccessible(page, '/reader (feed-backed entry with live board discussion)');
+
+    // 8. On-demand Board Reader: Ask HN prose view + tailored PDF fallback card pass axe WCAG AA
     await gotoAndAssertOk(
       page,
       baseUrl,

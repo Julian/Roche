@@ -63,6 +63,14 @@ pub(super) struct BoardItemsQuery {
 pub(super) struct DismissBoardItemParams {
     #[serde(default)]
     backfill_offset: Option<usize>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct UndismissBoardItemParams {
+    #[serde(default)]
+    url: Option<String>,
 }
 
 pub(super) async fn boards_list(
@@ -203,9 +211,15 @@ pub(super) async fn boards_item_dismiss(
     ProblemQuery(query): ProblemQuery<DismissBoardItemParams>,
     OptionalProblemJson(body_params): OptionalProblemJson<DismissBoardItemParams>,
 ) -> Result<Json<BoardDismissOutcome>, ApiError> {
+    let fallback_url = body_params.url.or(query.url);
     let outcome = service
         .boards()
-        .dismiss(&id, &external_id, body_params.backfill_offset.or(query.backfill_offset))
+        .dismiss(
+            &id,
+            &external_id,
+            body_params.backfill_offset.or(query.backfill_offset),
+            fallback_url.as_deref(),
+        )
         .await?;
     Ok(Json(outcome))
 }
@@ -213,8 +227,9 @@ pub(super) async fn boards_item_dismiss(
 pub(super) async fn boards_item_undismiss(
     State(service): State<Arc<RocheService>>,
     ProblemPath((id, external_id)): ProblemPath<(String, String)>,
+    OptionalProblemJson(body_params): OptionalProblemJson<UndismissBoardItemParams>,
 ) -> Result<Json<BoardItemState>, ApiError> {
-    let state = service.boards().undismiss(&id, &external_id).await?;
+    let state = service.boards().undismiss(&id, &external_id, body_params.url.as_deref()).await?;
     Ok(Json(state))
 }
 
@@ -604,5 +619,93 @@ mod tests {
         let (status, _) =
             send_json(&app, "GET", &format!("/api/v1/boards/{board_id}"), Some(&auth), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_regular_reader_exposes_live_hn_comments_for_feed_entry() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = TokenManager::new(db.auth()).create("boards-reader-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, MockBoardApiFetcher);
+
+        let feed_url = Url::parse("https://notes.example.com/rss.xml").unwrap();
+        let feed = db
+            .feeds()
+            .create(crate::db::FeedType::Rss, &feed_url, Some("Notes Blog"), None)
+            .await
+            .unwrap();
+        let article_url =
+            Url::parse("https://www.notes.example.com/essay/?utm_source=rss").unwrap();
+        let feed_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&feed.id),
+                title: "Essay on Systems",
+                url: &article_url,
+                author: Some("Bob"),
+                published_at: None,
+                summary: Some("An essay"),
+                content_type: crate::db::ContentType::Article,
+            })
+            .await
+            .unwrap();
+
+        let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![crate::db::BoardPollCandidate {
+                        external_id: "424242".to_owned(),
+                        rank: 1,
+                        title: "Essay on Systems".to_owned(),
+                        url: "https://notes.example.com/essay".to_owned(),
+                        discussion_url: Some(
+                            "https://news.ycombinator.com/item?id=424242".to_owned(),
+                        ),
+                        author: Some("bob".to_owned()),
+                        domain: Some("notes.example.com".to_owned()),
+                        published_at: None,
+                        score: Some(250),
+                        comment_count: Some(87),
+                        summary: None,
+                        self_text_html: None,
+                        metadata_json: "{}".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Regular reader endpoint for the pure RSS feed entry surfaces live HN comments!
+        let (status, reader_json) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/items/{}/reader", feed_item.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let discussions = reader_json["discussions"].as_array().unwrap();
+        assert_eq!(discussions.len(), 1);
+        assert_eq!(discussions[0]["label"], "Hacker News (87 comments)");
+        assert_eq!(discussions[0]["url"], "https://news.ycombinator.com/item?id=424242");
+
+        // Board items endpoint returns feed badge fields for the matching board story.
+        let (status, board_items_json) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let first = &board_items_json["items"][0];
+        assert_eq!(first["linked_entry_id"], feed_item.id);
+        assert_eq!(first["linked_feed_id"], feed.id);
+        assert_eq!(first["linked_feed_title"], "Notes Blog");
     }
 }

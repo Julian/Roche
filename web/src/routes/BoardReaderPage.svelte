@@ -54,7 +54,7 @@
   let discHref = $derived(safeHttpHref(item?.discussion_url));
   let hasProse = $derived(Boolean(data?.content_html));
   let isFinished = $derived(Boolean(item?.is_finished));
-  let isDismissed = $derived(Boolean(item?.dismissed_at));
+  let isDismissed = $derived(Boolean(item?.is_dismissed));
   let isStarred = $derived(Boolean(item?.is_favorite));
   let isInQueue = $derived(Boolean(item?.in_want_to_read));
   let linkedEntryId = $derived(item?.linked_entry_id ?? data?.view.linked_entry?.id ?? null);
@@ -432,7 +432,9 @@
               linked_entry_id: res.result.entry_id,
               is_finished: true,
               in_want_to_read: false,
+              is_dismissed: false,
               dismissed_at: null,
+              dismissed_in_feed: false,
             },
           },
         };
@@ -461,13 +463,27 @@
       if (isDismissed) {
         await api.post(
           `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/undismiss-view`,
+          { url: item.url },
         );
-        data = { ...data, view: { ...data.view, item: { ...item, dismissed_at: null } } };
+        data = {
+          ...data,
+          view: {
+            ...data.view,
+            item: {
+              ...item,
+              is_dismissed: false,
+              dismissed_at: null,
+              dismissed_in_feed: false,
+              linked_inbox_state:
+                item.linked_inbox_state === 'dismissed' ? 'unread' : item.linked_inbox_state,
+            },
+          },
+        };
         toast.show('Restored to board');
       } else {
         await api.post(
           `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/dismiss-view`,
-          {},
+          { url: item.url },
         );
         toast.show('Dismissed story');
         router.navigate(returnTo);

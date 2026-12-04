@@ -12,6 +12,7 @@ import androidx.room3.PrimaryKey
         [
             Index(value = ["kind", "mergedIntoId"]),
             Index(value = ["mergedIntoId"]),
+            Index(value = ["urlMatchKey"]),
             Index(value = ["updatedAt"]),
             Index(value = ["publishedAt", "createdAt"]),
             Index(value = ["createdAt"]),
@@ -34,6 +35,7 @@ data class EntryEntity(
     val updatedAt: String,
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
+    val urlMatchKey: String? = null,
 )
 
 @Entity(
@@ -392,6 +394,7 @@ data class BoardEntity(
         [
             Index(value = ["boardId", "rank"]),
             Index(value = ["url"]),
+            Index(value = ["urlMatchKey"]),
         ],
 )
 data class BoardItemEntity(
@@ -410,6 +413,7 @@ data class BoardItemEntity(
     val selfTextHtml: String? = null,
     val metadataJson: String = "{}",
     val fetchedAt: String,
+    val urlMatchKey: String? = null,
 )
 
 @Entity(

@@ -50,6 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -90,6 +93,7 @@ import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private const val BOARD_FRESHNESS_TICK_MS = 60_000L
@@ -548,7 +552,15 @@ private fun LazyListScope.boardStoryListItems(
             swipeToDismissEnabled = swipeEnabled,
             ultraDense = ultraDense,
             onOpenReader = {
-                onAction(MainAction.OpenBoardReader(boardId, item.externalId, item))
+                val linkedEntryId = item.linkedEntryId
+                if (item.isInFeed && !linkedEntryId.isNullOrBlank()) {
+                    if (!item.isSeen) {
+                        onAction(MainAction.MarkBoardItemSeen(boardId, item.externalId))
+                    }
+                    onAction(MainAction.OpenReader(linkedEntryId))
+                } else {
+                    onAction(MainAction.OpenBoardReader(boardId, item.externalId, item))
+                }
             },
             onOpenComments = onOpenExternalUrl,
             onToggleStar = {
@@ -573,9 +585,9 @@ private fun dispatchBoardDismissToggle(
 ) {
     val action =
         if (item.isDismissed) {
-            MainAction.UndismissBoardItem(boardId, item.externalId)
+            MainAction.UndismissBoardItem(boardId, item.externalId, itemUrl = item.url)
         } else {
-            MainAction.DismissBoardItem(boardId, item.externalId, item.title)
+            MainAction.DismissBoardItem(boardId, item.externalId, item.title, itemUrl = item.url)
         }
     onAction(action)
 }
@@ -997,11 +1009,24 @@ private fun BoardStoryRowSurface(
 ) {
     val colors = LocalRocheColors.current
     val topPadding = if (ultraDense) 7.dp else 10.dp
+    val feedTint = colors.accentBlue.copy(alpha = 0.06f)
+    val feedStripColor = colors.accentBlue.copy(alpha = 0.55f)
 
     Column(
         modifier =
             Modifier.fillMaxWidth()
                 .background(colors.background)
+                .then(if (item.isInFeed) Modifier.background(feedTint) else Modifier)
+                .drawWithContent {
+                    drawContent()
+                    if (item.isInFeed) {
+                        drawRect(
+                            color = feedStripColor,
+                            topLeft = Offset.Zero,
+                            size = Size(3.dp.toPx(), size.height),
+                        )
+                    }
+                }
                 .combinedClickable(
                     onClick = onOpenReader,
                     onLongClick = onOpenContextSheet,
@@ -1109,15 +1134,41 @@ private fun BoardStoryRankGutter(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoardStoryStatusBadgesRow(item: BoardItemView) {
-    if (!item.isFinished) return
+    val showProgress =
+        !item.isFinished && item.linkedReadProgress >= 0.03 && item.linkedReadProgress < 0.98
+    if (!item.isInFeed && !item.isFinished && !showProgress) return
     val colors = LocalRocheColors.current
-    RocheMetaPill(
-        text = "✓ Finished",
-        textColor = colors.accentVerdigris,
-        modifier = Modifier.testTag("board_badge_finished_${item.externalId}"),
-    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (item.isInFeed) {
+            val feedLabel = item.linkedFeedTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "In Feed"
+            RocheMetaPill(
+                text = feedLabel,
+                textColor = colors.accentBlue,
+                modifier = Modifier.testTag("board_badge_feed_${item.externalId}"),
+            )
+        }
+        if (item.isFinished) {
+            RocheMetaPill(
+                text = "✓ Finished",
+                textColor = colors.accentVerdigris,
+                modifier = Modifier.testTag("board_badge_finished_${item.externalId}"),
+            )
+        }
+        if (showProgress) {
+            val pct = (item.linkedReadProgress * 100.0).roundToInt()
+            RocheMetaPill(
+                text = "$pct% read",
+                textColor = colors.textSecondary,
+                modifier = Modifier.testTag("board_badge_progress_${item.externalId}"),
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

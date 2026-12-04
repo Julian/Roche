@@ -26,6 +26,7 @@ pub use auth::{AuthRepo, DeviceToken};
 pub use boards::{
     Board, BoardItem, BoardItemState, BoardItemView, BoardItemsSlice, BoardPollBatch,
     BoardPollCandidate, BoardPromoteAction, BoardPromoteContent, BoardPromoteOutcome, BoardRepo,
+    LiveBoardDiscussion,
 };
 pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,

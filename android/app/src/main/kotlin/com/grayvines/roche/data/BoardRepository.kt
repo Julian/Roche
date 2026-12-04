@@ -277,13 +277,18 @@ internal constructor(
         return changed
     }
 
-    suspend fun dismissBoardItem(boardId: String, externalId: String): Boolean {
+    suspend fun dismissBoardItem(
+        boardId: String,
+        externalId: String,
+        itemUrl: String? = null,
+    ): Boolean {
         val nodeId = syncManager.currentLocalPeerId()
         val changed = database.inWriteTx {
             dao.setBoardItemDismissedInTx(
                 boardId = boardId,
                 externalId = externalId,
                 dismissed = true,
+                fallbackUrl = itemUrl,
                 nodeId = nodeId,
             )
         }
@@ -293,13 +298,18 @@ internal constructor(
         return changed
     }
 
-    suspend fun undismissBoardItem(boardId: String, externalId: String): Boolean {
+    suspend fun undismissBoardItem(
+        boardId: String,
+        externalId: String,
+        itemUrl: String? = null,
+    ): Boolean {
         val nodeId = syncManager.currentLocalPeerId()
         val changed = database.inWriteTx {
             dao.setBoardItemDismissedInTx(
                 boardId = boardId,
                 externalId = externalId,
                 dismissed = false,
+                fallbackUrl = itemUrl,
                 nodeId = nodeId,
             )
         }

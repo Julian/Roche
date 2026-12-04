@@ -311,6 +311,12 @@ export interface BoardItemView {
   is_favorite: boolean;
   in_want_to_read: boolean;
   is_finished: boolean;
+  linked_feed_id?: string | null;
+  linked_feed_title?: string | null;
+  linked_feed_url?: string | null;
+  linked_inbox_state?: 'unread' | 'dismissed' | 'none' | null;
+  linked_read_progress?: number;
+  dismissed_in_feed?: boolean;
 }
 
 export interface BoardItemsPage {
