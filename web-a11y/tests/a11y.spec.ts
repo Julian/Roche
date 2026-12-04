@@ -23,6 +23,33 @@ const FORBIDDEN_SERVER_LOG_PATTERNS = [
   'Board poll failed',
 ] as const;
 
+async function flushCssTransitions(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        for (const anim of document.getAnimations()) {
+          if (anim instanceof CSSTransition) {
+            try {
+              anim.finish();
+            } catch {
+              // Ignore transitions whose timeline/effect cannot be synchronously finished.
+            }
+          }
+        }
+        void document.documentElement.offsetHeight;
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        requestAnimationFrame(done);
+        setTimeout(done, 100);
+      })
+  );
+}
+
 function resolveServerBinary(): string {
   if (process.env.ROCHE_SERVER_BIN) {
     return process.env.ROCHE_SERVER_BIN;
@@ -1151,14 +1178,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       'background-color',
       'rgb(33, 29, 24)'
     );
-    await page.evaluate(() =>
-      Promise.all(
-        document
-          .getAnimations()
-          .filter((a) => a instanceof CSSTransition)
-          .map((a) => a.finished.catch(() => undefined))
-      )
-    );
+    await flushCssTransitions(page);
     await assertAccessible(page, '/boards (populated dark)');
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
@@ -1170,14 +1190,7 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       'color',
       'rgb(124, 53, 18)'
     );
-    await page.evaluate(() =>
-      Promise.all(
-        document
-          .getAnimations()
-          .filter((a) => a instanceof CSSTransition)
-          .map((a) => a.finished.catch(() => undefined))
-      )
-    );
+    await flushCssTransitions(page);
 
     // 4. Instant dismiss + backfill of #31 + Undo, then concurrent double-dismiss backfilling #31 & #32
     const thirdRow = page.locator('#roche-board-list .board-row[data-external-id="40003"]');
