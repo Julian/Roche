@@ -97,6 +97,9 @@ internal class MainCatalogActionsDelegate(
                     action.moveFromCollectionId,
                 )
             is MainAction.CreateCustomCatalogList -> performCreateCustomList(action.title)
+            is MainAction.RenameCustomCatalogList ->
+                performRenameCustomList(action.collectionId, action.title)
+            is MainAction.DeleteCustomCatalogList -> performDeleteCustomList(action.collectionId)
             is MainAction.CompleteWantEntry ->
                 performCompleteWantEntry(action.entryId, action.rankImmediately)
             is MainAction.RemoveWantEntry ->
@@ -452,6 +455,33 @@ internal class MainCatalogActionsDelegate(
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not create list (${err.message ?: "error"})")
+            }
+    }
+
+    private suspend fun performRenameCustomList(collectionId: String, rawTitle: String) {
+        runSuspendCatching { host.repository.catalog.renameCustomList(collectionId, rawTitle) }
+            .onSuccess { cleanTitle ->
+                host.showStatusMessage("Renamed list to \"$cleanTitle\"")
+            }
+            .onFailure { err ->
+                host.showStatusMessage("Could not rename list (${err.message ?: "error"})")
+            }
+    }
+
+    private suspend fun performDeleteCustomList(collectionId: String) {
+        runSuspendCatching { host.repository.catalog.deleteCustomList(collectionId) }
+            .onSuccess { deletedTitle ->
+                host.updateTransient { current ->
+                    if (current.selectedCatalogCollectionId == collectionId) {
+                        current.copy(selectedCatalogCollectionId = null)
+                    } else {
+                        current
+                    }
+                }
+                host.showStatusMessage("Deleted list \"$deletedTitle\"")
+            }
+            .onFailure { err ->
+                host.showStatusMessage("Could not delete list (${err.message ?: "error"})")
             }
     }
 

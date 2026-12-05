@@ -3,10 +3,12 @@
 package com.grayvines.roche.ui.catalog
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
@@ -22,11 +25,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,15 +50,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
+import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -75,8 +85,8 @@ fun MediaCompanionScreen(
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
-    var showCreateListDialog by rememberSaveable { mutableStateOf(false) }
     val lists = state.catalog.lists
+    val overlays = rememberListsOverlayState(lists)
     val activeList =
         remember(lists, state.selectedCatalogCollectionId) {
             state.selectedCatalogCollectionId?.let { id ->
@@ -106,7 +116,7 @@ fun MediaCompanionScreen(
                 showBackToHome = activeList == null && state.isUnpinnedDestination(AppTab.LISTS),
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
-                onOpenCreateList = { showCreateListDialog = true },
+                onOpenCreateList = { overlays.showCreateListDialog = true },
                 onAction = onAction,
             )
         },
@@ -119,19 +129,12 @@ fun MediaCompanionScreen(
             listState = listState,
             overviewScrollState = overviewScrollState,
             onAction = onAction,
+            onLongPressList = { overlays.contextListId = it.collectionId },
             onOpenCollectionDraw = onOpenCollectionDraw,
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
-    if (showCreateListDialog) {
-        CreateCustomListDialog(
-            onDismiss = { showCreateListDialog = false },
-            onCreate = { title ->
-                showCreateListDialog = false
-                onAction(MainAction.CreateCustomCatalogList(title))
-            },
-        )
-    }
+    ListsManagementOverlays(lists = lists, overlays = overlays, onAction = onAction)
 }
 
 private fun resolveDetailTotalCount(
@@ -159,6 +162,7 @@ private fun MediaCompanionBody(
     listState: LazyListState,
     overviewScrollState: ScrollState,
     onAction: (MainAction) -> Unit,
+    onLongPressList: (CatalogListSummary) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -168,6 +172,7 @@ private fun MediaCompanionBody(
             overviewScrollState = overviewScrollState,
             onOpenList = { onAction(MainAction.SelectCatalogCollection(it)) },
             onRankList = { onAction(MainAction.StartRankingSession(it)) },
+            onLongPressList = onLongPressList,
         )
     } else {
         RankedListDetailPane(
@@ -239,6 +244,7 @@ private fun ListsOverviewPane(
     overviewScrollState: ScrollState,
     onOpenList: (String) -> Unit,
     onRankList: (String) -> Unit,
+    onLongPressList: (CatalogListSummary) -> Unit,
 ) {
     val manualLists =
         remember(lists) {
@@ -285,6 +291,7 @@ private fun ListsOverviewPane(
                 isWide = isWide,
                 onOpenList = onOpenList,
                 onRankList = onRankList,
+                onLongPressList = onLongPressList,
             )
             if (activeDynamic.isNotEmpty() || emptyDynamic.isNotEmpty()) {
                 MediaTypeOverviewSection(
@@ -305,6 +312,7 @@ private fun YourListsOverviewSection(
     isWide: Boolean,
     onOpenList: (String) -> Unit,
     onRankList: (String) -> Unit,
+    onLongPressList: (CatalogListSummary) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -331,6 +339,7 @@ private fun YourListsOverviewSection(
                 isWide = isWide,
                 onOpenList = onOpenList,
                 onRankList = onRankList,
+                onLongPressList = onLongPressList,
             )
         }
     }
@@ -390,6 +399,7 @@ private fun OverviewListCardGroup(
     isWide: Boolean,
     onOpenList: (String) -> Unit,
     onRankList: (String) -> Unit,
+    onLongPressList: ((CatalogListSummary) -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     RocheSurfaceCard {
@@ -397,30 +407,49 @@ private fun OverviewListCardGroup(
             if (idx > 0) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
+            val longPressAction =
+                if (onLongPressList != null && canManageCustomList(summary)) {
+                    { onLongPressList(summary) }
+                } else {
+                    null
+                }
             ListOverviewRow(
                 summary = summary,
                 showThumbs = isWide,
                 onOpen = { onOpenList(summary.collectionId) },
                 onRank = { onRankList(summary.collectionId) },
+                onLongPress = longPressAction,
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ListOverviewRow(
     summary: CatalogListSummary,
     showThumbs: Boolean,
     onOpen: () -> Unit,
     onRank: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
 ) {
     val previewThumbs = summary.previewThumbnails
+    val clickModifier =
+        if (onLongPress != null) {
+            Modifier.combinedClickable(
+                onClick = onOpen,
+                onLongClick = onLongPress,
+                onLongClickLabel = "List options",
+            )
+        } else {
+            Modifier.clickable(onClick = onOpen)
+        }
 
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .clickable(onClick = onOpen)
+                .then(clickModifier)
                 .semantics { role = Role.Button }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("list_overview_row_${summary.collectionId}"),
@@ -584,6 +613,216 @@ private fun EmptyDynamicListsGrid(
     }
 }
 
+internal fun canManageCustomList(list: CatalogListSummary): Boolean =
+    !list.isDynamic &&
+        list.role == CollectionRole.LIST &&
+        !list.isPriorityScoped &&
+        list.collectionId !in PROTECTED_SYSTEM_COLLECTION_IDS
+
+private class ListsOverlayState {
+    var showCreateListDialog by mutableStateOf(false)
+    var contextListId by mutableStateOf<String?>(null)
+    var renameListId by mutableStateOf<String?>(null)
+    var deleteListId by mutableStateOf<String?>(null)
+}
+
+@Composable
+private fun rememberListsOverlayState(lists: List<CatalogListSummary>): ListsOverlayState {
+    val state = remember { ListsOverlayState() }
+    LaunchedEffect(lists, state.contextListId, state.renameListId, state.deleteListId) {
+        val validIds = lists.mapTo(HashSet()) { it.collectionId }
+        if (state.contextListId != null && state.contextListId !in validIds) {
+            state.contextListId = null
+        }
+        if (state.renameListId != null && state.renameListId !in validIds) {
+            state.renameListId = null
+        }
+        if (state.deleteListId != null && state.deleteListId !in validIds) {
+            state.deleteListId = null
+        }
+    }
+    return state
+}
+
+@Composable
+private fun ListsManagementOverlays(
+    lists: List<CatalogListSummary>,
+    overlays: ListsOverlayState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (overlays.showCreateListDialog) {
+        CreateCustomListDialog(
+            onDismiss = { overlays.showCreateListDialog = false },
+            onCreate = { title ->
+                overlays.showCreateListDialog = false
+                onAction(MainAction.CreateCustomCatalogList(title))
+            },
+        )
+    }
+    val contextList =
+        overlays.contextListId?.let { id -> lists.firstOrNull { it.collectionId == id } }
+    if (contextList != null) {
+        ListContextActionSheet(
+            list = contextList,
+            onDismiss = { overlays.contextListId = null },
+            onRename = {
+                overlays.contextListId = null
+                overlays.renameListId = contextList.collectionId
+            },
+            onDelete = {
+                overlays.contextListId = null
+                overlays.deleteListId = contextList.collectionId
+            },
+        )
+    }
+    val renameList =
+        overlays.renameListId?.let { id -> lists.firstOrNull { it.collectionId == id } }
+    if (renameList != null) {
+        RenameCustomListDialog(
+            currentTitle = renameList.title,
+            onDismiss = { overlays.renameListId = null },
+            onRename = { newTitle ->
+                overlays.renameListId = null
+                onAction(MainAction.RenameCustomCatalogList(renameList.collectionId, newTitle))
+            },
+        )
+    }
+    val deleteList =
+        overlays.deleteListId?.let { id -> lists.firstOrNull { it.collectionId == id } }
+    if (deleteList != null) {
+        DeleteCustomListConfirmDialog(
+            listTitle = deleteList.title,
+            onDismiss = { overlays.deleteListId = null },
+            onConfirm = {
+                overlays.deleteListId = null
+                onAction(MainAction.DeleteCustomCatalogList(deleteList.collectionId))
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ListContextActionSheet(
+    list: CatalogListSummary,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val countNoun = if (list.entryCount == 1) "entry" else "entries"
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("list_context_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = list.title,
+                    color = colors.textPrimary,
+                    fontFamily = currentHeadlineFontFamily(),
+                    fontSize = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${formatIntegerCount(list.entryCount)} $countNoun",
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                )
+            }
+            RocheSheetActionCardGroup(
+                actions =
+                    listOf(
+                        RocheSheetActionSpec(
+                            label = "Rename List",
+                            onClick = onRename,
+                            modifier = Modifier.testTag("list_ctx_rename_btn"),
+                        ),
+                        RocheSheetActionSpec(
+                            label = "Delete List",
+                            textColor = colors.accentIndianRed,
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("list_ctx_delete_btn"),
+                        ),
+                    )
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun RenameCustomListDialog(
+    currentTitle: String,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var title by rememberSaveable(currentTitle) { mutableStateOf(currentTitle) }
+    val trimmed = title.trim()
+    val canSave = trimmed.isNotEmpty() && trimmed != currentTitle.trim()
+    RocheAlertDialog(
+        title = "Rename List",
+        onDismissRequest = onDismiss,
+        text = {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("List title") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("rename_list_title_field"),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (canSave) onRename(trimmed) },
+                enabled = canSave,
+                modifier = Modifier.testTag("rename_list_confirm_btn"),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(CANCEL_BUTTON_LABEL) } },
+    )
+}
+
+@Composable
+private fun DeleteCustomListConfirmDialog(
+    listTitle: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheAlertDialog(
+        title = "Delete list?",
+        onDismissRequest = onDismiss,
+        text = {
+            Text(
+                text =
+                    "Delete \"$listTitle\"? The list and its rankings will be removed, while entries stay in your catalog.",
+                color = colors.textSecondary,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("delete_list_confirm_btn"),
+            ) {
+                Text("Delete", color = colors.accentIndianRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(CANCEL_BUTTON_LABEL, color = colors.textSecondary)
+            }
+        },
+    )
+}
+
 @Composable
 private fun CreateCustomListDialog(
     onDismiss: () -> Unit,
@@ -611,12 +850,10 @@ private fun CreateCustomListDialog(
                 Text("Create")
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(CANCEL_BUTTON_LABEL) } },
     )
 }
+
+private const val CANCEL_BUTTON_LABEL = "Cancel"
 
 internal val LISTS_WIDE_BREAKPOINT = 480.dp
