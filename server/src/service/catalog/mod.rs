@@ -16,7 +16,7 @@ pub use self::{
     ep_cache::EpScoreCache,
     ranking::{EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow},
     song_dedup::{
-        SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
+        SongDedupGroupOutcome, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
         SongDeduplicationReport, SongMatchReason,
     },
 };

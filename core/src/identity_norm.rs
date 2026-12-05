@@ -237,6 +237,73 @@ pub fn normalize_wikipedia_identifier(raw: &str) -> String {
     decode_percent_utf8(raw).replace(' ', "_")
 }
 
+const fn is_combining_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+const fn fold_latin_char(ch: char) -> &'static str {
+    match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ý' | 'ÿ' | 'ŷ' => "y",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+        'ź' | 'ż' | 'ž' => "z",
+        'ł' | 'ĺ' | 'ļ' | 'ľ' => "l",
+        'ř' | 'ŕ' | 'ŗ' => "r",
+        'ď' | 'đ' | 'ð' => "d",
+        'ť' | 'ţ' | 'ŧ' | 'ț' => "t",
+        'ğ' | 'ĝ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'ĵ' => "j",
+        'ķ' => "k",
+        'ŵ' => "w",
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        _ => "",
+    }
+}
+
+/// Lowercases `raw` and folds Latin diacritics and ligatures into plain ASCII.
+///
+/// Strips Unicode combining diacritical marks (NFD), maps accented Latin characters and common
+/// ligatures (`ß` -> `"ss"`, `æ` -> `"ae"`, `œ` -> `"oe"`, `þ` -> `"th"`), and preserves
+/// non-Latin scripts and punctuation intact.
+#[must_use]
+pub fn fold_latin_diacritics_lowercase(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_combining_mark(ch) {
+            continue;
+        }
+        for lc in ch.to_lowercase() {
+            if is_combining_mark(lc) {
+                continue;
+            }
+            let folded = fold_latin_char(lc);
+            if folded.is_empty() {
+                out.push(lc);
+            } else {
+                out.push_str(folded);
+            }
+        }
+    }
+    out
+}
+
 /// Strips trailing bracketed/parenthesized edition suffixes (e.g. `(Deluxe Edition)`, `[2019 Remaster]`).
 ///
 /// Uses whole-word keyword matching while preserving distinct works like `(Live)`, `(Demos)`,
@@ -376,6 +443,42 @@ mod tests {
                 "recording"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn test_fold_latin_diacritics_lowercase() {
+        // Precomposed (NFC) Latin diacritics
+        assert_eq!(fold_latin_diacritics_lowercase("Beyoncé"), "beyonce");
+        assert_eq!(fold_latin_diacritics_lowercase("Sigur Rós"), "sigur ros");
+        assert_eq!(fold_latin_diacritics_lowercase("Motörhead"), "motorhead");
+        assert_eq!(fold_latin_diacritics_lowercase("Déjà Vu"), "deja vu");
+        assert_eq!(fold_latin_diacritics_lowercase("Dag Sjøberg"), "dag sjoberg");
+        assert_eq!(fold_latin_diacritics_lowercase("Marcel Böhme"), "marcel bohme");
+
+        // Decomposed (NFD) combining marks match NFC
+        assert_eq!(
+            fold_latin_diacritics_lowercase("Marcel Bo\u{0308}hme"),
+            fold_latin_diacritics_lowercase("Marcel Böhme")
+        );
+        assert_eq!(
+            fold_latin_diacritics_lowercase("De\u{0301}ja\u{0300} Vu"),
+            fold_latin_diacritics_lowercase("Déjà Vu")
+        );
+        // Turkish dotted capital I (`İ` lowercases to `i\u{0307}`)
+        assert_eq!(fold_latin_diacritics_lowercase("İSTANBUL"), "istanbul");
+
+        // Ligatures and special Latin letters
+        assert_eq!(fold_latin_diacritics_lowercase("Straße"), "strasse");
+        assert_eq!(fold_latin_diacritics_lowercase("Æther & Cœur"), "aether & coeur");
+        assert_eq!(fold_latin_diacritics_lowercase("Þór"), "thor");
+
+        // Non-Latin scripts and punctuation are preserved cleanly
+        assert_eq!(fold_latin_diacritics_lowercase("Кино — Группа крови"), "кино — группа крови");
+        assert_eq!(fold_latin_diacritics_lowercase("Αθήνα"), "αθήνα");
+        assert_eq!(
+            fold_latin_diacritics_lowercase("宇多田ヒカル (First Love)"),
+            "宇多田ヒカル (first love)"
         );
     }
 }

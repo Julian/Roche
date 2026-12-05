@@ -6,7 +6,8 @@ use std::{
 };
 
 use roche_core::identity_norm::{
-    is_valid_musicbrainz_uuid, normalize_isrc, strip_album_edition_suffix,
+    fold_latin_diacritics_lowercase, is_valid_musicbrainz_uuid, normalize_isrc,
+    strip_album_edition_suffix,
 };
 use serde_json::Value;
 use url::Url;
@@ -50,8 +51,8 @@ const REMASTER_CLAUSE_ALLOWED_WORDS: [&str; 15] = [
     "version",
 ];
 
-const FEATURE_PREFIXES: [&str; 4] = ["feat.", "feat ", "ft.", "ft "];
-const FEATURE_EXTRA_PREFIXES: [&str; 2] = ["featuring ", "with "];
+const FEATURE_DASH_PREFIXES: [&str; 5] = ["feat.", "feat ", "ft.", "ft ", "featuring "];
+const FEATURE_BRACKET_EXTRA_PREFIXES: [&str; 1] = ["with "];
 
 /// Typed fetch error distinguishing definitive 404 misses from retryable upstream/network errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,11 +158,15 @@ struct MbRecordingRecord {
 pub fn strip_song_remaster_suffix(title: &str) -> String {
     let mut cur = title.trim();
     loop {
-        if let Some(prefix) = strip_trailing_bracketed_remaster(cur) {
+        if let Some((prefix, inner)) = split_trailing_bracketed_clause(cur)
+            && is_pure_remaster_clause(inner)
+        {
             cur = prefix;
             continue;
         }
-        if let Some(prefix) = strip_trailing_dash_remaster(cur) {
+        if let Some((prefix, suffix)) = split_trailing_dash_clause(cur)
+            && is_pure_remaster_clause(suffix)
+        {
             cur = prefix;
             continue;
         }
@@ -176,13 +181,21 @@ pub fn has_song_remaster_suffix(title: &str) -> bool {
     strip_song_remaster_suffix(title).len() < title.trim().len()
 }
 
+/// Returns `true` when `title` carries a trailing benign edition qualifier.
+///
+/// Matches tags such as `(Album Version)`, `(LP Version)`, `(Explicit)`, or `(Clean)`,
+/// excluding featured-artist annotations and explicit remaster suffixes.
+#[must_use]
+pub fn has_benign_edition_suffix(title: &str) -> bool {
+    strip_song_candidate_suffixes_info(title).1
+}
+
 /// Produces a normalized `(primary_artist, base_title)` key used ONLY for grouping *candidate*
 /// duplicate songs prior to strict canonical Deezer/`MusicBrainz`/ISRC resolution.
 #[must_use]
 pub fn normalize_song_candidate_key(artist: &str, title: &str) -> Option<(String, String)> {
-    let artist_tokens = normalize_artist_tokens(artist);
-    let artist_norm = strip_leading_the(&artist_tokens).to_owned();
-    let stripped = strip_song_remaster_suffix(title);
+    let artist_norm = normalize_artist_component(artist);
+    let stripped = strip_song_candidate_suffixes(title);
     let title_norm = normalize_candidate_text(&stripped);
     (!artist_norm.is_empty() && !title_norm.is_empty()).then_some((artist_norm, title_norm))
 }
@@ -257,7 +270,7 @@ pub fn artists_compatible(expected_artist: &str, returned_artist: &str) -> bool 
 }
 
 /// Returns `true` when an upstream recording title matches the queried song title after stripping
-/// explicit remaster suffixes and trailing featured-artist annotations.
+/// explicit remaster suffixes, trailing featured-artist annotations, and benign edition tags.
 #[must_use]
 pub fn titles_compatible(query_title: &str, mb_title: &str) -> bool {
     let q_norm = normalize_title_for_match(query_title);
@@ -266,7 +279,9 @@ pub fn titles_compatible(query_title: &str, mb_title: &str) -> bool {
 }
 
 fn normalize_artist_component(raw: &str) -> String {
-    let norm = normalize_artist_tokens(raw);
+    let folded = fold_latin_diacritics_lowercase(raw);
+    let with_and = folded.replace('&', " and ");
+    let norm = normalize_artist_tokens(&with_and);
     strip_leading_the(&norm).to_owned()
 }
 
@@ -292,38 +307,90 @@ fn split_artist_collaborators(raw: &str) -> Vec<String> {
     normalized.split('\0').map(normalize_artist_component).filter(|s| !s.is_empty()).collect()
 }
 
-fn strip_trailing_feature_clause(title: &str) -> String {
+fn strip_song_candidate_suffixes_info(title: &str) -> (&str, bool) {
     let mut cur = title.trim();
-    while let Some(last_ch) = cur.chars().last() {
-        let open_ch = match last_ch {
-            ')' => '(',
-            ']' => '[',
-            _ => break,
-        };
-        let without_close = &cur[..cur.len() - last_ch.len_utf8()];
-        let Some(open_idx) = without_close.rfind(open_ch) else {
-            break;
-        };
-        let inner = without_close[open_idx + open_ch.len_utf8()..].trim();
-        let inner_lower = inner.to_ascii_lowercase();
-        let is_feat = FEATURE_PREFIXES.iter().any(|p| inner_lower.starts_with(p))
-            || FEATURE_EXTRA_PREFIXES.iter().any(|p| inner_lower.starts_with(p));
-        if !is_feat {
-            break;
+    let mut stripped_benign_edition = false;
+    loop {
+        if let Some((prefix, inner)) = split_trailing_bracketed_clause(cur) {
+            if is_pure_remaster_clause(inner) || is_feature_clause(inner, true) {
+                cur = prefix;
+                continue;
+            }
+            if is_benign_edition_clause(inner) {
+                cur = prefix;
+                stripped_benign_edition = true;
+                continue;
+            }
         }
-        let prefix = without_close[..open_idx].trim_end();
-        if prefix.is_empty() {
-            break;
+        if let Some((prefix, suffix)) = split_trailing_dash_clause(cur) {
+            if is_pure_remaster_clause(suffix) || is_feature_clause(suffix, false) {
+                cur = prefix;
+                continue;
+            }
+            if is_benign_edition_clause(suffix) {
+                cur = prefix;
+                stripped_benign_edition = true;
+                continue;
+            }
         }
-        cur = prefix;
+        break;
     }
-    cur.to_owned()
+    (cur, stripped_benign_edition)
+}
+
+fn strip_song_candidate_suffixes(title: &str) -> String {
+    strip_song_candidate_suffixes_info(title).0.to_owned()
+}
+
+fn is_feature_clause(clause: &str, allow_with: bool) -> bool {
+    let trimmed = clause.trim();
+    if !allow_with && trimmed.chars().any(|c| matches!(c, '(' | ')' | '[' | ']')) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = FEATURE_DASH_PREFIXES.iter().find_map(|p| lower.strip_prefix(p)).or_else(|| {
+        allow_with
+            .then(|| FEATURE_BRACKET_EXTRA_PREFIXES.iter().find_map(|p| lower.strip_prefix(p)))
+            .flatten()
+    });
+    let Some(after_prefix) = rest else {
+        return false;
+    };
+    if after_prefix.trim().is_empty() {
+        return false;
+    }
+    let mut markers = BTreeSet::new();
+    collect_version_markers_from_clause(trimmed, &mut markers);
+    markers.is_empty()
+}
+
+/// Matches benign edition suffixes such as `(Album Version)`, `(LP Version)`, `(Explicit)`, and
+/// `(Clean)`.
+///
+/// Explicit/clean variants are intentionally treated as benign edition tags for Roche's catalog
+/// model: when canonical ISRC/`MusicBrainz` resolution matches them, they unify into one song
+/// entry while `preferred_spotify_uri` opens the user's most-played version.
+fn is_benign_edition_clause(clause: &str) -> bool {
+    let norm = clause
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        norm.as_str(),
+        "album version"
+            | "lp version"
+            | "explicit"
+            | "explicit version"
+            | "clean"
+            | "clean version"
+    )
 }
 
 fn normalize_title_for_match(raw: &str) -> String {
-    let without_remaster = strip_song_remaster_suffix(raw);
-    let without_feat = strip_trailing_feature_clause(&without_remaster);
-    let base = normalize_candidate_text(&without_feat).replace(['\'', '"'], "");
+    let stripped = strip_song_candidate_suffixes(raw);
+    let base = normalize_candidate_text(&stripped).replace(['\'', '"'], "");
     base.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
@@ -401,7 +468,7 @@ fn is_ordinal_number(token: &str) -> bool {
     !num_part.is_empty() && num_part.len() <= 3 && num_part.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn strip_trailing_bracketed_remaster(cur: &str) -> Option<&str> {
+fn split_trailing_bracketed_clause(cur: &str) -> Option<(&str, &str)> {
     let last_ch = cur.chars().last()?;
     let open_ch = match last_ch {
         ')' => '(',
@@ -414,29 +481,28 @@ fn strip_trailing_bracketed_remaster(cur: &str) -> Option<&str> {
     if inner.chars().any(|c| matches!(c, '(' | ')' | '[' | ']')) {
         return None;
     }
-    if !is_pure_remaster_clause(inner) {
-        return None;
-    }
     let prefix = without_close[..open_idx].trim_end();
-    (!prefix.is_empty()).then_some(prefix)
+    (!prefix.is_empty()).then_some((prefix, inner.trim()))
 }
 
-fn strip_trailing_dash_remaster(cur: &str) -> Option<&str> {
-    for sep in [" - ", " – ", " — "] {
-        if let Some((prefix, suffix)) = cur.rsplit_once(sep) {
-            let trimmed_prefix = prefix.trim_end();
-            if !trimmed_prefix.is_empty() && is_pure_remaster_clause(suffix) {
-                return Some(trimmed_prefix);
-            }
-        }
-    }
-    None
+fn split_trailing_dash_clause(cur: &str) -> Option<(&str, &str)> {
+    [" - ", " – ", " — "]
+        .into_iter()
+        .filter_map(|sep| {
+            let idx = cur.rfind(sep)?;
+            let prefix = cur[..idx].trim_end();
+            let suffix = cur[idx + sep.len()..].trim();
+            (!prefix.is_empty() && !suffix.is_empty()).then_some((idx, prefix, suffix))
+        })
+        .max_by_key(|(idx, _, _)| *idx)
+        .map(|(_, prefix, suffix)| (prefix, suffix))
 }
 
 fn normalize_candidate_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let folded = fold_latin_diacritics_lowercase(raw.trim());
+    let mut out = String::with_capacity(folded.len());
     let mut prev_space = true;
-    for ch in raw.trim().chars() {
+    for ch in folded.chars() {
         let mapped = match ch {
             '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
             '\u{201C}' | '\u{201D}' => '"',
@@ -449,9 +515,7 @@ fn normalize_candidate_text(raw: &str) -> String {
                 prev_space = true;
             }
         } else {
-            for lower in mapped.to_lowercase() {
-                out.push(lower);
-            }
+            out.push(mapped);
             prev_space = false;
         }
     }
@@ -718,7 +782,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         let Some(artist) = query.primary_artist.map(str::trim).filter(|s| !s.is_empty()) else {
             return DeezerLookupResult::default();
         };
-        let base_title = strip_song_remaster_suffix(query.title);
+        let base_title = strip_song_candidate_suffixes(query.title);
         if base_title.is_empty() {
             return DeezerLookupResult::default();
         }
@@ -788,7 +852,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
 
         // 4. Direct `MusicBrainz` official recording search (cached per `(artist, base_title)`)
         let artist = query.primary_artist.map(str::trim).filter(|s| !s.is_empty())?;
-        let base_title = strip_song_remaster_suffix(query.title);
+        let base_title = strip_song_candidate_suffixes(query.title);
         if base_title.is_empty() {
             return None;
         }
@@ -1775,7 +1839,176 @@ mod tests {
         assert!(titles_compatible("Come Together - Remastered 2009", "Come Together"));
         assert!(titles_compatible("Don’t Stop Believin’", "Don't Stop Believin'"));
         assert!(titles_compatible("Get Lucky (feat. Pharrell Williams)", "Get Lucky"));
+        assert!(titles_compatible("Get Lucky - feat. Pharrell Williams", "Get Lucky"));
+        assert!(titles_compatible("Song (Album Version)", "Song"));
+        assert!(titles_compatible("Song (Explicit)", "Song"));
+        assert!(titles_compatible("Déjà Vu", "Deja Vu"));
+        assert!(artists_compatible("Beyoncé", "Beyonce"));
+        assert!(artists_compatible("Sigur Rós", "Sigur Ros"));
+        assert!(artists_compatible("Motörhead", "Motorhead"));
+        assert!(!titles_compatible("Something - With You", "Something"));
         assert!(!titles_compatible("My Unindexed Track", "My Track"));
+    }
+
+    #[test]
+    fn normalize_song_candidate_key_unifies_diacritics_ampersands_and_benign_suffixes() {
+        // Featured-artist clauses (bracketed and dash forms)
+        let get_lucky = normalize_song_candidate_key("Daft Punk", "Get Lucky");
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky (feat. Pharrell Williams)"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky [feat. Pharrell Williams]"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky (ft. Pharrell Williams)"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky (featuring Pharrell Williams)"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky (with Pharrell Williams)"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky - feat. Pharrell Williams"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky - ft. Pharrell Williams"),
+            get_lucky
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Daft Punk", "Get Lucky - featuring Pharrell Williams"),
+            get_lucky
+        );
+
+        // Benign edition tags (bracketed and dash forms, including stacked with remasters)
+        let base_song = normalize_song_candidate_key("Artist", "Song");
+        assert_eq!(normalize_song_candidate_key("Artist", "Song (Album Version)"), base_song);
+        assert_eq!(normalize_song_candidate_key("Artist", "Song (Explicit)"), base_song);
+        assert_eq!(normalize_song_candidate_key("Artist", "Song - LP Version"), base_song);
+        assert_eq!(normalize_song_candidate_key("Artist", "Song [Clean]"), base_song);
+        assert_eq!(normalize_song_candidate_key("Artist", "Song (Clean Version)"), base_song);
+        assert_eq!(normalize_song_candidate_key("Artist", "Song - Explicit Version"), base_song);
+        assert_eq!(
+            normalize_song_candidate_key("Artist", "Song (Album Version) - 2009 Remaster"),
+            base_song
+        );
+
+        // `&` vs `and` in artist keys
+        assert_eq!(
+            normalize_song_candidate_key("Simon & Garfunkel", "The Sound of Silence"),
+            normalize_song_candidate_key("Simon and Garfunkel", "The Sound of Silence")
+        );
+        assert_eq!(
+            normalize_song_candidate_key("A&B", "Track"),
+            normalize_song_candidate_key("A and B", "Track")
+        );
+
+        // Diacritic folding in artist and title (NFC + NFD)
+        assert_eq!(
+            normalize_song_candidate_key("Beyoncé", "Déjà Vu"),
+            normalize_song_candidate_key("Beyonce", "Deja Vu")
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Beyoncé", "De\u{0301}ja\u{0300} Vu"),
+            normalize_song_candidate_key("Beyonce", "Deja Vu")
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Sigur Rós", "Hoppípolla"),
+            normalize_song_candidate_key("Sigur Ros", "Hoppipolla")
+        );
+        assert_eq!(
+            normalize_song_candidate_key("Motörhead", "Ace of Spades"),
+            normalize_song_candidate_key("Motorhead", "Ace of Spades")
+        );
+    }
+
+    #[test]
+    fn normalize_song_candidate_key_never_collapses_distinct_versions() {
+        let base_song = normalize_song_candidate_key("Artist", "Song");
+        for distinct in [
+            "Song (Live)",
+            "Song - Live at Wembley",
+            "Song (Radio Edit)",
+            "Song - Single Version",
+            "Song (Acoustic)",
+            "Song (Remix)",
+            "Song (Mono)",
+            "Song (Demo)",
+            "Song (Instrumental)",
+            "Song (A Cappella)",
+            "Song (Extended)",
+            "Song (Taylor's Version)",
+            "Song (Slowed + Reverb)",
+            "Song (Explicit Radio Edit)",
+            "Song (Live / Explicit)",
+            "Song - feat. Guest (Live)",
+            "Song (feat. Guest Remix)",
+        ] {
+            assert_ne!(
+                normalize_song_candidate_key("Artist", distinct),
+                base_song,
+                "distinct version `{distinct}` must not collapse into base song key"
+            );
+        }
+
+        // Benign edition tags must not trigger false version markers
+        for benign in [
+            "Song (Explicit)",
+            "Song (Album Version)",
+            "Song - LP Version",
+            "Song [Clean]",
+            "Song (Clean Version)",
+            "Song - Explicit Version",
+        ] {
+            assert!(
+                song_version_markers(benign, None).is_empty(),
+                "benign edition tag `{benign}` must not produce version markers"
+            );
+        }
+    }
+
+    #[test]
+    fn has_benign_edition_suffix_and_exact_song_key_boundaries() {
+        assert!(has_benign_edition_suffix("Song (Album Version)"));
+        assert!(has_benign_edition_suffix("Song (Explicit)"));
+        assert!(has_benign_edition_suffix("Song - LP Version"));
+        assert!(has_benign_edition_suffix("Song [Clean]"));
+        assert!(has_benign_edition_suffix("Song (Clean Version)"));
+        assert!(has_benign_edition_suffix("Song - Explicit Version"));
+        assert!(has_benign_edition_suffix("Song (Album Version) - 2009 Remaster"));
+        assert!(has_benign_edition_suffix("Song (Live) (Explicit)"));
+
+        assert!(!has_benign_edition_suffix("Song"));
+        assert!(!has_benign_edition_suffix("Song (feat. Pharrell Williams)"));
+        assert!(!has_benign_edition_suffix("Song - feat. Pharrell Williams"));
+        assert!(!has_benign_edition_suffix("Song - 2009 Remaster"));
+        assert!(!has_benign_edition_suffix("Song (Live)"));
+        assert!(!has_benign_edition_suffix("Song (Explicit Radio Edit)"));
+
+        // Remaster helpers stay strictly for remasters
+        assert!(!has_song_remaster_suffix("Song (Album Version)"));
+        assert!(!has_song_remaster_suffix("Song (Explicit)"));
+        assert!(!has_song_remaster_suffix("Song (feat. Pharrell Williams)"));
+
+        // Exact song key remains strict (does not strip remaster, feature, or edition suffixes)
+        let creators = vec!["Artist".to_owned()];
+        let plain = normalize_exact_song_key(&creators, "Song");
+        let album_ver = normalize_exact_song_key(&creators, "Song (Album Version)");
+        let feat = normalize_exact_song_key(&creators, "Song (feat. X)");
+        let remaster = normalize_exact_song_key(&creators, "Song - 2009 Remaster");
+        assert_ne!(plain, album_ver);
+        assert_ne!(plain, feat);
+        assert_ne!(plain, remaster);
+        assert_ne!(album_ver, feat);
+        assert_ne!(album_ver, remaster);
+        assert_ne!(feat, remaster);
     }
 
     #[tokio::test]
