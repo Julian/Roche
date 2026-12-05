@@ -87,6 +87,7 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
@@ -124,7 +125,11 @@ fun BoardsTabContent(
                 activeStoryCount = stream.activeCount,
                 showBackToHome = state.isUnpinnedDestination(AppTab.BOARDS),
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-                onOpenSearch = { onAction(MainAction.OpenSearch) },
+                onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
+                onOpenBoardSettings =
+                    activeBoard?.let { board ->
+                        { onAction(MainAction.OpenEditBoardSheet(board.id)) }
+                    },
             )
         },
         subHeader =
@@ -214,15 +219,32 @@ private fun BoardsTopHeaderBar(
     activeStoryCount: Int,
     showBackToHome: Boolean,
     onBackToHome: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onAddBoard: () -> Unit,
+    onOpenBoardSettings: (() -> Unit)?,
 ) {
+    val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Boards",
         badgeText = activeBoard?.let { activeStoryCount.toString() },
         onBackToHome = onBackToHome.takeIf { showBackToHome },
-        onOpenSearch = onOpenSearch,
-        searchButtonTestTag = "boards_search_btn",
-    )
+    ) {
+        HeaderActionButton(
+            label = "+ Add",
+            horizontalPadding = 10.dp,
+            onClick = onAddBoard,
+            modifier = Modifier.testTag("board_selector_add_chip"),
+        )
+        if (onOpenBoardSettings != null) {
+            RocheIconActionButton(
+                contentDescription = "Board settings",
+                outlined = false,
+                onClick = onOpenBoardSettings,
+                modifier = Modifier.testTag("board_settings_btn"),
+            ) {
+                BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textSecondary, size = 17.dp)
+            }
+        }
+    }
 }
 
 @Composable
@@ -243,8 +265,6 @@ private fun BoardsSubHeaderSection(
             boards = boards,
             activeBoardId = activeBoard.id,
             onSelectBoard = { onAction(MainAction.SelectBoard(it)) },
-            onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
-            onOpenSettings = { onAction(MainAction.OpenEditBoardSheet(activeBoard.id)) },
         )
         HorizontalDivider(color = colors.border, thickness = 1.dp)
         BoardStreamControlBar(
@@ -271,55 +291,28 @@ private fun BoardSelectorStrip(
     boards: List<BoardSummary>,
     activeBoardId: String,
     onSelectBoard: (String) -> Unit,
-    onAddBoard: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, bottom = 2.dp),
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            boards.forEach { board ->
-                val prefix =
-                    when {
-                        board.isPaused -> "⏸ "
-                        board.hasPollError -> "⚠ "
-                        else -> ""
-                    }
-                FilterChipPill(
-                    label = "$prefix${board.title}",
-                    selected = board.id == activeBoardId,
-                    onClick = { onSelectBoard(board.id) },
-                    modifier = Modifier.testTag("board_chip_${board.id}"),
-                )
-            }
+        boards.forEach { board ->
+            val prefix =
+                when {
+                    board.isPaused -> "⏸ "
+                    board.hasPollError -> "⚠ "
+                    else -> ""
+                }
             FilterChipPill(
-                label = "+ Add",
-                selected = false,
-                onClick = onAddBoard,
-                role = Role.Button,
-                modifier = Modifier.testTag("board_selector_add_chip"),
+                label = "$prefix${board.title}",
+                selected = board.id == activeBoardId,
+                onClick = { onSelectBoard(board.id) },
+                modifier = Modifier.testTag("board_chip_${board.id}"),
             )
-        }
-        Box(
-            modifier =
-                Modifier.padding(horizontal = 4.dp)
-                    .width(1.dp)
-                    .height(22.dp)
-                    .background(colors.border)
-        )
-        RocheIconActionButton(
-            contentDescription = "Board settings",
-            outlined = false,
-            onClick = onOpenSettings,
-            modifier = Modifier.testTag("board_settings_btn"),
-        ) {
-            BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textSecondary, size = 17.dp)
         }
     }
 }
@@ -497,7 +490,7 @@ private fun BoardsStoryLazyColumn(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag("boards_story_list"),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(bottom = SINGLE_FAB_LIST_BOTTOM_PADDING),
     ) {
         boardStatusBannerItems(activeBoard = activeBoard, onAction = onAction)
         when {

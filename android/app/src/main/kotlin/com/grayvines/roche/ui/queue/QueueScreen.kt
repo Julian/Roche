@@ -60,6 +60,7 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
@@ -78,6 +79,18 @@ fun QueueTabContent(
     activeAudioEntryId: String? = null,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
+    val queues = state.catalog.wantQueues
+    val activeQueue =
+        remember(queues, state.selectedWantCollectionId) {
+            resolveActiveWantQueue(queues, state.selectedWantCollectionId)
+        }
+    val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
+    val prioritizeCollectionId =
+        activeQueue?.collectionId?.takeIf {
+            entries.size >= 2 ||
+                isWantQueueLoading(activeQueue, state.activeWantQueue) &&
+                    activeQueue.entryCount >= 2
+        }
     val inProgressNotInWant =
         remember(state.inProgressItems, state.catalog.wantEntryIds) {
             state.inProgressItems.count { it.entryId !in state.catalog.wantEntryIds }
@@ -92,13 +105,17 @@ fun QueueTabContent(
             QueueHeaderBar(
                 countBadge = countBadge,
                 showBackToHome = state.isUnpinnedDestination(AppTab.QUEUE),
+                prioritizeCollectionId = prioritizeCollectionId,
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-                onOpenSearch = { onAction(MainAction.OpenSearch) },
+                onPrioritize = { onAction(MainAction.StartRankingSession(it)) },
             )
         },
     ) {
         UnifiedQueuePane(
             state = state,
+            queues = queues,
+            activeQueue = activeQueue,
+            entries = entries,
             listState = listState,
             activeAudioEntryId = activeAudioEntryId,
             onAction = onAction,
@@ -111,37 +128,44 @@ fun QueueTabContent(
 private fun QueueHeaderBar(
     countBadge: Int,
     showBackToHome: Boolean,
+    prioritizeCollectionId: String?,
     onBackToHome: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onPrioritize: (String) -> Unit,
 ) {
     RocheTabTopHeader(
         title = "Queue",
         badgeText = countBadge.toString(),
         onBackToHome = onBackToHome.takeIf { showBackToHome },
-        onOpenSearch = onOpenSearch,
-        searchButtonTestTag = "queue_search_btn",
-    )
+    ) {
+        if (prioritizeCollectionId != null) {
+            HeaderActionButton(
+                label = "Prioritize",
+                style = RocheButtonStyle.PRIMARY,
+                horizontalPadding = 12.dp,
+                onClick = { onPrioritize(prioritizeCollectionId) },
+                modifier = Modifier.testTag("want_prioritize_btn"),
+            )
+        }
+    }
 }
 
 @Composable
+@Suppress("LongParameterList")
 private fun UnifiedQueuePane(
     state: MainUiState,
+    queues: List<CatalogListSummary>,
+    activeQueue: CatalogListSummary?,
+    entries: List<RankedCatalogEntry>,
     listState: LazyListState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val queues = state.catalog.wantQueues
     val inProgress = state.inProgressItems
     if (inProgress.isEmpty() && queues.all { it.entryCount == 0 }) {
         UnifiedQueueEmptyState(onAction = onAction)
         return
     }
-    val activeQueue =
-        remember(queues, state.selectedWantCollectionId) {
-            resolveActiveWantQueue(queues, state.selectedWantCollectionId)
-        }
-    val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
     val isLoadingQueue = isWantQueueLoading(activeQueue, state.activeWantQueue)
     val inProgressBadges = remember(inProgress) { buildInProgressBadgeMap(inProgress) }
 
@@ -250,7 +274,13 @@ private fun UnifiedQueueLazyList(
     val colors = LocalRocheColors.current
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding =
+            PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 12.dp,
+                bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
+            ),
         modifier = Modifier.fillMaxSize().testTag("queue_list"),
     ) {
         if (inProgress.isNotEmpty()) {
@@ -285,7 +315,6 @@ private fun UnifiedQueueLazyList(
                 colors = colors,
             )
         }
-        item(key = "want_bottom_spacer") { Spacer(modifier = Modifier.height(72.dp)) }
     }
 }
 
@@ -343,7 +372,6 @@ private fun LazyListScope.activeWantQueueItems(
         WantQueueSectionHeader(
             queue = activeQueue,
             hasEntries = entries.isNotEmpty(),
-            canPrioritize = entries.size >= 2,
             onAction = onAction,
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -524,7 +552,6 @@ private fun WantQueueLazyRowItem(
 private fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
-    canPrioritize: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -541,44 +568,30 @@ private fun WantQueueSectionHeader(
             letterSpacing = 0.8.sp,
             modifier = Modifier.semantics { heading() },
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (hasEntries) {
-                if (queue.collectionId == WANT_TO_READ_COLLECTION_ID) {
-                    TextButton(
-                        onClick = { onAction(MainAction.OpenAddSheet()) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier.testTag("want_to_read_add_url_btn"),
-                    ) {
-                        Text(text = "+ Add URL", color = colors.accentBlue, fontSize = 12.sp)
-                    }
-                } else {
-                    TextButton(
-                        onClick = {
-                            onAction(
-                                MainAction.OpenQuickLogSheet(
-                                    defaultToWant = true,
-                                    prefillKind = EntryKind.inferForCollection(queue),
-                                )
-                            )
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier.testTag("want_add_work_btn"),
-                    ) {
-                        Text(text = "+ Add", color = colors.accentBlue, fontSize = 12.sp)
-                    }
+        if (hasEntries) {
+            if (queue.collectionId == WANT_TO_READ_COLLECTION_ID) {
+                TextButton(
+                    onClick = { onAction(MainAction.OpenAddSheet()) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("want_to_read_add_url_btn"),
+                ) {
+                    Text(text = "+ Add URL", color = colors.accentBlue, fontSize = 12.sp)
                 }
-            }
-            if (canPrioritize) {
-                HeaderActionButton(
-                    label = "Prioritize",
-                    style = RocheButtonStyle.PRIMARY,
-                    horizontalPadding = 10.dp,
-                    onClick = { onAction(MainAction.StartRankingSession(queue.collectionId)) },
-                    modifier = Modifier.testTag("want_prioritize_btn"),
-                )
+            } else {
+                TextButton(
+                    onClick = {
+                        onAction(
+                            MainAction.OpenQuickLogSheet(
+                                defaultToWant = true,
+                                prefillKind = EntryKind.inferForCollection(queue),
+                            )
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("want_add_work_btn"),
+                ) {
+                    Text(text = "+ Add", color = colors.accentBlue, fontSize = 12.sp)
+                }
             }
         }
     }

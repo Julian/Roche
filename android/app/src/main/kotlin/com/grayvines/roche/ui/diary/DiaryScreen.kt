@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -48,6 +50,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
@@ -56,6 +59,7 @@ import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -166,15 +170,14 @@ private fun DiaryHeaderSection(
     DiaryTopHeaderBar(
         entryCount = diary.totalFilteredCount,
         showBackToHome = showBackToHome,
+        availableYears = diary.availableYears,
+        selectedYear = diary.yearFilter,
         onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        onSelectYear = { onAction(MainAction.SetDiaryYearFilter(it)) },
     )
     DiaryStatusFilterStrip(
         selectedStatus = diary.statusFilter,
         onSelectStatus = { onAction(MainAction.SetDiaryStatusFilter(it)) },
-        availableYears = diary.availableYears,
-        selectedYear = diary.yearFilter,
-        onSelectYear = { onAction(MainAction.SetDiaryYearFilter(it)) },
         selectedKindFilter = diary.kindFilter,
         nonSongKindCounts = diary.nonSongKindCounts,
         hasSongLogs = diary.hasSongLogs,
@@ -186,15 +189,89 @@ private fun DiaryHeaderSection(
 private fun DiaryTopHeaderBar(
     entryCount: Int,
     showBackToHome: Boolean,
+    availableYears: List<String>,
+    selectedYear: String?,
     onBackToHome: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onSelectYear: (String?) -> Unit,
 ) {
     RocheTabTopHeader(
         title = "Diary",
         badgeText = entryCount.toString(),
         onBackToHome = onBackToHome.takeIf { showBackToHome },
-        onOpenSearch = onOpenSearch,
-        searchButtonTestTag = "diary_search_btn",
+    ) {
+        if (availableYears.size >= 2) {
+            DiaryYearDropdownButton(
+                years = availableYears,
+                selectedYear = selectedYear,
+                onSelectYear = onSelectYear,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiaryYearDropdownButton(
+    years: List<String>,
+    selectedYear: String?,
+    onSelectYear: (String?) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val activeLabel = selectedYear ?: "All Years"
+    Box {
+        HeaderActionButton(
+            label = "$activeLabel ▾",
+            contentDescription = "Filter by year: $activeLabel",
+            horizontalPadding = 10.dp,
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("diary_year_picker_btn"),
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.surfaceElevated,
+        ) {
+            DiaryYearMenuOption(
+                label = "All Years",
+                selected = selectedYear == null,
+                testTag = "diary_year_all",
+                onClick = {
+                    expanded = false
+                    onSelectYear(null)
+                },
+            )
+            years.forEach { year ->
+                DiaryYearMenuOption(
+                    label = year,
+                    selected = selectedYear == year,
+                    testTag = "diary_year_$year",
+                    onClick = {
+                        expanded = false
+                        onSelectYear(year)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiaryYearMenuOption(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = if (selected) "✓ $label" else label,
+                color = if (selected) colors.accentBlue else colors.textPrimary,
+            )
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
     )
 }
 
@@ -203,9 +280,6 @@ private fun DiaryTopHeaderBar(
 private fun DiaryStatusFilterStrip(
     selectedStatus: ConsumptionStatus?,
     onSelectStatus: (ConsumptionStatus?) -> Unit,
-    availableYears: List<String>,
-    selectedYear: String?,
-    onSelectYear: (String?) -> Unit,
     selectedKindFilter: DiaryKindFilter,
     nonSongKindCounts: List<Pair<EntryKind, Int>>,
     hasSongLogs: Boolean,
@@ -255,13 +329,6 @@ private fun DiaryStatusFilterStrip(
             nonSongKindCounts = nonSongKindCounts,
             hasSongLogs = hasSongLogs,
             onSelectKindFilter = onSelectKindFilter,
-        )
-    }
-    if (availableYears.size >= 2) {
-        DiaryYearFilterStrip(
-            years = availableYears,
-            selectedYear = selectedYear,
-            onSelectYear = onSelectYear,
         )
     }
     HorizontalDivider(color = colors.border, thickness = 1.dp)
@@ -331,37 +398,6 @@ private fun DiaryKindFilterStrip(
 }
 
 @Composable
-private fun DiaryYearFilterStrip(
-    years: List<String>,
-    selectedYear: String?,
-    onSelectYear: (String?) -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RocheStripTab(
-            label = "All Years",
-            selected = selectedYear == null,
-            onClick = { onSelectYear(null) },
-            modifier = Modifier.testTag("diary_year_all"),
-        )
-        years.forEach { year ->
-            RocheStripTab(
-                label = year,
-                selected = selectedYear == year,
-                onClick = { onSelectYear(year) },
-                modifier = Modifier.testTag("diary_year_$year"),
-            )
-        }
-    }
-}
-
-@Composable
 private fun DiaryEmptyBody(
     hasAnyEntries: Boolean,
     onQuickLog: () -> Unit,
@@ -408,7 +444,13 @@ private fun DiaryMonthsList(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding =
+            PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 12.dp,
+                bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
+            ),
         modifier = Modifier.fillMaxSize(),
     ) {
         grouped.forEachIndexed { groupIdx, (monthKey, itemsInMonth) ->
@@ -445,7 +487,6 @@ private fun DiaryMonthsList(
                 )
             }
         }
-        item(key = "diary_bottom_spacer") { Spacer(modifier = Modifier.height(72.dp)) }
     }
 }
 

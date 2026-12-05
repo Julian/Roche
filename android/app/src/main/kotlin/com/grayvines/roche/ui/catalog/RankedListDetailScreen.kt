@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
@@ -58,6 +57,7 @@ import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
@@ -65,7 +65,6 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.sqrt
 
 @Composable
@@ -90,13 +89,6 @@ internal fun RankedListDetailPane(
         if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ListDetailSubHeader(
-            list = activeList,
-            canRank = effectiveTotalCount >= 2,
-            canEditManualList = canEditManualList,
-            onBack = { onAction(MainAction.SelectCatalogCollection(null)) },
-            onAction = onAction,
-        )
         if (tierCounts.isNotEmpty()) {
             ListTierFilterStrip(
                 totalCount = effectiveTotalCount,
@@ -137,46 +129,7 @@ internal fun RankedListDetailPane(
 }
 
 @Composable
-private fun ListDetailSubHeader(
-    list: CatalogListSummary,
-    canRank: Boolean,
-    canEditManualList: Boolean,
-    onBack: () -> Unit,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RocheIconActionButton(
-            contentDescription = "Back to Lists",
-            outlined = false,
-            onClick = onBack,
-            modifier = Modifier.testTag("lists_back_to_overview_btn"),
-        ) {
-            Text(text = "←", color = colors.accentBlue, fontSize = 18.sp)
-        }
-        Text(
-            text = list.title,
-            color = colors.textPrimary,
-            fontFamily = headlineFamily,
-            fontSize = 16.5.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        ListDetailHeaderActions(list, canRank, canEditManualList, onAction)
-    }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-}
-
-@Composable
-private fun ListDetailHeaderActions(
+internal fun ListDetailHeaderActions(
     list: CatalogListSummary,
     canRank: Boolean,
     canEditManualList: Boolean,
@@ -403,7 +356,13 @@ private fun RankedDetailLazyColumn(
     val rankedEntries = collectionState.entries
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding =
+            PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 12.dp,
+                bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
+            ),
         modifier = Modifier.fillMaxSize(),
     ) {
         if (activeDraw != null) {
@@ -447,7 +406,6 @@ private fun RankedDetailLazyColumn(
                 )
             }
         }
-        item(key = "ranked_bottom_spacer") { Spacer(modifier = Modifier.height(72.dp)) }
     }
 }
 

@@ -54,6 +54,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -109,21 +110,16 @@ fun HomeTabContent(
 @Composable
 private fun HomeTopHeaderBar(onAction: (MainAction) -> Unit) {
     val colors = LocalRocheColors.current
-    RocheTabTopHeader(
-        title = "Roche",
-        titleTrailingAction = {
-            RocheIconActionButton(
-                contentDescription = "Settings",
-                outlined = false,
-                onClick = { onAction(MainAction.SelectTab(AppTab.SETTINGS)) },
-                modifier = Modifier.testTag("home_spare_settings_btn"),
-            ) {
-                BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textMuted, size = 17.dp)
-            }
-        },
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
-        searchButtonTestTag = "home_search_btn",
-    )
+    RocheTabTopHeader(title = "Roche") {
+        RocheIconActionButton(
+            contentDescription = "Settings",
+            outlined = false,
+            onClick = { onAction(MainAction.SelectTab(AppTab.SETTINGS)) },
+            modifier = Modifier.testTag("home_spare_settings_btn"),
+        ) {
+            BottomTabIcon(tab = AppTab.SETTINGS, tint = colors.textSecondary, size = 17.dp)
+        }
+    }
 }
 
 @Composable
@@ -183,7 +179,12 @@ internal fun HomeScrollableGrid(
             onOpenExternalUrl = onOpenExternalUrl,
             onOpenCollectionDraw = onOpenCollectionDraw,
         )
-        Spacer(modifier = Modifier.fillMaxWidth().height(76.dp).testTag("home_bottom_spacer"))
+        Spacer(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .height(STACKED_FAB_LIST_BOTTOM_PADDING - 26.dp)
+                    .testTag("home_bottom_spacer")
+        )
     }
 }
 

@@ -24,6 +24,9 @@ import androidx.compose.ui.zIndex
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import kotlinx.coroutines.CancellationException
 
+internal val SINGLE_FAB_LIST_BOTTOM_PADDING = 88.dp
+internal val STACKED_FAB_LIST_BOTTOM_PADDING = 148.dp
+
 @Composable
 internal fun RocheTabTopHeader(
     title: String,
@@ -32,66 +35,18 @@ internal fun RocheTabTopHeader(
     onBackToHome: (() -> Unit)? = null,
     navigationAction: (@Composable () -> Unit)? = null,
     titleTrailingAction: (@Composable () -> Unit)? = null,
-    onOpenSearch: (() -> Unit)? = null,
-    searchButtonTestTag: String? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val resolvedNavAction =
         navigationAction ?: onBackToHome?.let { back -> { UnpinnedTabBackButton(onBack = back) } }
-    val trailingContent: (@Composable RowScope.() -> Unit)? =
-        if (content != null || onOpenSearch != null) {
-            {
-                content?.invoke(this)
-                if (onOpenSearch != null) {
-                    val colors = LocalRocheColors.current
-                    val searchMod =
-                        if (searchButtonTestTag != null) {
-                            Modifier.testTag(searchButtonTestTag)
-                        } else {
-                            Modifier
-                        }
-                    RocheIconActionButton(
-                        contentDescription = "Search",
-                        outlined = true,
-                        onClick = onOpenSearch,
-                        modifier = searchMod,
-                    ) {
-                        SearchIcon(tint = colors.textSecondary, size = 17.dp)
-                    }
-                }
-            }
-        } else {
-            null
-        }
     RocheTopHeader(
         title = title,
         modifier = modifier,
         badgeText = badgeText,
         navigationAction = resolvedNavAction,
         titleTrailingAction = titleTrailingAction,
-        content = trailingContent,
+        content = content,
     )
-}
-
-@Composable
-internal fun SyncHeaderActionButton(
-    isSyncing: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentDescription: String = "Sync",
-) {
-    val colors = LocalRocheColors.current
-    RocheIconActionButton(
-        contentDescription = contentDescription,
-        onClick = onClick,
-        modifier = modifier,
-    ) {
-        RefreshIcon(
-            tint = if (isSyncing) colors.accentBlue else colors.textSecondary,
-            size = 17.dp,
-            isSpinning = isSyncing,
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

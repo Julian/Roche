@@ -44,6 +44,7 @@ import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
@@ -78,13 +79,14 @@ fun OfflineTabContent(
             OfflineTopHeaderBar(
                 state = state,
                 count = offlineEntries.size,
+                playedCount = playedCount,
+                onRemovePlayed = { confirmRemovePlayed = true },
                 onAction = onAction,
             )
             if (offlineEntries.isNotEmpty() || state.totalOfflineCacheBytes > 0L) {
                 OfflineVaultSubHeader(
                     totalBytes = state.totalOfflineCacheBytes,
                     playedCount = playedCount,
-                    onRemovePlayed = { confirmRemovePlayed = true },
                 )
             }
         },
@@ -140,7 +142,7 @@ private fun OfflineVaultListBody(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
     ) {
         if (downloadingOnly.isNotEmpty()) {
             items(items = downloadingOnly, key = { "dl_${it.id}" }) { entry ->
@@ -204,6 +206,8 @@ private fun OfflineRemovePlayedDialog(
 private fun OfflineTopHeaderBar(
     state: MainUiState,
     count: Int,
+    playedCount: Int,
+    onRemovePlayed: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     RocheTabTopHeader(
@@ -215,16 +219,22 @@ private fun OfflineTopHeaderBar(
             } else {
                 null
             },
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
-        searchButtonTestTag = "offline_search_btn",
-    )
+    ) {
+        if (playedCount > 0) {
+            HeaderActionButton(
+                label = "Remove Played ($playedCount)",
+                horizontalPadding = 10.dp,
+                onClick = onRemovePlayed,
+                modifier = Modifier.testTag("offline_remove_played_btn"),
+            )
+        }
+    }
 }
 
 @Composable
 private fun OfflineVaultSubHeader(
     totalBytes: Long,
     playedCount: Int,
-    onRemovePlayed: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val sizeSummary = buildString {
@@ -249,16 +259,8 @@ private fun OfflineVaultSubHeader(
             fontSize = 11.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            modifier = Modifier.weight(1f),
         )
-        if (playedCount > 0) {
-            HeaderActionButton(
-                label = "Remove Played ($playedCount)",
-                horizontalPadding = 10.dp,
-                onClick = onRemovePlayed,
-                modifier = Modifier.testTag("offline_remove_played_btn"),
-            )
-        }
     }
     HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
