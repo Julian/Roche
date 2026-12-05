@@ -49,13 +49,14 @@ import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
@@ -116,7 +117,6 @@ fun DiaryScreen(
                 monthCounts = diary.monthCounts,
                 hasMore = diary.hasMore,
                 isLoadingMore = diary.isLoadingMore,
-                totalFilteredCount = diary.totalFilteredCount,
                 listState = listState,
                 onAction = onAction,
                 onEditLog = { editingLogId = it.id },
@@ -434,13 +434,19 @@ private fun DiaryMonthsList(
     monthCounts: Map<String, Int>,
     hasMore: Boolean,
     isLoadingMore: Boolean,
-    totalFilteredCount: Int,
     listState: LazyListState,
     onAction: (MainAction) -> Unit,
     onEditLog: (DiaryEntryItem) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val grouped = remember(diaryEntries) { diaryEntries.groupBy { it.monthKey }.entries.toList() }
+    AutoLoadMoreEffect(
+        listState = listState,
+        loadedCount = diaryEntries.size,
+        hasMore = hasMore,
+        isLoadingMore = isLoadingMore,
+        onLoadMore = { onAction(MainAction.LoadMoreDiary) },
+    )
 
     LazyColumn(
         state = listState,
@@ -477,14 +483,9 @@ private fun DiaryMonthsList(
                 )
             }
         }
-        if (hasMore) {
-            item(key = "diary_load_more") {
-                RocheLoadMoreFooter(
-                    remaining = (totalFilteredCount - diaryEntries.size).coerceAtLeast(0),
-                    isLoadingMore = isLoadingMore,
-                    onLoadMore = { onAction(MainAction.LoadMoreDiary) },
-                    buttonTestTag = "diary_load_more_btn",
-                )
+        if (isLoadingMore) {
+            item(key = "diary_loading_more") {
+                RocheLoadingMoreFooter(isLoadingMore = true)
             }
         }
     }

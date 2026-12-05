@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,8 +36,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,11 +76,12 @@ import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheLoadMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -84,6 +89,8 @@ import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 
 @Composable
 private fun rememberSearchOverlayComputed(
@@ -380,59 +387,94 @@ private fun SearchResultsList(
     val colors = LocalRocheColors.current
     val hasUpperSections =
         catalogMatches.isNotEmpty() || listMatches.isNotEmpty() || diaryMatches.isNotEmpty()
+    val lastCatalogIndex =
+        resolveCatalogEndIndex(
+            state.tags.isNotEmpty(),
+            listMatches.isNotEmpty(),
+            catalogMatches.size,
+        )
+    SearchCatalogAutoLoadEffect(
+        listState = listState,
+        loadedCount = catalogMatches.size,
+        lastCatalogIndex = lastCatalogIndex,
+        hasMore = catalogMatches.isNotEmpty() && catalogTotalCount > catalogMatches.size,
+        onShowMore = onShowMoreCatalog,
+    )
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag("search_results_list"),
         contentPadding = PaddingValues(bottom = 88.dp),
     ) {
         if (state.tags.isNotEmpty()) {
-            item(key = "search_tags_strip") {
-                SearchQuickTagStrip(state = state, onAction = onAction)
-            }
+            item(key = "search_tags_strip") { SearchQuickTagStrip(state, onAction) }
         }
         if (listMatches.isNotEmpty()) {
-            item(key = "search_lists_section") {
-                SearchListMatchesSection(lists = listMatches, onAction = onAction)
-            }
+            item(key = "search_lists_section") { SearchListMatchesSection(listMatches, onAction) }
         }
         if (catalogMatches.isNotEmpty()) {
-            item(key = "search_catalog_section") {
-                SearchCatalogMatchesSection(
-                    matches = catalogMatches,
-                    totalCount = catalogTotalCount,
-                    onShowMore = onShowMoreCatalog,
-                    onOpenEntry = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
-                    onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
-                )
-            }
+            searchCatalogMatchItems(
+                matches = catalogMatches,
+                totalCount = catalogTotalCount,
+                surfaceColor = colors.surface,
+                borderColor = colors.border,
+                onOpenEntry = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+                onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
+            )
         }
         if (diaryMatches.isNotEmpty()) {
             item(key = "search_diary_section") {
-                SearchDiaryMatchesSection(
-                    diaryMatches = diaryMatches,
-                    state = state,
-                    onAction = onAction,
-                )
+                SearchDiaryMatchesSection(diaryMatches, state, onAction)
             }
         }
-        if (results.isNotEmpty()) {
-            if (hasUpperSections) {
-                item(key = "search_inbox_section_head") {
-                    SearchSectionLabelRow(title = "Feed Inbox", count = results.size)
-                }
-            }
-            items(items = results, key = { it.id }) { entry ->
-                SearchInboxMatchRow(
-                    entry = entry,
-                    state = state,
-                    isCompactWidth = isCompactWidth,
-                    playingEntryId = playingEntryId,
-                    nextQueuedAudioEntryId = nextQueuedAudioEntryId,
-                    onAction = onAction,
-                )
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
+        searchInboxMatchItems(
+            results = results,
+            showHeader = hasUpperSections,
+            state = state,
+            isCompactWidth = isCompactWidth,
+            playingEntryId = playingEntryId,
+            nextQueuedAudioEntryId = nextQueuedAudioEntryId,
+            dividerColor = colors.border,
+            onAction = onAction,
+        )
+    }
+}
+
+private fun resolveCatalogEndIndex(
+    hasTags: Boolean,
+    hasLists: Boolean,
+    catalogSize: Int,
+): Int {
+    val offset = (if (hasTags) 1 else 0) + (if (hasLists) 1 else 0) + 1
+    return offset + catalogSize - 1
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.searchInboxMatchItems(
+    results: List<InboxEntry>,
+    showHeader: Boolean,
+    state: MainUiState,
+    isCompactWidth: Boolean,
+    playingEntryId: String?,
+    nextQueuedAudioEntryId: String?,
+    dividerColor: androidx.compose.ui.graphics.Color,
+    onAction: (MainAction) -> Unit,
+) {
+    if (results.isEmpty()) return
+    if (showHeader) {
+        item(key = "search_inbox_section_head") {
+            SearchSectionLabelRow(title = "Feed Inbox", count = results.size)
         }
+    }
+    items(items = results, key = { it.id }) { entry ->
+        SearchInboxMatchRow(
+            entry = entry,
+            state = state,
+            isCompactWidth = isCompactWidth,
+            playingEntryId = playingEntryId,
+            nextQueuedAudioEntryId = nextQueuedAudioEntryId,
+            onAction = onAction,
+        )
+        HorizontalDivider(color = dividerColor, thickness = 1.dp)
     }
 }
 
@@ -636,51 +678,79 @@ private fun SearchEmptyState(
 }
 
 @Composable
-private fun SearchCatalogMatchesSection(
+private fun SearchCatalogAutoLoadEffect(
+    listState: LazyListState,
+    loadedCount: Int,
+    lastCatalogIndex: Int,
+    hasMore: Boolean,
+    onShowMore: (() -> Unit)?,
+) {
+    val currentOnShowMore by rememberUpdatedState(onShowMore)
+    LaunchedEffect(listState, loadedCount, lastCatalogIndex, hasMore) {
+        if (hasMore && loadedCount > 0) {
+            snapshotFlow {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                shouldAutoLoadMore(
+                    lastVisibleIndex = lastVisible,
+                    totalItemsCount = lastCatalogIndex + 1,
+                    hasMore = hasMore,
+                    isLoadingMore = false,
+                )
+            }
+                .distinctUntilChanged()
+                .first { it }
+            currentOnShowMore?.invoke()
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.searchCatalogMatchItems(
     matches: List<CatalogSearchEntryMatch>,
     totalCount: Int,
-    onShowMore: (() -> Unit)?,
+    surfaceColor: androidx.compose.ui.graphics.Color,
+    borderColor: androidx.compose.ui.graphics.Color,
     onOpenEntry: (String) -> Unit,
     onLongPressEntry: (CatalogSearchEntryMatch) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val isTruncated = totalCount > matches.size
     val countLabel =
-        if (isTruncated) {
-            "Showing ${matches.size} of $totalCount"
-        } else {
-            totalCount.toString()
+        if (isTruncated) "Showing ${matches.size} of $totalCount" else totalCount.toString()
+    item(key = "search_catalog_head") {
+        Box(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 7.dp)
+        ) {
+            SearchSectionLabelRow(
+                title = "Catalog",
+                countLabel = countLabel,
+                horizontalPadding = 0.dp,
+            )
         }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        SearchSectionLabelRow(
-            title = "Catalog",
-            countLabel = countLabel,
-            horizontalPadding = 2.dp,
-        )
-        RocheSurfaceCard {
-            matches.forEachIndexed { idx, match ->
-                if (idx > 0) {
-                    HorizontalDivider(color = colors.border, thickness = 1.dp)
-                }
-                SearchCatalogMatchRow(
-                    match = match,
-                    onClick = { onOpenEntry(match.entry.id) },
-                    onLongClick = { onLongPressEntry(match) },
-                )
+    }
+    itemsIndexed(items = matches, key = { _, match -> "search_catalog_${match.entry.id}" }) {
+        idx,
+        match ->
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .lazyGroupedCardRow(
+                        isFirst = idx == 0,
+                        isLast = idx == matches.lastIndex,
+                        surfaceColor = surfaceColor,
+                        borderColor = borderColor,
+                    )
+        ) {
+            if (idx > 0) {
+                HorizontalDivider(color = borderColor, thickness = 1.dp)
             }
-            if (isTruncated && onShowMore != null) {
-                RocheLoadMoreFooter(
-                    remaining = (totalCount - matches.size).coerceAtLeast(0),
-                    onLoadMore = onShowMore,
-                    actionLabel = "Show more",
-                    buttonTestTag = "search_catalog_show_more_btn",
-                    showTopDivider = true,
-                    fontSize = 12.5.sp,
-                )
-            }
+            SearchCatalogMatchRow(
+                match = match,
+                onClick = { onOpenEntry(match.entry.id) },
+                onLongClick = { onLongPressEntry(match) },
+            )
         }
     }
 }

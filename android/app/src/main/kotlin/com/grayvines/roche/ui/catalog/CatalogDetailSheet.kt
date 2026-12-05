@@ -66,9 +66,10 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.ScrollStateAutoLoadMoreEffect
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.diary.DiaryEditLogDialogHost
@@ -186,6 +187,13 @@ private fun CatalogDetailModalBody(
             onAction(MainAction.CloseCatalogDetailSheet)
         }
     }
+    ScrollStateAutoLoadMoreEffect(
+        scrollState = scrollState,
+        loadedCount = model.diaryLogs.size,
+        hasMore = model.hasMoreDiaryLogs,
+        isLoadingMore = model.isLoadingDiaryLogs,
+        onLoadMore = { onAction(MainAction.LoadMoreCatalogDetailLogs) },
+    )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val isWide = maxWidth >= CATALOG_DETAIL_WIDE_BREAKPOINT
         val horizontalPad = if (isWide) 20.dp else 16.dp
@@ -659,7 +667,6 @@ internal fun CatalogDiarySection(
     entry: CatalogEntryItem,
     logs: List<DiaryEntryItem>,
     totalCount: Int,
-    hasMore: Boolean,
     isLoading: Boolean = false,
     onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
@@ -685,24 +692,17 @@ internal fun CatalogDiarySection(
         RocheSurfaceCard {
             CatalogDiaryCardBody(
                 logs = logs,
-                totalCount = totalCount,
-                hasMore = hasMore,
                 isLoading = isLoading,
-                onAction = onAction,
                 onEditDiaryLog = onEditDiaryLog,
             )
         }
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun CatalogDiaryCardBody(
     logs: List<DiaryEntryItem>,
-    totalCount: Int,
-    hasMore: Boolean,
     isLoading: Boolean,
-    onAction: (MainAction) -> Unit,
     onEditDiaryLog: (DiaryEntryItem) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -721,16 +721,7 @@ private fun CatalogDiaryCardBody(
         }
         CatalogDiaryHistoryRow(log = log, onEdit = { onEditDiaryLog(log) })
     }
-    if (hasMore) {
-        RocheLoadMoreFooter(
-            remaining = (totalCount - logs.size).coerceAtLeast(0),
-            onLoadMore = { onAction(MainAction.LoadMoreCatalogDetailLogs) },
-            actionLabel = "Show more",
-            buttonTestTag = "catalog_detail_logs_load_more_btn",
-            showTopDivider = true,
-            fontSize = 12.sp,
-        )
-    }
+    RocheLoadingMoreFooter(isLoadingMore = isLoading, showTopDivider = true)
 }
 
 @Composable

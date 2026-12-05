@@ -49,13 +49,14 @@ import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
@@ -354,6 +355,13 @@ private fun RankedDetailLazyColumn(
 ) {
     val colors = LocalRocheColors.current
     val rankedEntries = collectionState.entries
+    AutoLoadMoreEffect(
+        listState = listState,
+        loadedCount = rankedEntries.size,
+        hasMore = collectionState.hasMore,
+        isLoadingMore = collectionState.isLoadingMore,
+        onLoadMore = { onAction(MainAction.LoadMoreCatalogCollection) },
+    )
     LazyColumn(
         state = listState,
         contentPadding =
@@ -394,16 +402,9 @@ private fun RankedDetailLazyColumn(
                 colors = colors,
             )
         }
-        if (collectionState.hasMore) {
-            item(key = "lists_load_more") {
-                val remaining =
-                    (collectionState.filteredTotalCount - rankedEntries.size).coerceAtLeast(0)
-                RocheLoadMoreFooter(
-                    remaining = remaining,
-                    isLoadingMore = collectionState.isLoadingMore,
-                    onLoadMore = { onAction(MainAction.LoadMoreCatalogCollection) },
-                    buttonTestTag = "lists_load_more_btn",
-                )
+        if (collectionState.isLoadingMore) {
+            item(key = "lists_loading_more") {
+                RocheLoadingMoreFooter(isLoadingMore = true)
             }
         }
     }
