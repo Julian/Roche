@@ -15,7 +15,10 @@ pub use self::{
     cluster::{ClusterSelectFilter, RankSessionSelection},
     ep_cache::EpScoreCache,
     ranking::{EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow},
-    song_dedup::{SongDedupMemberSummary, SongDeduplicationOptions, SongDeduplicationReport},
+    song_dedup::{
+        SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
+        SongDeduplicationReport,
+    },
 };
 use super::AppError;
 use crate::{

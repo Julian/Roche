@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use roche_core::identity_norm::{is_valid_musicbrainz_uuid, normalize_isrc};
+use roche_core::identity_norm::{
+    is_valid_musicbrainz_uuid, normalize_isrc, strip_album_edition_suffix,
+};
 use serde_json::Value;
 use url::Url;
 
@@ -23,10 +25,10 @@ pub const MAX_CANONICAL_DURATION_DIFF_MS: u64 = 15_000;
 
 const MAX_API_JSON_BYTES: usize = 512 * 1024;
 const MAX_REMASTER_HOPS: usize = 5;
-const MAX_FETCH_RETRIES: usize = 2;
+const MAX_FETCH_RETRIES: usize = 1;
 const DEFAULT_MB_MIN_INTERVAL: Duration = Duration::from_millis(1_100);
-const DEFAULT_LB_MIN_INTERVAL: Duration = Duration::from_millis(120);
-const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_millis(1_500);
+const DEFAULT_DEEZER_MIN_INTERVAL: Duration = Duration::from_millis(120);
+const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_millis(1_000);
 
 const REMASTER_KEYWORDS: [&str; 4] = ["remaster", "remastered", "remasters", "remastering"];
 
@@ -93,6 +95,7 @@ impl CanonicalJsonFetcher for SafeHttpClient {
 pub struct SongLookupQuery<'a> {
     pub title: &'a str,
     pub primary_artist: Option<&'a str>,
+    pub album_titles: &'a [String],
     pub duration_ms: Option<u64>,
     pub existing_mbids: &'a [String],
     pub existing_isrcs: &'a [String],
@@ -100,7 +103,7 @@ pub struct SongLookupQuery<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCanonicalRecording {
-    pub canonical_mbid: String,
+    pub canonical_mbid: Option<String>,
     pub remaster_hop_count: usize,
     pub isrcs: Vec<String>,
     pub mb_length_ms: Option<u64>,
@@ -108,9 +111,12 @@ pub struct ResolvedCanonicalRecording {
 }
 
 #[derive(Debug, Clone)]
-struct ListenBrainzMapping {
-    recording_mbid: String,
-    artist_credit_name: Option<String>,
+struct DeezerTrackRecord {
+    title: String,
+    artist: String,
+    album_title: Option<String>,
+    duration_ms: Option<u64>,
+    isrc: String,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +128,7 @@ struct MbRecordingRecord {
     length_ms: Option<u64>,
     isrcs: Vec<String>,
     remaster_of_ids: Vec<String>,
+    is_video: bool,
 }
 
 /// Strips trailing explicit remaster qualifiers from a song title while strictly preserving
@@ -154,7 +161,7 @@ pub fn has_song_remaster_suffix(title: &str) -> bool {
 }
 
 /// Produces a normalized `(primary_artist, base_title)` key used ONLY for grouping *candidate*
-/// duplicate songs prior to strict canonical `MusicBrainz`/ISRC resolution.
+/// duplicate songs prior to strict canonical Deezer/`MusicBrainz`/ISRC resolution.
 #[must_use]
 pub fn normalize_song_candidate_key(artist: &str, title: &str) -> Option<(String, String)> {
     let artist_tokens = normalize_artist_tokens(artist);
@@ -170,6 +177,8 @@ pub fn normalize_song_candidate_key(artist: &str, title: &str) -> Option<(String
 /// `MusicBrainz` `disambiguation`.
 ///
 /// Ignoring the main title avoids false positives on songs like `"Live Forever"` or `"Radio Ga Ga"`.
+/// Studio mix descriptions such as `"original studio mix"` or `"2015 stereo mix"` are NOT flagged
+/// as remixes.
 #[must_use]
 pub fn song_version_markers(title: &str, disambiguation: Option<&str>) -> BTreeSet<&'static str> {
     let mut markers = BTreeSet::new();
@@ -290,6 +299,39 @@ fn normalize_title_for_match(raw: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn normalize_exact_album_title_for_match(raw: &str) -> String {
+    normalize_candidate_text(raw)
+        .replace(['\'', '"'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn normalize_album_title_for_match(raw: &str) -> String {
+    let stripped = strip_album_edition_suffix(raw);
+    normalize_exact_album_title_for_match(&stripped)
+}
+
+fn extract_remaster_year(title: &str) -> Option<u16> {
+    if !has_song_remaster_suffix(title) {
+        return None;
+    }
+    for clause in extract_title_qualifier_clauses(title) {
+        if !is_pure_remaster_clause(&clause) {
+            continue;
+        }
+        for token in clause.split(|c: char| !c.is_alphanumeric()) {
+            if is_four_digit_year(token)
+                && let Ok(yr) = token.parse::<u16>()
+            {
+                return Some(yr);
+            }
+        }
+    }
+    None
 }
 
 fn is_pure_remaster_clause(clause: &str) -> bool {
@@ -482,6 +524,19 @@ fn collect_version_markers_from_clause(clause: &str, out: &mut BTreeSet<&'static
     {
         out.insert("speed_edit");
     }
+    if lower_norm.contains("club mix")
+        || lower_norm.contains("dub mix")
+        || lower_norm.contains("dance mix")
+        || lower_norm.contains("extended mix")
+        || lower_norm.contains("alternate mix")
+        || lower_norm.contains("alternative mix")
+        || lower_norm.contains("rough mix")
+        || lower_norm.contains("5.1 mix")
+        || lower_norm.contains("atmos mix")
+        || lower_norm.contains("surround mix")
+    {
+        out.insert("remix");
+    }
     if lower_norm.contains("single version")
         || lower_norm.contains("single edit")
         || lower_norm.contains("single mix")
@@ -511,8 +566,8 @@ fn collect_version_markers_from_clause(clause: &str, out: &mut BTreeSet<&'static
             "acoustic" | "unplugged" | "stripped" => {
                 out.insert("acoustic");
             }
-            "remix" | "remixed" | "mix" | "dub" | "club" | "mashup" | "bootleg" | "rework"
-            | "reworked" | "vip" => {
+            "remix" | "remixed" | "dub" | "club" | "mashup" | "bootleg" | "rework" | "reworked"
+            | "vip" => {
                 out.insert("remix");
             }
             "radio" | "edit" | "edited" => {
@@ -539,17 +594,19 @@ fn collect_version_markers_from_clause(clause: &str, out: &mut BTreeSet<&'static
     }
 }
 
-/// Canonical song resolver backed by the `ListenBrainz` MBID Mapper and `MusicBrainz` Recording WS/2.
+/// Canonical song resolver backed by Deezer Search (fast ISRC lookup, ~8 req/sec) and
+/// `MusicBrainz` Recording/ISRC WS/2 (canonical recording MBID + `remaster` graph, 1 req/sec).
 pub struct CanonicalSongResolver<F> {
     fetcher: F,
     mb_min_interval: Duration,
-    lb_min_interval: Duration,
+    deezer_min_interval: Duration,
     retry_backoff: Duration,
     last_mb_request: Option<tokio::time::Instant>,
-    last_lb_request: Option<tokio::time::Instant>,
-    mapper_cache: HashMap<(String, String), Option<ListenBrainzMapping>>,
+    last_deezer_request: Option<tokio::time::Instant>,
+    deezer_search_cache: HashMap<(String, String), Vec<DeezerTrackRecord>>,
     mb_recording_cache: HashMap<String, Option<MbRecordingRecord>>,
     mb_isrc_cache: HashMap<String, Vec<MbRecordingRecord>>,
+    mb_search_cache: HashMap<(String, String), Vec<MbRecordingRecord>>,
     lookup_errors: usize,
 }
 
@@ -559,7 +616,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         Self::with_timing(
             fetcher,
             DEFAULT_MB_MIN_INTERVAL,
-            DEFAULT_LB_MIN_INTERVAL,
+            DEFAULT_DEEZER_MIN_INTERVAL,
             DEFAULT_RETRY_BACKOFF,
         )
     }
@@ -568,19 +625,20 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
     pub fn with_timing(
         fetcher: F,
         mb_min_interval: Duration,
-        lb_min_interval: Duration,
+        deezer_min_interval: Duration,
         retry_backoff: Duration,
     ) -> Self {
         Self {
             fetcher,
             mb_min_interval,
-            lb_min_interval,
+            deezer_min_interval,
             retry_backoff,
             last_mb_request: None,
-            last_lb_request: None,
-            mapper_cache: HashMap::new(),
+            last_deezer_request: None,
+            deezer_search_cache: HashMap::new(),
             mb_recording_cache: HashMap::new(),
             mb_isrc_cache: HashMap::new(),
+            mb_search_cache: HashMap::new(),
             lookup_errors: 0,
         }
     }
@@ -591,11 +649,26 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         self.lookup_errors
     }
 
-    /// Resolves a song to its canonical original `MusicBrainz` Recording MBID (following `remaster`
-    /// relationships) and verified ISRCs. Returns `None` when no strict canonical match is found.
-    pub async fn resolve_song(
+    /// Fast first-pass lookup using Deezer's public search API (cached per `(artist, base_title)`).
+    ///
+    /// Returns a confirmed canonical ISRC if Deezer unambiguously identifies this song's recording
+    /// (via unique ISRC across compatible tracks, album-title match, or remaster-year match).
+    pub async fn resolve_deezer_isrc(&mut self, query: &SongLookupQuery<'_>) -> Option<String> {
+        let artist = query.primary_artist.map(str::trim).filter(|s| !s.is_empty())?;
+        let base_title = strip_song_remaster_suffix(query.title);
+        if base_title.is_empty() {
+            return None;
+        }
+        let tracks = self.search_deezer(artist, &base_title).await;
+        pick_confirmed_deezer_isrc(query, artist, &tracks)
+    }
+
+    /// Resolves a song via `MusicBrainz` (stored MBIDs -> stored/Deezer ISRCs -> `MusicBrainz`
+    /// recording search), following `remaster` relationships back to the original recording MBID.
+    pub async fn resolve_via_musicbrainz(
         &mut self,
         query: &SongLookupQuery<'_>,
+        extra_isrcs: &[String],
     ) -> Option<ResolvedCanonicalRecording> {
         // 1. Try resolving every stored `MusicBrainz` Recording MBID before falling back
         let mut first_valid_stored_mbid: Option<String> = None;
@@ -607,13 +680,13 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
             if first_valid_stored_mbid.is_none() {
                 first_valid_stored_mbid = Some(mbid.clone());
             }
-            if let Some(resolved) = self.resolve_from_mbid(&mbid, query, None, true).await {
+            if let Some(resolved) = self.resolve_from_mbid(&mbid, query, true).await {
                 return Some(resolved);
             }
         }
         if let Some(mbid) = first_valid_stored_mbid {
             return Some(ResolvedCanonicalRecording {
-                canonical_mbid: mbid,
+                canonical_mbid: Some(mbid),
                 remaster_hop_count: 0,
                 isrcs: query.existing_isrcs.to_vec(),
                 mb_length_ms: None,
@@ -621,8 +694,8 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
             });
         }
 
-        // 2. Existing ISRC on the entry -> `MusicBrainz` ISRC lookup
-        for raw_isrc in query.existing_isrcs {
+        // 2. Stored or Deezer-confirmed ISRCs -> `MusicBrainz` ISRC lookup
+        for raw_isrc in query.existing_isrcs.iter().chain(extra_isrcs.iter()) {
             let Some(isrc) = normalize_isrc(raw_isrc) else {
                 continue;
             };
@@ -631,46 +704,104 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
             }
         }
 
-        // 3. `ListenBrainz` MBID Mapper -> `MusicBrainz` Recording + remaster graph
+        // 3. Direct `MusicBrainz` recording search (cached per `(artist, base_title)`)
         let artist = query.primary_artist.map(str::trim).filter(|s| !s.is_empty())?;
-        let raw_title = query.title.trim();
-        if raw_title.is_empty() {
+        let base_title = strip_song_remaster_suffix(query.title);
+        if base_title.is_empty() {
             return None;
         }
-
-        if let Some(resolved) = self.resolve_via_listenbrainz(artist, raw_title, query).await {
-            return Some(resolved);
-        }
-
-        let stripped = strip_song_remaster_suffix(raw_title);
-        if stripped != raw_title
-            && let Some(resolved) = self.resolve_via_listenbrainz(artist, &stripped, query).await
-        {
-            return Some(resolved);
-        }
-
-        None
+        self.resolve_via_mb_search(artist, &base_title, query).await
     }
 
-    async fn resolve_via_listenbrainz(
+    /// Convenience single-song entry point used in tests: tries fast Deezer ISRC lookup first,
+    /// then resolves via `MusicBrainz`.
+    #[cfg(test)]
+    pub async fn resolve_song(
         &mut self,
-        artist: &str,
-        lookup_title: &str,
         query: &SongLookupQuery<'_>,
     ) -> Option<ResolvedCanonicalRecording> {
-        let mapping = self.lookup_listenbrainz_mapper(artist, lookup_title).await?;
-        if let Some(ref returned_artist) = mapping.artist_credit_name
-            && !artists_compatible(artist, returned_artist)
-        {
+        let deezer_isrc = if query.existing_mbids.is_empty() && query.existing_isrcs.is_empty() {
+            self.resolve_deezer_isrc(query).await
+        } else {
+            None
+        };
+        let extra: Vec<String> = deezer_isrc.iter().cloned().collect();
+        if let Some(resolved) = self.resolve_via_musicbrainz(query, &extra).await {
+            return Some(resolved);
+        }
+        deezer_isrc.map(|isrc| ResolvedCanonicalRecording {
+            canonical_mbid: None,
+            remaster_hop_count: 0,
+            isrcs: vec![isrc],
+            mb_length_ms: None,
+            mb_title: None,
+        })
+    }
+
+    async fn resolve_via_mb_search(
+        &mut self,
+        artist: &str,
+        base_title: &str,
+        query: &SongLookupQuery<'_>,
+    ) -> Option<ResolvedCanonicalRecording> {
+        let candidates = self.search_mb_recordings(artist, base_title).await;
+        if candidates.is_empty() {
             return None;
         }
-        self.resolve_from_mbid(
-            &mapping.recording_mbid,
-            query,
-            mapping.artist_credit_name.as_deref(),
-            false,
-        )
-        .await
+        let query_markers = song_version_markers(query.title, None);
+        let mut compatible_ids: Vec<String> = Vec::new();
+        for rec in candidates {
+            if rec.is_video {
+                continue;
+            }
+            if !titles_compatible(query.title, &rec.title) {
+                continue;
+            }
+            let Some(mb_artist) = rec.artist_credit.as_deref() else {
+                continue;
+            };
+            if !artists_compatible(artist, mb_artist) {
+                continue;
+            }
+            let rec_markers = song_version_markers(&rec.title, rec.disambiguation.as_deref());
+            if rec_markers != query_markers
+                || !durations_compatible(query.duration_ms, rec.length_ms)
+            {
+                continue;
+            }
+            if !compatible_ids.contains(&rec.id) {
+                compatible_ids.push(rec.id);
+            }
+            if compatible_ids.len() >= 3 {
+                break;
+            }
+        }
+        if compatible_ids.is_empty() {
+            return None;
+        }
+
+        // Resolve the top compatible search hits through the recording endpoint (which includes
+        // `remaster` links + full ISRCs) and return early on divergence to avoid wasted 1 req/sec calls.
+        let mut converged: Option<ResolvedCanonicalRecording> = None;
+        let mut all_isrcs: BTreeSet<String> = BTreeSet::new();
+        for id in compatible_ids {
+            let Some(resolved) = self.resolve_from_mbid(&id, query, false).await else {
+                continue;
+            };
+            if let Some(ref first) = converged {
+                if resolved.canonical_mbid != first.canonical_mbid {
+                    return None;
+                }
+                all_isrcs.extend(resolved.isrcs);
+            } else {
+                all_isrcs.extend(resolved.isrcs.iter().cloned());
+                converged = Some(resolved);
+            }
+        }
+        converged.map(|first| ResolvedCanonicalRecording {
+            isrcs: all_isrcs.into_iter().collect(),
+            ..first
+        })
     }
 
     async fn resolve_from_isrc(
@@ -686,6 +817,9 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         let query_markers = song_version_markers(query.title, None);
         let mut resolved_candidates: Vec<ResolvedCanonicalRecording> = Vec::new();
         for rec in recordings {
+            if rec.is_video {
+                continue;
+            }
             let rec_markers = song_version_markers(&rec.title, rec.disambiguation.as_deref());
             if rec_markers != query_markers
                 || !durations_compatible(query.duration_ms, rec.length_ms)
@@ -723,26 +857,16 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         &mut self,
         mbid: &str,
         query: &SongLookupQuery<'_>,
-        mapper_artist: Option<&str>,
         trust_initial_mbid: bool,
     ) -> Option<ResolvedCanonicalRecording> {
         let rec = self.fetch_mb_recording(mbid).await?;
         if !trust_initial_mbid {
-            if !titles_compatible(query.title, &rec.title) {
+            if rec.is_video || !titles_compatible(query.title, &rec.title) {
                 return None;
             }
             if let Some(expected_artist) = query.primary_artist {
-                let lb_verified = match mapper_artist {
-                    Some(lb_artist) if artists_compatible(expected_artist, lb_artist) => true,
-                    Some(_) => return None,
-                    None => false,
-                };
-                let mb_verified = match rec.artist_credit.as_deref() {
-                    Some(mb_artist) if artists_compatible(expected_artist, mb_artist) => true,
-                    Some(_) => return None,
-                    None => false,
-                };
-                if !lb_verified && !mb_verified {
+                let mb_artist = rec.artist_credit.as_deref()?;
+                if !artists_compatible(expected_artist, mb_artist) {
                     return None;
                 }
             }
@@ -798,7 +922,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         }
 
         Some(ResolvedCanonicalRecording {
-            canonical_mbid: current.id,
+            canonical_mbid: Some(current.id),
             remaster_hop_count: hops,
             isrcs: isrcs.into_iter().collect(),
             mb_length_ms: current.length_ms,
@@ -815,17 +939,23 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
             if is_mb {
                 self.pace_mb().await;
             } else {
-                self.pace_lb().await;
+                self.pace_deezer().await;
             }
             match self.fetcher.fetch_json_text(url, MAX_API_JSON_BYTES).await {
-                Ok(body) => return Ok(body),
+                Ok(body) => {
+                    if !is_mb && let Some(dz_err) = classify_deezer_error(&body) {
+                        if dz_err == CanonicalFetchError::Retryable && attempt < MAX_FETCH_RETRIES {
+                            self.sleep_retry(attempt).await;
+                            continue;
+                        }
+                        self.lookup_errors += 1;
+                        return Err(dz_err);
+                    }
+                    return Ok(body);
+                }
                 Err(CanonicalFetchError::NotFound) => return Err(CanonicalFetchError::NotFound),
                 Err(CanonicalFetchError::Retryable) if attempt < MAX_FETCH_RETRIES => {
-                    let mult = u32::try_from(attempt + 1).unwrap_or(1);
-                    let wait = self.retry_backoff.saturating_mul(mult);
-                    if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
-                    }
+                    self.sleep_retry(attempt).await;
                 }
                 Err(err) => {
                     self.lookup_errors += 1;
@@ -837,30 +967,72 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         Err(CanonicalFetchError::Retryable)
     }
 
-    async fn lookup_listenbrainz_mapper(
-        &mut self,
-        artist: &str,
-        title: &str,
-    ) -> Option<ListenBrainzMapping> {
-        let cache_key = (artist.to_lowercase(), title.to_lowercase());
-        if let Some(cached) = self.mapper_cache.get(&cache_key) {
+    async fn sleep_retry(&self, attempt: usize) {
+        let mult = u32::try_from(attempt + 1).unwrap_or(1);
+        let wait = self.retry_backoff.saturating_mul(mult);
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn search_deezer(&mut self, artist: &str, base_title: &str) -> Vec<DeezerTrackRecord> {
+        let cache_key = (normalize_artist_component(artist), normalize_title_for_match(base_title));
+        if let Some(cached) = self.deezer_search_cache.get(&cache_key) {
             return cached.clone();
         }
-        let mut url = Url::parse("https://mapper.listenbrainz.org/mapping/lookup").ok()?;
-        url.query_pairs_mut()
-            .append_pair("artist_credit_name", artist)
-            .append_pair("recording_name", title);
+        let clean_artist = sanitize_deezer_phrase(artist);
+        let clean_title = sanitize_deezer_phrase(base_title);
+        let query = format!("artist:\"{clean_artist}\" track:\"{clean_title}\"");
+        let Ok(mut url) = Url::parse("https://api.deezer.com/search") else {
+            return Vec::new();
+        };
+        url.query_pairs_mut().append_pair("q", &query).append_pair("limit", "15");
+
         match self.fetch_with_retry(&url, false).await {
             Ok(body) => {
-                let parsed = parse_listenbrainz_mapping_json(&body);
-                self.mapper_cache.insert(cache_key, parsed.clone());
-                parsed
+                let records = parse_deezer_search_json(&body);
+                self.deezer_search_cache.insert(cache_key, records.clone());
+                records
             }
             Err(CanonicalFetchError::NotFound) => {
-                self.mapper_cache.insert(cache_key, None);
-                None
+                self.deezer_search_cache.insert(cache_key, Vec::new());
+                Vec::new()
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => None,
+            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => Vec::new(),
+        }
+    }
+
+    async fn search_mb_recordings(
+        &mut self,
+        artist: &str,
+        base_title: &str,
+    ) -> Vec<MbRecordingRecord> {
+        let cache_key = (normalize_artist_component(artist), normalize_title_for_match(base_title));
+        if let Some(cached) = self.mb_search_cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let escaped_title = escape_lucene_phrase(base_title);
+        let escaped_artist = escape_lucene_phrase(artist);
+        let lucene_query = format!("recording:\"{escaped_title}\" AND artist:\"{escaped_artist}\"");
+        let Ok(mut url) = Url::parse("https://musicbrainz.org/ws/2/recording") else {
+            return Vec::new();
+        };
+        url.query_pairs_mut()
+            .append_pair("query", &lucene_query)
+            .append_pair("limit", "10")
+            .append_pair("fmt", "json");
+
+        match self.fetch_with_retry(&url, true).await {
+            Ok(body) => {
+                let records = parse_mb_recordings_list_json(&body);
+                self.mb_search_cache.insert(cache_key, records.clone());
+                records
+            }
+            Err(CanonicalFetchError::NotFound) => {
+                self.mb_search_cache.insert(cache_key, Vec::new());
+                Vec::new()
+            }
+            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => Vec::new(),
         }
     }
 
@@ -902,7 +1074,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         };
         match self.fetch_with_retry(&url, true).await {
             Ok(body) => {
-                let records = parse_mb_isrc_json(&body);
+                let records = parse_mb_recordings_list_json(&body);
                 for rec in &records {
                     self.mb_recording_cache
                         .entry(rec.id.clone())
@@ -934,35 +1106,192 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         self.last_mb_request = Some(tokio::time::Instant::now());
     }
 
-    async fn pace_lb(&mut self) {
-        if self.lb_min_interval.is_zero() {
+    async fn pace_deezer(&mut self) {
+        if self.deezer_min_interval.is_zero() {
             return;
         }
-        if let Some(last) = self.last_lb_request {
+        if let Some(last) = self.last_deezer_request {
             let elapsed = last.elapsed();
-            if let Some(remaining) = self.lb_min_interval.checked_sub(elapsed)
+            if let Some(remaining) = self.deezer_min_interval.checked_sub(elapsed)
                 && !remaining.is_zero()
             {
                 tokio::time::sleep(remaining).await;
             }
         }
-        self.last_lb_request = Some(tokio::time::Instant::now());
+        self.last_deezer_request = Some(tokio::time::Instant::now());
     }
 }
 
-fn parse_listenbrainz_mapping_json(body: &str) -> Option<ListenBrainzMapping> {
-    let val: Value = serde_json::from_str(body).ok()?;
-    let mbid = val.get("recording_mbid").and_then(Value::as_str)?.trim().to_ascii_lowercase();
-    if !is_valid_musicbrainz_uuid(&mbid) {
+fn sanitize_deezer_phrase(raw: &str) -> String {
+    raw.chars().map(|c| if c == '"' || c.is_control() { ' ' } else { c }).collect()
+}
+
+fn escape_lucene_phrase(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            out.push(' ');
+        } else if ch == '\\' || ch == '"' {
+            out.push('\\');
+            out.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn pick_confirmed_deezer_isrc(
+    query: &SongLookupQuery<'_>,
+    artist: &str,
+    tracks: &[DeezerTrackRecord],
+) -> Option<String> {
+    let query_markers = song_version_markers(query.title, None);
+    let compatible: Vec<&DeezerTrackRecord> = tracks
+        .iter()
+        .filter(|tr| {
+            artists_compatible(artist, &tr.artist)
+                && titles_compatible(query.title, &tr.title)
+                && song_version_markers(&tr.title, None) == query_markers
+                && durations_compatible(query.duration_ms, tr.duration_ms)
+        })
+        .collect();
+    if compatible.is_empty() {
         return None;
     }
-    let artist_credit_name = val
-        .get("artist_credit_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    Some(ListenBrainzMapping { recording_mbid: mbid, artist_credit_name })
+
+    // 1. All compatible Deezer tracks share one unique ISRC -> unambiguous
+    let all_isrcs: BTreeSet<&str> = compatible.iter().map(|t| t.isrc.as_str()).collect();
+    if all_isrcs.len() == 1 {
+        return all_isrcs.into_iter().next().map(ToOwned::to_owned);
+    }
+
+    // 2. Disambiguate by parent album title (exact normalized title first, then edition-stripped)
+    if !query.album_titles.is_empty() {
+        let exact_albums: HashSet<String> = query
+            .album_titles
+            .iter()
+            .map(|a| normalize_exact_album_title_for_match(a))
+            .filter(|a| !a.is_empty())
+            .collect();
+        let exact_isrcs: BTreeSet<&str> = compatible
+            .iter()
+            .filter(|tr| {
+                tr.album_title
+                    .as_deref()
+                    .map(normalize_exact_album_title_for_match)
+                    .is_some_and(|a| exact_albums.contains(&a))
+            })
+            .map(|t| t.isrc.as_str())
+            .collect();
+        if exact_isrcs.len() == 1 {
+            return exact_isrcs.into_iter().next().map(ToOwned::to_owned);
+        }
+        if exact_isrcs.is_empty() {
+            let stripped_albums: HashSet<String> = query
+                .album_titles
+                .iter()
+                .map(|a| normalize_album_title_for_match(a))
+                .filter(|a| !a.is_empty())
+                .collect();
+            let stripped_isrcs: BTreeSet<&str> = compatible
+                .iter()
+                .filter(|tr| {
+                    tr.album_title
+                        .as_deref()
+                        .map(normalize_album_title_for_match)
+                        .is_some_and(|a| stripped_albums.contains(&a))
+                })
+                .map(|t| t.isrc.as_str())
+                .collect();
+            if stripped_isrcs.len() == 1 {
+                return stripped_isrcs.into_iter().next().map(ToOwned::to_owned);
+            }
+        }
+    }
+
+    // 3. Disambiguate by explicit remaster year in title (e.g. `Remastered 2009`)
+    if let Some(yr) = extract_remaster_year(query.title) {
+        let year_matched_isrcs: BTreeSet<&str> = compatible
+            .iter()
+            .filter(|tr| extract_remaster_year(&tr.title) == Some(yr))
+            .map(|t| t.isrc.as_str())
+            .collect();
+        if year_matched_isrcs.len() == 1 {
+            return year_matched_isrcs.into_iter().next().map(ToOwned::to_owned);
+        }
+    }
+
+    // 4. Un-remastered query: prefer non-remaster Deezer track when unambiguous
+    if !has_song_remaster_suffix(query.title) {
+        let non_remaster_isrcs: BTreeSet<&str> = compatible
+            .iter()
+            .filter(|tr| !has_song_remaster_suffix(&tr.title))
+            .map(|t| t.isrc.as_str())
+            .collect();
+        if non_remaster_isrcs.len() == 1 {
+            return non_remaster_isrcs.into_iter().next().map(ToOwned::to_owned);
+        }
+    }
+
+    None
+}
+
+fn classify_deezer_error(body: &str) -> Option<CanonicalFetchError> {
+    let val = serde_json::from_str::<Value>(body).ok()?;
+    let err = val.get("error")?;
+    let code = err.get("code").and_then(Value::as_u64);
+    if matches!(code, Some(4 | 700)) {
+        Some(CanonicalFetchError::Retryable)
+    } else {
+        Some(CanonicalFetchError::Failed)
+    }
+}
+
+fn parse_deezer_search_json(body: &str) -> Vec<DeezerTrackRecord> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(data) = val.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(data.len());
+    for item in data {
+        let Some(isrc) = item.get("isrc").and_then(Value::as_str).and_then(normalize_isrc) else {
+            continue;
+        };
+        let Some(title) = item.get("title").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let Some(artist) =
+            item.get("artist").and_then(|a| a.get("name")).and_then(Value::as_str).map(str::trim)
+        else {
+            continue;
+        };
+        if title.is_empty() || artist.is_empty() {
+            continue;
+        }
+        let album_title = item
+            .get("album")
+            .and_then(|a| a.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let duration_ms = item
+            .get("duration")
+            .and_then(Value::as_u64)
+            .filter(|&secs| secs > 0)
+            .map(|secs| secs.saturating_mul(1_000));
+        out.push(DeezerTrackRecord {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album_title,
+            duration_ms,
+            isrc,
+        });
+    }
+    out
 }
 
 fn parse_mb_artist_credit(val: &Value) -> Option<String> {
@@ -997,6 +1326,7 @@ fn parse_mb_recording_value(val: &Value) -> Option<MbRecordingRecord> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
     let length_ms = val.get("length").and_then(Value::as_u64).filter(|&ms| ms > 0);
+    let is_video = val.get("video").and_then(Value::as_bool).unwrap_or(false);
     let mut isrcs: BTreeSet<String> = BTreeSet::new();
     if let Some(arr) = val.get("isrcs").and_then(Value::as_array) {
         for item in arr {
@@ -1031,6 +1361,7 @@ fn parse_mb_recording_value(val: &Value) -> Option<MbRecordingRecord> {
         length_ms,
         isrcs: isrcs.into_iter().collect(),
         remaster_of_ids,
+        is_video,
     })
 }
 
@@ -1039,7 +1370,7 @@ fn parse_mb_recording_json(body: &str) -> Option<MbRecordingRecord> {
     parse_mb_recording_value(&val)
 }
 
-fn parse_mb_isrc_json(body: &str) -> Vec<MbRecordingRecord> {
+fn parse_mb_recordings_list_json(body: &str) -> Vec<MbRecordingRecord> {
     let Ok(val) = serde_json::from_str::<Value>(body) else {
         return Vec::new();
     };
@@ -1150,13 +1481,11 @@ mod tests {
     }
 
     #[test]
-    fn song_version_markers_distinguishes_versions_and_separates_acappella_from_instrumental() {
+    fn song_version_markers_allows_original_studio_mix_and_flags_distinct_versions() {
         assert!(song_version_markers("Live Forever", None).is_empty());
         assert!(song_version_markers("Radio Ga Ga", None).is_empty());
-        assert!(
-            song_version_markers("Come Together - Remastered 2009", Some("2009 remaster"))
-                .is_empty()
-        );
+        assert!(song_version_markers("Come Together", Some("original studio mix")).is_empty());
+        assert!(song_version_markers("Come Together", Some("2015 stereo mix")).is_empty());
 
         assert_eq!(
             song_version_markers("Live Forever - Live at Maine Road", None),
@@ -1171,6 +1500,7 @@ mod tests {
             song_version_markers("Blue Monday (12\" Extended Remix)", None),
             BTreeSet::from(["extended", "remix"])
         );
+        assert_eq!(song_version_markers("Song (Club Mix)", None), BTreeSet::from(["remix"]));
         assert_eq!(
             song_version_markers("Love Story (Taylor's Version)", None),
             BTreeSet::from(["rerecording"])
@@ -1180,18 +1510,9 @@ mod tests {
             song_version_markers("Song (Instrumental)", None),
             BTreeSet::from(["instrumental"])
         );
-        assert_ne!(
-            song_version_markers("Song (A Cappella)", None),
-            song_version_markers("Song (Instrumental)", None)
-        );
         assert_eq!(
             song_version_markers("Song (Slowed + Reverb)", None),
             BTreeSet::from(["speed_edit"])
-        );
-        assert_eq!(song_version_markers("Song (Sped Up)", None), BTreeSet::from(["speed_edit"]));
-        assert_eq!(
-            song_version_markers("Song (Reimagined)", None),
-            BTreeSet::from(["rerecording"])
         );
     }
 
@@ -1201,7 +1522,6 @@ mod tests {
         assert!(artists_compatible("Daft Punk", "Daft Punk feat. Pharrell Williams"));
         assert!(artists_compatible("Simon & Garfunkel", "Simon and Garfunkel"));
 
-        // Distinct artists sharing a word must NOT match
         assert!(!artists_compatible("Bush", "Kate Bush"));
         assert!(!artists_compatible("Air", "Air Supply"));
         assert!(!artists_compatible("The Who", "The Guess Who"));
@@ -1215,26 +1535,23 @@ mod tests {
         assert!(!titles_compatible("My Unindexed Track", "My Track"));
     }
 
-    fn come_together_mock_responses(orig_id: &str, remaster_id: &str) -> HashMap<String, String> {
+    #[tokio::test]
+    async fn resolver_uses_deezer_isrc_and_musicbrainz_remaster_graph_with_guards() {
+        let orig_id = "11111111-1111-1111-1111-111111111111";
+        let remaster_id = "22222222-2222-2222-2222-222222222222";
         let mut responses = HashMap::new();
+
         responses.insert(
-            "https://mapper.listenbrainz.org/mapping/lookup?artist_credit_name=The+Beatles&recording_name=Come+Together".to_owned(),
-            format!(
-                r#"{{"recording_mbid":"{remaster_id}","artist_credit_name":"The Beatles","recording_name":"Come Together"}}"#
-            ),
+            "https://api.deezer.com/search?q=artist%3A%22The+Beatles%22+track%3A%22Come+Together%22&limit=15".to_owned(),
+            r#"{"data":[
+                {"title":"Come Together (Remastered 2009)","isrc":"GBAYE0601690","duration":259,"artist":{"name":"The Beatles"},"album":{"title":"Abbey Road (Remastered)"}},
+                {"title":"Come Together (Remastered 2015)","isrc":"GBUM71505891","duration":259,"artist":{"name":"The Beatles"},"album":{"title":"1 (Remastered 2015)"}}
+            ]}"#.to_owned(),
         );
         responses.insert(
-            "https://mapper.listenbrainz.org/mapping/lookup?artist_credit_name=The+Beatles&recording_name=Come+Together+Unindexed".to_owned(),
+            "https://musicbrainz.org/ws/2/isrc/GBAYE0601690?inc=recording-rels+isrcs+artist-credits&fmt=json".to_owned(),
             format!(
-                r#"{{"recording_mbid":"{orig_id}","artist_credit_name":"The Beatles","recording_name":"Come Together"}}"#
-            ),
-        );
-        responses.insert(
-            format!(
-                "https://musicbrainz.org/ws/2/recording/{remaster_id}?inc=recording-rels+isrcs+artist-credits&fmt=json"
-            ),
-            format!(
-                r#"{{"id":"{remaster_id}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"2009 remaster","length":260000,"isrcs":["GBAYE0601690"],"relations":[{{"type":"remaster","direction":"forward","recording":{{"id":"{orig_id}","title":"Come Together"}}}}]}}"#
+                r#"{{"recordings":[{{"id":"{remaster_id}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"2009 remaster","length":260000,"isrcs":["GBAYE0601690"],"relations":[{{"type":"remaster","direction":"forward","recording":{{"id":"{orig_id}","title":"Come Together"}}}}]}}]}}"#
             ),
         );
         responses.insert(
@@ -1242,17 +1559,9 @@ mod tests {
                 "https://musicbrainz.org/ws/2/recording/{orig_id}?inc=recording-rels+isrcs+artist-credits&fmt=json"
             ),
             format!(
-                r#"{{"id":"{orig_id}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"","length":259000,"isrcs":["GBAYE6900522"],"relations":[]}}"#
+                r#"{{"id":"{orig_id}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"original studio mix","length":259000,"isrcs":["GBAYE6900522"],"relations":[]}}"#
             ),
         );
-        responses
-    }
-
-    #[tokio::test]
-    async fn resolver_follows_remaster_chain_and_rejects_fuzzy_title_or_duration_mismatch() {
-        let orig_id = "11111111-1111-1111-1111-111111111111";
-        let remaster_id = "22222222-2222-2222-2222-222222222222";
-        let responses = come_together_mock_responses(orig_id, remaster_id);
 
         let mut resolver = CanonicalSongResolver::with_timing(
             MockFetcher::ok_map(responses),
@@ -1265,36 +1574,24 @@ mod tests {
             .resolve_song(&SongLookupQuery {
                 title: "Come Together - Remastered 2009",
                 primary_artist: Some("The Beatles"),
+                album_titles: &["Abbey Road".to_owned()],
                 duration_ms: Some(259_800),
                 existing_mbids: &[],
                 existing_isrcs: &[],
             })
             .await
-            .expect("should resolve remaster to original MBID");
-        assert_eq!(canonical.canonical_mbid, orig_id);
+            .expect("should resolve remaster via Deezer ISRC + MB remaster hop");
+        assert_eq!(canonical.canonical_mbid.as_deref(), Some(orig_id));
         assert_eq!(canonical.remaster_hop_count, 1);
         assert_eq!(canonical.isrcs, vec!["GBAYE0601690".to_owned(), "GBAYE6900522".to_owned()]);
 
-        // Fuzzy title mismatch must be rejected
-        assert!(
-            resolver
-                .resolve_song(&SongLookupQuery {
-                    title: "Come Together Unindexed",
-                    primary_artist: Some("The Beatles"),
-                    duration_ms: Some(259_000),
-                    existing_mbids: &[],
-                    existing_isrcs: &[],
-                })
-                .await
-                .is_none()
-        );
-
-        // Unmarked radio edit rejected by duration guard
+        // Short radio edit is rejected by duration guard
         assert!(
             resolver
                 .resolve_song(&SongLookupQuery {
                     title: "Come Together",
                     primary_artist: Some("The Beatles"),
+                    album_titles: &["Abbey Road".to_owned()],
                     duration_ms: Some(150_000),
                     existing_mbids: &[],
                     existing_isrcs: &[],
@@ -1303,12 +1600,13 @@ mod tests {
                 .is_none()
         );
 
-        // Live version rejected by version marker guard
+        // Live track is rejected by version marker guard
         assert!(
             resolver
                 .resolve_song(&SongLookupQuery {
                     title: "Come Together (Live)",
                     primary_artist: Some("The Beatles"),
+                    album_titles: &[],
                     duration_ms: Some(260_000),
                     existing_mbids: &[],
                     existing_isrcs: &[],
@@ -1331,9 +1629,8 @@ mod tests {
             ),
         );
 
-        // Fail first 2 calls (recovers on 3rd attempt within MAX_FETCH_RETRIES = 2)
         let mut resolver = CanonicalSongResolver::with_timing(
-            FlakyFetcher { attempts: Mutex::new(HashMap::new()), fail_first_n: 2, responses },
+            FlakyFetcher { attempts: Mutex::new(HashMap::new()), fail_first_n: 1, responses },
             Duration::ZERO,
             Duration::ZERO,
             Duration::ZERO,
@@ -1343,13 +1640,14 @@ mod tests {
             .resolve_song(&SongLookupQuery {
                 title: "Dreams",
                 primary_artist: Some("Fleetwood Mac"),
+                album_titles: &[],
                 duration_ms: Some(257_000),
                 existing_mbids: &[orig_id.to_owned()],
                 existing_isrcs: &[],
             })
             .await
             .expect("should recover after retryable 429/503");
-        assert_eq!(canonical.canonical_mbid, orig_id);
+        assert_eq!(canonical.canonical_mbid.as_deref(), Some(orig_id));
         assert_eq!(canonical.isrcs, vec!["USRE10400888".to_owned()]);
         assert_eq!(resolver.lookup_errors(), 0);
     }

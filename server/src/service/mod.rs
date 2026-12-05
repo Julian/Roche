@@ -33,7 +33,7 @@ pub use self::{
     catalog::{
         CatalogService, ClusterSelectFilter, EntryListAppearance, EntryQueueToggleOutcome,
         EpScoreCache, QuickLogInput, QuickLogOutcome, RankedCollectionFilter, RankedCollectionView,
-        RankedEntryRow, ResolveAddListEntryOutcome, SongDedupMemberSummary,
+        RankedEntryRow, ResolveAddListEntryOutcome, SongDedupMemberSummary, SongDedupProgress,
         SongDeduplicationOptions, SongDeduplicationReport,
     },
     error::AppError,

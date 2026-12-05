@@ -212,7 +212,7 @@ pub enum CatalogCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Deduplicate canonical song recordings using MusicBrainz/ListenBrainz and ISRC identifiers
+    /// Deduplicate canonical song recordings using Deezer ISRC and `MusicBrainz` identifiers
     DeduplicateSongs {
         /// Preview canonical merge groups without modifying the database
         #[arg(long)]
