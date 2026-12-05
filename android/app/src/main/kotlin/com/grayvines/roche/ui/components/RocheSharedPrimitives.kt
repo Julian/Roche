@@ -492,7 +492,8 @@ internal fun Modifier.drawLeftAccentBar(accentColor: Color?, width: Dp = 3.dp): 
     if (accentColor == null) {
         this
     } else {
-        drawBehind {
+        drawWithContent {
+            drawContent()
             drawRect(
                 color = accentColor,
                 topLeft = Offset.Zero,

@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -166,27 +167,32 @@ internal fun InProgressReaderRow(
     val rowBg = if (isPlayingAudio) colors.accentBlue.copy(alpha = 0.12f) else Color.Transparent
     var menuExpanded by rememberSaveable("${testTagPrefix}_${entry.id}") { mutableStateOf(false) }
 
+    val hasThumbSource = entry.hasThumbnailSource()
     Row(
         modifier =
             Modifier.fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .heightIn(min = 52.dp)
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
-                .heightIn(min = 52.dp)
                 .combinedClickable(
                     onClick = onOpen,
                     onLongClick = onLongPress,
                     onLongClickLabel = "More entry actions",
                 )
                 .semantics { role = Role.Button }
-                .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp)
+                .padding(start = if (hasThumbSource) 0.dp else 12.dp, end = 4.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (entry.hasThumbnailSource()) {
-            EntryLandscapeThumbnail(entry = entry, width = 52.dp, height = 38.dp)
+        if (hasThumbSource) {
+            EntryLandscapeThumbnail(entry = entry, width = 76.dp, minHeight = 52.dp)
         }
-        InProgressReaderMetaColumn(entry = entry, modifier = Modifier.weight(1f))
+        InProgressReaderMetaColumn(
+            entry = entry,
+            modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+        )
         InProgressReaderActions(
             entry = entry,
             isPlayingAudio = isPlayingAudio,

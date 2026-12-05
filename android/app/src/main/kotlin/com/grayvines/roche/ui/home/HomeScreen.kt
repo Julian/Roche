@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -465,28 +466,31 @@ private fun HomeInboxPreviewRow(
     Row(
         modifier =
             Modifier.fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .heightIn(min = 52.dp)
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
-                .heightIn(min = 48.dp)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick,
                     onLongClickLabel = "More entry actions",
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(start = if (hasThumbSource) 0.dp else 12.dp, end = 12.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         if (hasThumbSource) {
             EntryLandscapeThumbnail(
                 entry = entry,
-                width = 56.dp,
-                height = 40.dp,
-                modifier = Modifier.padding(top = 2.dp),
+                width = 84.dp,
+                minHeight = 52.dp,
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
                 text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
                 color = if (entry.isNew) colors.textPrimary else colors.textSecondary,
