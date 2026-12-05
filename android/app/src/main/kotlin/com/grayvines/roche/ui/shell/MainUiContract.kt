@@ -862,6 +862,11 @@ sealed interface MainAction {
 
     data class CreateCustomCatalogList(val title: String) : CatalogMutation
 
+    data class RenameCustomCatalogList(val collectionId: String, val title: String) :
+        CatalogMutation
+
+    data class DeleteCustomCatalogList(val collectionId: String) : CatalogMutation
+
     data class CompleteWantEntry(
         val entryId: String,
         val rankImmediately: Boolean = true,

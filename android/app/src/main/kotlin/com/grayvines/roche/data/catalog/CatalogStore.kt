@@ -5,10 +5,12 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COMPARISON
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
+import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalOrderingJson
@@ -28,6 +30,7 @@ import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteCollectionGeneratorWithTombstone
+import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
@@ -779,6 +782,7 @@ class CatalogStore(
             )
         dao.executeInTransaction {
             val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.deleteTombstone(TOMBSTONE_ENTITY_ENTRY, newId)
             dao.upsertEntry(
                 EntryEntity(
                     id = newId,
@@ -793,6 +797,86 @@ class CatalogStore(
             dao.upsertCollectionSpec(newSpec)
             dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("slug", slug, newId))
         }
+    }
+
+    suspend fun renameCustomList(collectionId: String, newTitle: String): String {
+        val cleanTitle = newTitle.trim()
+        require(cleanTitle.isNotEmpty()) { "List title cannot be empty" }
+        mutationMutex.withLock {
+            ensureSystemSeeded()
+            val (spec, entry) = requireMutableCustomList(collectionId)
+            val nowIso = nowUtcIso()
+            val nodeId = resolveLocalPeerId()
+            dao.executeInTransaction {
+                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                dao.upsertEntry(
+                    entry.copy(
+                        id = spec.collectionId,
+                        title = cleanTitle,
+                        updatedAt = nowIso,
+                        hlc = hlc,
+                        isLocalDirty = true,
+                    )
+                )
+            }
+        }
+        notifyLocalMutation()
+        return cleanTitle
+    }
+
+    suspend fun deleteCustomList(collectionId: String): String {
+        val deletedTitle = mutationMutex.withLock {
+            ensureSystemSeeded()
+            val (spec, entry) = requireMutableCustomList(collectionId)
+            val nowIso = nowUtcIso()
+            val nodeId = resolveLocalPeerId()
+            dao.executeInTransaction {
+                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+                if (dao.getCollectionGenerator(spec.collectionId) != null) {
+                    dao.deleteCollectionGenerator(spec.collectionId)
+                    dao.upsertTombstone(
+                        TombstoneEntity(
+                            entityType = TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
+                            naturalKey = spec.collectionId,
+                            deletedAt = nowIso,
+                            hlc = hlc,
+                            isLocalDirty = true,
+                        )
+                    )
+                }
+                dao.deleteEntryCascade(spec.collectionId)
+                dao.upsertTombstone(
+                    TombstoneEntity(
+                        entityType = TOMBSTONE_ENTITY_ENTRY,
+                        naturalKey = spec.collectionId,
+                        deletedAt = nowIso,
+                        hlc = hlc,
+                        isLocalDirty = true,
+                    )
+                )
+            }
+            entry.title
+        }
+        notifyLocalMutation()
+        return deletedTitle
+    }
+
+    private suspend fun requireMutableCustomList(
+        collectionId: String
+    ): Pair<CollectionSpecEntity, EntryEntity> {
+        val spec = requireCollectionSpec(collectionId)
+        require(
+            spec.collectionId !in PROTECTED_SYSTEM_COLLECTION_IDS &&
+                !spec.isDynamic &&
+                spec.role.equals(CollectionRole.LIST.wireValue, ignoreCase = true)
+        ) {
+            "Built-in or dynamic lists cannot be modified"
+        }
+        val entry =
+            requireNotNull(dao.getEntryById(spec.collectionId)) {
+                "List not found: ${spec.collectionId}"
+            }
+        return spec to entry
     }
 
     suspend fun addCollectionEntry(
