@@ -46,8 +46,36 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
+    /// Returns the preferred Spotify identifier for playback when multiple Spotify track URIs
+    /// exist on a merged entry (honoring `metadata.preferred_spotify_uri` if still attached),
+    /// falling back to the first `spotify` identifier.
+    #[must_use]
+    pub fn preferred_spotify_uri(&self) -> Option<&str> {
+        let preferred = self
+            .metadata
+            .get("preferred_spotify_uri")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(pref) = preferred
+            && let Some(matched) = self
+                .identifiers
+                .iter()
+                .find(|id| id.scheme.eq_ignore_ascii_case("spotify") && id.value == pref)
+        {
+            return Some(matched.value.as_str());
+        }
+        self.identifiers
+            .iter()
+            .find(|id| id.scheme.eq_ignore_ascii_case("spotify"))
+            .map(|id| id.value.as_str())
+    }
+
     #[must_use]
     pub fn identifier(&self, scheme: &str) -> Option<&str> {
+        if scheme.eq_ignore_ascii_case("spotify") {
+            return self.preferred_spotify_uri();
+        }
         self.identifiers
             .iter()
             .find(|id| id.scheme.eq_ignore_ascii_case(scheme))
@@ -58,20 +86,36 @@ impl CatalogEntry {
     #[must_use]
     pub fn primary_open_url(&self) -> Option<String> {
         if let Some(u) = self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let is_spotify_url = url::Url::parse(u).is_ok_and(|parsed| {
+                parsed.host_str().is_some_and(|h| {
+                    let norm = h.trim_end_matches('.');
+                    norm.eq_ignore_ascii_case("open.spotify.com")
+                        || norm.eq_ignore_ascii_case("play.spotify.com")
+                })
+            });
+            if is_spotify_url
+                && let Some(pref_uri) = self.preferred_spotify_uri()
+                && let Some(pref_url) = roche_core::external_links::external_identifier_url_for_kind(
+                    "spotify",
+                    pref_uri,
+                    Some(self.kind),
+                )
+            {
+                return Some(pref_url);
+            }
             return Some(u.to_owned());
         }
-        for preferred in EXTERNAL_ID_DISPLAY_ORDER {
-            if let Some(ident) = self.identifiers.iter().find(|i| i.scheme == preferred)
-                && let Some(ext_url) = ident.external_url()
-            {
+        for ident in self.sorted_external_identifiers() {
+            if let Some(ext_url) = ident.external_url() {
                 return Some(ext_url);
             }
         }
-        self.identifiers.iter().find_map(EntryIdentifier::external_url)
+        None
     }
 
     #[must_use]
     pub fn sorted_external_identifiers(&self) -> Vec<&EntryIdentifier> {
+        let preferred_spotify = self.preferred_spotify_uri();
         let mut list: Vec<&EntryIdentifier> = self
             .identifiers
             .iter()
@@ -86,7 +130,14 @@ impl CatalogEntry {
                 .iter()
                 .position(|&s| s == b.scheme)
                 .unwrap_or(EXTERNAL_ID_DISPLAY_ORDER.len());
-            ra.cmp(&rb).then_with(|| a.scheme.cmp(&b.scheme)).then_with(|| a.value.cmp(&b.value))
+            let a_not_pref = !(a.scheme.eq_ignore_ascii_case("spotify")
+                && preferred_spotify == Some(a.value.as_str()));
+            let b_not_pref = !(b.scheme.eq_ignore_ascii_case("spotify")
+                && preferred_spotify == Some(b.value.as_str()));
+            ra.cmp(&rb)
+                .then_with(|| a.scheme.cmp(&b.scheme))
+                .then_with(|| a_not_pref.cmp(&b_not_pref))
+                .then_with(|| a.value.cmp(&b.value))
         });
         list
     }

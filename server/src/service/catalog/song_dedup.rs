@@ -86,6 +86,7 @@ pub struct SongMergedGroupReport {
     pub match_reason: SongMatchReason,
     pub canonical_mbid: Option<String>,
     pub shared_isrcs: Vec<String>,
+    pub preferred_spotify_uri: Option<String>,
     pub survivor: SongDedupMemberSummary,
     pub duplicates: Vec<SongDedupMemberSummary>,
 }
@@ -761,6 +762,7 @@ fn build_confirmed_merges(
 
         let (match_reason, canonical_mbid, shared_isrcs) =
             classify_group_match(&members, songs, resolved_map);
+        let preferred_spotify_uri = pick_most_played_spotify_uri(&members, survivor_idx, songs);
 
         for &idx in &members {
             idx_to_survivor.insert(idx, survivor_idx);
@@ -770,12 +772,14 @@ fn build_confirmed_merges(
         merge_ops.push(SongDedupMergeOp {
             canonical_id: survivor_id,
             duplicate_ids: dup_indices.iter().map(|&i| songs[i].snapshot.id.clone()).collect(),
+            preferred_spotify_uri: preferred_spotify_uri.clone(),
         });
 
         merged_groups.push(SongMergedGroupReport {
             match_reason,
             canonical_mbid,
             shared_isrcs,
+            preferred_spotify_uri,
             survivor: summarize_member(&songs[survivor_idx], resolved_map.get(&survivor_idx)),
             duplicates: dup_indices
                 .iter()
@@ -899,6 +903,32 @@ fn classify_group_match(
     };
 
     (reason, shared_mbid, shared_isrcs)
+}
+
+fn pick_most_played_spotify_uri(
+    members: &[usize],
+    survivor_idx: usize,
+    songs: &[PreparedSong],
+) -> Option<String> {
+    members
+        .iter()
+        .filter_map(|&idx| {
+            let song = &songs[idx];
+            let uri = song
+                .snapshot
+                .preferred_spotify_uri
+                .as_deref()
+                .filter(|pref| song.spotify_uris.iter().any(|u| u == pref))
+                .or_else(|| song.spotify_uris.first().map(String::as_str))?;
+            Some((
+                Reverse(song.snapshot.play_count),
+                Reverse(song.snapshot.activity_count),
+                idx != survivor_idx,
+                uri,
+            ))
+        })
+        .min()
+        .map(|(_, _, _, uri)| uri.to_owned())
 }
 
 fn survivor_sort_key(song: &PreparedSong) -> (bool, i32, Reverse<usize>, &str) {
@@ -1415,5 +1445,87 @@ mod tests {
         assert_eq!(batch_2.candidate_groups_processed, 1);
         assert_eq!(batch_2.offset, 1);
         assert_eq!(batch_2.unresolved_groups[0].members[0].artists[0], "Beta Artist");
+    }
+
+    #[tokio::test]
+    async fn picks_most_played_spotify_uri_for_playback_while_keeping_clean_survivor() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        // Alphabetically smaller Spotify URI + Spotify `entries.url` on 1969 clean original (1 play)
+        let orig = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Come Together".to_owned(),
+                creators: vec!["The Beatles".to_owned()],
+                release_year: Some(1969),
+                url: Some("https://open.spotify.com/track/0000original".to_owned()),
+                identifiers: spotify_ident("spotify:track:0000original"),
+                metadata: Some(json!({ "duration_ms": 259_000 })),
+                ..Default::default()
+            })
+            .await
+            .expect("insert orig")
+            .id;
+        // Alphabetically larger Spotify URI on 2009 remaster (3 plays -> most played!)
+        let remaster = insert_song(
+            &db,
+            "Come Together - Remastered 2009",
+            "The Beatles",
+            Some(2009),
+            Some(260_000),
+            spotify_ident("spotify:track:zzzzremaster"),
+        )
+        .await;
+
+        db.catalog()
+            .log_consumption(&orig, crate::domain::ConsumptionStatus::Consumed, None, None)
+            .await
+            .expect("log orig play");
+        for sec in 1..=3 {
+            let ts = chrono::DateTime::from_timestamp(1_700_000_000 + sec, 0);
+            db.catalog()
+                .log_consumption(&remaster, crate::domain::ConsumptionStatus::Consumed, None, ts)
+                .await
+                .expect("log remaster play");
+        }
+
+        // Shared legacy ISRC variants so offline mode merges them canonically
+        sqlx::query("INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', 'GBAYE0601690', ?)")
+            .bind(&orig)
+            .execute(db.pool())
+            .await
+            .expect("isrc orig");
+        sqlx::query("INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', 'gb-aye-06-01690', ?)")
+            .bind(&remaster)
+            .execute(db.pool())
+            .await
+            .expect("isrc remaster");
+
+        let report = CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { offline: true, ..Default::default() },
+                &mut |_| {},
+            )
+            .await
+            .expect("dedup");
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.merged_groups[0].survivor.id, orig);
+        assert_eq!(
+            report.merged_groups[0].preferred_spotify_uri.as_deref(),
+            Some("spotify:track:zzzzremaster")
+        );
+
+        let survivor = db.catalog().get_entry(&orig).await.expect("get").expect("exists");
+        // Both Spotify URIs are retained for dedup, while playback & Spotify `entries.url`
+        // resolve to the most-played URI across CLI/TUI, Web, and Android
+        assert_eq!(survivor.identifier("spotify"), Some("spotify:track:zzzzremaster"));
+        assert_eq!(survivor.url.as_deref(), Some("https://open.spotify.com/track/zzzzremaster"));
+        assert_eq!(
+            survivor.primary_open_url().as_deref(),
+            Some("https://open.spotify.com/track/zzzzremaster")
+        );
+        let web_links = crate::web::links::collect_web_external_links(&survivor, None);
+        assert_eq!(web_links.len(), 1);
+        assert_eq!(web_links[0].href, "https://open.spotify.com/track/zzzzremaster");
     }
 }

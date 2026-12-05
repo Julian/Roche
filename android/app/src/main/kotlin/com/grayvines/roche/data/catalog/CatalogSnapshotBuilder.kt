@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.core.SCHEME_SPOTIFY
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.buildYoutubeMusicAlbumUrl
 import com.grayvines.roche.core.coreJson
@@ -267,7 +268,7 @@ internal fun toCollectionDrawSnapshot(
         totalCount = totalCount,
         remainingCount = remainingCount,
         youtubeMusicId = ytMusicId,
-        spotifyId = identsByScheme["spotify"],
+        spotifyId = pickPreferredSpotifyId(entry.identifiers, raw.metadataJson),
         appleMusicId = identsByScheme["apple_music"],
         tidalId = identsByScheme["tidal"],
         qobuzId = identsByScheme["qobuz"],
@@ -278,6 +279,29 @@ internal fun toCollectionDrawSnapshot(
                 ?.let { externalIdentifierUrl(SCHEME_WIKIPEDIA, it) }
                 ?.let(::sanitizeHttpUrl),
     )
+}
+
+private fun pickPreferredSpotifyId(
+    identifiers: List<EntryIdentifierDto>,
+    metadataJson: String,
+): String? {
+    val values =
+        identifiers
+            .filter { it.scheme.equals(SCHEME_SPOTIFY, ignoreCase = true) }
+            .map { it.value.trim() }
+            .filter { it.isNotEmpty() }
+    if (values.size <= 1) return values.firstOrNull()
+    val preferred = extractPreferredSpotifyUri(metadataJson)
+    return values.firstOrNull { it == preferred } ?: values.first()
+}
+
+private fun extractPreferredSpotifyUri(metadataJson: String): String? {
+    val obj =
+        runCatching { coreJson.parseToJsonElement(metadataJson) as? JsonObject }.getOrNull()
+            ?: return null
+    return (obj["preferred_spotify_uri"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf {
+        it.isNotEmpty()
+    }
 }
 
 private fun pickPreferredYoutubeMusicId(identifiers: List<EntryIdentifierDto>): String? {
@@ -339,7 +363,7 @@ internal fun CatalogEntryItem.toMusicLaunchSnapshot(): CollectionDrawSnapshot {
         thumbnailUrl = sanitizeHttpUrl(thumbnailUrl),
         tags = extractMetadataGenres(metadataJson),
         youtubeMusicId = pickPreferredYoutubeMusicId(identifiers),
-        spotifyId = identsByScheme["spotify"],
+        spotifyId = pickPreferredSpotifyId(identifiers, metadataJson),
         appleMusicId = identsByScheme["apple_music"],
         tidalId = identsByScheme["tidal"],
         qobuzId = identsByScheme["qobuz"],

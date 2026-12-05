@@ -274,6 +274,9 @@ fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyh
             for dup in &group.duplicates {
                 println!("  Merge: {}", format_song_dedup_member(dup));
             }
+            if let Some(ref sp_uri) = group.preferred_spotify_uri {
+                println!("  Play:  {}", sanitize_terminal_text(sp_uri));
+            }
         }
     }
 

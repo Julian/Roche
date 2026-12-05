@@ -36,8 +36,12 @@ pub(super) async fn resolve_spotify_artist_from_children<M: ArtistMetadataFetche
 }
 
 pub(super) fn child_spotify_web_url(child: &CatalogEntry) -> Option<Url> {
-    let ident = child.identifiers.iter().find(|i| i.scheme.eq_ignore_ascii_case("spotify"))?;
-    let ext = ident.external_url()?;
+    let val = child.identifier("spotify")?;
+    let ext = roche_core::external_links::external_identifier_url_for_kind(
+        "spotify",
+        val,
+        Some(child.kind),
+    )?;
     let parsed = Url::parse(&ext).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     if host != "open.spotify.com" && host != "play.spotify.com" {
