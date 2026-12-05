@@ -14,11 +14,18 @@ private val ARXIV_MATCH_HOSTS: Set<String> =
     setOf("arxiv.org", "www.arxiv.org", "rss.arxiv.org", "export.arxiv.org")
 
 private val YOUTUBE_MATCH_WEB_HOSTS: Set<String> =
-    setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
+    setOf(
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+    )
 
 private val YOUTUBE_MATCH_SHORT_HOSTS: Set<String> = setOf("youtu.be", "www.youtu.be")
 
-private val YOUTUBE_MATCH_PATH_PREFIXES: Set<String> = setOf("shorts", "embed", "v")
+private val YOUTUBE_MATCH_PATH_PREFIXES: Set<String> = setOf("shorts", "embed", "v", "live")
 
 private val ARXIV_VERSION_REGEX = Regex("""[vV]\d+$""")
 

@@ -45,6 +45,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -307,7 +308,12 @@ private fun StarredEntriesList(
                             isPlayingAudio = entry.id == activeAudioEntryId,
                             isQueuedNextAudio = entry.id == nextQueuedAudioId,
                             isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
-                            onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+                            onOpen =
+                                resolveInboxEntryOpenAction(
+                                    entry = entry,
+                                    onOpenReader = { onAction(MainAction.OpenReader(it)) },
+                                    onOpenExternalUrl = onOpenExternalUrl,
+                                ),
                             onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
                             onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
                             onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },

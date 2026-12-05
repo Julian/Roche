@@ -2,7 +2,7 @@ use chrono::{DateTime, Datelike, Utc};
 use sqlx::SqliteConnection;
 
 use super::{
-    CatalogRepo,
+    CatalogRepo, DbResult, WANT_TO_READ_COLLECTION_ID,
     tx::WriteTx,
     types::{ContentType, EntryKind, InboxState},
 };
@@ -72,6 +72,44 @@ pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(
         WHERE cl_f.entry_id = e.id AND cl_f.status = 'consumed'
     )
 )";
+
+macro_rules! in_any_want_queue_sql {
+    ($entry_expr:literal) => {
+        concat!(
+            "EXISTS (
+                SELECT 1 FROM collection_entries ce_w
+                LEFT JOIN collection_specs cs_w ON cs_w.collection_id = ce_w.collection_id
+                WHERE ce_w.entry_id = ",
+            $entry_expr,
+            " AND (ce_w.collection_id = '2ef71101-a716-5331-9515-cb7b5ce8b3c3'
+                   OR cs_w.collection_role = 'want')
+            )"
+        )
+    };
+}
+
+/// Canonical SQL predicate checking whether `i.id` belongs to any `want` queue
+/// (`want:read`, `want:videos`, or any other `collection_role = 'want'` collection).
+pub const IS_IN_ANY_WANT_QUEUE_SQL_I: &str = in_any_want_queue_sql!("i.id");
+/// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `e`.
+pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
+/// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `ie`.
+pub const IS_IN_ANY_WANT_QUEUE_SQL_IE: &str = in_any_want_queue_sql!("ie.id");
+
+/// Resolves the target Want queue collection ID for a reader entry, ensuring `"want:videos"`
+/// exists for `EntryKind::Video` and defaulting to `WANT_TO_READ_COLLECTION_ID` (`want:read`)
+/// for other reader entry kinds.
+pub async fn resolve_default_want_collection_id_in_tx(
+    tx: &mut WriteTx<'_>,
+    entry_kind: EntryKind,
+    now: DateTime<Utc>,
+) -> DbResult<String> {
+    if entry_kind == EntryKind::Video {
+        CatalogRepo::ensure_want_collection_id_in_tx(tx, "want:videos", now).await
+    } else {
+        Ok(WANT_TO_READ_COLLECTION_ID.to_owned())
+    }
+}
 
 const INSERT_ENTRY_SQL: &str = "INSERT INTO entries
     (id, kind, title, creators_json, url, url_match_key, published_at, release_year, summary,

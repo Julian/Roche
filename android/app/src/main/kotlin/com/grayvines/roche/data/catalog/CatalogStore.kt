@@ -680,14 +680,17 @@ class CatalogStore(
         return entryId
     }
 
-    suspend fun wantExistingEntry(entryId: String): Pair<String, String>? {
+    suspend fun wantExistingEntry(
+        entryId: String,
+        overrideKind: EntryKind? = null,
+    ): Pair<String, String>? {
         val result = mutationMutex.withLock {
             ensureSystemSeeded()
             val resolved = followMergedId(entryId) ?: entryId.trim()
             dao.getEntryById(resolved)?.let { existing ->
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
-                val kind = EntryKind.fromWireValue(existing.kind)
+                val kind = overrideKind ?: EntryKind.fromWireValue(existing.kind)
                 dao.executeInTransaction {
                     val queueSpec = ensureWantCollectionInDao(dao, kind, null, nowIso, nodeId)
                     addCollectionMemberInDao(

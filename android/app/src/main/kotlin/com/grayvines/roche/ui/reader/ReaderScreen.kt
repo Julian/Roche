@@ -53,7 +53,6 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
-import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.reader.ArticleBlock
@@ -97,7 +96,7 @@ private fun resolveReaderLayoutMetrics(
     val isLocalPdf = isLocalPdfUrl(entry.url)
     val hasPdfPages = pdfSession != null && pdfSession.pageCount > 0
     val showAudioBar = entry.isPlayableAudio
-    val showVideoHero = entry.contentType == ContentType.VIDEO
+    val showVideoHero = entry.isVideo
     val showUncachedPdfCard = !hasPdfPages && isPdfLikeEntry(entry) && !isLocalPdf
     val preBodyCount =
         (if (showAudioBar) 1 else 0) +
@@ -576,7 +575,7 @@ private fun LazyListScope.readerPreBodyItems(
             )
         }
     }
-    if (entry.contentType == ContentType.VIDEO) {
+    if (entry.isVideo) {
         item(key = "reader_video_hero") {
             ReaderVideoHeroCard(
                 entry = entry,
@@ -663,9 +662,15 @@ private fun LazyListScope.readerArticleBodyContentItems(
             )
         }
     } else if (!hasPdfPages && !showUncachedPdfCard) {
+        val emptyMsg =
+            if (entry.isVideo) {
+                "No video description available."
+            } else {
+                "Full article text is not cached locally for this item."
+            }
         item(key = "reader_empty") {
             Text(
-                text = "Full article text is not cached locally for this item.",
+                text = emptyMsg,
                 color = mutedColor,
                 fontSize = 14.sp,
                 modifier = proseModifier,
@@ -742,7 +747,7 @@ private fun ReaderHeaderItem(
     }
 }
 
-private data class ReaderEndCardPresentation(
+internal data class ReaderEndCardPresentation(
     val showFinishCta: Boolean,
     val showUnfinishCta: Boolean,
     val headingText: String,
@@ -751,15 +756,17 @@ private data class ReaderEndCardPresentation(
     val discussions: List<com.grayvines.roche.core.DiscussionLink> = emptyList(),
 )
 
-private fun resolveReaderEndCardModel(
+internal fun resolveReaderEndCardModel(
     entry: InboxEntry,
     isLocalPdf: Boolean,
 ): ReaderEndCardPresentation {
     val isWantEntry = !entry.inFeedInbox
+    val isVideo = entry.isVideo
     val headingText =
         when {
             entry.isFinished -> LABEL_FINISHED
             entry.isDismissed -> "Dismissed"
+            isVideo -> "Finished watching?"
             else -> "Finished reading?"
         }
     val dismissLabel =

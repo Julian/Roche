@@ -9,10 +9,12 @@
     LOGGABLE_KINDS,
     entryKindLabel,
     extractDisplayHost,
+    formatClockDuration,
     formatShortDate,
     normalizeUrlInput,
     parseCsvList,
   } from '../lib/utils/format';
+  import { videoExternalHref } from '../lib/utils/video';
   import {
     QUEUE_SORT_OPTIONS,
     type QueueSortOption,
@@ -550,9 +552,20 @@
             <ol class="queue-list">
               {#each qview.rows as row, idx (row.entry.id)}
                 {@const isReader = readerIds.has(row.entry.id)}
-                {@const titleHref = isReader
+                {@const detailsHref = isReader
                   ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=%2Fqueue`
                   : `/entries/${encodeURIComponent(row.entry.id)}`}
+                {@const extVideoHref = videoExternalHref(row.entry)}
+                {@const opensExternally = Boolean(extVideoHref)}
+                {@const titleHref = extVideoHref ?? detailsHref}
+                {@const durationSeconds =
+                  data.entry_durations?.[row.entry.id] ??
+                  (typeof row.entry.metadata?.duration === 'number'
+                    ? row.entry.metadata.duration
+                    : typeof row.entry.metadata?.duration_seconds === 'number'
+                      ? row.entry.metadata.duration_seconds
+                      : null)}
+                {@const videoDuration = opensExternally ? formatClockDuration(durationSeconds) : null}
                 {@const host = extractDisplayHost(row.entry.url)}
                 {@const queuedTime = formatQueuedRelativeTime(row.added_at ?? row.entry.created_at)}
                 {@const publishedLabel =
@@ -563,10 +576,32 @@
                     {#if sort === 'priority' && loadedSort === 'priority'}
                       <span class="queue-rank-num">{row.rank > 0 ? row.rank : idx + 1}</span>
                     {/if}
+                    {#if opensExternally && row.entry.thumbnail_url}
+                      <a
+                        href={titleHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="queue-thumb-link"
+                        tabindex="-1"
+                        aria-hidden="true"
+                      >
+                        <img
+                          class="queue-thumb"
+                          src={row.entry.thumbnail_url}
+                          alt=""
+                          loading="lazy"
+                          referrerpolicy="no-referrer"
+                        />
+                      </a>
+                    {/if}
                     <div class="queue-item-main">
                       <div class="queue-item-title">
-                        <a href={titleHref}>
-                          <MathTitle html={data.title_html[row.entry.id]} text={row.entry.title} />
+                        <a
+                          href={titleHref}
+                          target={opensExternally ? '_blank' : undefined}
+                          rel={opensExternally ? 'noopener noreferrer' : undefined}
+                        >
+                          <MathTitle html={data.title_html[row.entry.id]} text={row.entry.title} />{#if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                         </a>
                       </div>
                       <div class="queue-item-meta">
@@ -579,6 +614,9 @@
                           <span>
                             <CreatorLinks creators={row.entry.creators} artistLinks={data.artist_links} />
                           </span>
+                        {/if}
+                        {#if videoDuration}
+                          <span>{videoDuration}</span>
                         {/if}
                         {#if host}
                           <span>{host}</span>
@@ -595,7 +633,23 @@
                   </div>
 
                   <div class="inbox-controls">
-                    {#if isReader}
+                    {#if opensExternally && extVideoHref}
+                      <a
+                        class="btn btn-small btn-ghost"
+                        href={extVideoHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Watch ↗<span class="sr-only"> {row.entry.title} (opens in new tab)</span>
+                      </a>
+                      <a
+                        class="btn btn-small btn-ghost btn-quiet"
+                        href={detailsHref}
+                        aria-label={`Details for ${row.entry.title}`}
+                      >
+                        Details
+                      </a>
+                    {:else if isReader}
                       <a
                         class="btn btn-small btn-ghost"
                         href={`/reader/${encodeURIComponent(row.entry.id)}?return_to=%2Fqueue`}
@@ -606,11 +660,11 @@
                     <button
                       type="button"
                       class="btn btn-small btn-ghost btn-quiet"
-                      title="Mark finished without ranking"
+                      title={opensExternally ? 'Mark watched without ranking' : 'Mark finished without ranking'}
                       disabled={busy}
                       onclick={() => void handleComplete(qSlug, row.entry.id, row.entry.title, false)}
                     >
-                      ✓ Done
+                      <span aria-hidden="true">✓</span> Done<span class="sr-only">: {row.entry.title}</span>
                     </button>
                     <button
                       type="button"
@@ -797,6 +851,21 @@
     gap: 0.65rem;
     flex: 1 1 0;
     min-width: 0;
+  }
+
+  .queue-thumb-link {
+    flex-shrink: 0;
+    align-self: center;
+    text-decoration: none;
+  }
+
+  .queue-thumb {
+    width: 4.8rem;
+    height: 2.7rem;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    display: block;
   }
 
   .queue-item-main {

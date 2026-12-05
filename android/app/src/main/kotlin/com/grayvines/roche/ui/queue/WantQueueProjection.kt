@@ -79,10 +79,12 @@ private fun wantPublishedSortKey(entry: CatalogEntryItem): String {
 internal fun buildWantMetaLine(
     item: RankedCatalogEntry,
     now: Instant = Instant.now(),
+    duration: String? = null,
 ): String = buildList {
     if (item.entry.creators.isNotEmpty()) add(item.entry.creators.joinToString(", "))
     val domain = item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }
     if (domain != null) add(domain)
+    duration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
     add(item.entry.kind.displayLabel)
     val addedRel =
         item.addedAt

@@ -5,7 +5,7 @@ use roche_core::{
     boards::{BOARD_DEFAULT_PAGE_SIZE, BoardOrderMode, BoardSourceSpec, BoardType},
     classify::classify_url,
     identity::canonicalize_sync_url,
-    media_urls::{extract_arxiv_id, is_valid_arxiv_id},
+    media_urls::{extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id},
     url_guard::parse_public_url,
 };
 use serde::Serialize;
@@ -812,10 +812,14 @@ impl BoardService<'_> {
     ) {
         let detected_arxiv_id = extract_arxiv_id(item_url.as_str());
         let arxiv_id = (!skip_arxiv_atom).then_some(detected_arxiv_id.as_deref()).flatten();
+        let is_youtube_video =
+            content_type == ContentType::Video && extract_youtube_video_id(item_url).is_some();
         let html_policy = if detected_arxiv_id.is_some() {
             HtmlEnrichPolicy::Skip
         } else if needs_html {
             HtmlEnrichPolicy::FullSnapshot
+        } else if is_youtube_video {
+            HtmlEnrichPolicy::VideoMetadata
         } else if !matches!(content_type, ContentType::Pdf | ContentType::Audio) {
             HtmlEnrichPolicy::MetadataOnly
         } else {
@@ -1721,9 +1725,17 @@ Second paragraph of the abstract.</summary>
             db.media().list_for_item(&fin_video.entry_id).await.unwrap().is_empty(),
             "Video Finish must not download video"
         );
+        let video_html = video_item
+            .content_html
+            .as_deref()
+            .expect("VideoMetadata enrichment must persist formatted YouTube description HTML");
         assert!(
-            video_item.content_html.is_none(),
-            "MetadataOnly enrichment must not store full HTML body on Video"
+            video_html.contains("A deep dive into Rust async runtimes."),
+            "Expected formatted description HTML, got: {video_html}"
+        );
+        assert!(
+            !video_html.contains("Transcript body"),
+            "VideoMetadata enrichment must not store full HTML page body on Video"
         );
         let video_detail =
             db.catalog().get_entry_detail(&fin_video.entry_id).await.unwrap().unwrap();

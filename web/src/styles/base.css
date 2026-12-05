@@ -163,17 +163,31 @@ a:hover {
   .btn-small,
   .pill,
   .util-btn {
-    min-height: 40px;
+    min-height: 44px;
+  }
+  .field-check {
+    min-height: 44px;
+    gap: 0.6rem;
+  }
+  .field-check input[type="checkbox"] {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex-shrink: 0;
+  }
+  .field-check label {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
   .item-byline a.board-comments-link {
-    min-height: 40px;
+    min-height: 44px;
     padding: 0.25rem 0.65rem;
   }
   .rail-icon-btn,
   .inbox-star-btn,
   .rank-controls .btn-small {
-    min-width: 42px;
-    min-height: 42px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

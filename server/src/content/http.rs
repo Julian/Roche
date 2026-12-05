@@ -5,7 +5,21 @@ use thiserror::Error;
 use url::Url;
 
 use super::classify::is_valid_pdf_bytes;
-use crate::util::url_guard::{SsrfBlockedError, is_global_ip, validate_public_url};
+use crate::util::{
+    media_urls::{is_youtube_feed_url, is_youtube_host},
+    url_guard::{SsrfBlockedError, is_global_ip, validate_public_url},
+};
+
+/// Consent cookie sent exclusively to `YouTube` HTML/watch hosts during channel discovery and
+/// lightweight watch-page metadata fetches so EU/EEA deployments bypass the consent interstitial.
+pub const YOUTUBE_CONSENT_COOKIE: &str = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg";
+
+/// Returns `true` when `url` is a `YouTube` HTML/watch page (not `/feeds/videos.xml` and never
+/// a non-`YouTube` host) that should receive [`YOUTUBE_CONSENT_COOKIE`].
+#[must_use]
+pub fn should_send_youtube_consent_cookie(url: &Url) -> bool {
+    is_youtube_host(url.host_str()) && !is_youtube_feed_url(url)
+}
 
 /// Typed error returned by [`SafeHttpClient`] operations so callers can classify retryability,
 /// SSRF rejections, and disallowed content types without string-matching error messages.
@@ -353,7 +367,14 @@ impl SafeHttpClient {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
-        let response = self.client.get(url.clone()).send().await?;
+        let mut req = self.client.get(url.clone());
+        if should_send_youtube_consent_cookie(url) {
+            req = req.header(
+                reqwest::header::COOKIE,
+                reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
+            );
+        }
+        let response = req.send().await?;
         Self::read_validated_response_bytes(url, response, max_bytes, validation).await
     }
 
@@ -623,5 +644,29 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn test_youtube_consent_cookie_scoped_to_youtube_non_feed_urls() {
+        for should_send in [
+            "https://www.youtube.com/@3Blue1Brown",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+        ] {
+            let u = Url::parse(should_send).unwrap();
+            assert!(should_send_youtube_consent_cookie(&u), "expected cookie for {should_send}");
+        }
+        for should_not_send in [
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            "https://example.com/@3Blue1Brown",
+            "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            let u = Url::parse(should_not_send).unwrap();
+            assert!(
+                !should_send_youtube_consent_cookie(&u),
+                "must NOT send cookie for {should_not_send}"
+            );
+        }
     }
 }

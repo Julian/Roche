@@ -2198,3 +2198,64 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
         vec![wildcard.id.as_str()]
     );
 }
+
+#[tokio::test]
+async fn test_add_collection_entry_multibyte_utf8_slug_returns_not_found_without_panicking() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+    let entry = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Article),
+            title: "Unicode Test".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    let err = catalog.add_collection_entry("日本語リスト", &entry.id, None).await.unwrap_err();
+    assert!(matches!(err, CatalogError::NotFound(_)), "expected NotFound, got {err:?}");
+}
+
+#[tokio::test]
+async fn test_merge_entries_preserves_video_media_and_duration_without_audio_corruption() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+    let video_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let canon = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Video),
+            title: "Canonical Talk".to_owned(),
+            url: Some(video_url.to_owned()),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let dup = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Video),
+            title: "Duplicate Talk".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    db.media().upsert_video_metadata(&dup.id, Some(video_url), 742).await.unwrap();
+
+    catalog.merge_entries(&dup.id, &canon.id).await.unwrap();
+
+    let canon_rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT media_type, remote_url, duration FROM entry_media WHERE entry_id = ?",
+    )
+    .bind(&canon.id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(canon_rows, vec![("video".to_owned(), Some(video_url.to_owned()), Some(742))]);
+
+    let dup_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entry_media WHERE entry_id = ?")
+        .bind(&dup.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(dup_count, 0);
+}

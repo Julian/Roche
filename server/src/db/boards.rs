@@ -20,8 +20,11 @@ use url::Url;
 use super::{
     ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
     DbResult as Result, EntryKind, InboxState, Item, STARRED_COLLECTION_ID, SyncRepo, TagRepo,
-    WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams, EntryStateUpsert, resolve_dedup_entry_id},
+    WriteLock, WriteTx,
+    entries_core::{
+        self, EntryInsertParams, EntryStateUpsert, IS_IN_ANY_WANT_QUEUE_SQL_E,
+        resolve_dedup_entry_id,
+    },
     items::{
         ItemContentProjection, item_select_query_builder, set_collection_flag_membership_in_tx,
         set_favorite_membership_in_tx,
@@ -1346,16 +1349,10 @@ impl<'a> BoardRepo<'a> {
         entry_ids: &[String],
     ) -> Result<HashMap<String, EntryStatusFlags>> {
         let rows: Vec<EntryStatusFlags> = fetch_chunked_with_builder(conn, entry_ids, |chunk| {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT e.id,
-                        EXISTS (
-                            SELECT 1 FROM collection_entries ce_wtr
-                            WHERE ce_wtr.collection_id = ",
-            );
-            qb.push_bind(WANT_TO_READ_COLLECTION_ID)
+            let mut qb = QueryBuilder::<Sqlite>::new("SELECT e.id, ");
+            qb.push(IS_IN_ANY_WANT_QUEUE_SQL_E)
                 .push(
-                    " AND ce_wtr.entry_id = e.id
-                        ) AS in_want_to_read,
+                    " AS in_want_to_read,
                         EXISTS (
                             SELECT 1 FROM collection_entries ce_fav
                             WHERE ce_fav.collection_id = ",
@@ -2346,14 +2343,16 @@ impl<'a> BoardRepo<'a> {
     ) -> Result<()> {
         match action {
             BoardPromoteAction::Queue => {
-                set_collection_flag_membership_in_tx(
-                    tx,
-                    WANT_TO_READ_COLLECTION_ID,
-                    entry_id,
-                    true,
-                    now,
-                )
-                .await?;
+                let entry_kind: EntryKind =
+                    sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+                        .bind(entry_id)
+                        .fetch_optional(tx.conn())
+                        .await?
+                        .unwrap_or(EntryKind::Article);
+                let want_col_id =
+                    entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now)
+                        .await?;
+                set_collection_flag_membership_in_tx(tx, &want_col_id, entry_id, true, now).await?;
             }
             BoardPromoteAction::Star => {
                 set_favorite_membership_in_tx(tx, entry_id, true, now).await?;
@@ -2413,8 +2412,7 @@ impl<'a> BoardRepo<'a> {
         )
         .await?;
 
-        set_collection_flag_membership_in_tx(tx, WANT_TO_READ_COLLECTION_ID, entry_id, false, now)
-            .await?;
+        crate::db::catalog::remove_from_want_queues_in_tx(tx, entry_id, now).await?;
 
         let has_notes = notes.is_some_and(|n| !n.trim().is_empty());
         let already_consumed = if has_notes {
@@ -3455,5 +3453,77 @@ mod tests {
         let entry_303 = db.catalog().get_entry_detail(&promo_303.entry_id).await.unwrap().unwrap();
         assert_eq!(entry_303.entry.creators, Vec::<String>::new());
         assert_eq!(entry_303.entry.published_at, item_303.published_at);
+    }
+
+    #[tokio::test]
+    async fn test_board_promote_video_queues_into_want_videos_and_finish_clears_it() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+
+        let batch = BoardPollBatch {
+            items: vec![sample_candidate(
+                "yt901",
+                1,
+                "Great Systems Talk",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                1_700_000_901,
+            )],
+        };
+        db.boards().record_poll_batch(&board.id, &batch).await.unwrap();
+
+        let item = db.boards().get_item(&board.id, "yt901").await.unwrap().unwrap();
+        let queued = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item,
+                &BoardPromoteContent::default(),
+                &BoardPromoteAction::Queue,
+            )
+            .await
+            .unwrap();
+        assert!(queued.item.in_want_to_read);
+        assert_eq!(
+            db.catalog().get_collection_summary("want:videos").await.unwrap().member_count,
+            1
+        );
+        assert_eq!(
+            db.catalog()
+                .get_collection_summary(crate::db::WANT_TO_READ_COLLECTION_ID)
+                .await
+                .unwrap()
+                .member_count,
+            0
+        );
+
+        let views_queued = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::default(), false, 0, 10)
+            .await
+            .unwrap();
+        assert!(views_queued.items[0].in_want_to_read);
+
+        let finished = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item,
+                &BoardPromoteContent::default(),
+                &BoardPromoteAction::Finish { notes: None },
+            )
+            .await
+            .unwrap();
+        assert!(!finished.item.in_want_to_read);
+        assert_eq!(
+            db.catalog().get_collection_summary("want:videos").await.unwrap().member_count,
+            0
+        );
+        let views_finished = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::default(), false, 0, 10)
+            .await
+            .unwrap();
+        assert!(!views_finished.items[0].in_want_to_read);
     }
 }

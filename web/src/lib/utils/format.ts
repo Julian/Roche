@@ -19,6 +19,20 @@ export function formatDuration(totalSeconds: number | null | undefined): string 
   return `${Math.max(1, m)}m`;
 }
 
+export function formatClockDuration(totalSeconds: number | null | undefined): string | null {
+  if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return null;
+  }
+  const s = Math.floor(totalSeconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
 export function formatTrackDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return '';
   const totalSecs = Math.round(ms / 1000);
@@ -137,10 +151,27 @@ export function extractDisplayHost(rawUrl: string | null | undefined): string | 
   }
 }
 
+const YOUTUBE_HANDLE_RE = /^@[\p{L}\p{N}._-]{1,64}$/u;
+const YOUTUBE_CHANNEL_ID_RE = /^UC[A-Za-z0-9_-]{22}$/;
+
+export function isYouTubeHandle(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return YOUTUBE_HANDLE_RE.test(raw.trim());
+}
+
+export function isYouTubeChannelId(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return YOUTUBE_CHANNEL_ID_RE.test(raw.trim());
+}
+
 export function normalizeUrlInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    return trimmed;
+  }
+  // Preserve bare YouTube @handles and UC... channel IDs for server-side channel discovery.
+  if (isYouTubeHandle(trimmed) || isYouTubeChannelId(trimmed)) {
     return trimmed;
   }
   return `https://${trimmed}`;

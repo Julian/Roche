@@ -10,6 +10,7 @@
     formatMonthDay,
     normalizeUrlInput,
   } from '../lib/utils/format';
+  import { isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import DrawSleeve from '../components/DrawSleeve.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
@@ -24,6 +25,11 @@
   let saveBusy = $state(false);
   let loadController: AbortController | null = null;
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
+  let hasInProgressVideo = $derived(
+    (data?.in_progress ?? []).some((row) =>
+      isVideoItem(row.source === 'item' ? row.item : row.entry),
+    ),
+  );
 
   async function loadHome(): Promise<void> {
     loadController?.abort();
@@ -64,7 +70,11 @@
     try {
       const saved = await api.post<ItemDetail>('/api/v1/items/save', { url });
       quickSaveUrl = '';
-      toast.show(`Saved '${saved.title}' to Queue`);
+      toast.show(
+        isVideoItem(saved)
+          ? `Saved "${saved.title}" to Want: Videos`
+          : `Saved '${saved.title}' to Queue`,
+      );
       await loadHome();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to save URL.', { isError: true });
@@ -119,7 +129,13 @@
     <section class="home-main" aria-label="Feed Inbox">
       {#if data.in_progress.length > 0}
         <div class="section-head section-head-link">
-          <h2><a class="section-head-anchor" href="/queue">Continue Reading &amp; Listening</a></h2>
+          <h2>
+            <a class="section-head-anchor" href="/queue">
+              {hasInProgressVideo
+                ? 'Continue Reading, Watching & Listening'
+                : 'Continue Reading & Listening'}
+            </a>
+          </h2>
           <span class="section-action">Queue →</span>
         </div>
         <ul class="inbox-list mb-lg">
@@ -187,6 +203,7 @@
               showExcerpt={false}
               onTriageRemoved={removeUnread}
               onTriageRestored={() => void loadHome()}
+              onQueueChanged={() => void loadHome()}
             />
           {/each}
         </ul>
@@ -271,15 +288,44 @@
           <ul class="home-diary-list">
             {#each data.recent_diary as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
+              {@const extHref = videoExternalHref(log.entry)}
+              {@const detailsHref = readerIds.has(log.entry.id)
+                ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=%2F`
+                : `/entries/${encodeURIComponent(log.entry.id)}`}
               <li class="home-diary-row">
                 <span class="home-diary-date">{formatMonthDay(log.ts)}</span>
                 <div class="home-diary-main">
-                  <a class="home-diary-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
-                    <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
-                  </a>
-                  {#if log.entry.creators.length > 0}
+                  {#if extHref}
+                    <a
+                      class="home-diary-title"
+                      href={extHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+                    </a>
+                  {:else}
+                    <a class="home-diary-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
+                      <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
+                    </a>
+                  {/if}
+                  {#if log.entry.creators.length > 0 || extHref}
                     <div class="home-diary-sub">
-                      <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                      {#if log.entry.creators.length > 0}
+                        <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                      {/if}
+                      {#if extHref}
+                        {#if log.entry.creators.length > 0}
+                          <span class="home-diary-sep" aria-hidden="true">·</span>
+                        {/if}
+                        <a
+                          class="home-diary-details"
+                          href={detailsHref}
+                          aria-label={`Details for ${log.entry.title}`}
+                        >
+                          Details
+                        </a>
+                      {/if}
                     </div>
                   {/if}
                 </div>
@@ -367,5 +413,19 @@
   .home-diary-sub :global(a) {
     display: inline-block;
     padding: 0.15rem 0;
+  }
+
+  .home-diary-sep {
+    margin: 0 0.32rem;
+  }
+
+  .home-diary-details {
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .home-diary-details:hover {
+    color: var(--accent);
+    text-decoration: underline;
   }
 </style>

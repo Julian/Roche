@@ -1,7 +1,10 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.hasPdfMagicHeader
+import com.grayvines.roche.core.isYoutubeFeedUrl
+import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.File
 import java.util.Locale
@@ -17,18 +20,23 @@ import kotlinx.coroutines.withContext
  */
 class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpTransport()) {
     internal suspend fun fetchFeedXml(feedUrl: String): Result<String> = runSuspendCatching {
-        val trimmed = feedUrl.trim()
+        val rawTrimmed = feedUrl.trim()
+        val trimmed =
+            if (isYoutubeUrl(rawTrimmed)) canonicalizeYoutubeWebUrl(rawTrimmed) else rawTrimmed
         PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val headers = buildMap {
+            put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
+            put(HEADER_ACCEPT, PUBLIC_FEED_ACCEPT)
+            if (isYoutubeUrl(trimmed) && !isYoutubeFeedUrl(trimmed)) {
+                put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
+            }
+        }
         val response =
             transport.execute(
                 HttpRequest(
                     method = METHOD_GET_PUBLIC,
                     url = trimmed,
-                    headers =
-                        mapOf(
-                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
-                            HEADER_ACCEPT to PUBLIC_FEED_ACCEPT,
-                        ),
+                    headers = headers,
                     requirePublicIp = true,
                     maxResponseBytes = MAX_PUBLIC_FEED_BYTES,
                 )
@@ -38,18 +46,21 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
     }
 
     internal suspend fun fetchHtml(pageUrl: String): Result<String> = runSuspendCatching {
-        val trimmed = pageUrl.trim()
+        val trimmed = canonicalizeYoutubeWebUrl(pageUrl.trim())
         PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val headers = buildMap {
+            put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
+            put(HEADER_ACCEPT, PUBLIC_HTML_ACCEPT)
+            if (isYoutubeUrl(trimmed)) {
+                put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
+            }
+        }
         val response =
             transport.execute(
                 HttpRequest(
                     method = METHOD_GET_PUBLIC,
                     url = trimmed,
-                    headers =
-                        mapOf(
-                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
-                            HEADER_ACCEPT to PUBLIC_HTML_ACCEPT,
-                        ),
+                    headers = headers,
                     requirePublicIp = true,
                     maxResponseBytes = MAX_PUBLIC_HTML_BYTES,
                 )
@@ -275,6 +286,8 @@ internal fun HttpResponse.headerValue(name: String): String? =
 
 private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 private const val HEADER_CONTENT_TYPE_PUBLIC = "Content-Type"
+private const val HEADER_COOKIE = "Cookie"
+internal const val YOUTUBE_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
 private const val MARKUP_PREFIX_SCAN_BYTES = 64
 private const val METHOD_GET_PUBLIC = "GET"
 private const val METHOD_POST_PUBLIC = "POST"

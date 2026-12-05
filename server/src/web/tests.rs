@@ -2389,3 +2389,35 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     assert_eq!(home_wtr[0]["id"], item_z.id);
     assert_eq!(home_wtr[1]["id"], item_a.id);
 }
+
+#[tokio::test]
+async fn test_queues_payload_hydrates_entry_durations_for_queued_youtube_video() {
+    let (db, app) = setup_web_app(Config::default()).await;
+    let (cookie, _csrf) = login_browser(&db, &app).await;
+
+    let video_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let video = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Video),
+            title: "Queued YouTube Talk".to_owned(),
+            url: Some(video_url.to_owned()),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    db.media().upsert_video_metadata(&video.id, Some(video_url), 933).await.unwrap();
+    db.catalog().add_collection_entry("want:videos", &video.id, None).await.unwrap();
+
+    let payload = read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
+    assert_eq!(payload["entry_durations"][&video.id], 933);
+
+    // Local downloaded media duration takes precedence over remote video metadata duration
+    db.media()
+        .create(&video.id, crate::db::MediaType::Video, "videos/local.mp4", Some(4096), Some(935))
+        .await
+        .unwrap();
+    let payload_local =
+        read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
+    assert_eq!(payload_local["entry_durations"][&video.id], 935);
+}

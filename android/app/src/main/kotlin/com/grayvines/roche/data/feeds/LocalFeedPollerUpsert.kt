@@ -8,7 +8,9 @@ import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isEntryUserEdited
+import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.boards.resolveDedupEntryIdInDao
@@ -54,9 +56,23 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
     }
 }
 
+internal data class PolledUpsertResult(
+    val newCount: Int,
+    val insertedVideoItems: List<InboxItemRow>,
+)
+
+internal fun shouldSkipShortCandidate(
+    feed: FeedRow,
+    candidate: ParsedFeedCandidateItem,
+): Boolean =
+    candidate.isShort &&
+        !feed.includeShorts &&
+        (feed.feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(candidate.url))
+
 private class PolledUpsertBatch(
     val lookup: PolledFeedLookupIndex,
     val toUpsert: MutableList<InboxItemRow> = ArrayList(),
+    val insertedVideoItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
 )
 
@@ -68,7 +84,26 @@ internal suspend fun upsertPolledFeedItems(
     nowIso: String,
     markDirty: Boolean,
     nodeId: String,
-): Int {
+): Int =
+    upsertPolledFeedBatch(
+            dao = dao,
+            feed = feed,
+            candidates = candidates,
+            nowIso = nowIso,
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+        .newCount
+
+@Suppress("LongParameterList")
+internal suspend fun upsertPolledFeedBatch(
+    dao: RocheDao,
+    feed: FeedRow,
+    candidates: List<ParsedFeedCandidateItem>,
+    nowIso: String,
+    markDirty: Boolean,
+    nodeId: String,
+): PolledUpsertResult {
     val existingItems = dao.getItemsForFeed(feedId = feed.id, feedUrl = feed.url)
     val tombstones =
         dao.getAllTombstones()
@@ -78,6 +113,7 @@ internal suspend fun upsertPolledFeedItems(
     var newCount = 0
 
     for (candidate in candidates) {
+        if (shouldSkipShortCandidate(feed, candidate)) continue
         val cleanUrl = candidate.url.trim()
         if (cleanUrl.isNotBlank() && itemNaturalKey(feed.url, cleanUrl) !in tombstones) {
             val countedNew =
@@ -98,7 +134,7 @@ internal suspend fun upsertPolledFeedItems(
     if (batch.extraLinks.isNotEmpty()) {
         persistExtraFeedLinks(dao, feed.id, batch.extraLinks, nowIso, markDirty, nodeId)
     }
-    return newCount
+    return PolledUpsertResult(newCount = newCount, insertedVideoItems = batch.insertedVideoItems)
 }
 
 @Suppress("LongParameterList")
@@ -160,6 +196,9 @@ private suspend fun processSinglePolledCandidate(
                     dismissedOnBoard = dismissedOnBoard,
                 )
             batch.toUpsert.add(created)
+            if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
+                batch.insertedVideoItems.add(created)
+            }
             batch.lookup.put(canonicalUrlKey, matchKey, created)
             !dismissedOnBoard
         }
@@ -236,6 +275,9 @@ private suspend fun adoptCatalogOnlyEntry(
                 isFavorite = isStarred,
             )
     batch.toUpsert.add(adopted)
+    if (adopted.duration.isNullOrBlank() && extractYoutubeVideoId(adopted.url) != null) {
+        batch.insertedVideoItems.add(adopted)
+    }
     batch.extraLinks.add(PolledFeedExtraLink(existingEntry.id, canonicalUrlKey, arxivId))
     batch.lookup.put(canonicalUrlKey, matchKey, adopted)
     return !shouldBeDismissed

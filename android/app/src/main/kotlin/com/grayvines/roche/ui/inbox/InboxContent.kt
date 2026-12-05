@@ -78,6 +78,7 @@ import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -115,6 +116,7 @@ fun InboxTabContent(
     entries: List<InboxEntry> = state.visibleEntries,
     selectedFeedId: String? = state.selectedFeedId,
     selectedTag: String? = state.selectedTag,
+    onOpenExternalUrl: (String) -> Unit = {},
 ) {
     var showTagFilterDrawer by rememberSaveable { mutableStateOf(false) }
 
@@ -163,6 +165,7 @@ fun InboxTabContent(
             onAction = onAction,
             listState = listState,
             activeAudioEntryId = activeAudioEntryId,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
     }
 }
@@ -174,6 +177,7 @@ internal fun InboxEntryListBody(
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
     entries: List<InboxEntry> = state.visibleEntries,
+    onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     if (entries.isEmpty()) {
@@ -212,7 +216,12 @@ internal fun InboxEntryListBody(
                         isPlayingAudio = entry.id == activeAudioEntryId,
                         isQueuedNextAudio = entry.id == nextQueuedAudioId,
                         isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
-                        onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+                        onOpen =
+                            resolveInboxEntryOpenAction(
+                                entry = entry,
+                                onOpenReader = { onAction(MainAction.OpenReader(it)) },
+                                onOpenExternalUrl = onOpenExternalUrl,
+                            ),
                         onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
                         onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
                         onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
@@ -938,10 +947,9 @@ private fun InboxEntryTextColumn(
                     "AUDIO" to colors.accentBlue
                 else -> null to colors.accentBlue
             }
-        val progressSuffix = resolveEntryProgressSuffix(entry)
         EntrySourceMetadataRow(
             entry = entry,
-            trailingMetaText = "· ${entry.formattedPublishedLabel}$progressSuffix",
+            trailingMetaText = buildInboxEntryMetaText(entry),
             trailingMetaFontSize = 11.sp,
             trailingBadge = trailingBadge,
             trailingBadgeColor = trailingBadgeColor,
@@ -1021,6 +1029,17 @@ private const val PLAYING_ROW_BG_ALPHA = 0.12f
 private const val QUEUED_ROW_BG_ALPHA = 0.11f
 private const val DAYS_IN_WEEK = 7L
 
+internal fun buildInboxEntryMetaText(entry: InboxEntry): String {
+    val durationSuffix =
+        entry.duration
+            ?.trim()
+            ?.takeIf { entry.isVideo && it.isNotEmpty() }
+            ?.let { " · $it" }
+            .orEmpty()
+    val progressSuffix = resolveEntryProgressSuffix(entry)
+    return "· ${entry.formattedPublishedLabel}$durationSuffix$progressSuffix"
+}
+
 private fun resolveEntryProgressSuffix(entry: InboxEntry): String {
     val showsAudioHistoryLabel =
         entry.contentType == ContentType.AUDIO && entry.formattedListeningHistoryLabel != null
@@ -1028,7 +1047,7 @@ private fun resolveEntryProgressSuffix(entry: InboxEntry): String {
     val verb =
         when {
             entry.isPlayableAudio -> "played"
-            entry.contentType == ContentType.VIDEO -> "watched"
+            entry.isVideo -> "watched"
             else -> "read"
         }
     return " · ${entry.formattedProgressPct}% $verb"

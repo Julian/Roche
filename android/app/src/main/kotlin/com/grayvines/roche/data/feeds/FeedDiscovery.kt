@@ -10,26 +10,26 @@ import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDoiFromText
 import com.grayvines.roche.core.extractHostTitle
-import com.grayvines.roche.core.extractQueryParam
-import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.fillMissingFrom
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isArxivUrl
+import com.grayvines.roche.core.isBareYoutubeHandle
+import com.grayvines.roche.core.isDirectFeedUrl
 import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
-import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
-import com.grayvines.roche.core.isYoutubeChannelFeedInput
 import com.grayvines.roche.core.isYoutubeChannelId
+import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeDoi
@@ -69,6 +69,7 @@ internal data class DiscoveredFeedResult(
     val feedUrl: String,
     val siteTitle: String?,
     val prefetchedBatch: ParsedFeedBatch? = null,
+    val thumbnailUrl: String? = null,
 )
 
 internal data class ExtractedWebPageSnapshot(
@@ -82,12 +83,15 @@ internal data class ExtractedWebPageSnapshot(
     val releaseYear: Int? = null,
     val doi: String? = null,
     val isbn: String? = null,
+    val duration: String? = null,
 )
 
 internal fun normalizeUserSubmittedUrl(rawInput: String): String {
     val trimmed = rawInput.trim()
-    if (trimmed.isEmpty() || isYoutubeChannelId(trimmed)) return trimmed
+    if (trimmed.isEmpty()) return trimmed
     return when {
+        isYoutubeChannelId(trimmed) -> buildYoutubeChannelFeedUrl(trimmed)
+        isBareYoutubeHandle(trimmed) -> "https://www.youtube.com/$trimmed"
         isHttpOrHttpsUrl(trimmed) || isLocalPdfUrl(trimmed) -> trimmed
         "://" in trimmed -> trimmed
         else -> "https://$trimmed"
@@ -114,7 +118,7 @@ private fun validateEditedFeedUrlForType(
     when (currentFeedType) {
         FeedType.YOUTUBE -> {
             require(isYoutubeFeedUrl(normalizedUrl)) {
-                "YouTube feed URL must be a channel ID, /channel/UC... URL, or youtube.com/feeds/videos.xml URL"
+                "YouTube feed URL must be a @handle, channel ID, /channel/UC... URL, or youtube.com/feeds/videos.xml URL"
             }
         }
         FeedType.ARXIV -> {
@@ -130,21 +134,13 @@ private fun validateEditedFeedUrlForType(
         FeedType.RSS,
         FeedType.PODCAST,
         FeedType.SAVED -> {
-            val isYoutubeTarget = isYoutubeFeedOrChannelTarget(rawTrimmed, normalizedUrl)
+            val isYoutubeTarget =
+                isYoutubeChannelOrFeed(rawTrimmed) || isYoutubeChannelOrFeed(normalizedUrl)
             require(!isYoutubeTarget && !isArxivUrl(normalizedUrl)) {
                 "Feed URL points to a different source kind than this feed"
             }
         }
     }
-}
-
-private fun isYoutubeFeedOrChannelTarget(rawTrimmed: String, normalizedUrl: String): Boolean {
-    if (isYoutubeChannelFeedInput(rawTrimmed) || isYoutubeFeedUrl(normalizedUrl)) return true
-    if (!isYoutubeUrl(normalizedUrl)) return false
-    if (extractYoutubeChannelId(normalizedUrl, matchPathOnly = true) != null) return true
-    val query = runCatching { URI.create(normalizedUrl).rawQuery }.getOrNull()
-    val chanParam = extractQueryParam(query, "channel_id")
-    return chanParam != null && isYoutubeChannelId(chanParam)
 }
 
 internal suspend fun discoverFeedFromUrl(
@@ -168,69 +164,129 @@ private suspend fun probeSiteForRssFeed(
     siteUrl: String,
     requestedFeedType: String? = null,
 ): DiscoveredFeedResult {
+    val isYoutubeHtmlPage = isYoutubeUrl(siteUrl) && !isYoutubeFeedUrl(siteUrl)
+    val effectiveSiteUrl = if (isYoutubeHtmlPage) canonicalizeYoutubeWebUrl(siteUrl) else siteUrl
     val pageBody =
-        publicWebFetcher.fetchFeedXml(siteUrl).getOrElse { error ->
-            if (isLikelyFeedUrl(siteUrl)) {
-                return DiscoveredFeedResult(feedUrl = siteUrl, siteTitle = null)
-            }
-            throw IllegalArgumentException(
-                error.message ?: "Could not reach ${extractHostTitle(siteUrl)}",
-                error,
-            )
-        }
-    val directFeed = runCatching {
-        LocalFeedPoller.parseFeedXml(
-            xml = pageBody,
-            feedUrl = siteUrl,
-            feedType = requestedFeedType ?: inferFeedTypeWireValue(siteUrl),
-        )
-    }
-        .getOrNull()
+        fetchDiscoveryPageBody(publicWebFetcher, effectiveSiteUrl, isYoutubeHtmlPage)
+            ?: return DiscoveredFeedResult(feedUrl = effectiveSiteUrl, siteTitle = null)
+    val directFeed =
+        parseDirectFeedCandidate(pageBody, effectiveSiteUrl, isYoutubeHtmlPage, requestedFeedType)
     if (directFeed != null) {
         return DiscoveredFeedResult(
-            feedUrl = siteUrl,
+            feedUrl = effectiveSiteUrl,
             siteTitle = directFeed.title,
             prefetchedBatch = directFeed,
         )
     }
 
-    val doc = Jsoup.parse(pageBody, siteUrl)
+    val doc = Jsoup.parse(pageBody, effectiveSiteUrl)
     val pageTitle = extractCleanDocumentTitle(doc)
-    val candidates = extractDocFeedCandidates(doc, siteUrl)
+    val channelAvatar = extractYoutubeChannelAvatar(doc, effectiveSiteUrl)
+    val candidates = extractDocFeedCandidates(doc, effectiveSiteUrl, rawHtml = pageBody)
     for (candidateUrl in candidates.take(MAX_DISCOVERY_PROBES)) {
-        val probed =
-            publicWebFetcher.fetchFeedXml(candidateUrl).getOrNull()?.let { xml ->
-                runCatching {
-                    LocalFeedPoller.parseFeedXml(
-                        xml = xml,
-                        feedUrl = candidateUrl,
-                        feedType = requestedFeedType ?: inferFeedTypeWireValue(candidateUrl),
-                    )
-                }
-                    .getOrNull()
-            }
+        val probed = probeCandidateFeedUrl(publicWebFetcher, candidateUrl, requestedFeedType)
         if (probed != null) {
             return DiscoveredFeedResult(
                 feedUrl = candidateUrl,
                 siteTitle = probed.title ?: pageTitle,
                 prefetchedBatch = probed,
+                thumbnailUrl = channelAvatar,
             )
         }
     }
-    error("No RSS or Atom feed found at ${extractHostTitle(siteUrl)}")
+    error("No RSS or Atom feed found at ${extractHostTitle(effectiveSiteUrl)}")
+}
+
+private suspend fun fetchDiscoveryPageBody(
+    publicWebFetcher: PublicWebFetcher,
+    siteUrl: String,
+    isYoutubeHtmlPage: Boolean,
+): String? {
+    val fetchResult =
+        if (isYoutubeHtmlPage) {
+            publicWebFetcher.fetchHtml(siteUrl)
+        } else {
+            publicWebFetcher.fetchFeedXml(siteUrl)
+        }
+    return fetchResult.getOrElse { error ->
+        if (!isYoutubeHtmlPage && isDirectFeedUrl(siteUrl)) {
+            return null
+        }
+        throw IllegalArgumentException(
+            error.message ?: "Could not reach ${extractHostTitle(siteUrl)}",
+            error,
+        )
+    }
+}
+
+private fun parseDirectFeedCandidate(
+    pageBody: String,
+    siteUrl: String,
+    isYoutubeHtmlPage: Boolean,
+    requestedFeedType: String?,
+): ParsedFeedBatch? {
+    if (isYoutubeHtmlPage) return null
+    return runCatching {
+        LocalFeedPoller.parseFeedXml(
+            xml = pageBody,
+            feedUrl = siteUrl,
+            feedType = resolveDiscoveryFeedType(siteUrl, requestedFeedType),
+        )
+    }
+        .getOrNull()
+}
+
+private suspend fun probeCandidateFeedUrl(
+    publicWebFetcher: PublicWebFetcher,
+    candidateUrl: String,
+    requestedFeedType: String?,
+): ParsedFeedBatch? =
+    publicWebFetcher.fetchFeedXml(candidateUrl).getOrNull()?.let { xml ->
+        runCatching {
+            LocalFeedPoller.parseFeedXml(
+                xml = xml,
+                feedUrl = candidateUrl,
+                feedType = resolveDiscoveryFeedType(candidateUrl, requestedFeedType),
+            )
+        }
+            .getOrNull()
+    }
+
+private fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): String {
+    val inferred = inferFeedTypeWireValue(url)
+    return when {
+        requestedFeedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) && !isYoutubeUrl(url) ->
+            inferred
+        !requestedFeedType.isNullOrBlank() -> requestedFeedType
+        else -> inferred
+    }
 }
 
 internal fun extractFeedCandidatesFromHtml(html: String, baseUrl: String): List<String> =
-    extractDocFeedCandidates(Jsoup.parse(html, baseUrl), baseUrl)
+    extractDocFeedCandidates(Jsoup.parse(html, baseUrl), baseUrl, rawHtml = html)
 
-private fun extractDocFeedCandidates(doc: Document, baseUrl: String): List<String> {
+private fun extractDocFeedCandidates(
+    doc: Document,
+    baseUrl: String,
+    rawHtml: String = doc.outerHtml(),
+): List<String> {
     val primaryAlternates = ArrayList<String>()
     val commentAlternates = ArrayList<String>()
     collectAlternateFeedLinks(doc, primaryAlternates, commentAlternates)
-    val youtubeFeed = extractYoutubeChannelFeed(doc)
+    val youtubeFeed =
+        extractYoutubeHtmlChannelId(doc, rawHtml, baseUrl)?.let(::buildYoutubeChannelFeedUrl)
+    if (isYoutubeUrl(baseUrl)) {
+        return buildList {
+            addAll(primaryAlternates)
+            if (youtubeFeed != null) add(youtubeFeed)
+        }
+            .map { it.trim() }
+            .filter { isSyncablePublicUrl(it) && !it.equals(baseUrl, ignoreCase = true) }
+            .distinct()
+    }
     val anchorFeeds =
         doc.select("a[href]")
-            .mapNotNull { anchor -> anchor.absUrl("href").trim().takeIf { isLikelyFeedUrl(it) } }
+            .mapNotNull { anchor -> anchor.absUrl("href").trim().takeIf { isDirectFeedUrl(it) } }
             .distinct()
     val fallbackPaths = buildOriginFallbackFeedUrls(baseUrl)
 
@@ -268,17 +324,6 @@ private fun collectAlternateFeedLinks(
             }
         }
     }
-}
-
-private fun extractYoutubeChannelFeed(doc: Document): String? {
-    val metaChannelId =
-        doc.selectFirst("meta[itemprop=channelId]")?.attr(ATTR_CONTENT)?.trim()?.takeIf {
-            isYoutubeChannelId(it)
-        }
-    val canonicalHref = doc.selectFirst("link[rel=canonical]")?.absUrl("href").orEmpty()
-    val canonicalId = extractYoutubeChannelId(canonicalHref, matchPathOnly = true)
-    val channelId = metaChannelId ?: canonicalId ?: return null
-    return buildYoutubeChannelFeedUrl(channelId)
 }
 
 private fun buildOriginFallbackFeedUrls(baseUrl: String): List<String> {
@@ -560,12 +605,13 @@ private suspend fun enrichVideoMetadataOnDevice(
     writeLock: DbWriteLock,
     forceRefresh: Boolean,
 ): Boolean {
-    val html = publicWebFetcher.fetchHtml(url).getOrNull() ?: return false
+    val fetchUrl = canonicalizeYoutubeWebUrl(url)
+    val html = publicWebFetcher.fetchHtml(fetchUrl).getOrNull() ?: return false
     val snapshot =
         withContext(Dispatchers.Default) {
             extractWebPageSnapshot(
                 rawHtml = html,
-                pageUrl = url,
+                pageUrl = fetchUrl,
                 includeBodyHtml = false,
                 preserveChannelAuthors = true,
             )
@@ -582,6 +628,7 @@ private suspend fun enrichVideoMetadataOnDevice(
                 releaseYear = snapshot.releaseYear,
                 thumbnailUrl = snapshot.thumbnailUrl,
                 contentHtml = null,
+                duration = snapshot.duration,
                 forceRefresh = forceRefresh,
                 nodeId = nodeId,
             )
@@ -673,6 +720,12 @@ internal fun extractWebPageSnapshot(
         } else {
             null
         }
+    val duration =
+        if (preserveChannelAuthors || isYoutubeUrl(pageUrl)) {
+            extractVideoDurationLabel(doc, rawHtml)
+        } else {
+            null
+        }
     return ExtractedWebPageSnapshot(
         title = title,
         author = authors.firstOrNull(),
@@ -684,6 +737,7 @@ internal fun extractWebPageSnapshot(
         releaseYear = parsedDate?.releaseYear,
         doi = doi,
         isbn = isbn,
+        duration = duration,
     )
 }
 

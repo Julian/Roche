@@ -8,7 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -59,6 +61,22 @@ internal fun EntryKind.prefersCatalogDetailSheet(): Boolean =
         else -> false
     }
 
+internal fun InboxEntry.shouldLaunchExternally(): Boolean = isVideo && isHttpOrHttpsUrl(url)
+
+internal fun shouldLaunchVideoExternally(entryKind: EntryKind?, externalUrl: String?): Boolean =
+    entryKind == EntryKind.VIDEO && !externalUrl.isNullOrBlank() && isHttpOrHttpsUrl(externalUrl)
+
+internal fun resolveInboxEntryOpenAction(
+    entry: InboxEntry,
+    onOpenReader: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+): () -> Unit =
+    if (entry.shouldLaunchExternally()) {
+        { onOpenExternalUrl(entry.url) }
+    } else {
+        { onOpenReader(entry.id) }
+    }
+
 @Suppress("LongParameterList")
 internal fun resolveCatalogEntryOpenAction(
     entryId: String,
@@ -72,6 +90,9 @@ internal fun resolveCatalogEntryOpenAction(
 ): (() -> Unit)? {
     val cleanUrl = externalUrl?.takeIf { it.isNotBlank() }
     return when {
+        shouldLaunchVideoExternally(entryKind, cleanUrl) -> {
+            { onOpenExternalUrl(requireNotNull(cleanUrl)) }
+        }
         entryId in readableIds -> {
             { onOpenReader(entryId) }
         }

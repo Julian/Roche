@@ -515,8 +515,9 @@ internal class MainInboxReaderDelegate(
                     titleOverride = titleOverride,
                     tagCsv = tagCsv,
                 )
+            val queueLabel = created.queueTitle ?: "Want to Read"
             host.showStatusMessage(
-                "Added to Want to Read · \"${created.title.take(SNACKBAR_TITLE_LIMIT)}\""
+                "Added to $queueLabel · \"${created.title.take(SNACKBAR_TITLE_LIMIT)}\""
             )
         }
     }
@@ -527,7 +528,12 @@ internal class MainInboxReaderDelegate(
         feedType: FeedType? = null,
     ) {
         val hostLabel = extractCleanDomain(url).ifBlank { url }.take(SNACKBAR_TITLE_LIMIT)
-        val kindLabel = if (feedType == FeedType.PODCAST) "podcast" else "RSS"
+        val kindLabel =
+            when (feedType) {
+                FeedType.PODCAST -> "podcast"
+                FeedType.YOUTUBE -> "YouTube"
+                else -> "RSS"
+            }
         host.showStatusMessage("Finding $kindLabel feed for $hostLabel…")
         if (host.repository.hasBackgroundScope) {
             host.repository.subscribeFeedInBackground(

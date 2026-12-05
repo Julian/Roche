@@ -97,12 +97,29 @@ export interface Feed {
   title: string | null;
   url: string;
   description: string | null;
+  thumbnail_url?: string | null;
+  include_shorts?: boolean;
   poll_interval: number;
   is_active: boolean;
   last_polled: string | null;
   last_error: string | null;
   unread_count: number;
   created_at: string;
+}
+
+export interface CreateFeedRequest {
+  url: string;
+  feed_type?: FeedType;
+  title?: string | null;
+  include_shorts?: boolean;
+}
+
+export interface UpdateFeedRequest {
+  url?: string;
+  title?: string;
+  poll_interval?: number;
+  feed_type?: FeedType;
+  include_shorts?: boolean;
 }
 
 export interface Item {
@@ -561,6 +578,7 @@ export interface QueuesPayload {
   artist_links: Record<string, string>;
   reader_item_ids: string[];
   title_html: Record<string, string>;
+  entry_durations?: Record<string, number>;
 }
 
 export interface QuickLogResponse {
@@ -607,3 +625,4 @@ export interface RankSubmitResponse {
 
 export const WANT_TO_READ_COLLECTION_ID = '2ef71101-a716-5331-9515-cb7b5ce8b3c3';
 export const WANT_TO_READ_SLUG = 'want:read';
+export const WANT_TO_WATCH_VIDEOS_SLUG = 'want:videos';

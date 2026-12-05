@@ -35,7 +35,7 @@ import kotlin.coroutines.CoroutineContext
             BoardItemEntity::class,
             BoardItemStateEntity::class,
         ],
-    version = 17,
+    version = 18,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -255,6 +255,13 @@ abstract class RocheDatabase : RoomDatabase() {
                 }
             }
 
+        internal val MIGRATION_17_18 =
+            object : Migration(17, 18) {
+                override suspend fun migrate(connection: SQLiteConnection) {
+                    migrateSchemaV17ToV18(connection)
+                }
+            }
+
         internal fun schemaCallback(): Callback =
             object : Callback() {
                 override suspend fun onCreate(connection: SQLiteConnection) {
@@ -286,6 +293,7 @@ abstract class RocheDatabase : RoomDatabase() {
                 MIGRATION_14_15,
                 MIGRATION_15_16,
                 MIGRATION_16_17,
+                MIGRATION_17_18,
             )
 
         internal fun createInMemory(

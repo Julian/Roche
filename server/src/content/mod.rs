@@ -5,6 +5,7 @@ pub mod http;
 pub mod pdf_reflow;
 pub mod reader_html;
 pub mod semantic_html;
+pub mod youtube_html;
 
 pub use document::TextFetcher;
 pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};

@@ -1,15 +1,14 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, ApiError, buildQuery } from '../lib/api/client';
-  import {
-    WANT_TO_READ_COLLECTION_ID,
-    type Board,
-    type BoardDismissViewResponse,
-    type BoardItemView,
-    type BoardItemsPage,
-    type BoardOrderMode,
-    type BoardPromoteViewResponse,
-    type BoardUndismissViewResponse,
+  import type {
+    Board,
+    BoardDismissViewResponse,
+    BoardItemView,
+    BoardItemsPage,
+    BoardOrderMode,
+    BoardPromoteViewResponse,
+    BoardUndismissViewResponse,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -21,6 +20,7 @@
     formatRelativeAge,
     safeHttpHref,
   } from '../lib/utils/format';
+  import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
 
@@ -617,9 +617,7 @@
     items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: next } : i));
     try {
       if (!next && story.linked_entry_id) {
-        await api.delete(
-          `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(story.linked_entry_id)}`,
-        );
+        await removeItemFromQueue(story.linked_entry_id, { url: story.url });
         toast.show('Removed from Queue');
       } else {
         const res = await api.post<BoardPromoteViewResponse>(
@@ -627,6 +625,7 @@
           { action: 'queue' },
         );
         const entryId = res.result.entry_id;
+        const promotedItem = res.result.item;
         if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
           items = items.map((i) =>
             i.external_id === extId
@@ -638,11 +637,10 @@
               : i,
           );
         }
-        toast.show('Added to Queue', {
+        const isVideo = isVideoItem(promotedItem) || isVideoItem({ url: story.url });
+        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue', {
           onUndo: async () => {
-            await api.delete(
-              `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(entryId)}`,
-            );
+            await removeItemFromQueue(entryId, promotedItem ?? { url: story.url });
             if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
               items = items.map((i) =>
                 i.external_id === extId ? { ...i, in_want_to_read: false } : i,

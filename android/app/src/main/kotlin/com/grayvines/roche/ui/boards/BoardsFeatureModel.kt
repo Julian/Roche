@@ -546,7 +546,7 @@ internal class BoardsFeatureModel(
                 patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
                     it.copy(linkedEntryId = res.entryId, isInQueue = true)
                 }
-                onShowStatusMessage("Added to Queue")
+                onShowStatusMessage("Added to ${res.queueTitle ?: "Queue"}")
             }
             .onFailure { err ->
                 onShowStatusMessage("Could not queue story (${err.message ?: "error"})")

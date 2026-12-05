@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -5,7 +7,8 @@ use uuid::Uuid;
 
 use super::{
     ActivityAction, ActivityEntityType, DbResult as Result, MediaType, SyncRepo, WriteLock,
-    sync::deterministic_enclosure_media_id,
+    entries_core,
+    sync::{deterministic_enclosure_media_id, deterministic_entity_uuid},
 };
 use crate::util::clock::now_utc;
 
@@ -189,6 +192,103 @@ impl<'a> MediaRepo<'a> {
         .bind(created_at)
         .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
+
+    pub async fn has_duration(&self, entry_id: &str) -> Result<bool> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM entry_media WHERE entry_id = ? AND duration IS NOT NULL LIMIT 1",
+        )
+        .bind(entry_id)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    /// Loads the latest non-null media duration per entry ID in a single chunked query,
+    /// preferring downloaded local media (`local_path IS NOT NULL`) over remote metadata rows.
+    pub async fn durations_for_entries(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<HashMap<String, i64>> {
+        if entry_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(entry_ids.len());
+        let mut seen = HashSet::with_capacity(entry_ids.len());
+        for id in entry_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed) {
+                unique_ids.push(trimmed);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut conn = self.pool.acquire().await?;
+        let rows: Vec<(String, i64)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut conn,
+            &unique_ids,
+            "SELECT entry_id, duration
+             FROM entry_media
+             WHERE entry_id IN (",
+            ") AND duration IS NOT NULL
+             ORDER BY entry_id ASC,
+                      CASE WHEN local_path IS NOT NULL THEN 0 ELSE 1 END ASC,
+                      created_at DESC",
+        )
+        .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for (entry_id, duration) in rows {
+            out.entry(entry_id).or_insert(duration);
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn upsert_video_metadata_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        source_url: Option<&str>,
+        duration: i64,
+        created_at: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if duration <= 0 {
+            return Ok(());
+        }
+        let clean_url = source_url.map(str::trim).filter(|s| !s.is_empty());
+        let media_id = deterministic_entity_uuid("video_meta", entry_id);
+        sqlx::query(
+            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
+             VALUES (?, ?, 'video', ?, NULL, NULL, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 remote_url = COALESCE(excluded.remote_url, entry_media.remote_url),
+                 duration = COALESCE(excluded.duration, entry_media.duration)",
+        )
+        .bind(&media_id)
+        .bind(entry_id)
+        .bind(clean_url)
+        .bind(duration)
+        .bind(created_at)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn upsert_video_metadata(
+        &self,
+        entry_id: &str,
+        source_url: Option<&str>,
+        duration: i64,
+    ) -> Result<()> {
+        if duration <= 0 {
+            return Ok(());
+        }
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        Self::upsert_video_metadata_in_tx(tx.conn(), entry_id, source_url, duration, now).await?;
+        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), entry_id, now).await?;
+        tx.commit().await?;
         Ok(())
     }
 

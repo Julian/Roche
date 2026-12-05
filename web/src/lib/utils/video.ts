@@ -1,0 +1,127 @@
+import { api, ApiError } from '../api/client';
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  WANT_TO_READ_SLUG,
+  WANT_TO_WATCH_VIDEOS_SLUG,
+  type ContentType,
+  type EntryKind,
+} from '../api/types';
+import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './format';
+
+export { isYouTubeChannelId, isYouTubeHandle };
+
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
+const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
+const YOUTUBE_VIDEO_PATH_RE = /^\/(?:shorts|live|embed|v)\/[^/]+/i;
+
+export interface VideoLikeItem {
+  content_type?: ContentType | null;
+  entry_kind?: EntryKind | null;
+  kind?: EntryKind | null;
+  url?: string | null;
+}
+
+function parseYouTubeUrl(rawUrl: string | null | undefined): URL | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    candidate = `https://${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    return YOUTUBE_HOSTS.has(host) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isYouTubeUrl(rawUrl: string | null | undefined): boolean {
+  return parseYouTubeUrl(rawUrl) !== null;
+}
+
+export function isYouTubeVideoUrl(rawUrl: string | null | undefined): boolean {
+  const parsed = parseYouTubeUrl(rawUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const pathname = parsed.pathname;
+  if (YOUTUBE_SHORT_HOSTS.has(host)) {
+    const segments = pathname.split('/').filter(Boolean);
+    return segments.length >= 1;
+  }
+  const lowerPath = pathname.toLowerCase();
+  return lowerPath === '/watch' || YOUTUBE_VIDEO_PATH_RE.test(pathname);
+}
+
+export function isYouTubeChannelInput(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  return isYouTubeHandle(trimmed) || isYouTubeChannelId(trimmed) || isYouTubeUrl(trimmed);
+}
+
+export function isVideoItem(item: VideoLikeItem | null | undefined): boolean {
+  if (!item) return false;
+  if (item.kind === 'channel' || item.entry_kind === 'channel') return false;
+  if (item.content_type === 'video') return true;
+  if (item.entry_kind === 'video' || item.kind === 'video') return true;
+  return isYouTubeVideoUrl(item.url);
+}
+
+/** Returns a safe external http(s) URL when the item is a video, or null otherwise. */
+export function videoExternalHref(item: VideoLikeItem | null | undefined): string | null {
+  if (!isVideoItem(item)) return null;
+  return safeHttpHref(item?.url);
+}
+
+export function defaultQueueCollectionIdForItem(item: VideoLikeItem | null | undefined): string {
+  return isVideoItem(item) ? WANT_TO_WATCH_VIDEOS_SLUG : WANT_TO_READ_COLLECTION_ID;
+}
+
+export async function addItemToQueue(
+  itemId: string,
+  item: VideoLikeItem | null | undefined,
+): Promise<string> {
+  const collectionId = defaultQueueCollectionIdForItem(item);
+  await api.post(`/api/v1/catalog/lists/${encodeURIComponent(collectionId)}/entries`, {
+    entry_id: itemId,
+  });
+  return collectionId;
+}
+
+export async function removeItemFromQueue(
+  itemId: string,
+  item: VideoLikeItem | null | undefined,
+): Promise<string> {
+  const primaryId = defaultQueueCollectionIdForItem(item);
+  try {
+    await api.delete(
+      `/api/v1/catalog/lists/${encodeURIComponent(primaryId)}/entries/${encodeURIComponent(itemId)}`,
+    );
+    return primaryId;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404 && primaryId === WANT_TO_WATCH_VIDEOS_SLUG) {
+      await api.delete(
+        `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_SLUG)}/entries/${encodeURIComponent(itemId)}`,
+      );
+      return WANT_TO_READ_SLUG;
+    }
+    throw err;
+  }
+}

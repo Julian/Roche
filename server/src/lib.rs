@@ -106,7 +106,8 @@ impl NetworkRuntime for OnlineNetworkRuntime {
             roche_service.media_store(),
             roche_service.video_downloader(),
             roche_service.download_semaphore(),
-        );
+        )
+        .with_auto_download_videos(roche_service.config().media.auto_download_videos);
         Some(tokio::spawn(async move {
             if let Err(e) = poll_scheduler.run_until_shutdown(shutdown_rx).await {
                 tracing::error!(error = %e, "PollScheduler terminated with error");

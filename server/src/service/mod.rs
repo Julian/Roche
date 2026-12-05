@@ -573,6 +573,13 @@ impl RocheService {
         Arc::clone(&self.poll_semaphore)
     }
 
+    pub async fn load_entry_durations(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, AppError> {
+        Ok(self.db.media().durations_for_entries(entry_ids).await?)
+    }
+
     #[must_use]
     pub fn media_store(&self) -> MediaStore {
         self.media_store.clone()
@@ -595,6 +602,7 @@ impl RocheService {
             video_downloader: Some(&self.video_downloader),
             download_semaphore: Some(&self.download_semaphore),
             fetcher: &self.fetcher,
+            auto_download_videos: self.config.media.auto_download_videos,
         }
     }
 

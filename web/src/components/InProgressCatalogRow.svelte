@@ -4,6 +4,7 @@
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
+  import { isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
 
@@ -31,11 +32,15 @@
 
   let busy = $state(false);
 
-  let href = $derived(
+  let detailsHref = $derived(
     isReader
       ? `/reader/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
       : `/entries/${encodeURIComponent(entry.id)}`,
   );
+  let isVideo = $derived(isVideoItem(entry));
+  let externalVideoHref = $derived(videoExternalHref(entry));
+  let opensExternally = $derived(Boolean(externalVideoHref));
+  let href = $derived(externalVideoHref ?? detailsHref);
 
   async function logStatus(status: 'consumed' | 'abandoned', rankAfter: boolean): Promise<void> {
     if (busy) return;
@@ -71,9 +76,17 @@
 
 <li class="inbox-row catalog-progress-row" data-entry-id={entry.id}>
   {#if entry.thumbnail_url}
-    <a {href} class="catalog-thumb-link" tabindex="-1" aria-hidden="true">
+    <a
+      {href}
+      class="catalog-thumb-link"
+      target={opensExternally ? '_blank' : undefined}
+      rel={opensExternally ? 'noopener noreferrer' : undefined}
+      tabindex="-1"
+      aria-hidden="true"
+    >
       <img
         class="catalog-thumb"
+        class:catalog-thumb-video={isVideo}
         src={entry.thumbnail_url}
         alt=""
         loading="lazy"
@@ -84,8 +97,13 @@
 
   <div class="catalog-body">
     <div class="catalog-title-line">
-      <a {href} class="catalog-title">
-        <MathTitle html={titleHtml} text={entry.title} />
+      <a
+        {href}
+        class="catalog-title"
+        target={opensExternally ? '_blank' : undefined}
+        rel={opensExternally ? 'noopener noreferrer' : undefined}
+      >
+        <MathTitle html={titleHtml} text={entry.title} />{#if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
       </a>
       <span class="badge badge-started">Started</span>
       <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
@@ -109,14 +127,23 @@
   </div>
 
   <div class="inbox-controls inbox-controls-subtle">
+    {#if opensExternally}
+      <a
+        class="btn btn-small btn-ghost btn-quiet"
+        href={detailsHref}
+        aria-label={`Details for ${entry.title}`}
+      >
+        Details
+      </a>
+    {/if}
     <button
       type="button"
       class="btn btn-small btn-ghost btn-quiet"
-      title="Mark finished without ranking"
+      title={isVideo ? 'Mark watched without ranking' : 'Mark finished without ranking'}
       disabled={busy}
       onclick={() => void logStatus('consumed', false)}
     >
-      ✓ Done
+      <span aria-hidden="true">✓</span> Done<span class="sr-only">: {entry.title}</span>
     </button>
     <button
       type="button"
@@ -162,6 +189,11 @@
     border-radius: 2px;
     border: 1px solid var(--rule);
     display: block;
+  }
+
+  .catalog-thumb-video {
+    width: 4.8rem;
+    height: 2.7rem;
   }
 
   .catalog-body {

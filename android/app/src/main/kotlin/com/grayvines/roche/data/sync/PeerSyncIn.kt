@@ -822,9 +822,10 @@ private suspend fun buildIncomingEntriesMergeCtx(
             incomingMemberships = response.collectionEntries,
             feedUrlsByColId = feedUrlsByColId,
         )
+    val wantColIds = resolveWantCollectionIds(txCtx, response.entries)
     val incomingWtrEntryIds =
         response.collectionEntries
-            .filter { it.collectionId.trim() == WANT_TO_READ_COLLECTION_ID }
+            .filter { it.collectionId.trim() in wantColIds }
             .mapTo(HashSet()) { it.entryId.trim() }
     val itemTombs = txCtx.tombstonesFor(TOMBSTONE_ENTITY_ITEM)
     return IncomingEntriesMergeCtx(
@@ -839,6 +840,25 @@ private suspend fun buildIncomingEntriesMergeCtx(
         idRemap = HashMap(),
         suppressedEntryIds = HashSet(),
     )
+}
+
+private suspend fun resolveWantCollectionIds(
+    txCtx: SyncTransactionContext,
+    incomingEntries: List<SyncEntryRecordDto>,
+): Set<String> = buildSet {
+    add(WANT_TO_READ_COLLECTION_ID)
+    for (spec in txCtx.specsById().values) {
+        if (CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT) {
+            add(spec.collectionId)
+        }
+    }
+    for (rec in incomingEntries) {
+        val spec = rec.collectionSpec ?: continue
+        if (CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT) {
+            val cleanId = rec.id.trim()
+            if (cleanId.isNotEmpty()) add(cleanId)
+        }
+    }
 }
 
 private fun buildItemTombstoneDetIdMap(itemKeys: Set<String>): MutableMap<String, String> =
@@ -1847,6 +1867,7 @@ private fun buildNewFeedSourceEntity(
         customPlaybackSpeed = null,
         hlc = fsHlc,
         isLocalDirty = false,
+        includeShorts = fsDto.includeShorts,
     )
 }
 
@@ -1921,6 +1942,7 @@ private fun assembleMergedFeedSource(
             } else {
                 existing.isLocalDirty && !configWins
             },
+        includeShorts = if (configWins) fsDto.includeShorts else existing.includeShorts,
     )
 }
 

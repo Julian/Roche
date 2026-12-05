@@ -148,6 +148,7 @@ pub(in crate::api) struct QueuesPayload {
     artist_links: HashMap<String, String>,
     reader_item_ids: HashSet<String>,
     title_html: HashMap<String, String>,
+    entry_durations: HashMap<String, i64>,
 }
 
 pub(in crate::api) async fn queues_get(
@@ -177,15 +178,22 @@ pub(in crate::api) async fn queues_get(
     total_items = total_items.saturating_add(in_progress_only_count);
 
     let mut hydration = ViewHydrationInput::default();
+    let mut duration_entry_ids = Vec::new();
     for q in &queues {
         for r in &q.rows {
             hydration.push_entry(&r.entry, true);
+            duration_entry_ids.push(r.entry.id.clone());
         }
     }
     for row in &in_progress {
         hydration.push_in_progress(row);
+        duration_entry_ids.push(row.entry_id().to_owned());
     }
-    let meta = hydration.hydrate(&service).await;
+    let (meta, entry_durations_res) = tokio::join!(
+        hydration.hydrate(&service),
+        service.load_entry_durations(&duration_entry_ids),
+    );
+    let entry_durations = entry_durations_res?;
 
     Ok(Json(QueuesPayload {
         in_progress,
@@ -194,6 +202,7 @@ pub(in crate::api) async fn queues_get(
         artist_links: meta.artist_links,
         reader_item_ids: meta.reader_item_ids,
         title_html: meta.title_html,
+        entry_durations,
     }))
 }
 

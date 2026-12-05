@@ -555,6 +555,7 @@ mod tests {
             download_dir: temp_base.join("downloads"),
             max_concurrent_downloads: 2,
             max_video_size_mb: 500,
+            auto_download_videos: false,
         };
         let worker = YtDlpWorker::new(cfg, store);
 
@@ -608,6 +609,7 @@ mod tests {
             download_dir: temp_base.join("downloads"),
             max_concurrent_downloads: 2,
             max_video_size_mb: 500,
+            auto_download_videos: false,
         };
         let worker = YtDlpWorker::new(cfg, store);
 
@@ -722,6 +724,7 @@ mod tests {
                     download_dir: downloads_dir.clone(),
                     max_concurrent_downloads: 2,
                     max_video_size_mb: 1,
+                    auto_download_videos: false,
                 },
                 store.clone(),
             )

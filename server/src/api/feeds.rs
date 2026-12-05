@@ -22,6 +22,7 @@ pub(super) struct CreateFeedRequest {
     feed_type: FeedType,
     title: Option<String>,
     description: Option<String>,
+    include_shorts: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +32,7 @@ pub(super) struct UpdateFeedRequest {
     poll_interval: Option<i64>,
     is_active: Option<bool>,
     feed_type: Option<FeedType>,
+    include_shorts: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,7 +61,13 @@ pub(super) async fn feeds_create(
     let source = FeedService::parse_source(&req.url)?;
     let feed = service
         .feeds()
-        .create(req.feed_type, source, req.title.as_deref(), req.description.as_deref())
+        .create(
+            req.feed_type,
+            source,
+            req.title.as_deref(),
+            req.description.as_deref(),
+            req.include_shorts,
+        )
         .await?;
     if q.background {
         let _ = service.feeds().refresh_in_background(&feed.id).await;
@@ -81,8 +89,8 @@ pub(super) async fn feeds_update(
     ProblemQuery(q): ProblemQuery<BackgroundQuery>,
     ProblemJson(req): ProblemJson<UpdateFeedRequest>,
 ) -> Result<Json<Feed>, ApiError> {
-    let previous_url = if q.background && req.url.is_some() {
-        Some(service.feeds().get(&id).await?.url)
+    let previous_feed = if q.background && (req.url.is_some() || req.include_shorts.is_some()) {
+        Some(service.feeds().get(&id).await?)
     } else {
         None
     };
@@ -95,10 +103,13 @@ pub(super) async fn feeds_update(
             req.is_active,
             req.feed_type,
             req.url.as_deref(),
+            req.include_shorts,
         )
         .await?;
-    let url_changed = previous_url.as_ref().is_some_and(|prev| prev != &updated.url);
-    if q.background && url_changed && updated.is_active {
+    let should_refresh = previous_feed.as_ref().is_some_and(|prev| {
+        prev.url != updated.url || (!prev.include_shorts && updated.include_shorts)
+    });
+    if q.background && should_refresh && updated.is_active {
         let _ = service.feeds().refresh_in_background(&updated.id).await;
     }
     Ok(Json(updated))

@@ -51,6 +51,7 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.inbox.LocalIsAudioActuallyPlaying
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -75,6 +76,7 @@ internal fun InProgressRowDispatcher(
                 entry = item.entry,
                 activeAudioEntryId = activeAudioEntryId,
                 onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
                 testTagPrefix = testTagPrefix,
             )
         is InProgressItem.StartedCatalogItem ->
@@ -93,6 +95,7 @@ private fun InProgressReaderRowForItem(
     entry: InboxEntry,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     testTagPrefix: String,
 ) {
     val onPlayAudio: (() -> Unit)? =
@@ -104,7 +107,12 @@ private fun InProgressReaderRowForItem(
     InProgressReaderRow(
         entry = entry,
         isPlayingAudio = entry.id == activeAudioEntryId,
-        onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+        onOpen =
+            resolveInboxEntryOpenAction(
+                entry = entry,
+                onOpenReader = { onAction(MainAction.OpenReader(it)) },
+                onOpenExternalUrl = onOpenExternalUrl,
+            ),
         onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
         onPlayAudio = onPlayAudio,
         onFinish = {
@@ -188,7 +196,12 @@ internal fun InProgressReaderRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (hasThumbSource) {
-            EntryLandscapeThumbnail(entry = entry, width = 76.dp, minHeight = 52.dp)
+            EntryLandscapeThumbnail(
+                entry = entry,
+                width = 76.dp,
+                minHeight = 52.dp,
+                showDurationBadge = false,
+            )
         }
         InProgressReaderMetaColumn(
             entry = entry,
@@ -218,15 +231,8 @@ private fun InProgressReaderMetaColumn(
     val headlineFamily = currentHeadlineFontFamily()
     val progressFraction = entry.readProgress.toFloat().coerceIn(0.03f, 0.98f)
     val metaSuffix =
-        remember(entry.formattedProgressPct, entry.duration, entry.isPlayableAudio) {
-            buildList {
-                    if (entry.isPlayableAudio && !entry.duration.isNullOrBlank()) {
-                        add(entry.duration)
-                    }
-                    add("${entry.formattedProgressPct}%")
-                }
-                .joinToString(" · ")
-                .let { "· $it" }
+        remember(entry.formattedProgressPct, entry.duration, entry.isPlayableAudio, entry.isVideo) {
+            buildInProgressMetaSuffix(entry)
         }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
@@ -507,6 +513,16 @@ private fun InProgressBar(progressFraction: Float) {
         )
     }
 }
+
+internal fun buildInProgressMetaSuffix(entry: InboxEntry): String = buildList {
+    val cleanDuration = entry.duration?.trim()?.takeIf { it.isNotEmpty() }
+    if ((entry.isVideo || entry.isPlayableAudio) && cleanDuration != null) {
+        add(cleanDuration)
+    }
+    add("${entry.formattedProgressPct}%")
+}
+    .joinToString(" · ")
+    .let { "· $it" }
 
 private fun formatDiaryEntrySubtitle(diary: DiaryEntryItem): String {
     val creatorText = diary.creators.joinToString(", ")

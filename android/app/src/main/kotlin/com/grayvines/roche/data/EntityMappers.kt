@@ -115,6 +115,7 @@ internal fun buildSnapshot(
                     isActive = feed.isActive,
                     autoDownloadEpisodes = feed.autoDownloadEpisodes,
                     customPlaybackSpeed = feed.customPlaybackSpeed,
+                    includeShorts = feed.includeShorts,
                 )
             }
             .sortedWith(

@@ -39,6 +39,7 @@ struct ExistingFeedRow {
     feed_title: Option<String>,
     last_polled_at: Option<DateTime<Utc>>,
     is_active: bool,
+    include_shorts: bool,
     hlc: String,
 }
 
@@ -84,6 +85,7 @@ struct NormalizedFeedFields<'a> {
     fs_hlc: String,
     clean_feed_title: Option<&'a str>,
     clean_desc: Option<&'a str>,
+    clean_thumb: Option<&'a str>,
     clean_lang: Option<&'a str>,
     clean_err: Option<&'a str>,
     clean_polled_by: Option<&'a str>,
@@ -357,7 +359,7 @@ impl SyncRepo<'_> {
         let det_id = deterministic_feed_id(feed_url);
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
-                    fs.feed_title, fs.last_polled_at, fs.is_active, fs.hlc
+                    fs.feed_title, fs.last_polled_at, fs.is_active, fs.include_shorts, fs.hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -392,6 +394,7 @@ impl SyncRepo<'_> {
             fs_hlc,
             clean_feed_title,
             clean_desc: prep.clean_summary.as_deref(),
+            clean_thumb: prep.clean_thumb.as_deref(),
             clean_lang: fs.language.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             clean_err,
             clean_polled_by: fs.last_polled_by.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -544,6 +547,8 @@ impl SyncRepo<'_> {
         }
 
         let target_active = if config_newer { fs.is_active } else { existing.is_active };
+        let target_include_shorts =
+            if config_newer { fs.include_shorts } else { existing.include_shorts };
         // Do not advance `feed_sources.hlc` when a URL move was blocked by a collision so
         // convergence succeeds once the colliding feed moves or is deleted.
         let target_hlc = if config_newer && !deferred_url_collision {
@@ -566,6 +571,7 @@ impl SyncRepo<'_> {
                  language = COALESCE(?, language),
                  poll_interval = CASE WHEN ? THEN ? ELSE poll_interval END,
                  is_active = ?,
+                 include_shorts = ?,
                  last_polled_at = CASE WHEN ? THEN NULL ELSE last_polled_at END,
                  last_polled_by = CASE WHEN ? THEN NULL ELSE last_polled_by END,
                  last_error = CASE WHEN ? THEN NULL ELSE last_error END,
@@ -581,6 +587,7 @@ impl SyncRepo<'_> {
         .bind(config_newer)
         .bind(fields.interval)
         .bind(target_active)
+        .bind(target_include_shorts)
         .bind(clear_stale_polled)
         .bind(clear_stale_polled)
         .bind(clear_stale_errors)
@@ -591,6 +598,16 @@ impl SyncRepo<'_> {
         .execute(&mut *tx)
         .await?;
 
+        let yt_channel_id = (merged_type == FeedType::Youtube)
+            .then(|| crate::util::media_urls::extract_youtube_channel_id(target_feed_url))
+            .flatten();
+        let yt_channel_url =
+            yt_channel_id.as_deref().map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+        let yt_url_match_key =
+            yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
+        let clear_yt_channel_fields =
+            apply_url_change && merged_type == FeedType::Youtube && yt_channel_id.is_none();
+
         if apply_url_change {
             let new_nat_key = feed_natural_key(target_feed_url);
             entries_core::replace_entry_identifier_in_tx(
@@ -600,10 +617,34 @@ impl SyncRepo<'_> {
                 &new_nat_key,
             )
             .await?;
+            if let Some(ref cid) = yt_channel_id {
+                entries_core::replace_entry_identifier_in_tx(
+                    &mut *tx,
+                    &existing.collection_id,
+                    "youtube",
+                    cid,
+                )
+                .await?;
+            } else if clear_yt_channel_fields {
+                sqlx::query(
+                    "DELETE FROM entry_identifiers WHERE scheme = 'youtube' AND entry_id = ?",
+                )
+                .bind(&existing.collection_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             SyncRepo::copy_item_tombstones_for_feed_url_change(
                 &mut *tx,
                 &existing.feed_url,
                 target_feed_url,
+            )
+            .await?;
+        } else if let Some(ref cid) = yt_channel_id {
+            entries_core::upsert_entry_identifier_in_tx(
+                &mut *tx,
+                &existing.collection_id,
+                "youtube",
+                cid,
             )
             .await?;
         }
@@ -620,14 +661,24 @@ impl SyncRepo<'_> {
             "UPDATE entries
              SET kind = ?,
                  title = ?,
+                 url = CASE WHEN ? THEN NULL ELSE COALESCE(?, url) END,
+                 url_match_key = CASE WHEN ? THEN NULL ELSE COALESCE(?, url_match_key) END,
                  summary = COALESCE(?, summary),
+                 thumbnail_url = CASE WHEN ? THEN ? ELSE COALESCE(?, thumbnail_url) END,
                  updated_at = ?,
                  hlc = CASE WHEN ? > hlc THEN ? ELSE hlc END
              WHERE id = ?",
         )
         .bind(target_kind)
         .bind(entry_title)
+        .bind(clear_yt_channel_fields)
+        .bind(yt_channel_url.as_deref())
+        .bind(clear_yt_channel_fields)
+        .bind(yt_url_match_key.as_deref())
         .bind(fields.clean_desc)
+        .bind(apply_url_change)
+        .bind(fields.clean_thumb)
+        .bind(fields.clean_thumb)
         .bind(now)
         .bind(target_entry_hlc)
         .bind(target_entry_hlc)
@@ -682,9 +733,11 @@ impl SyncRepo<'_> {
                 feed_type: fs.source_type,
                 title: fields.clean_feed_title,
                 description: fields.clean_desc,
+                thumbnail_url: fields.clean_thumb,
                 language: fields.clean_lang,
                 poll_interval: fields.interval,
                 is_active: fs.is_active,
+                include_shorts: fs.include_shorts,
                 last_polled: clamped_polled_at,
                 last_polled_by: fields.clean_polled_by,
                 last_error: fields.clean_err,
@@ -1315,6 +1368,19 @@ impl SyncRepo<'_> {
             )
             .bind(target_id)
             .execute(&mut *tx)
+            .await?;
+        }
+        if merged_ct == ContentType::Video
+            && let Some(dur) = prep.clean_duration
+        {
+            let safe_created = clamp_incoming_timestamp(rec.created_at.unwrap_or(now), now);
+            MediaRepo::upsert_video_metadata_in_tx(
+                tx,
+                target_id,
+                prep.parsed_url.as_ref().map(url::Url::as_str),
+                dur,
+                safe_created,
+            )
             .await?;
         }
         Ok(())

@@ -55,6 +55,7 @@ enum class SavedResourceKind {
 data class SaveUrlResult(
     val title: String,
     val kind: SavedResourceKind,
+    val queueTitle: String? = null,
 ) {
     val isFeed: Boolean
         get() = kind == SavedResourceKind.FEED
@@ -338,6 +339,9 @@ internal constructor(
 
     internal suspend fun setFeedType(feedId: String, targetType: FeedType): Result<FeedType> =
         feeds.setFeedType(feedId = feedId, targetType = targetType)
+
+    suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
+        feeds.setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
 
     suspend fun toggleFeedArchive(feedId: String): Result<Pair<String, Boolean>> =
         feeds.toggleFeedArchive(feedId)

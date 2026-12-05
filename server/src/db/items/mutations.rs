@@ -6,8 +6,8 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 use url::Url;
 
 use super::{
-    IS_LIVE_ITEM_SQL, Item, ItemContentProjection, ItemRepo, ManualItemInput,
-    item_select_query_builder,
+    IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item, ItemContentProjection, ItemRepo,
+    ManualItemInput, item_select_query_builder,
 };
 #[cfg(test)]
 use super::{NewItem, TagNames};
@@ -42,8 +42,8 @@ use crate::{
             EntryStateUpsert, resolve_dedup_entry_id,
         },
         sync::{
-            STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID,
-            canonicalize_sync_url, deterministic_item_id, item_natural_key,
+            STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, canonicalize_sync_url,
+            deterministic_item_id, item_natural_key,
         },
     },
     domain::{ProgressSource, READER_AUTO_READ_THRESHOLD},
@@ -326,14 +326,16 @@ impl ItemRepo<'_> {
             (det_item_id, ActivityAction::Create)
         };
 
-        set_collection_flag_membership_in_tx(
-            &mut tx,
-            WANT_TO_READ_COLLECTION_ID,
-            &final_item_id,
-            true,
-            now,
-        )
-        .await?;
+        let persisted_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+            .bind(&final_item_id)
+            .fetch_optional(tx.conn())
+            .await?
+            .unwrap_or(entry_kind);
+        let want_col_id =
+            entries_core::resolve_default_want_collection_id_in_tx(&mut tx, persisted_kind, now)
+                .await?;
+        set_collection_flag_membership_in_tx(&mut tx, &want_col_id, &final_item_id, true, now)
+            .await?;
 
         entries_core::upsert_url_and_arxiv_identifiers_in_tx(
             tx.conn(),
@@ -659,14 +661,15 @@ impl ItemRepo<'_> {
 
         let _ = CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
         if !has_feed && requeue_non_feed {
-            set_collection_flag_membership_in_tx(
-                &mut tx,
-                WANT_TO_READ_COLLECTION_ID,
-                id,
-                true,
-                now,
-            )
-            .await?;
+            let entry_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await?
+                .unwrap_or(EntryKind::Article);
+            let want_col_id =
+                entries_core::resolve_default_want_collection_id_in_tx(&mut tx, entry_kind, now)
+                    .await?;
+            set_collection_flag_membership_in_tx(&mut tx, &want_col_id, id, true, now).await?;
         }
         tx.commit().await?;
         Ok(true)
@@ -779,15 +782,11 @@ impl ItemRepo<'_> {
             .push_bind(STARRED_COLLECTION_ID)
             .push(
                 " AND ce_fav.entry_id = i.id
-                    ) AS is_favorite,
-                    EXISTS (
-                        SELECT 1 FROM collection_entries ce_wtr
-                        WHERE ce_wtr.collection_id = ",
+                    ) AS is_favorite, ",
             )
-            .push_bind(WANT_TO_READ_COLLECTION_ID)
+            .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
             .push(
-                " AND ce_wtr.entry_id = i.id
-                    ) AS in_want_to_read,
+                " AS in_want_to_read,
                     COALESCE(es.progress, 0.0) AS progress,
                     es.read_at
              FROM entries i
@@ -921,14 +920,14 @@ impl ItemRepo<'_> {
             set_favorite_membership_in_tx(tx, id, target_favorite, now).await?;
         }
         if wtr_changed {
-            set_collection_flag_membership_in_tx(
-                tx,
-                WANT_TO_READ_COLLECTION_ID,
-                id,
-                target_in_wtr,
-                now,
-            )
-            .await?;
+            if target_in_wtr {
+                let want_col_id =
+                    entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now)
+                        .await?;
+                set_collection_flag_membership_in_tx(tx, &want_col_id, id, true, now).await?;
+            } else {
+                crate::db::catalog::remove_from_want_queues_in_tx(tx, id, now).await?;
+            }
         }
 
         if auto_finish {

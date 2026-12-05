@@ -321,6 +321,7 @@ data class BoardPromoteResult(
     val action: BoardPromoteAction,
     val title: String,
     val wasExistingEntry: Boolean,
+    val queueTitle: String? = null,
 )
 
 internal fun buildHackerNewsItemApiUrl(itemId: String): String =

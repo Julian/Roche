@@ -34,6 +34,8 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             is MainAction.RenameFeed -> performRenameFeed(action.feedId, action.newTitle)
             is MainAction.UpdateFeedUrl -> performUpdateFeedUrl(action.feedId, action.newUrl)
             is MainAction.SetFeedType -> performSetFeedType(action.feedId, action.feedType)
+            is MainAction.SetFeedIncludeShorts ->
+                performSetFeedIncludeShorts(action.feedId, action.includeShorts)
             is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
             is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action.feedId)
             is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
@@ -164,6 +166,18 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 host.showStatusMessage(
                     "Feed type update failed (${formatErrorDetail(error, "error")})"
                 )
+            }
+    }
+
+    private suspend fun performSetFeedIncludeShorts(feedId: String, includeShorts: Boolean) {
+        host.repository
+            .setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
+            .onSuccess { enabled ->
+                val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
+                host.showStatusMessage(msg)
+            }
+            .onFailure { error ->
+                host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
             }
     }
 

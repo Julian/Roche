@@ -21,6 +21,7 @@ import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
+import com.grayvines.roche.core.buildYoutubeChannelUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.compareHlc
@@ -29,6 +30,8 @@ import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYearPrefix
+import com.grayvines.roche.core.extractYoutubeFeedChannelId
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.formatArticleMinutes
 import com.grayvines.roche.core.inferContentTypeWireValue
@@ -44,7 +47,10 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
+import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
+import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
 internal const val MAX_SQLITE_SUMMARY_CHARS = 16_384
@@ -56,6 +62,7 @@ internal const val LIST_PREVIEW_HTML_CHARS = 2_048
 internal const val MAX_FTS_QUERY_TOKENS = 16
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
+private const val SOURCE_TYPE_YOUTUBE = "youtube"
 
 internal suspend fun RocheDao.deleteMemberWithTombstoneInTx(
     collectionId: String,
@@ -306,13 +313,32 @@ internal suspend fun RocheDao.upsertFeed(
         val existingSource = getFeedSourceById(feed.id)
         val effectiveHlc =
             resolveFeedEffectiveHlc(feed, existingSource, nowIso, markDirty, hlcOverride, nodeId)
-        val cleanTitle = feed.title.ifBlank { feed.url }
+        val youtubeChannelId =
+            if (feed.feedType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)) {
+                extractYoutubeFeedChannelId(feed.url)
+            } else {
+                null
+            }
+        val resolvedFeed =
+            if (feed.siteUrl.isNullOrBlank() && youtubeChannelId != null) {
+                feed.copy(siteUrl = buildYoutubeChannelUrl(youtubeChannelId))
+            } else {
+                feed
+            }
+        val cleanTitle = resolvedFeed.title.ifBlank { resolvedFeed.url }
         upsertEntry(
-            buildUpsertFeedEntry(feed, existingEntry, cleanTitle, nowIso, effectiveHlc, markDirty)
+            buildUpsertFeedEntry(
+                resolvedFeed,
+                existingEntry,
+                cleanTitle,
+                nowIso,
+                effectiveHlc,
+                markDirty,
+            )
         )
         upsertCollectionSpec(
             CollectionSpecEntity(
-                collectionId = feed.id,
+                collectionId = resolvedFeed.id,
                 slug = null,
                 role = "feed",
                 ruleJson = null,
@@ -320,13 +346,20 @@ internal suspend fun RocheDao.upsertFeed(
             )
         )
         upsertFeedSource(
-            buildUpsertFeedSource(feed, existingSource, cleanTitle, effectiveHlc, markDirty)
+            buildUpsertFeedSource(resolvedFeed, existingSource, cleanTitle, effectiveHlc, markDirty)
         )
-        val canonUrl = canonicalizeSyncUrl(feed.url)
+        val canonUrl = canonicalizeSyncUrl(resolvedFeed.url)
         if (canonUrl.isNotEmpty()) {
-            insertEntryIdentifierIgnore(EntryIdentifierEntity("feed_url", canonUrl, feed.id))
+            insertEntryIdentifierIgnore(
+                EntryIdentifierEntity("feed_url", canonUrl, resolvedFeed.id)
+            )
         }
-        clearFallbackFeedTitleForFeed(feed.id)
+        if (youtubeChannelId != null) {
+            insertEntryIdentifierIgnore(
+                EntryIdentifierEntity(SOURCE_TYPE_YOUTUBE, youtubeChannelId, resolvedFeed.id)
+            )
+        }
+        clearFallbackFeedTitleForFeed(resolvedFeed.id)
     }
 }
 
@@ -366,7 +399,7 @@ private fun buildUpsertFeedEntry(
         publishedAt = existingEntry?.publishedAt,
         releaseYear = existingEntry?.releaseYear,
         summary = feed.description ?: existingEntry?.summary,
-        thumbnailUrl = existingEntry?.thumbnailUrl,
+        thumbnailUrl = feed.thumbnailUrl ?: existingEntry?.thumbnailUrl,
         metadataJson = existingEntry?.metadataJson ?: "{}",
         mergedIntoId = existingEntry?.mergedIntoId,
         createdAt = existingEntry?.createdAt ?: nowIso,
@@ -401,6 +434,7 @@ private fun buildUpsertFeedSource(
         customPlaybackSpeed = feed.customPlaybackSpeed,
         hlc = effectiveHlc,
         isLocalDirty = markDirty || feed.isLocalDirty || existingSource?.isLocalDirty == true,
+        includeShorts = feed.includeShorts,
     )
 
 internal suspend fun RocheDao.upsertFeeds(
@@ -761,6 +795,7 @@ internal data class DocumentEnrichmentPatch(
     val releaseYear: Int? = null,
     val thumbnailUrl: String? = null,
     val contentHtml: String? = null,
+    val duration: String? = null,
     val doi: String? = null,
     val arxivId: String? = null,
     val isbn: String? = null,
@@ -820,7 +855,7 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
     val entryChanged = hasEnrichedEntryChanges(existingEntry, candidate)
     val attachedIdents = attachEnrichedIdentsInTx(existingEntry.id, patch)
     val contentChanged = applyEnrichedContentInTx(existingEntry.id, patch, candidate.summary)
-    if (!entryChanged && !attachedIdents) return contentChanged
+    if (!entryChanged && !attachedIdents && !contentChanged) return false
 
     val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, patch.nodeId) else existingEntry.hlc
     val nextMeta =
@@ -874,16 +909,53 @@ private suspend fun RocheDao.applyEnrichedContentInTx(
     patch: DocumentEnrichmentPatch,
     nextSummary: String?,
 ): Boolean {
-    val existingContent = getEntryContentById(entryId) ?: return false
+    val existingContent = getEntryContentById(entryId)
+    val cleanPatchDuration = patch.duration?.trim()?.takeIf { it.isNotEmpty() }
+    return if (existingContent == null) {
+        insertVideoDurationIfEligible(entryId, cleanPatchDuration)
+    } else {
+        updateEnrichedContentInTx(existingContent, patch, cleanPatchDuration, nextSummary)
+    }
+}
+
+private suspend fun RocheDao.insertVideoDurationIfEligible(
+    entryId: String,
+    cleanPatchDuration: String?,
+): Boolean {
+    val isVideo =
+        cleanPatchDuration != null &&
+            getEntryById(entryId)?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true)
+    if (isVideo) {
+        upsertEntryContent(
+            EntryContentEntity(
+                entryId = entryId,
+                contentType = ContentType.VIDEO.wireValue,
+                duration = cleanPatchDuration,
+            )
+        )
+    }
+    return isVideo
+}
+
+private suspend fun RocheDao.updateEnrichedContentInTx(
+    existingContent: EntryContentEntity,
+    patch: DocumentEnrichmentPatch,
+    cleanPatchDuration: String?,
+    nextSummary: String?,
+): Boolean {
     val nextHtml =
         existingContent.contentHtml?.takeIf { it.isNotBlank() }
             ?: patch.contentHtml?.take(MAX_SQLITE_HTML_CHARS)
-    val nextDuration = resolveEnrichedDuration(existingContent, nextHtml, nextSummary)
-    if (nextHtml == existingContent.contentHtml && nextDuration == existingContent.duration) {
-        return false
+    val nextDuration =
+        existingContent.duration?.takeIf { it.isNotBlank() }
+            ?: cleanPatchDuration
+            ?: resolveEnrichedDuration(existingContent, nextHtml, nextSummary)
+    val changed =
+        nextHtml != existingContent.contentHtml || nextDuration != existingContent.duration
+    if (changed) {
+        upsertEntryContent(existingContent.copy(contentHtml = nextHtml, duration = nextDuration))
     }
-    upsertEntryContent(existingContent.copy(contentHtml = nextHtml, duration = nextDuration))
-    return true
+    return changed
 }
 
 private fun buildEnrichedEntryRow(
@@ -1056,24 +1128,42 @@ private suspend fun RocheDao.syncNonFeedWantArchive(
     hlc: String,
     nodeId: String,
 ) {
-    val isSyncable = getEntryById(itemId)?.url?.let(::isSyncableItemUrl) != false
-    val natKey = collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, itemId)
+    val entry = getEntryById(itemId)
+    val isSyncable = entry?.url?.let(::isSyncableItemUrl) != false
     if (isArchived) {
-        if (hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, itemId) > 0) {
-            deleteMemberWithTombstoneInTx(
-                collectionId = WANT_TO_READ_COLLECTION_ID,
-                entryId = itemId,
-                nowIso = nowIso,
-                hlc = hlc,
-                recordTombstone = isSyncable,
-            )
+        val specsById = getAllCollectionSpecs().associateBy { it.collectionId }
+        for (mem in getCollectionEntriesForEntry(itemId)) {
+            val isWant =
+                mem.collectionId == WANT_TO_READ_COLLECTION_ID ||
+                    specsById[mem.collectionId]?.let {
+                        CollectionRole.fromWireValue(it.role) == CollectionRole.WANT
+                    } == true
+            if (isWant) {
+                deleteMemberWithTombstoneInTx(
+                    collectionId = mem.collectionId,
+                    entryId = itemId,
+                    nowIso = nowIso,
+                    hlc = hlc,
+                    recordTombstone = isSyncable,
+                )
+            }
         }
     } else {
-        ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+        val isVideo =
+            entry?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true) ||
+                entry?.url?.let(::extractYoutubeVideoId) != null
+        val targetColId =
+            if (isVideo) {
+                ensureWantCollectionInDao(this, EntryKind.VIDEO, null, nowIso, nodeId).collectionId
+            } else {
+                ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+                WANT_TO_READ_COLLECTION_ID
+            }
+        val natKey = collectionEntryNaturalKey(targetColId, itemId)
         deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, natKey)
         upsertCollectionEntry(
             CollectionEntryEntity(
-                collectionId = WANT_TO_READ_COLLECTION_ID,
+                collectionId = targetColId,
                 entryId = itemId,
                 position = null,
                 addedAt = nowIso,
@@ -1232,13 +1322,17 @@ internal suspend fun RocheDao.updateFeedUrlGraph(
     newFeedUrl: String,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean = executeInTransaction { applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId) }
+    thumbnailUrl: String? = null,
+): Boolean = executeInTransaction {
+    applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId, thumbnailUrl)
+}
 
 private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     feedId: String,
     newFeedUrl: String,
     markDirty: Boolean,
     nodeId: String,
+    discoveredThumbnailUrl: String?,
 ): Boolean {
     val source = getFeedSourceById(feedId) ?: return false
     if (source.feedUrl == newFeedUrl) return false
@@ -1253,10 +1347,16 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
         source.feedTitle != null &&
             source.feedTitle.equals(extractHostTitle(source.feedUrl), ignoreCase = true)
     val nextFeedTitle = if (wasHostFallbackTitle) extractHostTitle(newFeedUrl) else source.feedTitle
+    val isYoutubeFeed = source.sourceType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)
+    val oldYoutubeChannelId =
+        if (isYoutubeFeed) extractYoutubeFeedChannelId(source.feedUrl) else null
+    val youtubeChannelId = if (isYoutubeFeed) extractYoutubeFeedChannelId(newFeedUrl) else null
+    val youtubeChannelChanged = isYoutubeFeed && youtubeChannelId != oldYoutubeChannelId
+    val nextSiteUrl = youtubeChannelId?.let(::buildYoutubeChannelUrl)
     upsertFeedSource(
         source.copy(
             feedUrl = newFeedUrl,
-            siteUrl = null,
+            siteUrl = nextSiteUrl,
             feedTitle = nextFeedTitle,
             lastPolledAt = null,
             lastPolledBy = null,
@@ -1267,8 +1367,21 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
             isLocalDirty = markDirty || source.isLocalDirty,
         )
     )
-    updateFeedEntryAfterUrlChange(feedId, source, newFeedUrl, nextFeedTitle, nowIso, hlc, markDirty)
+    updateFeedEntryAfterUrlChange(
+        feedId = feedId,
+        source = source,
+        newFeedUrl = nextSiteUrl ?: newFeedUrl,
+        nextFeedTitle = nextFeedTitle,
+        nowIso = nowIso,
+        hlc = hlc,
+        markDirty = markDirty,
+        replaceThumbnail = youtubeChannelChanged,
+        nextThumbnailUrl = discoveredThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+    )
     replaceEntryIdentifier(feedId, "feed_url", feedNaturalKey(newFeedUrl))
+    if (youtubeChannelId != null) {
+        replaceEntryIdentifier(feedId, SOURCE_TYPE_YOUTUBE, youtubeChannelId)
+    }
     copyItemTombstonesForFeedUrl(source.feedUrl, newFeedUrl, markDirty)
     return true
 }
@@ -1291,27 +1404,40 @@ private suspend fun RocheDao.updateFeedEntryAfterUrlChange(
     nowIso: String,
     hlc: String,
     markDirty: Boolean,
+    replaceThumbnail: Boolean,
+    nextThumbnailUrl: String?,
 ) {
     val entry = getEntryById(feedId) ?: return
-    val useFallbackTitle =
-        source.feedTitle.isNullOrBlank() && (entry.title.isBlank() || entry.title == source.feedUrl)
-    val nextEntryTitle =
-        when {
-            nextFeedTitle != source.feedTitle && !nextFeedTitle.isNullOrBlank() -> nextFeedTitle
-            useFallbackTitle -> newFeedUrl
-            else -> entry.title
-        }
+    val nextEntryTitle = resolveFeedEntryTitleAfterUrl(entry, source, newFeedUrl, nextFeedTitle)
     val replaceEntryUrl =
         entry.url == null || entry.url == source.feedUrl || entry.url == source.siteUrl
+    val resolvedThumbnail =
+        if (replaceThumbnail) nextThumbnailUrl else nextThumbnailUrl ?: entry.thumbnailUrl
     upsertEntry(
         entry.copy(
             title = nextEntryTitle,
             url = if (replaceEntryUrl) newFeedUrl else entry.url,
+            thumbnailUrl = resolvedThumbnail,
             updatedAt = nowIso,
             hlc = hlc,
             isLocalDirty = markDirty || entry.isLocalDirty,
         )
     )
+}
+
+private fun resolveFeedEntryTitleAfterUrl(
+    entry: EntryEntity,
+    source: FeedSourceEntity,
+    newFeedUrl: String,
+    nextFeedTitle: String?,
+): String {
+    val useFallbackTitle =
+        source.feedTitle.isNullOrBlank() && (entry.title.isBlank() || entry.title == source.feedUrl)
+    return when {
+        nextFeedTitle != source.feedTitle && !nextFeedTitle.isNullOrBlank() -> nextFeedTitle
+        useFallbackTitle -> newFeedUrl
+        else -> entry.title
+    }
 }
 
 internal suspend fun RocheDao.updateFeedTitleGraph(
@@ -1343,6 +1469,27 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
             )
         }
         clearFallbackFeedTitleForFeed(feedId)
+    }
+}
+
+internal suspend fun RocheDao.updateFeedIncludeShortsGraph(
+    feedId: String,
+    includeShorts: Boolean,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null || source.includeShorts == includeShorts) {
+        false
+    } else {
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+        updateFeedIncludeShorts(
+            feedId = feedId,
+            includeShorts = includeShorts,
+            hlc = hlc,
+            isLocalDirty = markDirty || source.isLocalDirty,
+        )
+        true
     }
 }
 

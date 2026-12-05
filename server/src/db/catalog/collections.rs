@@ -363,6 +363,14 @@ impl CatalogRepo<'_> {
         Self::lookup_collection_row_in_tx(tx.conn(), &id, false).await
     }
 
+    pub async fn ensure_want_collection_id_in_tx(
+        tx: &mut WriteTx<'_>,
+        target: &str,
+        now: DateTime<Utc>,
+    ) -> CatalogResult<String> {
+        Ok(Self::ensure_want_collection_in_tx(tx, target, now).await?.id)
+    }
+
     pub(super) async fn attach_collection_member_in_tx(
         tx: &mut WriteTx<'_>,
         col_id: &str,
@@ -600,7 +608,12 @@ impl CatalogRepo<'_> {
         position: Option<f64>,
         now: DateTime<Utc>,
     ) -> CatalogResult<()> {
-        let col = Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?;
+        let trimmed = slug_or_id.trim();
+        let col = if trimmed.len() > 5 && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"want:") {
+            Self::ensure_want_collection_in_tx(tx, trimmed, now).await?
+        } else {
+            Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?
+        };
         if let Some(reason) = col.immutable_reason() {
             return Err(CatalogError::ImmutableCollection { title: col.title, reason });
         }

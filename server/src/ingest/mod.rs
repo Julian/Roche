@@ -31,13 +31,20 @@ use crate::{
     domain::{ContentType, FeedType, MediaType},
     feeds::{ArxivParser, RssParser, YouTubeParser},
     media::{MediaStore, ytdlp::DynVideoDownloader},
-    util::{media_urls::youtube_thumbnail_url, url_guard::validate_public_url},
+    util::{
+        media_urls::{
+            canonical_youtube_watch_url, extract_youtube_video_id, youtube_thumbnail_url,
+        },
+        url_guard::validate_public_url,
+    },
 };
 
 const MAX_FEED_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 const MAX_HTML_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const YOUTUBE_METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MAX_ITEMS_PER_POLL: usize = 500;
 
@@ -280,6 +287,7 @@ const MAX_CONDITIONAL_CACHE_ENTRIES: usize = 2_048;
 struct CachedFeedPoll {
     feed_url: String,
     feed_type: FeedType,
+    include_shorts: bool,
     feed_created_at: chrono::DateTime<chrono::Utc>,
     etag: Option<String>,
     last_modified: Option<String>,
@@ -322,6 +330,7 @@ impl FeedConditionalCache {
         self.entries.get_if(&feed.id, |c| {
             c.feed_url == feed.url.as_str()
                 && c.feed_type == feed.feed_type
+                && c.include_shorts == feed.include_shorts
                 && c.feed_created_at == feed.created_at
         })
     }
@@ -412,6 +421,7 @@ pub struct MediaIngestContext<'a, F> {
     pub video_downloader: Option<&'a DynVideoDownloader>,
     pub download_semaphore: Option<&'a Arc<Semaphore>>,
     pub fetcher: &'a F,
+    pub auto_download_videos: bool,
 }
 
 pub struct PollOutcome {
@@ -525,13 +535,23 @@ impl FeedIngester {
             return;
         }
         let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let yt_meta_remaining =
+            std::sync::atomic::AtomicUsize::new(MAX_YOUTUBE_METADATA_FETCHES_PER_POLL);
         let worker = async || {
             loop {
                 let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((item_id, candidate)) = inserted.get(idx) else {
                     break;
                 };
-                Self::ingest_item_media(ctx, item_id, candidate.content_type, &candidate.url).await;
+                Self::ingest_item_media_inner(
+                    ctx,
+                    item_id,
+                    candidate.content_type,
+                    &candidate.url,
+                    Some(&yt_meta_remaining),
+                    true,
+                )
+                .await;
             }
         };
         tokio::join!(worker(), worker(), worker(), worker());
@@ -543,12 +563,33 @@ impl FeedIngester {
         content_type: ContentType,
         url: &Url,
     ) {
+        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, true).await;
+    }
+
+    pub async fn ingest_item_media_without_youtube_meta<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        content_type: ContentType,
+        url: &Url,
+    ) {
+        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, false).await;
+    }
+
+    async fn ingest_item_media_inner<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        content_type: ContentType,
+        url: &Url,
+        yt_meta_remaining: Option<&std::sync::atomic::AtomicUsize>,
+        fetch_youtube_meta: bool,
+    ) {
         match content_type {
             ContentType::Paper | ContentType::Pdf => {
                 Self::ingest_pdf_media(ctx, item_id, url).await;
             }
             ContentType::Video => {
-                Self::ingest_video_media(ctx, item_id, url).await;
+                Self::ingest_video_media(ctx, item_id, url, yt_meta_remaining, fetch_youtube_meta)
+                    .await;
             }
             ContentType::Article | ContentType::Audio => {}
         }
@@ -651,13 +692,24 @@ impl FeedIngester {
         ctx: &MediaIngestContext<'_, F>,
         item_id: &str,
         url: &Url,
+        yt_meta_remaining: Option<&std::sync::atomic::AtomicUsize>,
+        fetch_youtube_meta: bool,
     ) {
-        let Some(downloader) = ctx.video_downloader else {
-            return;
-        };
         if validate_public_url(url).is_err() {
             return;
         }
+
+        if fetch_youtube_meta && extract_youtube_video_id(url).is_some() {
+            Self::fetch_and_store_youtube_duration(ctx, item_id, url, yt_meta_remaining).await;
+        }
+
+        if !ctx.auto_download_videos {
+            return;
+        }
+
+        let Some(downloader) = ctx.video_downloader else {
+            return;
+        };
         let download_res = {
             let _permit = match ctx.download_semaphore {
                 Some(sem) => sem.acquire().await.ok(),
@@ -691,6 +743,61 @@ impl FeedIngester {
                     "Skipped or failed yt-dlp download for video item"
                 );
             }
+        }
+    }
+
+    async fn fetch_and_store_youtube_duration<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        url: &Url,
+        yt_meta_remaining: Option<&std::sync::atomic::AtomicUsize>,
+    ) {
+        let Some(watch_url) = canonical_youtube_watch_url(url) else {
+            return;
+        };
+        if ctx.db.media().has_duration(item_id).await.unwrap_or(false) {
+            return;
+        }
+        if let Some(budget) = yt_meta_remaining {
+            let reserved = budget
+                .try_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |cur| cur.checked_sub(1),
+                )
+                .is_ok();
+            if !reserved {
+                return;
+            }
+        }
+        let Ok(Ok(Some(raw_html))) = tokio::time::timeout(
+            YOUTUBE_METADATA_FETCH_TIMEOUT,
+            ctx.fetcher.fetch_html(&watch_url),
+        )
+        .await
+        else {
+            return;
+        };
+        let base_clone = watch_url.clone();
+        let Ok(meta) = tokio::task::spawn_blocking(move || {
+            HtmlSanitizer::parse_youtube_watch_metadata(&raw_html, &base_clone)
+        })
+        .await
+        else {
+            return;
+        };
+        if let Some(duration) = meta.duration_secs
+            && let Err(e) = ctx
+                .db
+                .media()
+                .upsert_video_metadata(item_id, Some(watch_url.as_str()), duration)
+                .await
+        {
+            tracing::debug!(
+                item_id = %item_id,
+                error = %e,
+                "Failed to persist YouTube watch-page duration metadata"
+            );
         }
     }
 
@@ -802,11 +909,13 @@ impl FeedIngester {
         }
 
         let feed_type = feed.feed_type;
-        let batch =
-            tokio::task::spawn_blocking(move || Self::parse_feed_content(feed_type, &content))
-                .await
-                .map_err(|e| PollError::Upstream(anyhow::anyhow!("Feed parse task failed: {e}")))?
-                .map_err(PollError::Upstream)?;
+        let include_shorts = feed.include_shorts;
+        let batch = tokio::task::spawn_blocking(move || {
+            Self::parse_feed_content_with_options(feed_type, &content, include_shorts)
+        })
+        .await
+        .map_err(|e| PollError::Upstream(anyhow::anyhow!("Feed parse task failed: {e}")))?
+        .map_err(PollError::Upstream)?;
 
         let parsed_entries = batch.items.len();
         let feed_title = batch.title.clone().filter(|t| !t.trim().is_empty());
@@ -818,6 +927,7 @@ impl FeedIngester {
                 CachedFeedPoll {
                     feed_url: feed.url.as_str().to_owned(),
                     feed_type: feed.feed_type,
+                    include_shorts: feed.include_shorts,
                     feed_created_at: feed.created_at,
                     etag: resp_etag,
                     last_modified: resp_last_modified,
@@ -831,8 +941,16 @@ impl FeedIngester {
         Ok(PollOutcome { inserted, feed_title, parsed_entries, unchanged: false })
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn parse_feed_content(feed_type: FeedType, content: &str) -> Result<PollBatch> {
+        Self::parse_feed_content_with_options(feed_type, content, false)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn parse_feed_content_with_options(
+        feed_type: FeedType,
+        content: &str,
+        include_shorts: bool,
+    ) -> Result<PollBatch> {
         match feed_type {
             FeedType::Rss | FeedType::Podcast => {
                 let is_podcast_feed = feed_type == FeedType::Podcast;
@@ -912,25 +1030,26 @@ impl FeedIngester {
             }
             FeedType::Youtube => {
                 let yt_feed = YouTubeParser::parse(content)?;
-                let author =
-                    (!yt_feed.channel_title.is_empty()).then_some(yt_feed.channel_title.clone());
                 let parsed_items = yt_feed
                     .items
                     .into_iter()
+                    .filter(|video| include_shorts || !video.is_short)
                     .take(MAX_ITEMS_PER_POLL)
                     .map(|video| {
-                        let clean_desc = HtmlSanitizer::clean(&video.description);
+                        let clean_desc =
+                            HtmlSanitizer::format_plain_text_description_html(&video.description);
                         let summary = HtmlSanitizer::plain_text_excerpt_from_clean(
                             &clean_desc,
                             MAX_SUMMARY_CHARS,
                         );
-                        let thumbnail_url = youtube_thumbnail_url(&video.watch_url);
+                        let thumbnail_url =
+                            video.thumbnail_url.or_else(|| youtube_thumbnail_url(&video.watch_url));
                         PollItemCandidate {
                             title: video.title,
                             url: video.watch_url,
-                            creators: author.clone().into_iter().collect(),
+                            creators: video.author.into_iter().collect(),
                             published_at: video.published_at,
-                            content_html: Some(clean_desc),
+                            content_html: (!clean_desc.is_empty()).then_some(clean_desc),
                             thumbnail_url,
                             audio_url: None,
                             duration: None,
@@ -1103,6 +1222,7 @@ mod tests {
             video_downloader: None,
             download_semaphore: Some(&sem),
             fetcher: &PdfCapableFetcher,
+            auto_download_videos: false,
         };
 
         FeedIngester::poll_and_record(&ctx, &feed, "test").await.unwrap();
@@ -1213,6 +1333,7 @@ mod tests {
             video_downloader: None,
             download_semaphore: None,
             fetcher: &fetcher,
+            auto_download_videos: false,
         };
 
         FeedIngester::ingest_items_concurrently(&ctx, &inserted).await;
@@ -1683,5 +1804,183 @@ mod tests {
             ),
             "expected OfflineModeBlocked, got: {pdf_err}"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_youtube_poll_shorts_filtering_description_formatting_duration_and_no_auto_download()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::media::ytdlp::{VideoDownloader, VideoMetadata};
+
+        struct CountingDownloader(Arc<AtomicUsize>);
+        impl VideoDownloader for CountingDownloader {
+            fn check_version<'a>(
+                &'a self,
+            ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
+                Box::pin(std::future::ready(Ok(Some("mock".to_owned()))))
+            }
+
+            fn download_for_item<'a>(
+                &'a self,
+                _media_repo: &'a crate::db::MediaRepo<'_>,
+                _item_id: &'a str,
+                _url: &'a Url,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<(Vec<crate::db::Media>, VideoMetadata)>> + Send + 'a,
+                >,
+            > {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::ready(Err(anyhow::anyhow!(
+                    "yt-dlp must not run when auto_download_videos is false"
+                ))))
+            }
+        }
+
+        struct YouTubeFeedAndWatchFetcher {
+            xml: String,
+            watch_html: HashMap<String, String>,
+        }
+        impl FeedFetcher for YouTubeFeedAndWatchFetcher {
+            fn fetch_feed(&self, _url: &Url) -> impl Future<Output = Result<String>> + Send {
+                std::future::ready(Ok(self.xml.clone()))
+            }
+
+            fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> + Send {
+                std::future::ready(Ok(self.watch_html.get(url.as_str()).cloned()))
+            }
+        }
+
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+              xmlns:media="http://search.yahoo.com/mrss/"
+              xmlns="http://www.w3.org/2005/Atom">
+         <title>3Blue1Brown</title>
+         <entry>
+          <id>yt:video:longVid0001</id>
+          <yt:videoId>longVid0001</yt:videoId>
+          <title>Linear Transformations</title>
+          <link rel="alternate" href="https://www.youtube.com/watch?v=longVid0001"/>
+          <author><name>Grant Sanderson</name></author>
+          <media:group>
+           <media:description>Read notes at https://3blue1brown.com/lessons.
+Line 2 &amp; &lt;math&gt;
+
+Second paragraph.</media:description>
+           <media:thumbnail url="https://i2.ytimg.com/vi/longVid0001/hqdefault.jpg"/>
+          </media:group>
+         </entry>
+         <entry>
+          <id>yt:video:shortVid002</id>
+          <yt:videoId>shortVid002</yt:videoId>
+          <title>60s Proof</title>
+          <link rel="alternate" href="https://www.youtube.com/shorts/shortVid002"/>
+          <media:group>
+           <media:description>Quick short</media:description>
+          </media:group>
+         </entry>
+        </feed>"#
+            .to_owned();
+
+        let watch_html = HashMap::from([
+            (
+                "https://www.youtube.com/watch?v=longVid0001".to_owned(),
+                r#"<html><head><meta itemprop="duration" content="PT15M33S"></head></html>"#
+                    .to_owned(),
+            ),
+            (
+                "https://www.youtube.com/watch?v=shortVid002".to_owned(),
+                r#"<html><body><script>var p={"videoDetails":{"lengthSeconds":"58"}};</script></body></html>"#
+                    .to_owned(),
+            ),
+        ]);
+        let fetcher = YouTubeFeedAndWatchFetcher { xml, watch_html };
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+        )
+        .unwrap();
+        let feed = db.feeds().create(FeedType::Youtube, &feed_url, None, None).await.unwrap();
+        assert!(!feed.include_shorts);
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("roche-yt-ingest-{}", uuid::Uuid::new_v4()));
+        let store = MediaStore::new(&temp_dir);
+        let dl_calls = Arc::new(AtomicUsize::new(0));
+        let downloader = DynVideoDownloader::new(CountingDownloader(Arc::clone(&dl_calls)));
+        let cache = FeedConditionalCache::new();
+        let ctx = MediaIngestContext {
+            db: &db,
+            media_store: &store,
+            video_downloader: Some(&downloader),
+            download_semaphore: None,
+            fetcher: &fetcher,
+            auto_download_videos: false,
+        };
+
+        // 1. Default poll (include_shorts=false) skips Short, formats description, fetches duration, never calls yt-dlp
+        let out1 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &feed,
+            "test",
+            true,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out1.inserted.len(), 1);
+        FeedIngester::ingest_items_concurrently(&ctx, &out1.inserted).await;
+        assert_eq!(dl_calls.load(Ordering::SeqCst), 0);
+
+        let items1 = db.items().list(None, Some(&feed.id), None).await.unwrap();
+        assert_eq!(items1.len(), 1);
+        let long_item = &items1[0];
+        assert_eq!(long_item.title, "Linear Transformations");
+        assert_eq!(long_item.author.as_deref(), Some("Grant Sanderson"));
+        assert_eq!(long_item.duration, Some(933));
+        assert!(
+            db.media().list_for_item(&long_item.id).await.unwrap().is_empty(),
+            "lightweight duration metadata must keep local_path = NULL"
+        );
+        let html = long_item.content_html.as_deref().unwrap();
+        assert!(html.contains("<p>Read notes at <a href=\"https://3blue1brown.com/lessons\""));
+        assert!(html.contains("<br>"));
+        assert!(html.contains("</p><p>Second paragraph.</p>"));
+
+        // 2. Enabling include_shorts invalidates conditional cache and ingests the Short with canonical watch?v= URL
+        assert!(
+            db.feeds()
+                .update_with_options(&feed.id, None, None, None, None, None, Some(true), None)
+                .await
+                .unwrap()
+        );
+        let updated_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert!(updated_feed.include_shorts);
+        let out2 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &updated_feed,
+            "test",
+            true,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert!(!out2.unchanged);
+        assert_eq!(out2.inserted.len(), 1);
+        FeedIngester::ingest_items_concurrently(&ctx, &out2.inserted).await;
+        assert_eq!(dl_calls.load(Ordering::SeqCst), 0);
+
+        let items2 = db.items().list(None, Some(&feed.id), None).await.unwrap();
+        assert_eq!(items2.len(), 2);
+        let short_item = items2.iter().find(|i| i.title == "60s Proof").unwrap();
+        assert_eq!(short_item.url.as_str(), "https://www.youtube.com/watch?v=shortVid002");
+        assert_eq!(short_item.author.as_deref(), Some("3Blue1Brown"));
+        assert_eq!(short_item.duration, Some(58));
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

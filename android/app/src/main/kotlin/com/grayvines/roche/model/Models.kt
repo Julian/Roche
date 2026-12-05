@@ -175,6 +175,7 @@ data class FeedItem(
     val isActive: Boolean = true,
     val autoDownloadEpisodes: Boolean = false,
     val customPlaybackSpeed: Float? = null,
+    val includeShorts: Boolean = false,
 ) {
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive
@@ -237,6 +238,9 @@ data class InboxEntry(
 ) {
     val isPlayableAudio: Boolean
         get() = contentType == ContentType.AUDIO || !audioUrl.isNullOrBlank()
+
+    val isVideo: Boolean
+        get() = contentType == ContentType.VIDEO || entryKind == EntryKind.VIDEO
 
     val isPodcastEpisode: Boolean
         get() = entryKind == EntryKind.PODCAST_EPISODE

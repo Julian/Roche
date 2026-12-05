@@ -3,6 +3,7 @@
 package com.grayvines.roche.ui.inbox
 
 import android.content.ClipData
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isYoutubeChannelOrFeed
+import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
@@ -323,7 +326,8 @@ private fun buildEntryPrimaryActions(
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
-    addEntryPlaybackActions(entry, isPlayableAudio, isAudioOnly, accentBlue, onAction)
+    val isVideo = entry.isVideo
+    addEntryPlaybackActions(entry, isPlayableAudio, isAudioOnly, isVideo, accentBlue, onAction)
     addEntryTriageActions(entry, accentVerdigris, onAction)
     add(
         RocheSheetActionSpec(
@@ -353,24 +357,37 @@ private fun buildEntryPrimaryActions(
             )
         )
     }
-    add(
-        buildOfflineActionSpec(
-            entry = entry,
-            isAudio = isPlayableAudio,
-            isDownloadingOffline = isDownloadingOffline,
-            accentBlue = accentBlue,
-            onAction = onAction,
+    if (!isVideo) {
+        add(
+            buildOfflineActionSpec(
+                entry = entry,
+                isAudio = isPlayableAudio,
+                isDownloadingOffline = isDownloadingOffline,
+                accentBlue = accentBlue,
+                onAction = onAction,
+            )
         )
-    )
+    }
 }
 
+@Suppress("LongParameterList")
 private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
     entry: InboxEntry,
     isPlayableAudio: Boolean,
     isAudioOnly: Boolean,
+    isVideo: Boolean,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
 ) {
+    if (isVideo) {
+        add(
+            RocheSheetActionSpec(
+                label = "Details & Description",
+                onClick = { onAction(MainAction.OpenReader(entry.id, forceArticleView = true)) },
+                modifier = Modifier.testTag("context_video_details_btn"),
+            )
+        )
+    }
     if (isPlayableAudio) {
         val playLabel = if (entry.isPodcastEpisode) "Play Episode Now" else "Play Audio Now"
         add(
@@ -485,6 +502,7 @@ fun FeedContextBottomSheet(
             FeedUrlEditorSection(feed = feed, onAction = onAction)
             FeedTypeSelectorSection(feed = feed, onAction = onAction)
             FeedPodcastSettingsSection(feed = feed, onAction = onAction)
+            FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
             FeedBulkTagRow(feed = feed, availableTags = availableTags, onAction = onAction)
             HorizontalDivider(color = colors.border, thickness = 1.dp)
             FeedContextActionsList(
@@ -760,6 +778,26 @@ internal fun FeedPodcastSettingsSection(
 }
 
 @Composable
+internal fun FeedYoutubeSettingsSection(
+    feed: FeedItem,
+    onAction: (MainAction) -> Unit,
+) {
+    if (feed.feedType != FeedType.YOUTUBE) return
+    val colors = LocalRocheColors.current
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    SettingToggleRow(
+        title = "Include YouTube Shorts",
+        subtitle = "Include Shorts from ${feed.title} when polling this channel",
+        checked = feed.includeShorts,
+        onCheckedChange = { enabled ->
+            onAction(MainAction.SetFeedIncludeShorts(feedId = feed.id, includeShorts = enabled))
+        },
+        modifier = Modifier.testTag("feed_include_shorts_toggle"),
+    )
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Composable
 internal fun FeedBulkTagRow(
     feed: FeedItem,
     availableTags: List<String>,
@@ -998,7 +1036,12 @@ fun AddUrlOrFeedBottomSheet(
         rememberSaveable(initialUrl, defaultMode) {
             mutableStateOf(resolveInitialAddMode(initialUrl, defaultMode))
         }
-    var feedType by rememberSaveable(initialUrl, defaultMode) { mutableStateOf(FeedType.RSS) }
+    var feedType by
+        rememberSaveable(initialUrl, defaultMode) {
+            mutableStateOf(resolveInitialAddFeedType(initialUrl))
+        }
+    var feedTypeManuallyPicked by
+        rememberSaveable(initialUrl, defaultMode) { mutableStateOf(false) }
 
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         AddSheetFormBody(
@@ -1008,12 +1051,25 @@ fun AddUrlOrFeedBottomSheet(
             title = title,
             tags = tags,
             onModeChange = { mode = it },
-            onFeedTypeChange = { feedType = it },
+            onFeedTypeChange = { nextType ->
+                feedType = nextType
+                feedTypeManuallyPicked = true
+            },
             onUrlChange = { next ->
                 url = next
-                if (isLikelyFeedUrl(next)) {
-                    mode = AddSheetMode.SUBSCRIBE_FEED
-                }
+                val updated =
+                    resolveAddSheetUrlChange(
+                        nextUrl = next,
+                        current =
+                            AddSheetSelectionState(
+                                mode = mode,
+                                feedType = feedType,
+                                feedTypeManuallyPicked = feedTypeManuallyPicked,
+                            ),
+                    )
+                mode = updated.mode
+                feedType = updated.feedType
+                feedTypeManuallyPicked = updated.feedTypeManuallyPicked
             },
             onTitleChange = { title = it },
             onTagsChange = { tags = it },
@@ -1030,8 +1086,42 @@ fun AddUrlOrFeedBottomSheet(
     }
 }
 
+internal data class AddSheetSelectionState(
+    val mode: AddSheetMode,
+    val feedType: FeedType,
+    val feedTypeManuallyPicked: Boolean,
+)
+
+internal fun resolveAddSheetUrlChange(
+    nextUrl: String,
+    current: AddSheetSelectionState,
+): AddSheetSelectionState {
+    val trimmed = nextUrl.trim()
+    if (isYoutubeChannelOrFeed(trimmed)) {
+        val resetManual = current.feedType != FeedType.YOUTUBE
+        return AddSheetSelectionState(
+            mode = AddSheetMode.SUBSCRIBE_FEED,
+            feedType = FeedType.YOUTUBE,
+            feedTypeManuallyPicked = if (resetManual) false else current.feedTypeManuallyPicked,
+        )
+    }
+    val isAnyYoutubeUrl = trimmed.isNotEmpty() && isYoutubeUrl(normalizeUserSubmittedUrl(trimmed))
+    val shouldResetAutoYoutube =
+        !current.feedTypeManuallyPicked && current.feedType == FeedType.YOUTUBE && !isAnyYoutubeUrl
+    val nextFeedType = if (shouldResetAutoYoutube) FeedType.RSS else current.feedType
+    val nextMode = if (isLikelyFeedUrl(trimmed)) AddSheetMode.SUBSCRIBE_FEED else current.mode
+    return AddSheetSelectionState(
+        mode = nextMode,
+        feedType = nextFeedType,
+        feedTypeManuallyPicked = current.feedTypeManuallyPicked,
+    )
+}
+
 private fun resolveInitialAddMode(initialUrl: String, defaultMode: AddSheetMode): AddSheetMode =
     if (isLikelyFeedUrl(initialUrl)) AddSheetMode.SUBSCRIBE_FEED else defaultMode
+
+private fun resolveInitialAddFeedType(initialUrl: String): FeedType =
+    if (isYoutubeChannelOrFeed(initialUrl)) FeedType.YOUTUBE else FeedType.RSS
 
 @Suppress("LongParameterList", "LongMethod")
 @Composable
@@ -1051,10 +1141,10 @@ private fun AddSheetFormBody(
     val colors = LocalRocheColors.current
     val isFeedMode = mode == AddSheetMode.SUBSCRIBE_FEED
     val urlHint =
-        if (isFeedMode) {
-            "Blog Homepage, Podcast, YouTube, or RSS/Atom URL"
-        } else {
-            "Article, PDF, Video, or Media URL"
+        when {
+            isFeedMode && feedType == FeedType.YOUTUBE -> "YouTube @handle, channel, or video URL"
+            isFeedMode -> "Blog, Podcast, YouTube @handle / channel, or RSS URL"
+            else -> "Article, PDF, YouTube video, or Media URL"
         }
     Column(
         modifier =
@@ -1122,7 +1212,7 @@ private fun AddSheetFeedTypeRow(
     onSelectFeedType: (FeedType) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilterChipPill(
@@ -1137,6 +1227,12 @@ private fun AddSheetFeedTypeRow(
             onClick = { onSelectFeedType(FeedType.PODCAST) },
             modifier = Modifier.testTag("add_feed_type_podcast"),
         )
+        FilterChipPill(
+            label = "YouTube",
+            selected = selectedFeedType == FeedType.YOUTUBE,
+            onClick = { onSelectFeedType(FeedType.YOUTUBE) },
+            modifier = Modifier.testTag("add_feed_type_youtube"),
+        )
     }
 }
 
@@ -1146,7 +1242,7 @@ private fun AddSheetModeSelectorRow(
     onSelectMode: (AddSheetMode) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilterChipPill(

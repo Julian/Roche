@@ -36,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 
 private val PodcastArtworkFallbackBg = Color(0xFF1A242D)
+private val VideoDurationBadgeScrim = Color(0xD9000000)
 
 @Composable
 internal fun EntrySourceMetadataRow(
@@ -284,6 +286,7 @@ internal fun EntryLandscapeThumbnail(
     minHeight: Dp = 48.dp,
     cornerRadius: Dp = 0.dp,
     showBorder: Boolean = false,
+    showDurationBadge: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
@@ -299,6 +302,7 @@ internal fun EntryLandscapeThumbnail(
             Modifier.width(width).fillMaxHeight().heightIn(min = minHeight)
         }
     val borderModifier = if (showBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
+    val videoDuration = entry.duration?.trim()?.takeIf { entry.isVideo && it.isNotEmpty() }
     Box(
         modifier =
             modifier
@@ -313,6 +317,24 @@ internal fun EntryLandscapeThumbnail(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
+            )
+        }
+        if (showDurationBadge && videoDuration != null) {
+            Text(
+                text = videoDuration,
+                color = Color.White,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier =
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .clip(RocheShapes.Pill)
+                        .background(VideoDurationBadgeScrim)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .testTag("video_duration_badge_${entry.id}"),
             )
         }
     }

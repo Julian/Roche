@@ -18,11 +18,9 @@ use super::{
         resolve_public_canonical_url, resolve_thumbnail_from_img_attrs,
     },
     semantic_html, xml_util,
+    youtube_html::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata},
 };
-use crate::util::{
-    media_urls::{extract_youtube_channel_id, is_youtube_host, youtube_feed_url_for_channel_id},
-    url_guard::{sanitize_public_http_href, validate_public_url},
-};
+use crate::util::url_guard::{sanitize_public_http_href, validate_public_url};
 
 pub const MAX_SUMMARY_CHARS: usize = 320;
 
@@ -827,184 +825,34 @@ impl HtmlSanitizer {
         }
     }
 
-    /// Discovers candidate RSS/Atom/`YouTube` feed URLs from an HTML document, ordered by confidence:
-    /// 1. `<link rel="alternate" type="application/rss+xml|application/atom+xml|..." href="...">`
-    /// 2. `YouTube` `<meta itemprop="channelId" content="UC...">` or canonical `/channel/UC...` link
-    /// 3. `<a href="...">` links pointing to feed paths (`/feed`, `/rss.xml`, `/atom.xml`, `/index.xml`)
-    /// 4. Standard origin feed paths (`/feed.xml`, `/rss.xml`, `/atom.xml`, `/index.xml`, `/feed`, `/rss`)
+    /// Discovers candidate RSS/Atom/`YouTube` feed URLs and optional `YouTube` channel metadata
+    /// (channel ID and channel avatar URL) from an HTML document.
+    #[must_use]
+    pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedMetadata {
+        youtube_html::discover_feed_metadata(raw_html, base_url)
+    }
+
+    /// Discovers candidate RSS/Atom/`YouTube` feed URLs from an HTML document, ordered by confidence.
     ///
     /// Every candidate is validated through [`validate_public_url`] to prevent SSRF.
+    #[cfg(test)]
     #[must_use]
     pub fn discover_feed_candidates(raw_html: &str, base_url: &Url) -> Vec<Url> {
-        let mut disc_builder = meta_scan_ammonia_builder(["link", "meta", "a"]);
-        disc_builder
-            .add_tag_attributes("link", &["rel", "type", "href"])
-            .add_tag_attributes("meta", &["itemprop", "property", "name", "content"])
-            .add_tag_attributes("a", &["href"]);
-        let normalized_html = disc_builder.clean(raw_html).to_string();
-
-        let mut alt_links = Vec::new();
-        let mut yt_links = Vec::new();
-        let mut anchor_links = Vec::new();
-
-        let mut reader = Reader::from_str(&normalized_html);
-        reader.config_mut().check_end_names = false;
-
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                    let name = tag.name();
-                    let name_bytes = name.as_ref();
-                    if name_bytes.eq_ignore_ascii_case("link") {
-                        Self::collect_link_feed_candidate(
-                            &tag,
-                            base_url,
-                            &mut alt_links,
-                            &mut yt_links,
-                        );
-                    } else if name_bytes.eq_ignore_ascii_case("meta") {
-                        Self::collect_meta_youtube_candidate(&tag, &mut yt_links);
-                    } else if name_bytes.eq_ignore_ascii_case("a") {
-                        Self::collect_anchor_feed_candidate(&tag, base_url, &mut anchor_links);
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-        }
-
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let mut push_valid = |u: Url| {
-            if validate_public_url(&u).is_ok() && seen.insert(u.as_str().to_owned()) {
-                out.push(u);
-            }
-        };
-
-        for u in yt_links.into_iter().chain(alt_links).chain(anchor_links) {
-            push_valid(u);
-        }
-
-        if !is_youtube_host(base_url.host_str()) {
-            for rel_path in ["/feed.xml", "/rss.xml", "/atom.xml", "/index.xml", "/feed", "/rss"] {
-                if let Ok(u) = base_url.join(rel_path) {
-                    push_valid(u);
-                }
-            }
-        }
-
-        out.truncate(8);
-        out
+        youtube_html::discover_feed_metadata(raw_html, base_url).candidates
     }
 
-    fn collect_link_feed_candidate(
-        tag: &quick_xml::events::BytesStart<'_>,
-        base_url: &Url,
-        alt_links: &mut Vec<Url>,
-        yt_links: &mut Vec<Url>,
-    ) {
-        let mut rel: Option<String> = None;
-        let mut mime: Option<String> = None;
-        let mut href: Option<String> = None;
-        for (key, val) in xml_util::iter_attrs(tag) {
-            if key.eq_ignore_ascii_case("rel") {
-                rel = Some(val);
-            } else if key.eq_ignore_ascii_case("type") {
-                mime = Some(val);
-            } else if key.eq_ignore_ascii_case("href") {
-                href = Some(val);
-            }
-        }
-        let Some(raw_href) = href.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) else {
-            return;
-        };
-        let Ok(resolved) = base_url.join(&raw_href) else {
-            return;
-        };
-
-        if let Some(cid) = extract_youtube_channel_id(resolved.as_str())
-            && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
-        {
-            yt_links.push(yt_url);
-            return;
-        }
-
-        let is_alt = rel
-            .as_deref()
-            .is_some_and(|r| r.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("alternate")));
-        if !is_alt {
-            return;
-        }
-        let mime_lower = mime.unwrap_or_default().to_ascii_lowercase();
-        let is_feed_mime = mime_lower.contains("rss")
-            || mime_lower.contains("atom")
-            || mime_lower.contains("rdf")
-            || mime_lower == "application/xml"
-            || mime_lower == "text/xml";
-        let path_lower = resolved.path().to_ascii_lowercase();
-        if is_feed_mime
-            && !mime_lower.contains("oembed")
-            && !mime_lower.contains("opensearch")
-            && !path_lower.contains("/comments/feed")
-        {
-            alt_links.push(resolved);
-        }
+    /// Extracts lightweight watch-page metadata (title, channel/author, description, thumbnail,
+    /// duration) from a `YouTube` watch page HTML response without spawning `yt-dlp`.
+    #[must_use]
+    pub fn parse_youtube_watch_metadata(raw_html: &str, base_url: &Url) -> YouTubeWatchMetadata {
+        youtube_html::parse_youtube_watch_metadata(raw_html, base_url)
     }
 
-    fn collect_meta_youtube_candidate(
-        tag: &quick_xml::events::BytesStart<'_>,
-        yt_links: &mut Vec<Url>,
-    ) {
-        let mut key_name: Option<String> = None;
-        let mut content: Option<String> = None;
-        for (key, val) in xml_util::iter_attrs(tag) {
-            if key.eq_ignore_ascii_case("itemprop")
-                || key.eq_ignore_ascii_case("property")
-                || key.eq_ignore_ascii_case("name")
-            {
-                key_name = Some(val);
-            } else if key.eq_ignore_ascii_case("content") {
-                content = Some(val);
-            }
-        }
-        let Some(k) = key_name else { return };
-        let Some(c) = content else { return };
-        if (k.eq_ignore_ascii_case("channelId") || k.eq_ignore_ascii_case("og:url"))
-            && let Some(cid) = extract_youtube_channel_id(c.trim())
-            && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
-        {
-            yt_links.push(yt_url);
-        }
-    }
-
-    fn collect_anchor_feed_candidate(
-        tag: &quick_xml::events::BytesStart<'_>,
-        base_url: &Url,
-        anchor_links: &mut Vec<Url>,
-    ) {
-        let href = xml_util::find_attr_ignore_ascii_case(tag, "href");
-        let Some(raw_href) = href.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) else {
-            return;
-        };
-        let Ok(resolved) = base_url.join(&raw_href) else {
-            return;
-        };
-        let path = resolved.path().to_ascii_lowercase();
-        let trimmed_path = path.trim_end_matches('/');
-        let has_rss_ext = std::path::Path::new(&path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("rss"));
-        let looks_like_feed = has_rss_ext
-            || path.ends_with("/rss.xml")
-            || path.ends_with("/atom.xml")
-            || path.ends_with("/feed.xml")
-            || path.ends_with("/index.xml")
-            || trimmed_path.ends_with("/feed")
-            || trimmed_path.ends_with("/rss")
-            || trimmed_path.ends_with("/atom");
-        if looks_like_feed && !path.contains("/comments/feed") {
-            anchor_links.push(resolved);
-        }
+    /// Formats a plain-text description into sanitized HTML paragraphs (`<p>` / `<br>`) with
+    /// escaped HTML entities and linkified public HTTP(S) URLs.
+    #[must_use]
+    pub fn format_plain_text_description_html(raw: &str) -> String {
+        youtube_html::format_plain_text_description_html(raw)
     }
 }
 
