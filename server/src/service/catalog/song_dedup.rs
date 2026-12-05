@@ -18,7 +18,8 @@ use crate::{
         enrich::musicbrainz::{
             CanonicalFetchError, CanonicalJsonFetcher, CanonicalSongResolver,
             MUSICBRAINZ_USER_AGENT, SongLookupQuery, durations_compatible,
-            has_song_remaster_suffix, normalize_song_candidate_key, song_version_markers,
+            has_song_remaster_suffix, normalize_exact_song_key, normalize_song_candidate_key,
+            song_version_markers,
         },
     },
 };
@@ -54,6 +55,7 @@ pub enum SongMatchReason {
     MusicbrainzRecording,
     MusicbrainzRemaster,
     Isrc,
+    ExactTitleDuration,
 }
 
 impl SongMatchReason {
@@ -63,6 +65,7 @@ impl SongMatchReason {
             Self::MusicbrainzRecording => "musicbrainz_recording",
             Self::MusicbrainzRemaster => "musicbrainz_remaster",
             Self::Isrc => "isrc",
+            Self::ExactTitleDuration => "exact_title_duration",
         }
     }
 }
@@ -243,8 +246,16 @@ impl CatalogService<'_> {
         let confirmation_indices =
             expand_with_existing_canonical_owners(&prepared, &candidate_indices, &mut resolved_map);
 
-        // Strict canonical confirmation across all resolved candidate songs (zero heuristics).
-        let confirmed = build_confirmed_merges(&prepared, &confirmation_indices, &resolved_map);
+        // Confirm merges across resolved candidate songs via canonical MBID/ISRC first, then
+        // (when online) fall back to exact artist + exact title + exact millisecond duration when
+        // upstream APIs neither confirmed nor contradicted the pair.
+        let confirmed = build_confirmed_merges(
+            &prepared,
+            &confirmation_indices,
+            &candidate_indices,
+            &resolved_map,
+            !options.offline,
+        );
 
         let canonical_identifiers = canonicalize_new_identifiers(
             &prepared,
@@ -737,53 +748,43 @@ fn group_has_compatible_pair(songs: &[PreparedSong], members: &[usize]) -> bool 
 
 fn build_confirmed_merges(
     songs: &[PreparedSong],
-    candidate_indices: &[usize],
+    confirmation_indices: &[usize],
+    selected_indices: &[usize],
     resolved_map: &HashMap<usize, ResolvedSongState>,
+    allow_exact_title_duration_fallback: bool,
 ) -> ConfirmedMergesOutput {
-    let mut index_to_pos: HashMap<usize, usize> = HashMap::with_capacity(candidate_indices.len());
-    for (pos, &song_idx) in candidate_indices.iter().enumerate() {
+    let mut index_to_pos: HashMap<usize, usize> =
+        HashMap::with_capacity(confirmation_indices.len());
+    for (pos, &song_idx) in confirmation_indices.iter().enumerate() {
         index_to_pos.insert(song_idx, pos);
     }
 
-    let mut by_mbid: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    let mut by_isrc: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-
-    for &song_idx in candidate_indices {
-        let Some(state) = resolved_map.get(&song_idx) else {
-            continue;
-        };
-        for mbid in &state.all_mbids {
-            by_mbid.entry(mbid.as_str()).or_default().push(song_idx);
-        }
-        for isrc in &state.all_isrcs {
-            by_isrc.entry(isrc.as_str()).or_default().push(song_idx);
-        }
-    }
-
-    let mut dsu = DisjointSet::new(candidate_indices.len());
+    let mut dsu = DisjointSet::new(confirmation_indices.len());
     let mut component_members: HashMap<usize, Vec<usize>> =
-        (0..candidate_indices.len()).map(|pos| (pos, vec![candidate_indices[pos]])).collect();
+        (0..confirmation_indices.len()).map(|pos| (pos, vec![confirmation_indices[pos]])).collect();
 
-    for bucket in by_mbid.values().chain(by_isrc.values()) {
-        if bucket.len() < 2 {
-            continue;
-        }
-        for i in 0..bucket.len() {
-            for j in (i + 1)..bucket.len() {
-                try_union_if_compatible(
-                    songs,
-                    &index_to_pos,
-                    &mut dsu,
-                    &mut component_members,
-                    bucket[i],
-                    bucket[j],
-                );
-            }
-        }
+    union_canonical_id_buckets(
+        songs,
+        confirmation_indices,
+        resolved_map,
+        &index_to_pos,
+        &mut dsu,
+        &mut component_members,
+    );
+
+    if allow_exact_title_duration_fallback {
+        union_exact_title_duration_buckets(
+            songs,
+            selected_indices,
+            resolved_map,
+            &index_to_pos,
+            &mut dsu,
+            &mut component_members,
+        );
     }
 
     let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (pos, &song_idx) in candidate_indices.iter().enumerate() {
+    for (pos, &song_idx) in confirmation_indices.iter().enumerate() {
         let root = dsu.find(pos);
         components.entry(root).or_default().push(song_idx);
     }
@@ -852,6 +853,152 @@ fn build_confirmed_merges(
     }
 }
 
+fn union_canonical_id_buckets(
+    songs: &[PreparedSong],
+    confirmation_indices: &[usize],
+    resolved_map: &HashMap<usize, ResolvedSongState>,
+    index_to_pos: &HashMap<usize, usize>,
+    dsu: &mut DisjointSet,
+    component_members: &mut HashMap<usize, Vec<usize>>,
+) {
+    let mut by_mbid: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_isrc: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for &song_idx in confirmation_indices {
+        let Some(state) = resolved_map.get(&song_idx) else {
+            continue;
+        };
+        for mbid in &state.all_mbids {
+            by_mbid.entry(mbid.as_str()).or_default().push(song_idx);
+        }
+        for isrc in &state.all_isrcs {
+            by_isrc.entry(isrc.as_str()).or_default().push(song_idx);
+        }
+    }
+    for bucket in by_mbid.values().chain(by_isrc.values()) {
+        if bucket.len() < 2 {
+            continue;
+        }
+        for i in 0..bucket.len() {
+            for j in (i + 1)..bucket.len() {
+                try_union_if_compatible(
+                    songs,
+                    index_to_pos,
+                    dsu,
+                    component_members,
+                    bucket[i],
+                    bucket[j],
+                    None,
+                );
+            }
+        }
+    }
+}
+
+fn union_exact_title_duration_buckets(
+    songs: &[PreparedSong],
+    selected_indices: &[usize],
+    resolved_map: &HashMap<usize, ResolvedSongState>,
+    index_to_pos: &HashMap<usize, usize>,
+    dsu: &mut DisjointSet,
+    component_members: &mut HashMap<usize, Vec<usize>>,
+) {
+    let mut by_exact_title_duration: BTreeMap<(Vec<String>, String, u64), Vec<usize>> =
+        BTreeMap::new();
+    for &song_idx in selected_indices {
+        let song = &songs[song_idx];
+        if let Some(duration_ms) = song.snapshot.duration_ms.filter(|&ms| ms > 0)
+            && let Some((creators, title)) =
+                normalize_exact_song_key(&song.snapshot.creators, &song.snapshot.title)
+        {
+            by_exact_title_duration
+                .entry((creators, title, duration_ms))
+                .or_default()
+                .push(song_idx);
+        }
+    }
+    for bucket in by_exact_title_duration.values() {
+        if bucket.len() < 2
+            || bucket_has_canonical_contradiction(
+                bucket,
+                index_to_pos,
+                dsu,
+                component_members,
+                resolved_map,
+            )
+        {
+            continue;
+        }
+        for i in 0..bucket.len() {
+            for j in (i + 1)..bucket.len() {
+                try_union_if_compatible(
+                    songs,
+                    index_to_pos,
+                    dsu,
+                    component_members,
+                    bucket[i],
+                    bucket[j],
+                    Some(resolved_map),
+                );
+            }
+        }
+    }
+}
+
+fn bucket_has_canonical_contradiction(
+    bucket: &[usize],
+    index_to_pos: &HashMap<usize, usize>,
+    dsu: &mut DisjointSet,
+    component_members: &HashMap<usize, Vec<usize>>,
+    resolved_map: &HashMap<usize, ResolvedSongState>,
+) -> bool {
+    let mut roots: Vec<usize> = Vec::new();
+    for &song_idx in bucket {
+        if let Some(&pos) = index_to_pos.get(&song_idx) {
+            let root = dsu.find(pos);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    for i in 0..roots.len() {
+        for j in (i + 1)..roots.len() {
+            if let (Some(members_a), Some(members_b)) =
+                (component_members.get(&roots[i]), component_members.get(&roots[j]))
+                && components_canonically_contradict(members_a, members_b, resolved_map)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn components_canonically_contradict(
+    members_a: &[usize],
+    members_b: &[usize],
+    resolved_map: &HashMap<usize, ResolvedSongState>,
+) -> bool {
+    let mut mbids_a: HashSet<&str> = HashSet::new();
+    let mut isrcs_a: HashSet<&str> = HashSet::new();
+    for &idx in members_a {
+        if let Some(state) = resolved_map.get(&idx) {
+            mbids_a.extend(state.all_mbids.iter().map(String::as_str));
+            isrcs_a.extend(state.all_isrcs.iter().map(String::as_str));
+        }
+    }
+    let mut mbids_b: HashSet<&str> = HashSet::new();
+    let mut isrcs_b: HashSet<&str> = HashSet::new();
+    for &idx in members_b {
+        if let Some(state) = resolved_map.get(&idx) {
+            mbids_b.extend(state.all_mbids.iter().map(String::as_str));
+            isrcs_b.extend(state.all_isrcs.iter().map(String::as_str));
+        }
+    }
+    let mbid_conflict = !mbids_a.is_empty() && !mbids_b.is_empty() && mbids_a.is_disjoint(&mbids_b);
+    let isrc_conflict = !isrcs_a.is_empty() && !isrcs_b.is_empty() && isrcs_a.is_disjoint(&isrcs_b);
+    mbid_conflict || isrc_conflict
+}
+
 fn try_union_if_compatible(
     songs: &[PreparedSong],
     index_to_pos: &HashMap<usize, usize>,
@@ -859,6 +1006,7 @@ fn try_union_if_compatible(
     component_members: &mut HashMap<usize, Vec<usize>>,
     a_idx: usize,
     b_idx: usize,
+    reject_contradicting_canonical: Option<&HashMap<usize, ResolvedSongState>>,
 ) {
     let (Some(&pos_a), Some(&pos_b)) = (index_to_pos.get(&a_idx), index_to_pos.get(&b_idx)) else {
         return;
@@ -873,6 +1021,11 @@ fn try_union_if_compatible(
     else {
         return;
     };
+    if let Some(resolved_map) = reject_contradicting_canonical
+        && components_canonically_contradict(members_a, members_b, resolved_map)
+    {
+        return;
+    }
     for &ma in members_a {
         for &mb in members_b {
             if songs[ma].version_markers != songs[mb].version_markers
@@ -940,8 +1093,10 @@ fn classify_group_match(
         } else {
             SongMatchReason::MusicbrainzRecording
         }
-    } else {
+    } else if !shared_isrcs.is_empty() {
         SongMatchReason::Isrc
+    } else {
+        SongMatchReason::ExactTitleDuration
     };
 
     (reason, shared_mbid, shared_isrcs)
@@ -1646,5 +1801,203 @@ mod tests {
         let urls = requested_urls.lock().expect("lock").clone();
         assert_eq!(urls.len(), 2);
         assert!(urls.iter().all(|u| u.starts_with("https://open.spotify.com/embed/track/")));
+    }
+
+    #[tokio::test]
+    async fn exact_title_and_spotify_duration_fallback_merges_unindexed_pair() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let unindexed_a = insert_song(
+            &db,
+            "Only Gonna Let You Down",
+            "33.3",
+            None,
+            None,
+            spotify_ident("spotify:track:track333a0001"),
+        )
+        .await;
+        let unindexed_b = insert_song(
+            &db,
+            "Only Gonna Let You Down",
+            "33.3",
+            None,
+            None,
+            spotify_ident("spotify:track:track333b0002"),
+        )
+        .await;
+
+        let mut responses = HashMap::new();
+        let embed_html = r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{"duration":186188,"releaseDate":{"isoString":"2023-05-12T00:00:00Z"}}}}}}}</script>"#;
+        responses.insert(
+            "https://open.spotify.com/embed/track/track333a0001".to_owned(),
+            embed_html.to_owned(),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/track333b0002".to_owned(),
+            embed_html.to_owned(),
+        );
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("online dedup");
+
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.duplicates_folded, 1);
+        assert_eq!(report.unresolved_candidate_groups, 0);
+        assert_eq!(report.merged_groups[0].match_reason, SongMatchReason::ExactTitleDuration);
+        assert_eq!(report.merged_groups[0].survivor.id, unindexed_a);
+        assert_eq!(report.merged_groups[0].survivor.duration_ms, Some(186_188));
+        assert_eq!(
+            db.catalog().get_entry(&unindexed_b).await.expect("get").expect("exists").id,
+            unindexed_a
+        );
+    }
+
+    async fn seed_exact_duration_guard_catalog(db: &Db) -> [String; 3] {
+        // 1. Ambiguous 3-member bucket `[A(ISRC1), B(ISRC2), C(no ID)]` with exact title + duration
+        let ambig_a = insert_song(
+            db,
+            "Conflicting Cut",
+            "Test Artist",
+            Some(2020),
+            Some(200_123),
+            vec![
+                EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:track:conflicta0001".to_owned(),
+                },
+                EntryIdentifier { scheme: "isrc".to_owned(), value: "USAA12000001".to_owned() },
+            ],
+        )
+        .await;
+        let ambig_b = insert_song(
+            db,
+            "Conflicting Cut",
+            "Test Artist",
+            Some(2020),
+            Some(200_123),
+            vec![
+                EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:track:conflictb0002".to_owned(),
+                },
+                EntryIdentifier { scheme: "isrc".to_owned(), value: "USAA12000002".to_owned() },
+            ],
+        )
+        .await;
+        let ambig_c = insert_song(
+            db,
+            "Conflicting Cut",
+            "Test Artist",
+            Some(2020),
+            Some(200_123),
+            spotify_ident("spotify:track:conflictc0003"),
+        )
+        .await;
+        // 2. Remaster title suffix with exact same millisecond duration
+        insert_song(
+            db,
+            "Unindexed Track",
+            "Remaster Artist",
+            Some(1999),
+            Some(210_456),
+            spotify_ident("spotify:track:remorig000001"),
+        )
+        .await;
+        insert_song(
+            db,
+            "Unindexed Track - Remastered 2009",
+            "Remaster Artist",
+            Some(2009),
+            Some(210_456),
+            spotify_ident("spotify:track:rem2009000002"),
+        )
+        .await;
+        // 3. Pair differing by 1ms
+        insert_song(
+            db,
+            "Almost Same Length",
+            "Near Artist",
+            Some(2021),
+            Some(186_188),
+            spotify_ident("spotify:track:neara00000001"),
+        )
+        .await;
+        insert_song(
+            db,
+            "Almost Same Length",
+            "Near Artist",
+            Some(2021),
+            Some(186_189),
+            spotify_ident("spotify:track:nearb00000002"),
+        )
+        .await;
+        // 4. Identical stored pair (must NOT merge offline, DOES merge online)
+        insert_song(
+            db,
+            "Offline Pair",
+            "Offline Artist",
+            Some(2022),
+            Some(195_555),
+            spotify_ident("spotify:track:offa000000001"),
+        )
+        .await;
+        insert_song(
+            db,
+            "Offline Pair",
+            "Offline Artist",
+            Some(2022),
+            Some(195_555),
+            spotify_ident("spotify:track:offb000000002"),
+        )
+        .await;
+        [ambig_a, ambig_b, ambig_c]
+    }
+
+    #[tokio::test]
+    async fn exact_title_duration_fallback_respects_contradictions_remasters_offline_and_ms() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let ambig_ids = seed_exact_duration_guard_catalog(&db).await;
+
+        let offline_report = CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { dry_run: true, offline: true, ..Default::default() },
+                &mut |_| {},
+            )
+            .await
+            .expect("offline dedup");
+        assert_eq!(offline_report.groups_merged, 0);
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses: HashMap::new() },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let online_report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("online dedup");
+
+        assert_eq!(online_report.groups_merged, 1);
+        assert_eq!(online_report.merged_groups[0].survivor.title, "Offline Pair");
+        assert_eq!(online_report.unresolved_candidate_groups, 3);
+        for id in &ambig_ids {
+            assert_eq!(db.catalog().get_entry(id).await.expect("get").expect("exists").id, *id);
+        }
     }
 }

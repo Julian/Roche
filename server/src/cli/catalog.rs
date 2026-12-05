@@ -12,7 +12,7 @@ use crate::{
     domain::ConsumptionStatus,
     service::{
         CatalogService, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
-        SongDeduplicationReport,
+        SongDeduplicationReport, SongMatchReason,
     },
     util::terminal::sanitize_terminal_text,
 };
@@ -267,7 +267,12 @@ fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyh
             let proof = match (&group.canonical_mbid, group.shared_isrcs.first()) {
                 (Some(mbid), _) => format!("{} mbid={mbid}", group.match_reason.as_str()),
                 (None, Some(isrc)) => format!("{} isrc={isrc}", group.match_reason.as_str()),
-                (None, None) => group.match_reason.as_str().to_owned(),
+                (None, None) => match group.survivor.duration_ms {
+                    Some(ms) if group.match_reason == SongMatchReason::ExactTitleDuration => {
+                        format!("{} {ms}ms", group.match_reason.as_str())
+                    }
+                    _ => group.match_reason.as_str().to_owned(),
+                },
             };
             println!("[{}]", sanitize_terminal_text(&proof));
             println!("  Keep:  {}", format_song_dedup_member(&group.survivor));
@@ -283,7 +288,7 @@ fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyh
     if !report.unresolved_groups.is_empty() {
         println!();
         println!(
-            "Skipped {} candidate group(s) without canonical MusicBrainz/ISRC confirmation:",
+            "Skipped {} candidate group(s) without canonical MusicBrainz/ISRC or exact title+duration confirmation:",
             report.unresolved_groups.len()
         );
         for group in report.unresolved_groups.iter().take(20) {

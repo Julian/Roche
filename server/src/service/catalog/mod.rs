@@ -17,7 +17,7 @@ pub use self::{
     ranking::{EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow},
     song_dedup::{
         SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
-        SongDeduplicationReport,
+        SongDeduplicationReport, SongMatchReason,
     },
 };
 use super::AppError;
