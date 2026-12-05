@@ -34,6 +34,8 @@ pub struct SongDeduplicationOptions {
     pub offline: bool,
     /// Optional cap on the number of candidate duplicate groups processed in one run.
     pub limit: Option<usize>,
+    /// Number of candidate duplicate groups to skip before processing (for batched runs).
+    pub offset: usize,
 }
 
 /// Progress update emitted while scanning and resolving candidate duplicate song groups.
@@ -100,6 +102,7 @@ pub struct SongDeduplicationReport {
     pub dry_run: bool,
     pub offline: bool,
     pub songs_scanned: usize,
+    pub offset: usize,
     pub candidate_groups_found: usize,
     pub candidate_groups_processed: usize,
     pub groups_merged: usize,
@@ -202,9 +205,10 @@ impl CatalogService<'_> {
 
         let candidate_groups = build_candidate_groups(&prepared);
         let candidate_groups_found = candidate_groups.len();
+        let after_offset = candidate_groups.into_iter().skip(options.offset);
         let selected_groups: Vec<Vec<usize>> = match options.limit {
-            Some(cap) => candidate_groups.into_iter().take(cap).collect(),
-            None => candidate_groups,
+            Some(cap) => after_offset.take(cap).collect(),
+            None => after_offset.collect(),
         };
         let candidate_groups_processed = selected_groups.len();
 
@@ -266,6 +270,7 @@ impl CatalogService<'_> {
             dry_run: options.dry_run,
             offline: options.offline,
             songs_scanned,
+            offset: options.offset,
             candidate_groups_found,
             candidate_groups_processed,
             groups_merged,
@@ -650,8 +655,10 @@ fn build_candidate_groups(songs: &[PreparedSong]) -> Vec<Vec<usize>> {
         grouped.entry(root).or_default().push(idx);
     }
 
-    let mut multi: Vec<Vec<usize>> =
-        grouped.into_values().filter(|members| members.len() >= 2).collect();
+    let mut multi: Vec<Vec<usize>> = grouped
+        .into_values()
+        .filter(|members| members.len() >= 2 && group_has_compatible_pair(songs, members))
+        .collect();
     multi.sort_by(|a, b| {
         let sa = &songs[a[0]].snapshot;
         let sb = &songs[b[0]].snapshot;
@@ -668,6 +675,21 @@ fn build_candidate_groups(songs: &[PreparedSong]) -> Vec<Vec<usize>> {
         ka.cmp(&kb)
     });
     multi
+}
+
+fn group_has_compatible_pair(songs: &[PreparedSong], members: &[usize]) -> bool {
+    for i in 0..members.len() {
+        for j in (i + 1)..members.len() {
+            let a = &songs[members[i]];
+            let b = &songs[members[j]];
+            if a.version_markers == b.version_markers
+                && durations_compatible(a.snapshot.duration_ms, b.snapshot.duration_ms)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn build_confirmed_merges(
@@ -1090,7 +1112,7 @@ mod tests {
         );
         let dry_report = svc
             .deduplicate_songs_with_resolver(
-                &SongDeduplicationOptions { dry_run: true, offline: false, limit: None },
+                &SongDeduplicationOptions { dry_run: true, ..Default::default() },
                 Some(&mut dry_resolver),
                 &mut |p| progress_events.push(p),
             )
@@ -1114,7 +1136,7 @@ mod tests {
         );
         let report = svc
             .deduplicate_songs_with_resolver(
-                &SongDeduplicationOptions { dry_run: false, offline: false, limit: None },
+                &SongDeduplicationOptions::default(),
                 Some(&mut live_resolver),
                 &mut |_| {},
             )
@@ -1199,7 +1221,7 @@ mod tests {
         );
         let report = CatalogService::new(&db)
             .deduplicate_songs_with_resolver(
-                &SongDeduplicationOptions { dry_run: false, offline: false, limit: None },
+                &SongDeduplicationOptions::default(),
                 Some(&mut resolver),
                 &mut |_| {},
             )
@@ -1276,7 +1298,7 @@ mod tests {
         let svc = CatalogService::new(&db);
         let report = svc
             .deduplicate_songs(
-                &SongDeduplicationOptions { dry_run: false, offline: true, limit: None },
+                &SongDeduplicationOptions { offline: true, ..Default::default() },
                 &mut |_| {},
             )
             .await
@@ -1297,5 +1319,101 @@ mod tests {
             db.catalog().get_entry(&edit_id).await.expect("get").expect("exists").id,
             edit_id
         );
+    }
+
+    #[tokio::test]
+    async fn offset_and_limit_batch_candidate_groups_and_skip_duration_incompatible_pairs() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        // Group 1 (sorted first: Alpha Artist)
+        insert_song(
+            &db,
+            "Song A",
+            "Alpha Artist",
+            Some(2000),
+            Some(200_000),
+            spotify_ident("spotify:track:a1"),
+        )
+        .await;
+        insert_song(
+            &db,
+            "Song A - 2010 Remaster",
+            "Alpha Artist",
+            Some(2010),
+            Some(200_500),
+            spotify_ident("spotify:track:a2"),
+        )
+        .await;
+        // Group 2 (sorted second: Beta Artist)
+        insert_song(
+            &db,
+            "Song B",
+            "Beta Artist",
+            Some(2001),
+            Some(210_000),
+            spotify_ident("spotify:track:b1"),
+        )
+        .await;
+        insert_song(
+            &db,
+            "Song B - 2011 Remaster",
+            "Beta Artist",
+            Some(2011),
+            Some(210_500),
+            spotify_ident("spotify:track:b2"),
+        )
+        .await;
+        // Incompatible duration pair (must NOT appear as a candidate group at all)
+        insert_song(
+            &db,
+            "Song C",
+            "Gamma Artist",
+            Some(2002),
+            Some(120_000),
+            spotify_ident("spotify:track:c1"),
+        )
+        .await;
+        insert_song(
+            &db,
+            "Song C",
+            "Gamma Artist",
+            Some(2002),
+            Some(300_000),
+            spotify_ident("spotify:track:c2"),
+        )
+        .await;
+
+        let svc = CatalogService::new(&db);
+        let batch_1 = svc
+            .deduplicate_songs(
+                &SongDeduplicationOptions {
+                    dry_run: true,
+                    offline: true,
+                    limit: Some(1),
+                    offset: 0,
+                },
+                &mut |_| {},
+            )
+            .await
+            .expect("batch 1");
+        assert_eq!(batch_1.candidate_groups_found, 2);
+        assert_eq!(batch_1.candidate_groups_processed, 1);
+        assert_eq!(batch_1.unresolved_groups[0].members[0].artists[0], "Alpha Artist");
+
+        let batch_2 = svc
+            .deduplicate_songs(
+                &SongDeduplicationOptions {
+                    dry_run: true,
+                    offline: true,
+                    limit: Some(1),
+                    offset: 1,
+                },
+                &mut |_| {},
+            )
+            .await
+            .expect("batch 2");
+        assert_eq!(batch_2.candidate_groups_found, 2);
+        assert_eq!(batch_2.candidate_groups_processed, 1);
+        assert_eq!(batch_2.offset, 1);
+        assert_eq!(batch_2.unresolved_groups[0].members[0].artists[0], "Beta Artist");
     }
 }
