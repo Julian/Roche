@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -134,11 +135,14 @@ internal fun RocheSegmentedTrack(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun RocheSegmentedOption(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    semanticRole: Role = Role.RadioButton,
     cornerRadius: Dp = 6.dp,
     fontSize: TextUnit = 12.5.sp,
     fontFamily: FontFamily = FontFamily.SansSerif,
@@ -156,10 +160,15 @@ internal fun RocheSegmentedOption(
                 .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(bg)
-                .clickable(onClick = onClick)
+                .clickable(enabled = enabled, onClick = onClick)
                 .semantics {
-                    role = Role.RadioButton
-                    this.selected = selected
+                    role = semanticRole
+                    if (semanticRole == Role.RadioButton) {
+                        this.selected = selected
+                    }
+                    if (!enabled) {
+                        disabled()
+                    }
                 }
                 .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
@@ -176,6 +185,7 @@ internal fun RocheSegmentedOption(
         SegmentedOptionLabel(
             label = label,
             selected = selected,
+            enabled = enabled,
             fontSize = fontSize,
             fontFamily = fontFamily,
         )
@@ -232,11 +242,18 @@ private fun SegmentedOptionLabel(
     selected: Boolean,
     fontSize: TextUnit,
     fontFamily: FontFamily,
+    enabled: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
+    val textColor =
+        when {
+            !enabled -> colors.textMuted.copy(alpha = 0.45f)
+            selected -> colors.accentBlue
+            else -> colors.textSecondary
+        }
     Text(
         text = label,
-        color = if (selected) colors.accentBlue else colors.textSecondary,
+        color = textColor,
         fontFamily = fontFamily,
         fontSize = fontSize,
         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,

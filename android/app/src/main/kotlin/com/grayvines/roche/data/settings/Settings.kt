@@ -51,9 +51,10 @@ data class Settings(
         const val DEFAULT_SERVER_URL = ""
         const val DEFAULT_PEER_ID = "android-peer"
         const val DEFAULT_DEVICE_NAME = "Roche Android"
-        const val DEFAULT_READER_FONT_SCALE = 1.0f
-        const val MIN_READER_FONT_SCALE = 0.85f
-        const val MAX_READER_FONT_SCALE = 1.35f
+        const val DEFAULT_READER_FONT_SCALE = 1.25f
+        const val MIN_READER_FONT_SCALE = 0.75f
+        const val MAX_READER_FONT_SCALE = 2.0f
+        const val READER_FONT_SCALE_STEP = 0.05f
         const val DEFAULT_PLAYBACK_SPEED = 1.0f
         const val MIN_PLAYBACK_SPEED = 0.50f
         const val MAX_PLAYBACK_SPEED = 3.50f
@@ -85,11 +86,7 @@ fun Settings.clamped(): Settings =
         bearerToken = bearerToken.trim(),
         peerId = peerId.trim().ifBlank { Settings.DEFAULT_PEER_ID },
         deviceName = deviceName.trim().ifBlank { Settings.DEFAULT_DEVICE_NAME },
-        readerFontScale =
-            readerFontScale
-                .takeIf { it.isFinite() }
-                ?.coerceIn(Settings.MIN_READER_FONT_SCALE, Settings.MAX_READER_FONT_SCALE)
-                ?: Settings.DEFAULT_READER_FONT_SCALE,
+        readerFontScale = clampReaderFontScale(readerFontScale),
         bottomNavTabs = AppTab.normalizeSideTabs(bottomNavTabs),
         lastPeerSyncCursor = lastPeerSyncCursor.trim(),
         queueItemIds = queueItemIds.map { it.trim() }.filter { it.isNotBlank() }.distinct(),

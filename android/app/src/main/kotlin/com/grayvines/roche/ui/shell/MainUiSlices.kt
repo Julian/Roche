@@ -49,7 +49,7 @@ data class ShellUiState(
     val messageSequence: Long = 0L,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val headlineFont: HeadlineFont = HeadlineFont.SERIF,
-    val readerFontScale: Float = 1.0f,
+    val readerFontScale: Float = Settings.DEFAULT_READER_FONT_SCALE,
     val bottomNavTabs: List<AppTab> = AppTab.defaultSideTabs,
     val serverUrl: String = "",
     val inboxUnreadCount: Int = 0,

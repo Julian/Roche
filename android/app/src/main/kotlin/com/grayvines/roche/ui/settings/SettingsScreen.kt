@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.settings.canDecreaseReaderFontScale
+import com.grayvines.roche.data.settings.canIncreaseReaderFontScale
+import com.grayvines.roche.data.settings.stepReaderFontScale
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
@@ -531,26 +534,25 @@ private fun ReaderFontScaleSettingRow(
     onAction: (MainAction) -> Unit,
 ) {
     val pct = (scale * 100f).roundToInt()
-    val canDecrease = scale > Settings.MIN_READER_FONT_SCALE + 0.001f
-    val canIncrease = scale < Settings.MAX_READER_FONT_SCALE - 0.001f
+    val defaultPct = (Settings.DEFAULT_READER_FONT_SCALE * 100f).roundToInt()
+    val canDecrease = canDecreaseReaderFontScale(scale)
+    val canIncrease = canIncreaseReaderFontScale(scale)
     SegmentedSettingBlock(title = "Default Reader Text Size", currentLabel = "$pct%") {
         SegmentedOptionButton(
             label = "A−",
             selected = false,
+            enabled = canDecrease,
+            semanticRole = Role.Button,
             onClick = {
-                if (canDecrease) {
-                    onAction(
-                        MainAction.SetReaderFontScale(
-                            (scale - 0.10f).coerceAtLeast(Settings.MIN_READER_FONT_SCALE)
-                        )
-                    )
-                }
+                onAction(
+                    MainAction.SetReaderFontScale(stepReaderFontScale(scale, increase = false))
+                )
             },
             modifier = Modifier.testTag("settings_reader_scale_dec"),
         )
         SegmentedOptionButton(
-            label = "100%",
-            selected = pct == 100,
+            label = "$defaultPct%",
+            selected = pct == defaultPct,
             onClick = {
                 onAction(MainAction.SetReaderFontScale(Settings.DEFAULT_READER_FONT_SCALE))
             },
@@ -559,14 +561,10 @@ private fun ReaderFontScaleSettingRow(
         SegmentedOptionButton(
             label = "A+",
             selected = false,
+            enabled = canIncrease,
+            semanticRole = Role.Button,
             onClick = {
-                if (canIncrease) {
-                    onAction(
-                        MainAction.SetReaderFontScale(
-                            (scale + 0.10f).coerceAtMost(Settings.MAX_READER_FONT_SCALE)
-                        )
-                    )
-                }
+                onAction(MainAction.SetReaderFontScale(stepReaderFontScale(scale, increase = true)))
             },
             modifier = Modifier.testTag("settings_reader_scale_inc"),
         )
@@ -665,11 +663,14 @@ internal fun SegmentedSettingBlock(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun RowScope.SegmentedOptionButton(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    semanticRole: Role = Role.RadioButton,
     swatchColor: Color? = null,
     fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
@@ -678,6 +679,8 @@ internal fun RowScope.SegmentedOptionButton(
         selected = selected,
         onClick = onClick,
         modifier = modifier.weight(1f),
+        enabled = enabled,
+        semanticRole = semanticRole,
         swatchColor = swatchColor,
         fontFamily = fontFamily,
     )
