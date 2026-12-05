@@ -202,7 +202,7 @@ impl CatalogService<'_> {
     ) -> Result<SongDeduplicationReport, AppError> {
         let snapshots = self.repo.load_live_songs_for_dedup().await?;
         let songs_scanned = snapshots.len();
-        let prepared: Vec<PreparedSong> = snapshots.into_iter().map(prepare_song).collect();
+        let mut prepared: Vec<PreparedSong> = snapshots.into_iter().map(prepare_song).collect();
 
         let candidate_groups = build_candidate_groups(&prepared);
         let candidate_groups_found = candidate_groups.len();
@@ -225,9 +225,10 @@ impl CatalogService<'_> {
         candidate_indices.sort_unstable();
         candidate_indices.dedup();
 
-        // Resolve candidate groups one by one (Deezer fast pass first, MusicBrainz only when needed).
+        // Resolve candidate groups one by one (Spotify duration backfill when missing, Deezer fast
+        // pass first, MusicBrainz only when needed).
         let (mut resolved_map, raw_new_idents) = resolve_candidate_groups(
-            &prepared,
+            &mut prepared,
             &selected_groups,
             songs_scanned,
             options.offline,
@@ -298,7 +299,7 @@ impl CanonicalJsonFetcher for NoopFetcher {
 }
 
 async fn resolve_candidate_groups<F: CanonicalJsonFetcher, P: FnMut(SongDedupProgress)>(
-    prepared: &[PreparedSong],
+    prepared: &mut [PreparedSong],
     selected_groups: &[Vec<usize>],
     songs_scanned: usize,
     offline: bool,
@@ -345,20 +346,55 @@ async fn resolve_candidate_groups<F: CanonicalJsonFetcher, P: FnMut(SongDedupPro
     (resolved_map, new_ident_ops)
 }
 
+async fn backfill_group_spotify_meta<F: CanonicalJsonFetcher>(
+    prepared: &mut [PreparedSong],
+    group: &[usize],
+    resolver: &mut CanonicalSongResolver<F>,
+) {
+    for &idx in group {
+        let needs_meta = prepared[idx].snapshot.duration_ms.is_none()
+            || prepared[idx].snapshot.release_year.is_none();
+        let chosen_uri = prepared[idx]
+            .snapshot
+            .preferred_spotify_uri
+            .as_deref()
+            .filter(|pref| prepared[idx].spotify_uris.iter().any(|u| u == pref))
+            .or_else(|| prepared[idx].spotify_uris.first().map(String::as_str))
+            .map(ToOwned::to_owned);
+        if needs_meta
+            && let Some(uri) = chosen_uri
+            && let Some(meta) = resolver.fetch_spotify_track_meta(&uri).await
+        {
+            if prepared[idx].snapshot.duration_ms.is_none() {
+                prepared[idx].snapshot.duration_ms = meta.duration_ms;
+            }
+            if prepared[idx].snapshot.release_year.is_none() {
+                prepared[idx].snapshot.release_year = meta.release_year;
+            }
+        }
+    }
+}
+
 async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
-    prepared: &[PreparedSong],
+    prepared: &mut [PreparedSong],
     group: &[usize],
     resolver: &mut CanonicalSongResolver<F>,
     resolved_map: &mut HashMap<usize, ResolvedSongState>,
     new_ident_ops: &mut Vec<SongDedupIdentifierOp>,
 ) {
+    backfill_group_spotify_meta(prepared, group, resolver).await;
+    if !group_has_compatible_pair(prepared, group) {
+        return;
+    }
+
     // Fast pass: check if all members already share a stored canonical MBID or ISRC.
     if group_already_unified_by_canonical_id(group, resolved_map) {
         return;
     }
 
     // Phase 1 (fast, ~0.3s, cached per group): Deezer ISRC lookup for members without stored IDs.
-    let mut deezer_isrcs: HashMap<usize, String> = HashMap::new();
+    let mut deezer_confirmed: HashMap<usize, String> = HashMap::new();
+    let mut deezer_candidates: HashMap<usize, Vec<String>> = HashMap::new();
     for &idx in group {
         let song = &prepared[idx];
         if !song.stored_mbids.is_empty() || !song.stored_isrcs.is_empty() {
@@ -374,7 +410,8 @@ async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
             existing_mbids: &existing_mbids,
             existing_isrcs: &existing_isrcs,
         };
-        if let Some(isrc) = resolver.resolve_deezer_isrc(&query).await {
+        let dz = resolver.resolve_deezer(&query).await;
+        if let Some(isrc) = dz.confirmed_isrc {
             if let Some(state) = resolved_map.get_mut(&idx) {
                 state.all_isrcs.insert(isrc.clone());
             }
@@ -383,7 +420,9 @@ async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
                 scheme: "isrc".to_owned(),
                 value: isrc.clone(),
             });
-            deezer_isrcs.insert(idx, isrc);
+            deezer_confirmed.insert(idx, isrc);
+        } else if !dz.candidate_isrcs.is_empty() {
+            deezer_candidates.insert(idx, dz.candidate_isrcs);
         }
     }
 
@@ -392,13 +431,15 @@ async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
         return;
     }
 
-    // Phase 2 (MusicBrainz WS/2, 1 req/sec): only invoked for groups with differing remaster ISRCs
-    // or missing Deezer hits so MusicBrainz `remaster` links and sibling ISRCs can unify them.
+    // Phase 2 (MusicBrainz WS/2, 1 req/sec): only invoked for groups with differing remaster ISRCs,
+    // ambiguous Deezer releases (e.g. standard + deluxe), or missing Deezer hits.
     for &idx in group {
         let song = &prepared[idx];
         let existing_mbids: Vec<String> = song.stored_mbids.iter().cloned().collect();
         let existing_isrcs: Vec<String> = song.stored_isrcs.iter().cloned().collect();
-        let extra_isrcs: Vec<String> = deezer_isrcs.get(&idx).cloned().into_iter().collect();
+        let confirmed_extra: Vec<String> =
+            deezer_confirmed.get(&idx).cloned().into_iter().collect();
+        let ambiguous_extra: &[String] = deezer_candidates.get(&idx).map_or(&[], Vec::as_slice);
         let query = SongLookupQuery {
             title: &song.snapshot.title,
             primary_artist: song.snapshot.creators.first().map(String::as_str),
@@ -407,7 +448,8 @@ async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
             existing_mbids: &existing_mbids,
             existing_isrcs: &existing_isrcs,
         };
-        if let Some(resolved) = resolver.resolve_via_musicbrainz(&query, &extra_isrcs).await
+        if let Some(resolved) =
+            resolver.resolve_via_musicbrainz(&query, &confirmed_extra, ambiguous_extra).await
             && let Some(state) = resolved_map.get_mut(&idx)
         {
             if resolved.remaster_hop_count > 0 {
@@ -575,7 +617,7 @@ fn build_unresolved_groups(
                 live_reps.push(rep);
             }
         }
-        if live_reps.len() >= 2 {
+        if live_reps.len() >= 2 && group_has_compatible_pair(prepared, &live_reps) {
             unresolved_groups.push(SongUnresolvedGroupReport {
                 members: live_reps
                     .into_iter()
@@ -1020,7 +1062,7 @@ mod tests {
     fn beatles_mock_responses(orig_mbid: &str, remaster_mbid: &str) -> HashMap<String, String> {
         let mut responses = HashMap::new();
         responses.insert(
-            "https://api.deezer.com/search?q=artist%3A%22The+Beatles%22+track%3A%22Come+Together%22&limit=15".to_owned(),
+            "https://api.deezer.com/search?q=The+Beatles+Come+Together&limit=15".to_owned(),
             r#"{"data":[
                 {"title":"Come Together","isrc":"GBAYE6900522","duration":259,"artist":{"name":"The Beatles"},"album":{"title":"Abbey Road"}},
                 {"title":"Come Together (Remastered 2009)","isrc":"GBAYE0601690","duration":260,"artist":{"name":"The Beatles"},"album":{"title":"Abbey Road (Remastered 2009)"}}
@@ -1236,7 +1278,7 @@ mod tests {
         // Only Deezer mock is provided (no MusicBrainz mock at all!) — proves zero MB calls.
         let mut responses = HashMap::new();
         responses.insert(
-            "https://api.deezer.com/search?q=artist%3A%22Fleetwood+Mac%22+track%3A%22Dreams%22&limit=15".to_owned(),
+            "https://api.deezer.com/search?q=Fleetwood+Mac+Dreams&limit=15".to_owned(),
             r#"{"data":[
                 {"title":"Dreams (2004 Remaster)","isrc":"USWB10400046","duration":257,"artist":{"name":"Fleetwood Mac"},"album":{"title":"Rumours"}},
                 {"title":"Dreams","isrc":"USWB10400046","duration":257,"artist":{"name":"Fleetwood Mac"},"album":{"title":"Greatest Hits"}}
@@ -1339,8 +1381,9 @@ mod tests {
         assert_eq!(report.merged_groups[0].match_reason, SongMatchReason::Isrc);
         assert_eq!(report.merged_groups[0].survivor.id, studio_b);
         assert_eq!(report.merged_groups[0].duplicates[0].id, studio_a);
-        assert_eq!(report.unresolved_candidate_groups, 1);
-        assert_eq!(report.unresolved_groups[0].members.len(), 2);
+        // `edit_id` (150s) is duration-incompatible with merged `studio_b` (257.5s), so it is not
+        // reported as an unresolved candidate duplicate.
+        assert_eq!(report.unresolved_candidate_groups, 0);
         assert_eq!(
             db.catalog().get_entry(&studio_a).await.expect("get").expect("exists").id,
             studio_b
@@ -1527,5 +1570,81 @@ mod tests {
         let web_links = crate::web::links::collect_web_external_links(&survivor, None);
         assert_eq!(web_links.len(), 1);
         assert_eq!(web_links[0].href, "https://open.spotify.com/track/zzzzremaster");
+    }
+
+    #[tokio::test]
+    async fn spotify_embed_backfill_disqualifies_unmarked_radio_edit_and_skips_unresolved() {
+        struct TrackingFetcher {
+            responses: HashMap<String, String>,
+            requested: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+
+        impl CanonicalJsonFetcher for TrackingFetcher {
+            fn fetch_json_text<'a>(
+                &'a self,
+                url: &'a Url,
+                _max_bytes: usize,
+            ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
+            {
+                self.requested.lock().expect("lock").push(url.as_str().to_owned());
+                let res =
+                    self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
+                Box::pin(async move { res })
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        insert_song(
+            &db,
+            "Midnight City",
+            "M83",
+            None,
+            None,
+            spotify_ident("spotify:track:albumcut0001"),
+        )
+        .await;
+        insert_song(
+            &db,
+            "Midnight City",
+            "M83",
+            None,
+            None,
+            spotify_ident("spotify:track:radioedit002"),
+        )
+        .await;
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://open.spotify.com/embed/track/albumcut0001".to_owned(),
+            r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{"duration":243000,"releaseDate":{"isoString":"2011-10-18T00:00:00Z"}}}}}}}</script>"#.to_owned(),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/radioedit002".to_owned(),
+            r#"<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{"duration":155000,"releaseDate":{"isoString":"2011-10-18T00:00:00Z"}}}}}}}</script>"#.to_owned(),
+        );
+        let requested_urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fetcher =
+            TrackingFetcher { responses, requested: std::sync::Arc::clone(&requested_urls) };
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            fetcher,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("dedup");
+        assert_eq!(report.groups_merged, 0);
+        assert_eq!(report.unresolved_candidate_groups, 0);
+        assert_eq!(report.lookup_errors, 0);
+        let urls = requested_urls.lock().expect("lock").clone();
+        assert_eq!(urls.len(), 2);
+        assert!(urls.iter().all(|u| u.starts_with("https://open.spotify.com/embed/track/")));
     }
 }
