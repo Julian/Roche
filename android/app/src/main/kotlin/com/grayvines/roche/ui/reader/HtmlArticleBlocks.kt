@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,6 +76,7 @@ import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.reader.stripInlineHtmlToPlainText
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -439,7 +439,7 @@ internal fun RenderCodeBlock(code: String) {
         }
     }
 
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Card
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -519,7 +519,7 @@ private fun CodeBlockHeaderBar(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RocheShapes.Small)
                     .clickable(onClick = onCopy)
                     .semantics {
                         role = Role.Button
@@ -575,7 +575,7 @@ internal fun RenderBlockquoteBlock(
             modifier =
                 Modifier.width(3.dp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(RocheShapes.Pill)
                     .background(colors.accentVerdigris)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -694,9 +694,9 @@ internal fun RenderTableBlock(
     Box(
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Card)
                 .background(colors.surface)
-                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                .border(1.dp, colors.border, RocheShapes.Card)
                 .horizontalScrollEdgeFades(
                     scrollState = scrollState,
                     fadeColor = colors.surface,

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -77,6 +76,8 @@ import com.grayvines.roche.ui.components.SkipNextIcon
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -158,7 +159,11 @@ fun DockedMiniPlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                PodcastArtworkBox(entry = entry, size = 38.dp, cornerRadius = 7.dp)
+                PodcastArtworkBox(
+                    entry = entry,
+                    size = 38.dp,
+                    cornerRadius = RocheCornerRadius.Small,
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -752,7 +757,7 @@ private fun FullscreenPlayerArtworkAndMeta(
         PodcastArtworkBox(
             entry = entry,
             size = 240.dp,
-            cornerRadius = 16.dp,
+            cornerRadius = RocheCornerRadius.Artwork,
             modifier =
                 Modifier.clickable { onAction(MainAction.TogglePlayPause) }
                     .semantics {
@@ -790,7 +795,7 @@ private fun FullscreenPlayerArtworkAndMeta(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RocheShapes.Small)
                     .clickable(enabled = entry.feedId != null) {
                         entry.feedId?.let { fid ->
                             onAction(MainAction.CloseFullscreenPlayer)
@@ -830,9 +835,9 @@ private fun FullscreenPlayerArtworkAndMeta(
                 contentAlignment = Alignment.Center,
                 modifier =
                     Modifier.minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(99.dp))
+                        .clip(RocheShapes.Control)
                         .background(colors.surface)
-                        .border(1.dp, colors.border, RoundedCornerShape(99.dp))
+                        .border(1.dp, colors.border, RocheShapes.Control)
                         .clickable {
                             onAction(MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.CHAPTERS))
                         }
@@ -916,7 +921,7 @@ private fun FullscreenPlayerTransportRow(
 ) {
     val colors = LocalRocheColors.current
     val speedLabel = formatPlaybackSpeedLabel(playerState.playbackSpeed)
-    val speedPillShape = RoundedCornerShape(10.dp)
+    val speedPillShape = RocheShapes.Control
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1055,7 +1060,7 @@ internal fun FullscreenPlayerDrawerBar(
     onSelectTab: (PlayerDrawerTab) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Control
     val upNextLabel = if (upNextCount > 0) "Up Next ($upNextCount)" else "Up Next"
     Row(
         modifier =
@@ -1095,7 +1100,7 @@ private fun PlayerDrawerSegmentTab(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
     val fg = if (selected) colors.accentBlue else colors.textSecondary
     Box(

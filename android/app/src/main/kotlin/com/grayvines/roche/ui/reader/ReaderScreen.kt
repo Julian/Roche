@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -72,6 +71,7 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -915,7 +915,7 @@ internal fun ReaderArticleHeader(
                     contentAlignment = Alignment.Center,
                     modifier =
                         Modifier.minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RocheShapes.Small)
                             .clickable { onOpenExternalUrl(entry.url) }
                             .semantics { role = Role.Button }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
@@ -947,7 +947,7 @@ private fun ReaderDiscussionLinkPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RocheShapes.Small
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -1006,7 +1006,7 @@ private fun ReaderBylineFeedChip(
     val baseMod =
         if (feedId != null) {
             Modifier.minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RocheShapes.Small)
                 .clickable { onSelectFeed(feedId) }
                 .semantics { role = Role.Button }
                 .padding(end = 4.dp, top = 2.dp, bottom = 2.dp)

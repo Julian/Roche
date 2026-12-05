@@ -27,7 +27,6 @@ import kotlinx.coroutines.launch
 data class DiaryUiState(
     val entries: List<DiaryEntryItem> = emptyList(),
     val availableYears: List<String> = emptyList(),
-    val monthCounts: Map<String, Int> = emptyMap(),
     val nonSongKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     val hasSongLogs: Boolean = false,
     val totalFilteredCount: Int = 0,
@@ -275,7 +274,6 @@ internal class DiaryFeatureModel(
             DiaryUiState(
                 entries = loaded.entries,
                 availableYears = loaded.availableYears,
-                monthCounts = loaded.monthCounts,
                 nonSongKindCounts = loaded.nonSongKindCounts,
                 hasSongLogs = loaded.hasSongLogs,
                 totalFilteredCount = loaded.totalFilteredCount,

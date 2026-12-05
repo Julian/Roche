@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +44,8 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 
 val LocalThumbnailLoader = staticCompositionLocalOf<ThumbnailLoader?> { null }
 
@@ -63,8 +65,7 @@ fun SiteFaviconBadge(
     size: Dp = 28.dp,
 ) {
     val colors = LocalRocheColors.current
-    val cornerRadius = if (size >= 22.dp) 7.dp else 3.5.dp
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = if (size >= 22.dp) RocheShapes.Small else RocheShapes.Pill
     val bitmap =
         rememberFaviconBitmap(
             primaryKey = primaryFaviconUrl,
@@ -264,7 +265,7 @@ private fun PodcastEpisodeThumbnail(entry: InboxEntry, modifier: Modifier = Modi
     PodcastArtworkBox(
         entry = entry,
         size = 56.dp,
-        cornerRadius = 10.dp,
+        cornerRadius = RocheCornerRadius.Control,
         modifier = modifier,
     ) {
         Box(
@@ -273,7 +274,7 @@ private fun PodcastEpisodeThumbnail(entry: InboxEntry, modifier: Modifier = Modi
                 Modifier.align(Alignment.BottomEnd)
                     .padding(3.dp)
                     .size(18.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(CircleShape)
                     .background(colors.accentBlueFilled),
         ) {
             PlayPauseIcon(isPlaying = false, tint = Color.White, size = 10.dp)
@@ -301,7 +302,7 @@ internal fun DrawScope.drawPodcastArtworkCanvas(colors: RocheColors) {
 @Composable
 private fun ArticleImageThumbnail(entry: InboxEntry, modifier: Modifier = Modifier) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val landscapePath = remember { Path() }
     val bitmap =
         rememberEntryThumbnailBitmap(
@@ -358,7 +359,7 @@ internal fun DrawScope.drawArticleImagePlaceholder(
 @Composable
 private fun PaperFirstPageThumbnail(entry: InboxEntry, modifier: Modifier = Modifier) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(5.dp)
+    val shape = RocheShapes.Small
     val isAlternateChart = entry.id.hashCode() % 2 == 0
     val curvePath = remember { Path() }
     val bitmap =
@@ -490,7 +491,7 @@ private fun DrawScope.drawPaperFigure(
 @Composable
 private fun VideoFrameThumbnail(entry: InboxEntry, modifier: Modifier = Modifier) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RocheShapes.Small
     val wavePath = remember { Path() }
     val playTrianglePath = remember { Path() }
     val bitmap =
@@ -532,7 +533,7 @@ private fun VideoFrameThumbnail(entry: InboxEntry, modifier: Modifier = Modifier
             modifier =
                 Modifier.align(Alignment.BottomEnd)
                     .padding(3.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(RocheShapes.Pill)
                     .background(Color(0xCC10100F))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
         )

@@ -397,9 +397,15 @@ private suspend fun loadWantToReadHomePreview(
     wantToReadEntryIds: Set<String>,
 ): List<RankedCatalogEntry> {
     if (wantToReadEntryIds.isEmpty()) return emptyList()
-    val rawEntries = ctx.dao.getActiveEntriesForCollection(WANT_TO_READ_COLLECTION_ID)
-    if (rawEntries.isEmpty()) return emptyList()
-    val domainEntries = hydrateDomainEntriesFromDao(ctx.dao, rawEntries)
+    val rawRows =
+        ctx.dao.getEntriesPageByAddedAt(
+            collectionId = WANT_TO_READ_COLLECTION_ID,
+            limit = HOME_WANT_TO_READ_PREVIEW_LIMIT,
+            offset = 0,
+        )
+    if (rawRows.isEmpty()) return emptyList()
+    val addedAtByEntryId = rawRows.associate { it.entry.id to it.addedAt }
+    val domainEntries = hydrateDomainEntriesFromDao(ctx.dao, rawRows.map { it.entry })
     val localEp =
         resolveScopedEpScores(
             ctx.dao,
@@ -407,13 +413,16 @@ private suspend fun loadWantToReadHomePreview(
             ctx.mergeRedirects,
             ctx.epScoreCache,
         )
-    return rankEntriesByOrderings(
-            entries = domainEntries,
-            isPriorityScoped = true,
-            orderings = localEp.orderings,
-            precomputedScores = localEp.scores,
-        )
-        .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
+    val rankedById =
+        rankEntriesByOrderings(
+                entries = domainEntries,
+                isPriorityScoped = true,
+                orderings = localEp.orderings,
+                precomputedScores = localEp.scores,
+                addedAtByEntryId = addedAtByEntryId,
+            )
+            .associateBy { it.entry.id }
+    return rawRows.mapNotNull { row -> rankedById[row.entry.id] }
 }
 
 private suspend fun buildOverviewGeneratorStates(

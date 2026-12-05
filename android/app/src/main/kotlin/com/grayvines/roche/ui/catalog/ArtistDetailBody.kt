@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -51,6 +50,7 @@ import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -300,7 +300,7 @@ private fun ArtistDiscographyGrid(
 @Composable
 private fun DiscographyLibraryCard(album: ArtistLibraryAlbum, onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Card
     val bitmap = rememberEntryThumbnailBitmap(null, album.entry.thumbnailUrl)
     Column(
         modifier =
@@ -360,8 +360,8 @@ private fun DiscographyLibraryCard(album: ArtistLibraryAlbum, onClick: () -> Uni
 @Composable
 private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(9.dp)
-    val pillShape = RoundedCornerShape(999.dp)
+    val shape = RocheShapes.Card
+    val pillShape = RocheShapes.Control
     val bitmap = rememberEntryThumbnailBitmap(null, album.thumbnailUrl)
     Column(
         modifier =
@@ -442,7 +442,7 @@ private fun ArtistBioCard(entryId: String, bio: String) {
                     contentAlignment = Alignment.CenterStart,
                     modifier =
                         Modifier.minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RocheShapes.Small)
                             .clickable { expanded = !expanded }
                             .semantics { role = Role.Button }
                             .padding(horizontal = 4.dp, vertical = 2.dp),

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +51,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.player.RocheInteractiveSlider
 import com.grayvines.roche.ui.theme.LightRocheColors
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +222,7 @@ private fun PdfPageSurface(
     onZoomPage: ((Int) -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RocheShapes.Small
     val canZoom = renderState is PdfPageRenderState.Success && onZoomPage != null
     val clickModifier =
         if (canZoom) {
@@ -344,7 +344,7 @@ private fun PdfZoomActionButton(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button

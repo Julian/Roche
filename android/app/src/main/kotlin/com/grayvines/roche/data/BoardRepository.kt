@@ -414,7 +414,9 @@ internal constructor(
                             action = action,
                             extractedHtml = effectiveHtml,
                             extractedSummary = cachedExtract?.summary,
-                            extractedAuthor = cachedExtract?.author,
+                            extractedAuthors = cachedExtract?.authors.orEmpty(),
+                            extractedPublishedAt = cachedExtract?.publishedAt,
+                            extractedReleaseYear = cachedExtract?.releaseYear,
                             extractedThumbnailUrl = cachedExtract?.thumbnailUrl,
                             notes = notes,
                             tagName = tagName,
@@ -423,6 +425,7 @@ internal constructor(
                         )
                     )
                 }
+                mutationNotifier.notifyLocalMutation()
                 if (commit.needsHtmlEnrichment && feedRepository.hasBackgroundScope) {
                     feedRepository.launchWantToReadEnrichment(
                         itemId = commit.result.entryId,
@@ -430,8 +433,6 @@ internal constructor(
                         hasUserTitleOverride = true,
                         pdfInputStream = null,
                     )
-                } else {
-                    mutationNotifier.notifyLocalMutation()
                 }
                 commit.result
             }

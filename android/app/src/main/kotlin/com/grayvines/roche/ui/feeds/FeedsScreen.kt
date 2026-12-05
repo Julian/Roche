@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -77,6 +76,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 private data class FeedsListDerived(
@@ -343,7 +343,7 @@ private fun FeedsBarToolButton(
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg = if (active) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
 
     Box(
@@ -869,7 +869,7 @@ private fun FeedKindBadge(feedType: FeedType) {
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.clip(RoundedCornerShape(4.dp))
+            Modifier.clip(RocheShapes.Pill)
                 .background(tint.copy(alpha = 0.12f))
                 .padding(horizontal = 5.dp, vertical = 1.dp),
     ) {
@@ -888,7 +888,7 @@ private fun FeedKindBadge(feedType: FeedType) {
 @Composable
 private fun ArchivedFeedBadge() {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(4.dp)
+    val shape = RocheShapes.Pill
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -924,7 +924,7 @@ internal fun SubscribedFeedTrailingActions(
         if (feed.unreadCount > 0) {
             Box(
                 modifier =
-                    Modifier.clip(RoundedCornerShape(99.dp))
+                    Modifier.clip(RocheShapes.Pill)
                         .background(colors.accentBlue.copy(alpha = 0.16f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {

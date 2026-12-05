@@ -299,8 +299,23 @@ class BoardFixesRegressionTest {
                         )
                     )
                 assertEquals(expectedVideoId, videoCommit.result.entryId)
-                assertFalse(videoCommit.needsHtmlEnrichment)
+                assertTrue(videoCommit.needsHtmlEnrichment)
                 assertNull(dao.getTombstone(TOMBSTONE_ENTITY_ENTRY, expectedVideoId))
+
+                val audioCommit =
+                    dao.promoteBoardItemInTx(
+                        BoardPromoteParams(
+                            board = board,
+                            item =
+                                sampleItemView(
+                                    board.id,
+                                    "4003",
+                                    "https://cdn.example.com/episode.mp3",
+                                ),
+                            action = BoardPromoteAction.QUEUE,
+                        )
+                    )
+                assertFalse(audioCommit.needsHtmlEnrichment)
 
                 val arxivCommit =
                     dao.promoteBoardItemInTx(

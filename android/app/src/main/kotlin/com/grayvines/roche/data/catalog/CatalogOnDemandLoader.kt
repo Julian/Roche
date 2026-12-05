@@ -42,7 +42,7 @@ internal suspend fun loadCollectionPageFromDao(
     val safeLimit = limit.coerceAtLeast(1)
     val safeOffset = offset.coerceAtLeast(0)
     val effectiveKinds = kindFilters.ifEmpty { kindFilter?.let(::setOf) ?: emptySet() }
-    val largeSource = resolveLargeBandedSource(dao, spec)
+    val largeSource = if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec)
     return largeSource?.let { source ->
         BandedRankingEngine(dao, source, epScoreCache)
             .loadPage(
@@ -104,20 +104,30 @@ private suspend fun loadSmallCollectionPage(
     limit: Int,
     offset: Int,
 ): CatalogCollectionPageResult {
-    val allRanked = loadSmallCollectionRanked(dao, spec, epScoreCache)
-    val tierCounts = computeRankedTierCounts(allRanked)
-    val kindCounts = computeRankedKindCounts(allRanked)
+    val isWantQueue = isWantQueueCollection(spec)
+    val rankedByPriority = loadSmallCollectionRanked(dao, spec, epScoreCache)
+    val allEntries =
+        if (isWantQueue) {
+            rankedByPriority.sortedWith(WANT_ADDED_AT_DESC_COMPARATOR)
+        } else {
+            rankedByPriority
+        }
+    val tierCounts = computeRankedTierCounts(allEntries)
+    val kindCounts = computeRankedKindCounts(allEntries)
     val isFiltered = tierFilter != null || kindFilters.isNotEmpty()
     val filtered =
         if (!isFiltered) {
-            allRanked
+            allEntries
         } else {
-            allRanked
-                .filter { item ->
-                    (tierFilter == null || item.tier == tierFilter) &&
-                        (kindFilters.isEmpty() || item.entry.kind in kindFilters)
-                }
-                .mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+            val matched = allEntries.filter { item ->
+                (tierFilter == null || item.tier == tierFilter) &&
+                    (kindFilters.isEmpty() || item.entry.kind in kindFilters)
+            }
+            if (isWantQueue) {
+                matched
+            } else {
+                matched.mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+            }
         }
     val page =
         if (offset >= filtered.size) {
@@ -128,7 +138,7 @@ private suspend fun loadSmallCollectionPage(
     return CatalogCollectionPageResult(
         collectionId = spec.collectionId,
         entries = page,
-        totalCount = allRanked.size,
+        totalCount = allEntries.size,
         filteredTotalCount = filtered.size,
         tierCounts = tierCounts,
         kindCounts = kindCounts,
@@ -141,45 +151,65 @@ internal suspend fun loadSmallCollectionRanked(
     spec: CollectionSpecEntity,
     epScoreCache: EpScoreCache?,
 ): List<RankedCatalogEntry> {
-    val role = CollectionRole.fromWireValue(spec.role)
-    val isWant = role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
+    val isPriorityScoped = isPriorityScopedCollection(spec)
     val hasGenerator =
         isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-    val memberEntries = loadCollectionMembersFromDao(dao, spec, hasGenerator)
+    val (memberEntries, addedAtByEntryId) = loadMembersWithAddedAt(dao, spec, hasGenerator)
     if (memberEntries.isEmpty()) return emptyList()
     val mergeRedirects = MergeRedirectIndex.load(dao)
     val ep =
-        if (isWant) {
+        if (isPriorityScoped) {
             resolveScopedEpScores(dao, spec.collectionId, mergeRedirects, epScoreCache)
         } else {
             resolveGlobalEpScores(dao, mergeRedirects, epScoreCache)
         }
     return rankEntriesByOrderings(
         entries = memberEntries,
-        isPriorityScoped = isWant,
+        isPriorityScoped = isPriorityScoped,
         orderings = ep.orderings,
         precomputedScores = ep.scores,
+        addedAtByEntryId = addedAtByEntryId,
     )
 }
 
-private suspend fun loadCollectionMembersFromDao(
+private suspend fun loadMembersWithAddedAt(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     hasGenerator: Boolean,
-): List<CatalogEntryItem> {
+): Pair<List<CatalogEntryItem>, Map<String, String>> {
     if (!spec.isDynamic) {
-        val raw = dao.getActiveEntriesForCollection(spec.collectionId, consumedOnly = hasGenerator)
-        return hydrateDomainEntriesFromDao(dao, raw)
+        val raw =
+            dao.getActiveEntriesWithAddedAt(
+                collectionId = spec.collectionId,
+                consumedOnly = hasGenerator,
+            )
+        val addedAtByEntryId = raw.associate { it.entry.id to it.addedAt }
+        return hydrateDomainEntriesFromDao(dao, raw.map { it.entry }) to addedAtByEntryId
     }
     val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
-    if (simpleKind != null) {
-        return hydrateDomainEntriesFromDao(
-            dao,
-            dao.getActiveConsumedEntriesByKind(simpleKind.wireValue),
-        )
-    }
-    return loadCustomDynamicEntries(dao, spec)
+    val entries =
+        if (simpleKind != null) {
+            hydrateDomainEntriesFromDao(
+                dao,
+                dao.getActiveConsumedEntriesByKind(simpleKind.wireValue),
+            )
+        } else {
+            loadCustomDynamicEntries(dao, spec)
+        }
+    return entries to emptyMap()
 }
+
+private fun isPriorityScopedCollection(spec: CollectionSpecEntity): Boolean =
+    CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT ||
+        spec.collectionId == UP_NEXT_COLLECTION_ID
+
+private fun isWantQueueCollection(spec: CollectionSpecEntity): Boolean =
+    CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT ||
+        spec.collectionId == WANT_TO_READ_COLLECTION_ID
+
+internal val WANT_ADDED_AT_DESC_COMPARATOR: Comparator<RankedCatalogEntry> =
+    compareByDescending<RankedCatalogEntry> { it.addedAt.orEmpty() }
+        .thenByDescending { it.entry.id }
 
 @Suppress("LongParameterList")
 internal suspend fun selectNextRankClusterFromDao(
@@ -196,7 +226,7 @@ internal suspend fun selectNextRankClusterFromDao(
     unrestrictedRandomSeed: Boolean = false,
 ): List<RankClusterCandidate> {
     val resolvedFocus = focusEntryId?.let { followMergedIdInDao(dao, it) ?: it }
-    val largeSource = resolveLargeBandedSource(dao, spec)
+    val largeSource = if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec)
     val candidates =
         largeSource?.let { source ->
             BandedRankingEngine(dao, source, epScoreCache)
@@ -716,7 +746,9 @@ private fun computeRankedTierCounts(entries: List<RankedCatalogEntry>): Map<Char
     return counts
 }
 
-private fun computeRankedKindCounts(entries: List<RankedCatalogEntry>): List<Pair<EntryKind, Int>> {
+internal fun computeRankedKindCounts(
+    entries: List<RankedCatalogEntry>
+): List<Pair<EntryKind, Int>> {
     val counts = HashMap<EntryKind, Int>()
     for (item in entries) {
         counts[item.entry.kind] = (counts[item.entry.kind] ?: 0) + 1

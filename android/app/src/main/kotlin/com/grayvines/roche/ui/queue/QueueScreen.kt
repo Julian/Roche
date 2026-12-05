@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,13 +45,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.catalog.WantQueueSort
+import com.grayvines.roche.data.catalog.computeRankedKindCounts
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
@@ -69,7 +72,9 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import java.util.Locale
 
 @Composable
 fun QueueTabContent(
@@ -85,39 +90,161 @@ fun QueueTabContent(
             resolveActiveWantQueue(queues, state.selectedWantCollectionId)
         }
     val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
-    val prioritizeCollectionId =
-        activeQueue?.collectionId?.takeIf {
-            entries.size >= 2 ||
-                isWantQueueLoading(activeQueue, state.activeWantQueue) &&
-                    activeQueue.entryCount >= 2
+    var selectedSort by rememberSaveable { mutableStateOf(WantQueueSort.RECENTLY_ADDED) }
+    var isFilterBarOpen by rememberSaveable { mutableStateOf(false) }
+    var filterQuery by rememberSaveable { mutableStateOf("") }
+    var selectedKindWire by
+        rememberSaveable(activeQueue?.collectionId) { mutableStateOf<String?>(null) }
+    val kindCounts =
+        remember(activeQueue, state.activeWantQueue, entries) {
+            resolveWantQueueKindCounts(activeQueue, state.activeWantQueue, entries)
         }
-    val inProgressNotInWant =
-        remember(state.inProgressItems, state.catalog.wantEntryIds) {
-            state.inProgressItems.count { it.entryId !in state.catalog.wantEntryIds }
+    val effectiveKind =
+        remember(selectedKindWire, kindCounts) {
+            resolveEffectiveWantKind(selectedKindWire, kindCounts)
         }
-    val countBadge = state.catalog.wantItemCount + inProgressNotInWant
+    val visibleEntries =
+        remember(entries, selectedSort, filterQuery, effectiveKind) {
+            filterAndSortWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind)
+        }
 
+    QueueTabScaffold(
+        state = state,
+        queues = queues,
+        activeQueue = activeQueue,
+        entries = entries,
+        visibleEntries = visibleEntries,
+        kindCounts = kindCounts,
+        selectedSort = selectedSort,
+        isFilterBarOpen = isFilterBarOpen,
+        filterQuery = filterQuery,
+        effectiveKind = effectiveKind,
+        listState = listState,
+        activeAudioEntryId = activeAudioEntryId,
+        onSelectSort = { selectedSort = it },
+        onToggleFilter = {
+            if (isFilterBarOpen) {
+                isFilterBarOpen = false
+                filterQuery = ""
+            } else {
+                isFilterBarOpen = true
+            }
+        },
+        onFilterQueryChange = { filterQuery = it },
+        onSelectKind = { selectedKindWire = it?.wireValue },
+        onClearFilters = {
+            filterQuery = ""
+            selectedKindWire = null
+        },
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+private fun resolveEffectiveWantKind(
+    selectedKindWire: String?,
+    kindCounts: List<Pair<EntryKind, Int>>,
+): EntryKind? =
+    selectedKindWire?.let(EntryKind::fromWireValueOrNull)?.takeIf { kind ->
+        kindCounts.any { it.first == kind }
+    }
+
+private fun resolveWantQueueKindCounts(
+    activeQueue: CatalogListSummary?,
+    wantState: CatalogCollectionUiState,
+    entries: List<RankedCatalogEntry>,
+): List<Pair<EntryKind, Int>> =
+    if (
+        activeQueue != null &&
+            wantState.collectionId == activeQueue.collectionId &&
+            wantState.kindCounts.isNotEmpty()
+    ) {
+        wantState.kindCounts
+    } else {
+        computeRankedKindCounts(entries)
+    }
+
+private fun resolvePrioritizeCollectionId(
+    activeQueue: CatalogListSummary?,
+    entriesCount: Int,
+    isLoadingQueue: Boolean,
+): String? =
+    activeQueue?.collectionId?.takeIf {
+        entriesCount >= MIN_RANKABLE_QUEUE_SIZE ||
+            isLoadingQueue && activeQueue.entryCount >= MIN_RANKABLE_QUEUE_SIZE
+    }
+
+private fun computeQueueCountBadge(state: MainUiState): Int =
+    state.catalog.wantItemCount +
+        state.inProgressItems.count { it.entryId !in state.catalog.wantEntryIds }
+
+@Composable
+private fun QueueTabScaffold(
+    state: MainUiState,
+    queues: List<CatalogListSummary>,
+    activeQueue: CatalogListSummary?,
+    entries: List<RankedCatalogEntry>,
+    visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedSort: WantQueueSort,
+    isFilterBarOpen: Boolean,
+    filterQuery: String,
+    effectiveKind: EntryKind?,
+    listState: LazyListState,
+    activeAudioEntryId: String?,
+    onSelectSort: (WantQueueSort) -> Unit,
+    onToggleFilter: () -> Unit,
+    onFilterQueryChange: (String) -> Unit,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val hasFilterableEntries =
+        entries.isNotEmpty() || activeQueue != null && activeQueue.entryCount > 0
+    val isFilterActive = isFilterBarOpen || filterQuery.isNotBlank()
+    val filterSubHeader: (@Composable () -> Unit)? =
+        if (isFilterActive && hasFilterableEntries) {
+            {
+                WantQueueInlineFilterBar(filterQuery, onFilterQueryChange) {
+                    onFilterQueryChange("")
+                }
+            }
+        } else {
+            null
+        }
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "queue_pull_to_refresh",
         header = {
             QueueHeaderBar(
-                countBadge = countBadge,
+                countBadge = computeQueueCountBadge(state),
                 showBackToHome = state.isUnpinnedDestination(AppTab.QUEUE),
-                prioritizeCollectionId = prioritizeCollectionId,
+                hasFilterableEntries = hasFilterableEntries,
+                selectedSort = selectedSort,
+                isFilterActive = isFilterActive,
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-                onPrioritize = { onAction(MainAction.StartRankingSession(it)) },
+                onSelectSort = onSelectSort,
+                onToggleFilter = onToggleFilter,
             )
         },
+        subHeader = filterSubHeader,
     ) {
         UnifiedQueuePane(
             state = state,
             queues = queues,
             activeQueue = activeQueue,
-            entries = entries,
+            totalLoadedCount = entries.size,
+            visibleEntries = visibleEntries,
+            kindCounts = kindCounts,
+            selectedKind = effectiveKind,
+            selectedSort = selectedSort,
+            filterQuery = filterQuery,
             listState = listState,
             activeAudioEntryId = activeAudioEntryId,
+            onSelectKind = onSelectKind,
+            onClearFilters = onClearFilters,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -128,22 +255,113 @@ fun QueueTabContent(
 private fun QueueHeaderBar(
     countBadge: Int,
     showBackToHome: Boolean,
-    prioritizeCollectionId: String?,
+    hasFilterableEntries: Boolean,
+    selectedSort: WantQueueSort,
+    isFilterActive: Boolean,
     onBackToHome: () -> Unit,
-    onPrioritize: (String) -> Unit,
+    onSelectSort: (WantQueueSort) -> Unit,
+    onToggleFilter: () -> Unit,
 ) {
+    val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Queue",
         badgeText = countBadge.toString(),
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
-        if (prioritizeCollectionId != null) {
+        if (hasFilterableEntries) {
+            WantQueueSortDropdownButton(selectedSort = selectedSort, onSelectSort = onSelectSort)
+            RocheIconActionButton(
+                contentDescription = if (isFilterActive) "Close queue filter" else "Filter queue",
+                outlined = false,
+                onClick = onToggleFilter,
+                modifier = Modifier.testTag("want_filter_toggle_btn"),
+            ) {
+                FilterFunnelIcon(
+                    tint = if (isFilterActive) colors.accentBlue else colors.textSecondary,
+                    size = 16.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WantQueueSortDropdownButton(
+    selectedSort: WantQueueSort,
+    onSelectSort: (WantQueueSort) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box {
+        HeaderActionButton(
+            label = "${selectedSort.shortLabel} ▾",
+            contentDescription = "Sort queue: ${selectedSort.menuLabel}",
+            horizontalPadding = 10.dp,
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("want_sort_picker_btn"),
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.surfaceElevated,
+        ) {
+            WantQueueSort.entries.forEach { option ->
+                WantQueueSortMenuOption(
+                    option = option,
+                    selected = option == selectedSort,
+                    onClick = {
+                        expanded = false
+                        onSelectSort(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WantQueueSortMenuOption(
+    option: WantQueueSort,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = if (selected) "✓ ${option.menuLabel}" else option.menuLabel,
+                color = if (selected) colors.accentBlue else colors.textPrimary,
+            )
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag("want_sort_${option.name.lowercase(Locale.ROOT)}"),
+    )
+}
+
+@Composable
+private fun WantQueueInlineFilterBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Filter queue…", fontSize = 13.sp) },
+            singleLine = true,
+            shape = RocheShapes.Control,
+            modifier = Modifier.weight(1f).testTag("want_filter_input"),
+        )
+        if (query.isNotEmpty()) {
             HeaderActionButton(
-                label = "Prioritize",
-                style = RocheButtonStyle.PRIMARY,
-                horizontalPadding = 12.dp,
-                onClick = { onPrioritize(prioritizeCollectionId) },
-                modifier = Modifier.testTag("want_prioritize_btn"),
+                label = "Clear",
+                onClick = onClear,
+                modifier = Modifier.testTag("want_filter_clear_btn"),
             )
         }
     }
@@ -155,9 +373,16 @@ private fun UnifiedQueuePane(
     state: MainUiState,
     queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,
-    entries: List<RankedCatalogEntry>,
+    totalLoadedCount: Int,
+    visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
     listState: LazyListState,
     activeAudioEntryId: String?,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -175,10 +400,17 @@ private fun UnifiedQueuePane(
         inProgress = inProgress,
         queues = queues,
         activeQueue = activeQueue,
-        entries = entries,
+        totalLoadedCount = totalLoadedCount,
+        visibleEntries = visibleEntries,
+        kindCounts = kindCounts,
+        selectedKind = selectedKind,
+        selectedSort = selectedSort,
+        filterQuery = filterQuery,
         isLoadingQueue = isLoadingQueue,
         inProgressBadges = inProgressBadges,
         activeAudioEntryId = activeAudioEntryId,
+        onSelectKind = onSelectKind,
+        onClearFilters = onClearFilters,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )
@@ -264,10 +496,17 @@ private fun UnifiedQueueLazyList(
     inProgress: List<InProgressItem>,
     queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,
-    entries: List<RankedCatalogEntry>,
+    totalLoadedCount: Int,
+    visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
     activeAudioEntryId: String?,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -306,10 +545,17 @@ private fun UnifiedQueueLazyList(
         if (activeQueue != null) {
             activeWantQueueItems(
                 activeQueue = activeQueue,
-                entries = entries,
+                totalLoadedCount = totalLoadedCount,
+                visibleEntries = visibleEntries,
+                kindCounts = kindCounts,
+                selectedKind = selectedKind,
+                selectedSort = selectedSort,
+                filterQuery = filterQuery,
                 isLoadingQueue = isLoadingQueue,
                 readableIds = state.readableEntryIds,
                 inProgressBadges = inProgressBadges,
+                onSelectKind = onSelectKind,
+                onClearFilters = onClearFilters,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 colors = colors,
@@ -360,10 +606,17 @@ private fun LazyListScope.inProgressQueueItems(
 @Suppress("LongParameterList")
 private fun LazyListScope.activeWantQueueItems(
     activeQueue: CatalogListSummary,
-    entries: List<RankedCatalogEntry>,
+    totalLoadedCount: Int,
+    visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
     isLoadingQueue: Boolean,
     readableIds: Set<String>,
     inProgressBadges: Map<String, String>,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
@@ -371,34 +624,91 @@ private fun LazyListScope.activeWantQueueItems(
     item(key = "want_head_${activeQueue.collectionId}") {
         WantQueueSectionHeader(
             queue = activeQueue,
-            hasEntries = entries.isNotEmpty(),
+            hasEntries = totalLoadedCount > 0,
+            prioritizeCollectionId =
+                resolvePrioritizeCollectionId(activeQueue, totalLoadedCount, isLoadingQueue),
             onAction = onAction,
         )
         Spacer(modifier = Modifier.height(8.dp))
     }
-    if (entries.isEmpty()) {
-        if (!isLoadingQueue) {
-            item(key = "want_empty_${activeQueue.collectionId}") {
-                WantQueueEmptySection(activeQueue = activeQueue, onAction = onAction)
-            }
+    if (kindCounts.size >= MIN_KIND_FILTER_TABS) {
+        item(key = "want_kinds_${activeQueue.collectionId}") {
+            WantQueueKindFilterStrip(
+                totalCount = totalLoadedCount,
+                kindCounts = kindCounts,
+                selectedKind = selectedKind,
+                onSelectKind = onSelectKind,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
-        return
     }
-    itemsIndexed(
-        items = entries,
-        key = { _, item -> "${activeQueue.collectionId}_${item.entry.id}" },
-    ) { idx, item ->
-        WantQueueLazyRowItem(
-            item = item,
-            activeQueue = activeQueue,
-            readableIds = readableIds,
-            inProgressBadge = inProgressBadges[item.entry.id],
-            isFirst = idx == 0,
-            isLast = idx == entries.lastIndex,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-            colors = colors,
-        )
+    activeWantQueueBody(
+        activeQueue = activeQueue,
+        totalLoadedCount = totalLoadedCount,
+        visibleEntries = visibleEntries,
+        selectedKind = selectedKind,
+        selectedSort = selectedSort,
+        filterQuery = filterQuery,
+        isLoadingQueue = isLoadingQueue,
+        readableIds = readableIds,
+        inProgressBadges = inProgressBadges,
+        onClearFilters = onClearFilters,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+        colors = colors,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.activeWantQueueBody(
+    activeQueue: CatalogListSummary,
+    totalLoadedCount: Int,
+    visibleEntries: List<RankedCatalogEntry>,
+    selectedKind: EntryKind?,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
+    isLoadingQueue: Boolean,
+    readableIds: Set<String>,
+    inProgressBadges: Map<String, String>,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+) {
+    when {
+        totalLoadedCount == 0 ->
+            if (!isLoadingQueue) {
+                item(key = "want_empty_${activeQueue.collectionId}") {
+                    WantQueueEmptySection(activeQueue = activeQueue, onAction = onAction)
+                }
+            }
+        visibleEntries.isEmpty() ->
+            item(key = "want_filtered_empty_${activeQueue.collectionId}") {
+                WantQueueFilteredEmptySection(
+                    filterQuery = filterQuery,
+                    selectedKind = selectedKind,
+                    onClearFilters = onClearFilters,
+                )
+            }
+        else ->
+            itemsIndexed(
+                items = visibleEntries,
+                key = { _, item -> "${activeQueue.collectionId}_${item.entry.id}" },
+            ) { idx, item ->
+                WantQueueLazyRowItem(
+                    item = item,
+                    displayRank =
+                        if (selectedSort == WantQueueSort.PRIORITY) item.rank else idx + 1,
+                    activeQueue = activeQueue,
+                    readableIds = readableIds,
+                    inProgressBadge = inProgressBadges[item.entry.id],
+                    isFirst = idx == 0,
+                    isLast = idx == visibleEntries.lastIndex,
+                    onAction = onAction,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                    colors = colors,
+                )
+            }
     }
 }
 
@@ -465,6 +775,65 @@ private fun WantQueuePickerRow(
 }
 
 @Composable
+private fun WantQueueKindFilterStrip(
+    totalCount: Int,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    onSelectKind: (EntryKind?) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            RocheStripTab(
+                label = "All ($totalCount)",
+                selected = selectedKind == null,
+                onClick = { onSelectKind(null) },
+                modifier = Modifier.testTag("want_kind_tab_all"),
+            )
+            kindCounts.forEach { (kind, count) ->
+                RocheStripTab(
+                    label = "${kind.displayLabel} ($count)",
+                    selected = selectedKind == kind,
+                    onClick = { onSelectKind(kind) },
+                    modifier = Modifier.testTag("want_kind_tab_${kind.wireValue}"),
+                )
+            }
+        }
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+    }
+}
+
+@Composable
+private fun WantQueueFilteredEmptySection(
+    filterQuery: String,
+    selectedKind: EntryKind?,
+    onClearFilters: () -> Unit,
+) {
+    val trimmed = filterQuery.trim()
+    val bodyText =
+        when {
+            trimmed.isNotEmpty() && selectedKind != null ->
+                "No ${selectedKind.displayLabel.lowercase(Locale.ROOT)} items matched \"$trimmed\"."
+            trimmed.isNotEmpty() -> "No queued items matched \"$trimmed\"."
+            selectedKind != null ->
+                "No ${selectedKind.displayLabel.lowercase(Locale.ROOT)} items in this queue."
+            else -> "No queued items match the active filters."
+        }
+    RocheEmptyStateCard(
+        title = "No matching queue items",
+        body = bodyText,
+        ctaLabel = "Clear filters",
+        onCta = onClearFilters,
+    )
+}
+
+@Composable
 private fun WantQueueEmptySection(
     activeQueue: CatalogListSummary?,
     onAction: (MainAction) -> Unit,
@@ -499,6 +868,7 @@ private fun WantQueueEmptySection(
 @Composable
 private fun WantQueueLazyRowItem(
     item: RankedCatalogEntry,
+    displayRank: Int,
     activeQueue: CatalogListSummary?,
     readableIds: Set<String>,
     inProgressBadge: String?,
@@ -531,6 +901,7 @@ private fun WantQueueLazyRowItem(
         if (!isFirst) HorizontalDivider(color = colors.border, thickness = 1.dp)
         WantQueueRow(
             item = item,
+            displayRank = displayRank,
             inProgressBadge = inProgressBadge,
             onOpen = onOpen,
             onFinish = {
@@ -552,6 +923,7 @@ private fun WantQueueLazyRowItem(
 private fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
+    prioritizeCollectionId: String?,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -566,33 +938,55 @@ private fun WantQueueSectionHeader(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.8.sp,
-            modifier = Modifier.semantics { heading() },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
         )
-        if (hasEntries) {
-            if (queue.collectionId == WANT_TO_READ_COLLECTION_ID) {
-                TextButton(
-                    onClick = { onAction(MainAction.OpenAddSheet()) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("want_to_read_add_url_btn"),
-                ) {
-                    Text(text = "+ Add URL", color = colors.accentBlue, fontSize = 12.sp)
-                }
-            } else {
-                TextButton(
-                    onClick = {
-                        onAction(
-                            MainAction.OpenQuickLogSheet(
-                                defaultToWant = true,
-                                prefillKind = EntryKind.inferForCollection(queue),
-                            )
-                        )
-                    },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("want_add_work_btn"),
-                ) {
-                    Text(text = "+ Add", color = colors.accentBlue, fontSize = 12.sp)
-                }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (prioritizeCollectionId != null) {
+                HeaderActionButton(
+                    label = "Prioritize",
+                    style = RocheButtonStyle.PRIMARY,
+                    horizontalPadding = 10.dp,
+                    onClick = { onAction(MainAction.StartRankingSession(prioritizeCollectionId)) },
+                    modifier = Modifier.testTag("want_prioritize_btn"),
+                )
             }
+            if (hasEntries) {
+                WantQueueAddButton(queue = queue, onAction = onAction)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WantQueueAddButton(queue: CatalogListSummary, onAction: (MainAction) -> Unit) {
+    val colors = LocalRocheColors.current
+    if (queue.collectionId == WANT_TO_READ_COLLECTION_ID) {
+        TextButton(
+            onClick = { onAction(MainAction.OpenAddSheet()) },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.testTag("want_to_read_add_url_btn"),
+        ) {
+            Text(text = "+ Add URL", color = colors.accentBlue, fontSize = 12.sp)
+        }
+    } else {
+        TextButton(
+            onClick = {
+                onAction(
+                    MainAction.OpenQuickLogSheet(
+                        defaultToWant = true,
+                        prefillKind = EntryKind.inferForCollection(queue),
+                    )
+                )
+            },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.testTag("want_add_work_btn"),
+        ) {
+            Text(text = "+ Add", color = colors.accentBlue, fontSize = 12.sp)
         }
     }
 }
@@ -601,6 +995,7 @@ private fun WantQueueSectionHeader(
 @Suppress("LongParameterList")
 private fun WantQueueRow(
     item: RankedCatalogEntry,
+    displayRank: Int,
     inProgressBadge: String?,
     onOpen: (() -> Unit)?,
     onFinish: () -> Unit,
@@ -609,7 +1004,7 @@ private fun WantQueueRow(
 ) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(item.entry.id) { mutableStateOf(false) }
-    val meta = remember(item.entry) { buildWantMetaLine(item) }
+    val meta = remember(item.entry, item.addedAt) { buildWantMetaLine(item) }
 
     RocheCatalogEntryRow(
         title = item.entry.title,
@@ -623,12 +1018,12 @@ private fun WantQueueRow(
         modifier = Modifier.testTag("want_row_${item.entry.id}"),
         leadingContent = {
             Text(
-                text = item.rank.toString(),
+                text = displayRank.toString(),
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.5.sp,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(20.dp),
+                modifier = Modifier.widthIn(min = 20.dp),
             )
         },
         subtitleContent = {
@@ -714,10 +1109,5 @@ private fun WantQueueRowOverflowMenu(
     }
 }
 
-private fun buildWantMetaLine(item: RankedCatalogEntry): String = buildList {
-    if (item.entry.creators.isNotEmpty()) add(item.entry.creators.joinToString(", "))
-    val domain = item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }
-    if (domain != null) add(domain)
-    add(item.entry.kind.displayLabel)
-}
-    .joinToString(" · ")
+private const val MIN_RANKABLE_QUEUE_SIZE = 2
+private const val MIN_KIND_FILTER_TABS = 2

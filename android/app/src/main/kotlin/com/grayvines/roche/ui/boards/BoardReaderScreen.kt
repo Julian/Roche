@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +83,7 @@ import com.grayvines.roche.ui.reader.splitPlainTextParagraphs
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.CoroutineScope
 
@@ -523,7 +523,7 @@ private fun BoardReaderTopQueuePill(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val bg = if (isInQueue) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
     val border = if (isInQueue) colors.accentBlue.copy(alpha = 0.5f) else colors.border
     val fg = if (isInQueue) colors.accentBlue else colors.textSecondary
@@ -740,7 +740,7 @@ private fun BoardDiscussionLinkButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =

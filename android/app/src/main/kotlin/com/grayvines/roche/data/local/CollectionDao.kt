@@ -3,6 +3,7 @@
 package com.grayvines.roche.data.local
 
 import androidx.room3.Dao
+import androidx.room3.Embedded
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
@@ -176,6 +177,36 @@ interface CollectionDao {
         collectionId: String,
         consumedOnly: Boolean = false,
     ): List<EntryEntity>
+
+    @Query(
+        "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :collectionId " +
+            "AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
+            "AND $CONSUMED_FILTER_PREDICATE " +
+            "ORDER BY ce.addedAt DESC, e.id DESC"
+    )
+    suspend fun getActiveEntriesWithAddedAt(
+        collectionId: String,
+        consumedOnly: Boolean = false,
+    ): List<EntryWithAddedAt>
+
+    @Query(
+        "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :collectionId " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
+            "AND $CONSUMED_FILTER_PREDICATE " +
+            "ORDER BY ce.addedAt DESC, e.id DESC LIMIT :limit OFFSET :offset"
+    )
+    suspend fun getEntriesPageByAddedAt(
+        collectionId: String,
+        limit: Int,
+        offset: Int = 0,
+        consumedOnly: Boolean = false,
+        kindsJson: String? = null,
+    ): List<EntryWithAddedAt>
 
     // --- Parameterized Manual / Generator Collection Queries ---
 
@@ -448,3 +479,8 @@ interface CollectionDao {
     )
     suspend fun clearGeneratorDirtyIfSameHlc(collectionId: String, expectedHlc: String)
 }
+
+data class EntryWithAddedAt(
+    @Embedded val entry: EntryEntity,
+    val addedAt: String,
+)

@@ -9,18 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,17 +58,14 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.time.LocalDate
-import java.time.YearMonth
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 @Composable
 fun DiaryScreen(
@@ -111,10 +104,9 @@ fun DiaryScreen(
                 )
             }
         } else {
-            DiaryMonthsList(
+            DiaryDaysList(
                 state = state,
                 diaryEntries = diary.entries,
-                monthCounts = diary.monthCounts,
                 hasMore = diary.hasMore,
                 isLoadingMore = diary.isLoadingMore,
                 listState = listState,
@@ -428,10 +420,9 @@ private fun DiaryEmptyBody(
 
 @Suppress("LongParameterList")
 @Composable
-private fun DiaryMonthsList(
+private fun DiaryDaysList(
     state: MainUiState,
     diaryEntries: List<DiaryEntryItem>,
-    monthCounts: Map<String, Int>,
     hasMore: Boolean,
     isLoadingMore: Boolean,
     listState: LazyListState,
@@ -439,7 +430,7 @@ private fun DiaryMonthsList(
     onEditLog: (DiaryEntryItem) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val grouped = remember(diaryEntries) { diaryEntries.groupBy { it.monthKey }.entries.toList() }
+    val grouped = remember(diaryEntries) { groupDiaryEntriesByDay(diaryEntries) }
     AutoLoadMoreEffect(
         listState = listState,
         loadedCount = diaryEntries.size,
@@ -450,32 +441,23 @@ private fun DiaryMonthsList(
 
     LazyColumn(
         state = listState,
-        contentPadding =
-            PaddingValues(
-                start = 14.dp,
-                end = 14.dp,
-                top = 12.dp,
-                bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
-            ),
+        contentPadding = PaddingValues(top = 6.dp, bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
         modifier = Modifier.fillMaxSize(),
     ) {
-        grouped.forEachIndexed { groupIdx, (monthKey, itemsInMonth) ->
-            item(key = "diary_month_head_$monthKey") {
-                if (groupIdx > 0) Spacer(modifier = Modifier.height(14.dp))
-                DiaryMonthSectionHeader(
-                    label = formatDiaryMonthLabel(monthKey),
-                    count = monthCounts[monthKey] ?: itemsInMonth.size,
+        grouped.forEachIndexed { groupIdx, dayGroup ->
+            item(key = "diary_day_head_${dayGroup.dayKey}") {
+                DiaryDaySectionHeader(
+                    label = dayGroup.headerLabel,
+                    count = dayGroup.entries.size,
+                    isFirstGroup = groupIdx == 0,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
             }
-            itemsIndexed(
-                items = itemsInMonth,
-                key = { _, diary -> diary.id },
-            ) { idx, diary ->
-                DiaryGroupedLogRow(
+            items(
+                items = dayGroup.entries,
+                key = { diary -> diary.id },
+            ) { diary ->
+                DiaryFlatLogRow(
                     diary = diary,
-                    isFirst = idx == 0,
-                    isLast = idx == itemsInMonth.lastIndex,
                     readableEntryIds = state.readableEntryIds,
                     onAction = onAction,
                     onEditLog = onEditLog,
@@ -491,12 +473,9 @@ private fun DiaryMonthsList(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
-private fun DiaryGroupedLogRow(
+private fun DiaryFlatLogRow(
     diary: DiaryEntryItem,
-    isFirst: Boolean,
-    isLast: Boolean,
     readableEntryIds: Set<String>,
     onAction: (MainAction) -> Unit,
     onEditLog: (DiaryEntryItem) -> Unit,
@@ -513,43 +492,46 @@ private fun DiaryGroupedLogRow(
             entryKind = diary.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
         )
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .lazyGroupedCardRow(
-                    isFirst = isFirst,
-                    isLast = isLast,
-                    surfaceColor = colors.surface,
-                    borderColor = colors.border,
-                )
-    ) {
-        if (!isFirst) HorizontalDivider(color = colors.border, thickness = 1.dp)
+    Column(modifier = Modifier.fillMaxWidth()) {
         DiaryLogRow(diary = diary, onOpen = onOpen, onEdit = { onEditLog(diary) })
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
     }
 }
 
 @Composable
-private fun DiaryMonthSectionHeader(label: String, count: Int) {
+private fun DiaryDaySectionHeader(label: String, count: Int, isFirstGroup: Boolean) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label.uppercase(),
-            color = colors.textMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            text = count.toString(),
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-        )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (isFirstGroup) 6.dp else 16.dp,
+                        bottom = 6.dp,
+                    ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label.uppercase(),
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (count > 1) {
+                Text(
+                    text = count.toString(),
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
     }
 }
 
@@ -566,23 +548,15 @@ private fun DiaryLogRow(
         onClick = onOpen ?: onEdit,
         onLongClick = onEdit,
         onLongClickLabel = "Edit diary entry",
-        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
-        horizontalSpacing = 8.dp,
+        contentPadding = PaddingValues(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        horizontalSpacing = 10.dp,
         metaSpacing = 1.dp,
         modifier = Modifier.testTag("diary_row_${diary.id}"),
         leadingContent = {
-            Text(
-                text = diary.dateLabel,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                maxLines = 1,
-                modifier = Modifier.widthIn(min = 44.dp),
-            )
             CatalogCoverThumbnail(
                 thumbnailUrl = diary.thumbnailUrl,
                 kind = diary.kind,
-                size = 34.dp,
+                size = 36.dp,
             )
         },
         subtitleContent = { DiaryLogSubtitle(meta = meta, notes = diary.notes) },
@@ -797,7 +771,7 @@ private fun DiaryTrailingBadge(diary: DiaryEntryItem) {
         }
     Box(
         modifier =
-            Modifier.clip(RoundedCornerShape(5.dp))
+            Modifier.clip(RocheShapes.Pill)
                 .background(tint.copy(alpha = 0.14f))
                 .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
@@ -811,11 +785,6 @@ private fun DiaryTrailingBadge(diary: DiaryEntryItem) {
     }
 }
 
-private fun formatDiaryMonthLabel(monthKey: String): String = runCatching {
-    YearMonth.parse(monthKey).format(DIARY_MONTH_HEADER_FMT)
-}
-    .getOrDefault(monthKey)
-
 private fun formatDiaryMetaLine(diary: DiaryEntryItem): String = buildList {
     if (diary.creators.isNotEmpty()) add(diary.creators.joinToString(", "))
     if (diary.releaseYear != null && diary.releaseYear > 0) {
@@ -823,6 +792,3 @@ private fun formatDiaryMetaLine(diary: DiaryEntryItem): String = buildList {
     }
 }
     .joinToString(" · ")
-
-private val DIARY_MONTH_HEADER_FMT: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)

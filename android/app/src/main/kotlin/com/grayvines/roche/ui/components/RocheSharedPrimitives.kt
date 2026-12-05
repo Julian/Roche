@@ -54,6 +54,8 @@ import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 import java.text.NumberFormat
 import java.time.Duration
 import java.time.Instant
@@ -68,7 +70,7 @@ internal fun RocheStripTab(
     warning: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Small
     val accent = if (warning) colors.accentIndianRed else colors.accentBlue
     val bg = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent
     val textColor =
@@ -114,7 +116,7 @@ internal fun RocheStripTab(
 @Composable
 internal fun RocheSegmentedTrack(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 9.dp,
+    cornerRadius: Dp = RocheCornerRadius.Control,
     innerPadding: Dp = 3.dp,
     spacing: Dp = 3.dp,
     content: @Composable RowScope.() -> Unit,
@@ -143,7 +145,7 @@ internal fun RocheSegmentedOption(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     semanticRole: Role = Role.RadioButton,
-    cornerRadius: Dp = 6.dp,
+    cornerRadius: Dp = RocheCornerRadius.Small,
     fontSize: TextUnit = 12.5.sp,
     fontFamily: FontFamily = FontFamily.SansSerif,
     swatchColor: Color? = null,
@@ -198,7 +200,7 @@ internal fun RocheCompactSegmentedOption(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 6.dp,
+    cornerRadius: Dp = RocheCornerRadius.Small,
     fontSize: TextUnit = 12.sp,
     fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
@@ -269,7 +271,7 @@ internal fun RocheMetaPill(
     modifier: Modifier = Modifier,
     backgroundColor: Color = textColor.copy(alpha = 0.14f),
     borderColor: Color = textColor.copy(alpha = 0.45f),
-    cornerRadius: Dp = 5.dp,
+    cornerRadius: Dp = RocheCornerRadius.Micro,
     horizontalPadding: Dp = 6.dp,
     verticalPadding: Dp = 2.dp,
 ) {
@@ -302,7 +304,7 @@ internal fun TierBadgePill(
 ) {
     val colors = LocalRocheColors.current
     val badgeColor = resolveTierColor(tier, colors)
-    val shape = RoundedCornerShape(5.dp)
+    val shape = RocheShapes.Pill
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -337,7 +339,7 @@ internal fun CatalogCoverThumbnail(
     kind: EntryKind,
     size: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 6.dp,
+    cornerRadius: Dp = RocheCornerRadius.Small,
 ) {
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(cornerRadius)
@@ -391,7 +393,7 @@ internal fun UnpinnedTabBackButton(
         modifier =
             modifier
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .clickable(onClick = onBack)
                 .semantics {
                     role = Role.Button
@@ -413,7 +415,7 @@ internal fun Modifier.lazyGroupedCardRow(
     isLast: Boolean,
     surfaceColor: Color,
     borderColor: Color,
-    cornerRadius: Dp = 12.dp,
+    cornerRadius: Dp = RocheCornerRadius.Card,
 ): Modifier {
     val topR = if (isFirst) cornerRadius else 0.dp
     val bottomR = if (isLast) cornerRadius else 0.dp

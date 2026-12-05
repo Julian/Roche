@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -46,6 +45,7 @@ import com.grayvines.roche.ui.components.RocheCompactSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -140,7 +140,7 @@ private fun ReaderThemeSwitch(
     currentTheme: ThemeMode,
     onAction: (MainAction) -> Unit,
 ) {
-    RocheSegmentedTrack(cornerRadius = 8.dp, innerPadding = 2.dp, spacing = 0.dp) {
+    RocheSegmentedTrack(innerPadding = 2.dp, spacing = 0.dp) {
         RocheCompactSegmentedOption(
             label = "Dark",
             selected = currentTheme == ThemeMode.DARK,
@@ -165,7 +165,7 @@ private fun ReaderFontSizeStepper(
     val pct = (currentScale * PERCENT_MULTIPLIER).roundToInt()
     val canDecrease = canDecreaseReaderFontScale(currentScale)
     val canIncrease = canIncreaseReaderFontScale(currentScale)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -227,7 +227,7 @@ private fun ReaderStepperButton(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RocheShapes.Small)
                 .clickable(enabled = enabled, onClick = onClick)
                 .semantics {
                     role = Role.Button
@@ -252,7 +252,7 @@ private fun ReaderFontFamilySwitch(
     currentFont: HeadlineFont,
     onAction: (MainAction) -> Unit,
 ) {
-    RocheSegmentedTrack(cornerRadius = 8.dp, innerPadding = 2.dp, spacing = 0.dp) {
+    RocheSegmentedTrack(innerPadding = 2.dp, spacing = 0.dp) {
         RocheCompactSegmentedOption(
             label = "Serif",
             selected = currentFont == HeadlineFont.SERIF,
@@ -292,7 +292,7 @@ private fun ReaderSectionsOutlineList(
                     modifier =
                         Modifier.fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RocheShapes.Small)
                             .clickable { onSelectHeading(index) }
                             .padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

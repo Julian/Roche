@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -56,6 +56,7 @@ import com.grayvines.roche.ui.inbox.hasThumbnailSource
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -379,7 +380,7 @@ internal fun InProgressStartedCatalogRow(
                 thumbnailUrl = item.thumbnailUrl,
                 kind = item.kind,
                 size = 38.dp,
-                cornerRadius = 5.dp,
+                cornerRadius = RocheCornerRadius.Small,
             )
         },
         subtitleContent = { StartedCatalogSubtitleDetails(item = item) },
@@ -495,7 +496,7 @@ private fun StartedCatalogOverflowMenu(
 @Composable
 private fun InProgressBar(progressFraction: Float) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(999.dp)
+    val shape = CircleShape
     Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(shape).background(colors.border)) {
         Box(
             modifier =

@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -91,6 +90,8 @@ import com.grayvines.roche.ui.queue.rememberQueueDragReorderState
 import com.grayvines.roche.ui.reader.ReaderBodyContent
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -393,7 +394,7 @@ private fun PlayerChaptersTabBody(
                 modifier =
                     Modifier.fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RocheShapes.Control)
                         .background(
                             if (isCurrent) {
                                 colors.accentBlue.copy(alpha = 0.14f)
@@ -563,7 +564,7 @@ private fun PlayerUpNextEpisodeRow(
         modifier =
             modifier
                 .heightIn(min = 56.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .background(if (isDragging) colors.surfaceElevated else Color.Transparent)
                 .clickable(onClick = onPlay)
                 .queueLongPressDrag(enabled = canReorder, entryId = entry.id, dragState = dragState)
@@ -582,7 +583,7 @@ private fun PlayerUpNextEpisodeRow(
             fontFamily = FontFamily.Monospace,
             fontSize = 11.5.sp,
         )
-        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = 8.dp)
+        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Small)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = entry.title,

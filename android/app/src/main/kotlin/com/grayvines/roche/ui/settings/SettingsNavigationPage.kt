@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -69,6 +68,8 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 
 internal data class DockSlotBounds(
     val left: Float,
@@ -255,7 +256,7 @@ private fun DockPreviewTray(
     dragCallbacks: NavDragCallbacks,
 ) {
     val colors = LocalRocheColors.current
-    val trayShape = RoundedCornerShape(13.dp)
+    val trayShape = RocheShapes.Card
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -375,7 +376,7 @@ private fun Modifier.dockSlotChrome(
     isDraggingSource: Boolean,
     colors: RocheColors,
 ): Modifier {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Control
     val bg =
         when {
             isDropHovered -> colors.accentBlue.copy(alpha = 0.24f)
@@ -387,7 +388,7 @@ private fun Modifier.dockSlotChrome(
         if (isDropHovered || isDraggingSource) {
             Modifier.dashedRoundBorder(
                 color = colors.accentBlue,
-                radius = 9.dp,
+                radius = RocheCornerRadius.Control,
                 strokeWidth = 1.4.dp,
                 dashPx = 12f,
                 gapPx = 7f,
@@ -487,7 +488,7 @@ private fun DraggableSpareChip(
     val colors = LocalRocheColors.current
     val curCallbacks by rememberUpdatedState(dragCallbacks)
     var chipOrigin by remember { mutableStateOf(Offset.Zero) }
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Control
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -523,7 +524,7 @@ private fun FloatingNavDragPill(
     containerOrigin: Offset,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Card
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),

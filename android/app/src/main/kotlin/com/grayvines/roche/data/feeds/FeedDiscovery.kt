@@ -307,6 +307,7 @@ internal suspend fun enrichWantToReadItemOnDevice(
     if (!isLocalPdf && !isSyncablePublicUrl(url)) return false
     val cachedPdf = cacheDir?.let { findCachedPdfFileForEntry(it, itemId) }
     val arxivId = if (!isLocalPdf) extractArxivIdentifier(url) else null
+    val contentType = inferContentType(url)
     return when {
         arxivId != null ->
             enrichArxivItemOnDevice(
@@ -319,7 +320,7 @@ internal suspend fun enrichWantToReadItemOnDevice(
                 writeLock = writeLock,
                 forceRefresh = forceRefresh,
             )
-        isLocalPdf || inferContentType(url) == ContentType.PDF ->
+        isLocalPdf || contentType == ContentType.PDF ->
             enrichPdfItemOnDevice(
                 dao = dao,
                 publicWebFetcher = publicWebFetcher,
@@ -331,8 +332,19 @@ internal suspend fun enrichWantToReadItemOnDevice(
                 writeLock = writeLock,
                 forceRefresh = forceRefresh,
             )
-        inferContentType(url) == ContentType.ARTICLE ->
+        contentType == ContentType.ARTICLE ->
             enrichHtmlItemOnDevice(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                itemId = itemId,
+                url = url,
+                hasUserTitleOverride = hasUserTitleOverride,
+                nodeId = nodeId,
+                writeLock = writeLock,
+                forceRefresh = forceRefresh,
+            )
+        contentType == ContentType.VIDEO ->
+            enrichVideoMetadataOnDevice(
                 dao = dao,
                 publicWebFetcher = publicWebFetcher,
                 itemId = itemId,
@@ -538,6 +550,46 @@ private suspend fun enrichHtmlItemOnDevice(
 }
 
 @Suppress("LongParameterList")
+private suspend fun enrichVideoMetadataOnDevice(
+    dao: RocheDao,
+    publicWebFetcher: PublicWebFetcher,
+    itemId: String,
+    url: String,
+    hasUserTitleOverride: Boolean,
+    nodeId: String,
+    writeLock: DbWriteLock,
+    forceRefresh: Boolean,
+): Boolean {
+    val html = publicWebFetcher.fetchHtml(url).getOrNull() ?: return false
+    val snapshot =
+        withContext(Dispatchers.Default) {
+            extractWebPageSnapshot(
+                rawHtml = html,
+                pageUrl = url,
+                includeBodyHtml = false,
+                preserveChannelAuthors = true,
+            )
+        }
+    return writeLock.withLock {
+        dao.applyDocumentEnrichment(
+            DocumentEnrichmentPatch(
+                entryId = itemId,
+                title = snapshot.title,
+                hasUserTitleOverride = hasUserTitleOverride,
+                authors = snapshot.authors,
+                summary = snapshot.summary,
+                publishedAt = snapshot.publishedAt,
+                releaseYear = snapshot.releaseYear,
+                thumbnailUrl = snapshot.thumbnailUrl,
+                contentHtml = null,
+                forceRefresh = forceRefresh,
+                nodeId = nodeId,
+            )
+        )
+    }
+}
+
+@Suppress("LongParameterList")
 private suspend fun enrichArxivItemOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -580,12 +632,22 @@ private suspend fun enrichArxivItemOnDevice(
     }
 }
 
-internal fun extractWebPageSnapshot(rawHtml: String, pageUrl: String): ExtractedWebPageSnapshot {
+internal fun extractWebPageSnapshot(
+    rawHtml: String,
+    pageUrl: String,
+    includeBodyHtml: Boolean = true,
+    preserveChannelAuthors: Boolean = false,
+): ExtractedWebPageSnapshot {
     val doc = Jsoup.parse(rawHtml, pageUrl)
     doc.outputSettings().prettyPrint(false)
     val ld = extractJsonLdMetadata(doc)
     val title = extractCleanDocumentTitle(doc) ?: ld.title
-    val authors = extractDocumentAuthors(doc, ld.authors)
+    val authors =
+        if (preserveChannelAuthors) {
+            extractVideoChannelAuthors(doc).ifEmpty { extractDocumentAuthors(doc, ld.authors) }
+        } else {
+            extractDocumentAuthors(doc, ld.authors)
+        }
     val parsedDate = extractDocumentPublishedDate(doc) ?: ld.date
     val doi = extractDocumentDoi(doc, pageUrl) ?: ld.doi
     val isbn = extractDocumentIsbn(doc) ?: ld.isbn
@@ -601,12 +663,16 @@ internal fun extractWebPageSnapshot(rawHtml: String, pageUrl: String): Extracted
             ?.absUrl(ATTR_CONTENT)
             ?.trim()
             ?.takeIf { isSyncablePublicUrl(it) }
-    val cssRules = parseStylesheetRules(doc)
-    val container = selectArticleContainer(doc)
     val bodyHtml =
-        sanitizeRocheHtml(container.html(), pageUrl, cssRules)
-            .takeIf { it.isNotBlank() }
-            ?.take(MAX_SQLITE_HTML_CHARS)
+        if (includeBodyHtml) {
+            val cssRules = parseStylesheetRules(doc)
+            val container = selectArticleContainer(doc)
+            sanitizeRocheHtml(container.html(), pageUrl, cssRules)
+                .takeIf { it.isNotBlank() }
+                ?.take(MAX_SQLITE_HTML_CHARS)
+        } else {
+            null
+        }
     return ExtractedWebPageSnapshot(
         title = title,
         author = authors.firstOrNull(),
@@ -637,15 +703,59 @@ private fun extractDocumentAuthors(doc: Document, ldAuthors: List<String>): List
     if (citationAuthors.isNotEmpty()) {
         return citationAuthors.distinctBy { it.lowercase(Locale.ROOT) }
     }
-    val metaAuthor =
-        doc.selectFirst("meta[name=author], meta[property=article:author]")
-            ?.attr(ATTR_CONTENT)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && !isHttpOrHttpsUrl(it) }
-            ?.let(::splitAuthorNames)
-            .orEmpty()
-    return metaAuthor.ifEmpty { ldAuthors }.distinctBy { it.lowercase(Locale.ROOT) }
+    val metaAuthors =
+        doc.select("meta[name=author], meta[property=article:author]")
+            .mapNotNull { el ->
+                el.attr(ATTR_CONTENT).trim().takeIf { it.isNotEmpty() && !isHttpOrHttpsUrl(it) }
+            }
+            .flatMap(::splitAuthorNames)
+    val microdataAuthors =
+        if (metaAuthors.isEmpty() && ldAuthors.isEmpty()) {
+            doc.select(
+                    "[itemprop=author] link[itemprop=name], [itemprop=author] meta[itemprop=name]"
+                )
+                .mapNotNull { el -> el.attr(ATTR_CONTENT).trim().takeIf { it.isNotEmpty() } }
+                .flatMap(::splitAuthorNames)
+        } else {
+            emptyList()
+        }
+    return metaAuthors
+        .ifEmpty { ldAuthors }
+        .ifEmpty { microdataAuthors }
+        .distinctBy { it.lowercase(Locale.ROOT) }
 }
+
+private fun extractVideoChannelAuthors(doc: Document): List<String> {
+    val microdata =
+        doc.select("[itemprop=author] link[itemprop=name], [itemprop=author] meta[itemprop=name]")
+            .mapNotNull { el -> cleanVideoChannelName(el.attr(ATTR_CONTENT)) }
+    if (microdata.isNotEmpty()) return microdata.distinctBy { it.lowercase(Locale.ROOT) }
+    val metaAuthor =
+        doc.select("meta[name=author]").mapNotNull { el ->
+            cleanVideoChannelName(el.attr(ATTR_CONTENT))
+        }
+    if (metaAuthor.isNotEmpty()) return metaAuthor.distinctBy { it.lowercase(Locale.ROOT) }
+    return doc.select("script[type=application/ld+json]")
+        .take(MAX_JSON_LD_SCRIPTS)
+        .map { it.data().trim() }
+        .filter { it.isNotEmpty() && it.length <= MAX_JSON_LD_CHARS }
+        .mapNotNull { runCatching { coreJson.parseToJsonElement(it) }.getOrNull() }
+        .flatMap(::collectJsonLdObjects)
+        .flatMap { obj -> extractRawJsonLdAuthorNames(obj["author"]) }
+        .mapNotNull(::cleanVideoChannelName)
+        .distinctBy { it.lowercase(Locale.ROOT) }
+}
+
+private fun extractRawJsonLdAuthorNames(element: JsonElement?): List<String> =
+    when (element) {
+        is JsonPrimitive -> listOfNotNull(element.contentOrNull)
+        is JsonObject -> listOfNotNull(element.strField("name"))
+        is JsonArray -> element.flatMap(::extractRawJsonLdAuthorNames)
+        else -> emptyList()
+    }
+
+private fun cleanVideoChannelName(raw: String): String? =
+    normalizeWhitespace(raw).takeIf { it.isNotEmpty() && !isHttpOrHttpsUrl(it) }
 
 private fun extractDocumentPublishedDate(doc: Document): ParsedPublicationDate? {
     val selectors =
@@ -662,6 +772,8 @@ private fun extractDocumentPublishedDate(doc: Document): ParsedPublicationDate? 
             "meta[name=dcterms.issued]",
             "meta[name=dcterms.created]",
             "meta[name=date]",
+            "meta[itemprop=datePublished]",
+            "meta[itemprop=uploadDate]",
         )
     for (selector in selectors) {
         val content = doc.selectFirst(selector)?.attr(ATTR_CONTENT)?.trim().orEmpty()
@@ -723,9 +835,10 @@ private fun mergeJsonLdObject(acc: JsonLdDocMeta, obj: JsonObject): JsonLdDocMet
         }
     val date =
         acc.date
-            ?: (obj.strField("datePublished") ?: obj.strField("dateCreated"))?.let(
-                ::parsePublicationDateStr
-            )
+            ?: (obj.strField("datePublished")
+                    ?: obj.strField("dateCreated")
+                    ?: obj.strField("uploadDate"))
+                ?.let(::parsePublicationDateStr)
     return JsonLdDocMeta(
         title = title,
         authors = authors,

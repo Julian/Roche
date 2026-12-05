@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +39,8 @@ import com.grayvines.roche.ranking.RankDropZone
 import com.grayvines.roche.ui.components.dashedRoundBorder
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 
 @Composable
 internal fun DraggableRankBoard(
@@ -206,9 +208,15 @@ private fun Modifier.bucketChrome(
             else -> Color.Transparent
         }
     val dashColor = if (isDropTie) colors.accentEcru else colors.accentEcru.copy(alpha = 0.55f)
-    return clip(RoundedCornerShape(12.dp))
+    return clip(RocheShapes.Card)
         .background(bg)
-        .then(if (showDashed) Modifier.dashedRoundBorder(dashColor, 12.dp) else Modifier)
+        .then(
+            if (showDashed) {
+                Modifier.dashedRoundBorder(dashColor, RocheCornerRadius.Card)
+            } else {
+                Modifier
+            }
+        )
         .padding(
             horizontal = if (isTiedBucket) 6.dp else 0.dp,
             vertical = if (isTiedBucket) 7.dp else 0.dp,
@@ -393,7 +401,7 @@ private fun RankBucketGutter(displayRank: Int, isTied: Boolean) {
         if (isTied) {
             Box(
                 modifier =
-                    Modifier.clip(RoundedCornerShape(999.dp))
+                    Modifier.clip(RocheShapes.Pill)
                         .background(colors.accentEcru.copy(alpha = 0.14f))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
             ) {
@@ -417,7 +425,7 @@ private fun DropInsertionBar(modifier: Modifier = Modifier) {
                 .fillMaxWidth()
                 .padding(start = 38.dp)
                 .height(3.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(CircleShape)
                 .background(colors.accentBlue)
     )
 }
@@ -428,9 +436,9 @@ private fun DropTieHintBadge(modifier: Modifier = Modifier) {
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RocheShapes.Pill)
                 .background(colors.surface)
-                .border(1.dp, colors.accentEcru, RoundedCornerShape(999.dp))
+                .border(1.dp, colors.accentEcru, RocheShapes.Pill)
                 .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(

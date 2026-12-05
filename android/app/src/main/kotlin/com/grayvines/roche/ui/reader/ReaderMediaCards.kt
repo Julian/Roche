@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +55,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import java.net.URI
 import java.util.Locale
 
@@ -149,7 +149,7 @@ private fun VideoHeroThumbnailSurface(
                 primaryKey = entry.thumbnailMediaId,
                 fallbackKey = highResUrl,
             )
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Artwork
     val clickModifier =
         if (externalUrl != null) {
             Modifier.clickable { onWatchExternal(externalUrl) }
@@ -209,7 +209,7 @@ private fun androidx.compose.foundation.layout.BoxScope.VideoHeroOverlayBadges(d
                 modifier =
                     Modifier.align(Alignment.BottomEnd)
                         .padding(10.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RocheShapes.Pill)
                         .background(VIDEO_BADGE_SCRIM)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -325,9 +325,9 @@ internal fun ReaderUncachedPdfCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier =
-                            Modifier.clip(RoundedCornerShape(8.dp))
+                            Modifier.clip(RocheShapes.Control)
                                 .background(colors.accentBlueFilled.copy(alpha = 0.22f))
-                                .border(1.dp, colors.accentBlue, RoundedCornerShape(8.dp))
+                                .border(1.dp, colors.accentBlue, RocheShapes.Control)
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("reader_downloading_pdf_indicator"),
                     ) {

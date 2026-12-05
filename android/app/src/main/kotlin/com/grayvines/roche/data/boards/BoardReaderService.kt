@@ -219,7 +219,8 @@ internal suspend fun loadBoardItemReaderContent(
         contentHtml = extracted?.contentHtml,
         contentText = null,
         extractedTitle = extracted?.title,
-        extractedAuthor = extracted?.author,
+        extractedAuthor =
+            extracted?.authors?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: extracted?.author,
         extractedSummary = extracted?.summary,
         extractedThumbnailUrl = extracted?.thumbnailUrl,
         isSelfPost = false,

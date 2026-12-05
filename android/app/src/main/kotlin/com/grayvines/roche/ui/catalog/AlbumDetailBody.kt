@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RochePalette
+import com.grayvines.roche.ui.theme.RocheShapes
 import java.util.Locale
 
 @Suppress("LongParameterList")
@@ -175,7 +175,7 @@ internal fun AlbumHeroCoverButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Artwork
     val bitmap = rememberHighResImageBitmap(primaryKey = entry.thumbnailUrl, fallbackKey = null)
     Box(
         modifier =
@@ -242,7 +242,7 @@ private fun AlbumHeroArtistLine(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier =
-                Modifier.clip(RoundedCornerShape(6.dp))
+                Modifier.clip(RocheShapes.Small)
                     .clickable(onClick = onOpenArtist)
                     .semantics { role = Role.Button }
                     .padding(vertical = 1.dp)
