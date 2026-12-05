@@ -76,6 +76,7 @@ pub struct PollScheduler<F = HttpFeedFetcher> {
     fetcher: Arc<F>,
     media_store: Option<MediaStore>,
     video_downloader: Option<DynVideoDownloader>,
+    auto_download_videos: bool,
     download_semaphore: Arc<Semaphore>,
     semaphore: Arc<Semaphore>,
     feed_poll_locks: FeedPollLocks,
@@ -92,6 +93,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
             fetcher,
             media_store: None,
             video_downloader: None,
+            auto_download_videos: false,
             download_semaphore: Arc::new(Semaphore::new(2)),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             feed_poll_locks: FeedPollLocks::new(),
@@ -123,6 +125,12 @@ impl<F: FeedFetcher> PollScheduler<F> {
         self.media_store = Some(media_store);
         self.video_downloader = Some(video_downloader);
         self.download_semaphore = download_semaphore;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_auto_download_videos(mut self, enabled: bool) -> Self {
+        self.auto_download_videos = enabled;
         self
     }
 
@@ -287,6 +295,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
         let fetcher = Arc::clone(&self.fetcher);
         let media_store = self.media_store.clone();
         let video_downloader = self.video_downloader.clone();
+        let auto_download_videos = self.auto_download_videos;
         let download_semaphore = Arc::clone(&self.download_semaphore);
         let semaphore = Arc::clone(&self.semaphore);
         let conditional_cache = self.conditional_cache.clone();
@@ -332,6 +341,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
                     video_downloader: video_downloader.as_ref(),
                     download_semaphore: Some(&download_semaphore),
                     fetcher: fetcher.as_ref(),
+                    auto_download_videos,
                 };
                 FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
             }

@@ -5,10 +5,12 @@ package com.grayvines.roche.data.feeds
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
 import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
+import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.decodeHtmlEntities
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeChannelId
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.inferFeedTypeWireValue
@@ -22,8 +24,11 @@ import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.applyDocumentEnrichment
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
@@ -55,6 +60,7 @@ internal data class ParsedFeedCandidateItem(
     val audioUrl: String? = null,
     val duration: String? = null,
     val authors: List<String> = listOfNotNull(author?.takeIf { it.isNotBlank() }),
+    val isShort: Boolean = false,
 )
 
 internal data class ParsedFeedBatch(
@@ -110,43 +116,24 @@ internal object LocalFeedPoller {
         val syncableFeed = isSyncablePublicUrl(feed.url)
         val effectiveNodeId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
         val batch =
-            if (prefetchedBatch != null) {
-                prefetchedBatch
-            } else {
-                val xml =
-                    publicWebFetcher.fetchFeedXml(fetchUrl).getOrElse { error ->
-                        recordPollFailure(
-                            dao = dao,
-                            feed = feed,
-                            localPeerId = localPeerId,
-                            completedIso = formatUtcMillisIso(resolveNow()),
-                            errorMessage = sanitizeFeedFetchError(error),
-                            syncableFeed = syncableFeed,
-                            nodeId = effectiveNodeId,
-                            writeLock = writeLock,
-                        )
-                        return Result.failure(error)
-                    }
-                runSuspendCatching {
-                    parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
-                }
+            prefetchedBatch
+                ?: fetchAndParseFeedBatch(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        feed = feed,
+                        fetchUrl = fetchUrl,
+                        localPeerId = localPeerId,
+                        resolveNow = resolveNow,
+                        syncableFeed = syncableFeed,
+                        nodeId = effectiveNodeId,
+                        writeLock = writeLock,
+                    )
                     .getOrElse { error ->
-                        recordPollFailure(
-                            dao = dao,
-                            feed = feed,
-                            localPeerId = localPeerId,
-                            completedIso = formatUtcMillisIso(resolveNow()),
-                            errorMessage = "Feed XML parse failed",
-                            syncableFeed = syncableFeed,
-                            nodeId = effectiveNodeId,
-                            writeLock = writeLock,
-                        )
                         return Result.failure(error)
                     }
-            }
 
         val nowIso = formatUtcMillisIso(resolveNow())
-        val insertedOrUpdatedCount =
+        val upsertResult =
             persistPolledBatchLocked(
                 dao = dao,
                 writeLock = writeLock,
@@ -157,7 +144,93 @@ internal object LocalFeedPoller {
                 syncableFeed = syncableFeed,
                 nodeId = effectiveNodeId,
             )
-        return Result.success(maxOf(insertedOrUpdatedCount, batch.items.size))
+        enrichYoutubeDurationsIfNeeded(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            feed = feed,
+            newlyInsertedVideos = upsertResult.insertedVideoItems,
+            writeLock = writeLock,
+            nodeId = effectiveNodeId,
+        )
+        val eligibleCount = batch.items.count { !shouldSkipShortCandidate(feed, it) }
+        return Result.success(maxOf(upsertResult.newCount, eligibleCount))
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun fetchAndParseFeedBatch(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        feed: FeedRow,
+        fetchUrl: String,
+        localPeerId: String,
+        resolveNow: () -> Instant,
+        syncableFeed: Boolean,
+        nodeId: String,
+        writeLock: DbWriteLock,
+    ): Result<ParsedFeedBatch> {
+        val xml =
+            publicWebFetcher.fetchFeedXml(fetchUrl).getOrElse { error ->
+                recordPollFailure(
+                    dao = dao,
+                    feed = feed,
+                    localPeerId = localPeerId,
+                    completedIso = formatUtcMillisIso(resolveNow()),
+                    errorMessage = sanitizeFeedFetchError(error),
+                    syncableFeed = syncableFeed,
+                    nodeId = nodeId,
+                    writeLock = writeLock,
+                )
+                return Result.failure(error)
+            }
+        return runSuspendCatching {
+            parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
+        }
+            .onFailure {
+                recordPollFailure(
+                    dao = dao,
+                    feed = feed,
+                    localPeerId = localPeerId,
+                    completedIso = formatUtcMillisIso(resolveNow()),
+                    errorMessage = "Feed XML parse failed",
+                    syncableFeed = syncableFeed,
+                    nodeId = nodeId,
+                    writeLock = writeLock,
+                )
+            }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun enrichYoutubeDurationsIfNeeded(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        feed: FeedRow,
+        newlyInsertedVideos: List<InboxItemRow>,
+        writeLock: DbWriteLock,
+        nodeId: String,
+    ) {
+        if (!feed.feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true)) return
+        val candidates =
+            newlyInsertedVideos
+                .filter { it.duration.isNullOrBlank() && extractYoutubeVideoId(it.url) != null }
+                .sortedByDescending { it.publishedAt ?: it.createdAt }
+                .take(MAX_YT_DURATION_ENRICH_PER_POLL)
+        for (item in candidates) {
+            runSuspendCatching {
+                val html = publicWebFetcher.fetchHtml(item.url).getOrNull()
+                val duration = html?.let { extractVideoDurationFromHtml(it, item.url) }
+                if (duration != null) {
+                    writeLock.withLock {
+                        dao.applyDocumentEnrichment(
+                            DocumentEnrichmentPatch(
+                                entryId = item.id,
+                                duration = duration,
+                                nodeId = nodeId,
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     @Suppress("LongParameterList")
@@ -170,11 +243,11 @@ internal object LocalFeedPoller {
         localPeerId: String,
         syncableFeed: Boolean,
         nodeId: String,
-    ): Int =
+    ): PolledUpsertResult =
         writeLock.withWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
             if (freshFeed == null) {
-                0
+                PolledUpsertResult(newCount = 0, insertedVideoItems = emptyList())
             } else {
                 val updatedFeed =
                     buildUpdatedPolledFeed(freshFeed, batch, nowIso, localPeerId, syncableFeed)
@@ -288,8 +361,8 @@ internal object LocalFeedPoller {
         nowIso: String,
         markDirty: Boolean,
         nodeId: String,
-    ): Int =
-        upsertPolledFeedItems(
+    ): PolledUpsertResult =
+        upsertPolledFeedBatch(
             dao = dao,
             feed = feed,
             candidates = candidates,
@@ -357,20 +430,19 @@ internal object LocalFeedPoller {
     ): ParsedFeedCandidateItem? {
         val mediaGroup = entry.firstDirectChildElement(XML_TAG_GROUP)
         val audioUrl = extractAudioEnclosureUrl(entry, feedUrl, mediaGroup)
+        val alternateHref = extractAtomLink(entry, feedUrl, preferAlternate = true)
         val rawUrl = extractAtomEntryUrl(entry, feedUrl) ?: audioUrl ?: return null
-        val resolvedUrl = canonicalizeEntryUrl(rawUrl, feedType)
+        val candidateUrl = alternateHref ?: rawUrl
+        val isYoutubeEntry =
+            feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(candidateUrl)
+        val isShort = isYoutubeEntry && candidateUrl.contains("/shorts/", ignoreCase = true)
+        val resolvedUrl = resolveAtomEntryUrl(entry, rawUrl, feedType)
         val rawTitle = entry.firstDirectAtomText(XML_TAG_TITLE).orEmpty()
         val authors = extractAtomAuthors(entry)
         val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
         val publishedIso = extractElementPublishedIso(entry)
-        val rawContent =
-            entry.firstDirectChildRichContent(XML_TAG_CONTENT)
-                ?: entry.firstDirectChildRichContent("summary")
-                ?: mediaGroup?.firstDirectChildRichContent(XML_TAG_DESCRIPTION)
-        val sanitizedHtml = sanitizeCandidateHtml(rawContent, resolvedUrl)
-        val summarySource =
-            entry.firstDirectChildRichContent("summary")?.takeIf { it.isNotBlank() } ?: rawContent
-        val summaryText = summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank { rawTitle }
+        val (sanitizedHtml, summaryText) =
+            extractAtomBodyAndSummary(entry, mediaGroup, resolvedUrl, rawTitle)
         val thumbnailUrl =
             extractItunesImageHref(entry, feedUrl)
                 ?: extractAtomThumbnail(entry, mediaGroup, sanitizedHtml, feedUrl, resolvedUrl)
@@ -396,7 +468,40 @@ internal object LocalFeedPoller {
             audioUrl = effectiveAudioUrl,
             duration = duration,
             authors = authors,
+            isShort = isShort,
         )
+    }
+
+    private fun resolveAtomEntryUrl(entry: Element, rawUrl: String, feedType: String): String {
+        val isYoutube =
+            feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(rawUrl)
+        val ytVideoId =
+            if (isYoutube) {
+                extractYoutubeVideoId(rawUrl) ?: extractValidYoutubeVideoId(entry)
+            } else {
+                null
+            }
+        return ytVideoId?.let(::canonicalYoutubeWatchUrl) ?: canonicalizeEntryUrl(rawUrl, feedType)
+    }
+
+    private fun extractAtomBodyAndSummary(
+        entry: Element,
+        mediaGroup: Element?,
+        resolvedUrl: String,
+        rawTitle: String,
+    ): Pair<String?, String> {
+        val atomRich =
+            entry.firstDirectChildRichContent(XML_TAG_CONTENT)
+                ?: entry.firstDirectChildRichContent("summary")
+        val mediaDesc = mediaGroup?.firstDirectChildRichContent(XML_TAG_DESCRIPTION)
+        val rawContent = atomRich ?: mediaDesc?.let(::formatPlainDescToHtml)
+        val sanitizedHtml = sanitizeCandidateHtml(rawContent, resolvedUrl)
+        val summarySource =
+            entry.firstDirectChildRichContent("summary")?.takeIf { it.isNotBlank() }
+                ?: atomRich
+                ?: mediaDesc
+        val summaryText = summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank { rawTitle }
+        return sanitizedHtml to summaryText
     }
 
     private fun parseRssOrRdfFeed(
@@ -629,7 +734,7 @@ internal fun pickRicherString(first: String?, second: String?): String? {
 internal fun resolveCandidateContentType(feedType: String, itemUrl: String): String =
     when {
         feedType.equals("arxiv", ignoreCase = true) || isArxivUrl(itemUrl) -> "paper"
-        feedType.equals("youtube", ignoreCase = true) || isYoutubeUrl(itemUrl) -> "video"
+        feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(itemUrl) -> "video"
         isDirectAudioUrl(itemUrl) -> CONTENT_TYPE_AUDIO
         else -> "article"
     }
@@ -723,6 +828,10 @@ internal fun extractChannelArtworkUrl(channel: Element, baseUrl: String): String
 
 internal fun canonicalizeEntryUrl(rawUrl: String, feedType: String): String {
     val trimmed = rawUrl.trim()
+    val ytVideoId = extractYoutubeVideoId(trimmed)
+    if (ytVideoId != null) {
+        return canonicalYoutubeWatchUrl(ytVideoId)
+    }
     val shouldCheckArxiv =
         feedType.equals("arxiv", ignoreCase = true) ||
             trimmed.contains("arxiv.org/abs/", ignoreCase = true)
@@ -938,6 +1047,7 @@ private val EXTERNAL_ENTITY_REGEX =
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{6,32}$""")
 private const val MAX_SUMMARY_EXCERPT_CHARS = 500
 private const val MAX_FEED_ERROR_CHARS = 120
+private const val MAX_YT_DURATION_ENRICH_PER_POLL = 15
 private const val XML_TAG_TITLE = "title"
 private const val XML_TAG_DESCRIPTION = "description"
 private const val XML_TAG_CONTENT = "content"
@@ -949,6 +1059,7 @@ private const val XML_TAG_ENCLOSURE = "enclosure"
 private const val XML_TAG_IMAGE = "image"
 private const val CONTENT_TYPE_AUDIO = "audio"
 internal const val FEED_TYPE_PODCAST = "podcast"
+internal const val FEED_TYPE_YOUTUBE = "youtube"
 private const val MIME_AUDIO_PREFIX = "audio/"
 private const val MIME_IMAGE_PREFIX = "image/"
 private const val ATTR_URL = "url"

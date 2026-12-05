@@ -143,7 +143,10 @@ class ShareReceiveActivity : ComponentActivity() {
             }
         result
             .onSuccess { saved ->
-                showShareToast(appContext, formatWantToReadSuccessToast(saved.title))
+                showShareToast(
+                    appContext,
+                    formatWantToReadSuccessToast(saved.title, saved.queueTitle),
+                )
                 enqueueSyncIfConfigured(appContext, graph)
             }
             .onFailure { err ->
@@ -293,7 +296,7 @@ internal suspend fun executeInstantWantToReadSave(
     }
     saveResult
         .onSuccess { saved ->
-            showShareToast(appContext, formatWantToReadSuccessToast(saved.title))
+            showShareToast(appContext, formatWantToReadSuccessToast(saved.title, saved.queueTitle))
             enqueueSyncIfConfigured(appContext, graph)
         }
         .onFailure { err ->
@@ -302,13 +305,17 @@ internal suspend fun executeInstantWantToReadSave(
         }
 }
 
-internal fun formatWantToReadSuccessToast(savedTitle: String): String {
+internal fun formatWantToReadSuccessToast(
+    savedTitle: String,
+    queueTitle: String? = null,
+): String {
+    val label = queueTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "Want to Read"
     val clean = savedTitle.trim()
     return if (clean.isEmpty()) {
-        "Added to Want to Read"
+        "Added to $label"
     } else {
         val clipped = if (clean.length > 48) "${clean.take(47)}…" else clean
-        "Saved \"$clipped\" to Want to Read"
+        "Saved \"$clipped\" to $label"
     }
 }
 

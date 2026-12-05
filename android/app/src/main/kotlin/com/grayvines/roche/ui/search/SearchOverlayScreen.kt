@@ -80,6 +80,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
@@ -122,6 +123,7 @@ fun SearchOverlay(
     listState: LazyListState = rememberLazyListState(),
     isSearchActive: Boolean = state.isSearchOpen,
     activeAudioEntryId: String? = null,
+    onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     val focusRequester = remember { FocusRequester() }
@@ -172,6 +174,7 @@ fun SearchOverlay(
             playingEntryId = activeAudioEntryId,
             nextQueuedAudioEntryId = state.resolveNextQueuedAudioEntry(activeAudioEntryId)?.id,
             onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
             listState = listState,
         )
     }
@@ -328,6 +331,7 @@ internal fun SearchResultsBody(
     playingEntryId: String? = null,
     nextQueuedAudioEntryId: String? = null,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     val hasAnyResults =
@@ -363,6 +367,7 @@ internal fun SearchResultsBody(
             playingEntryId = playingEntryId,
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
             onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
             listState = listState,
         )
     }
@@ -382,6 +387,7 @@ private fun SearchResultsList(
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     listState: LazyListState,
 ) {
     val colors = LocalRocheColors.current
@@ -435,6 +441,7 @@ private fun SearchResultsList(
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
             dividerColor = colors.border,
             onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
     }
 }
@@ -458,6 +465,7 @@ private fun LazyListScope.searchInboxMatchItems(
     nextQueuedAudioEntryId: String?,
     dividerColor: androidx.compose.ui.graphics.Color,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     if (results.isEmpty()) return
     if (showHeader) {
@@ -473,6 +481,7 @@ private fun LazyListScope.searchInboxMatchItems(
             playingEntryId = playingEntryId,
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
             onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
         HorizontalDivider(color = dividerColor, thickness = 1.dp)
     }
@@ -826,7 +835,14 @@ private fun SearchInboxMatchRow(
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
+    val openEntry =
+        resolveInboxEntryOpenAction(
+            entry = entry,
+            onOpenReader = { onAction(MainAction.OpenReader(it)) },
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     InboxEntryRowItem(
         entry = entry,
         ultraDense = state.settings.ultraDenseRows,
@@ -835,7 +851,7 @@ private fun SearchInboxMatchRow(
         isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
         isPlayingAudio = playingEntryId == entry.id,
         isQueuedNextAudio = nextQueuedAudioEntryId == entry.id && playingEntryId != entry.id,
-        onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+        onOpen = openEntry,
         onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
         onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
         onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
@@ -853,7 +869,7 @@ private fun SearchInboxMatchRow(
             entryId = entry.id,
             snippet = matchSnippet,
             query = state.searchQuery,
-            onClick = { onAction(MainAction.OpenReader(entry.id)) },
+            onClick = openEntry,
         )
     }
 }

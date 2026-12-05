@@ -304,11 +304,16 @@ textarea {
   padding-top: 0.35rem;
 }
 
+.field-check input[type="checkbox"] {
+  cursor: pointer;
+}
+
 .field-check label {
   text-transform: none;
   letter-spacing: 0;
   font-size: 0.88rem;
   color: var(--ink);
+  cursor: pointer;
 }
 
 .rail-form {
@@ -625,6 +630,12 @@ details.editorial-panel[open] > summary {
   height: 1rem;
   background: var(--rule);
   margin: 0 0.1rem;
+}
+
+.ext-link-mark {
+  font-size: 0.78em;
+  margin-left: 0.24em;
+  color: var(--ink-faint);
 }
 
 /* Native <dialog> Modals */

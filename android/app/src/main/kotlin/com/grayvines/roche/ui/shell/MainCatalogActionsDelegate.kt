@@ -2,11 +2,13 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -242,16 +244,33 @@ internal class MainCatalogActionsDelegate(
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
         }
+        val entry =
+            host.latestEntries().firstOrNull { it.id == entryId }
+                ?: host.repository.loadInboxEntry(entryId)
+        val isVideo = entry != null && isVideoEntryForQueue(entry)
         runSuspendCatching {
-            host.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, entryId)
+            if (isVideo) {
+                val queued =
+                    host.repository.catalog.wantExistingEntry(
+                        entryId = entryId,
+                        overrideKind = EntryKind.VIDEO,
+                    )
+                queued?.second ?: "Want: Videos"
+            } else {
+                host.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, entryId)
+                DEFAULT_QUEUE_LABEL
+            }
         }
-            .onSuccess { host.showStatusMessage("Added to $DEFAULT_QUEUE_LABEL") }
+            .onSuccess { queueLabel -> host.showStatusMessage("Added to $queueLabel") }
             .onFailure { err ->
                 host.showStatusMessage(
                     "Could not add to $DEFAULT_QUEUE_LABEL (${err.message ?: "error"})"
                 )
             }
     }
+
+    private fun isVideoEntryForQueue(entry: InboxEntry): Boolean =
+        entry.isVideo || extractYoutubeVideoId(entry.url) != null
 
     private suspend fun removeFromWantQueuesWithUndo(
         collectionIds: List<String>,

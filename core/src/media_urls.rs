@@ -123,8 +123,7 @@ pub fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
     Url::parse(&format!("https://arxiv.org/pdf/{arxiv_id}.pdf")).ok()
 }
 
-#[must_use]
-pub fn is_youtube_host(host: Option<&str>) -> bool {
+fn is_youtube_web_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube.com")
@@ -134,21 +133,29 @@ pub fn is_youtube_host(host: Option<&str>) -> bool {
     })
 }
 
-fn is_youtu_be_host(host: Option<&str>) -> bool {
+#[must_use]
+pub fn is_youtu_be_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtu.be") || trimmed.eq_ignore_ascii_case("www.youtu.be")
     })
 }
 
+/// Returns `true` for canonical `YouTube` hosts (`youtube.com`, `www.youtube.com`,
+/// `m.youtube.com`, `music.youtube.com`) as well as `youtu.be` / `www.youtu.be` short links.
+#[must_use]
+pub fn is_youtube_host(host: Option<&str>) -> bool {
+    is_youtube_web_host(host) || is_youtu_be_host(host)
+}
+
 #[must_use]
 pub fn is_youtube_url(url: &Url) -> bool {
-    is_youtube_host(url.host_str()) || is_youtu_be_host(url.host_str())
+    is_youtube_host(url.host_str())
 }
 
 #[must_use]
 pub fn is_youtube_feed_url(url: &Url) -> bool {
-    is_youtube_host(url.host_str()) && url.path() == "/feeds/videos.xml"
+    is_youtube_web_host(url.host_str()) && url.path() == "/feeds/videos.xml"
 }
 
 #[must_use]
@@ -156,6 +163,18 @@ pub fn is_valid_youtube_channel_id(candidate: &str) -> bool {
     candidate.len() == 24
         && candidate.starts_with("UC")
         && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validates a bare `YouTube` `@handle` (e.g. `"@3Blue1Brown"`), rejecting empty handles,
+/// whitespace, and path/query/delimiter characters.
+#[must_use]
+pub fn is_valid_youtube_handle(candidate: &str) -> bool {
+    let Some(name) = candidate.strip_prefix('@') else {
+        return false;
+    };
+    let char_count = name.chars().count();
+    (1..=64).contains(&char_count)
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 #[must_use]
@@ -174,7 +193,7 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
     }
 
     let parsed = Url::parse(trimmed).ok()?;
-    if !is_youtube_host(parsed.host_str()) {
+    if !is_youtube_web_host(parsed.host_str()) {
         return None;
     }
 
@@ -204,7 +223,7 @@ pub fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
 #[must_use]
 pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
     let host = url.host_str()?;
-    if is_youtube_host(Some(host)) {
+    if is_youtube_web_host(Some(host)) {
         if url.path() == "/watch" {
             for (key, value) in url.query_pairs() {
                 if key == "v" && is_valid_youtube_video_id(&value) {
@@ -213,7 +232,7 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
             }
         } else if let Some(mut segments) = url.path_segments()
             && let Some(prefix) = segments.next()
-            && matches!(prefix, "shorts" | "embed" | "v")
+            && matches!(prefix, "shorts" | "embed" | "v" | "live")
             && let Some(candidate) = segments.next()
             && is_valid_youtube_video_id(candidate)
         {
@@ -301,5 +320,57 @@ mod tests {
         assert_eq!(canonical_arxiv_abstract_url(&arxiv_html), None);
         let ftp_arxiv = Url::parse("ftp://arxiv.org/pdf/2301.07041.pdf").expect("valid url");
         assert_eq!(canonical_arxiv_abstract_url(&ftp_arxiv), None);
+    }
+
+    #[test]
+    fn test_youtube_host_video_id_and_handle_helpers() {
+        for host in [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtu.be",
+            "www.youtu.be",
+            "youtu.be.",
+        ] {
+            assert!(is_youtube_host(Some(host)), "expected youtube host for {host}");
+        }
+        assert!(!is_youtube_host(Some("notyoutube.com")));
+        assert!(!is_youtube_host(Some("evil-youtu.be")));
+        assert!(!is_youtube_feed_url(
+            &Url::parse("https://youtu.be/feeds/videos.xml?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA")
+                .expect("valid url")
+        ));
+
+        for raw in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/v/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ?si=abc",
+            "https://youtu.be/dQw4w9WgXcQ?t=42",
+            "https://www.youtu.be/dQw4w9WgXcQ",
+        ] {
+            let parsed = Url::parse(raw).expect("valid url");
+            assert_eq!(
+                extract_youtube_video_id(&parsed).as_deref(),
+                Some("dQw4w9WgXcQ"),
+                "raw={raw}"
+            );
+            assert_eq!(
+                canonical_youtube_watch_url(&parsed).as_ref().map(Url::as_str),
+                Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                "raw={raw}"
+            );
+        }
+
+        assert!(is_valid_youtube_handle("@3Blue1Brown"));
+        assert!(is_valid_youtube_handle("@channel_name-1.2"));
+        assert!(!is_valid_youtube_handle("3Blue1Brown"));
+        assert!(!is_valid_youtube_handle("@"));
+        assert!(!is_valid_youtube_handle("@bad handle"));
+        assert!(!is_valid_youtube_handle("@bad/handle"));
+        assert!(!is_valid_youtube_handle("@bad?x=1"));
+        assert!(!is_valid_youtube_handle("@bad#frag"));
     }
 }

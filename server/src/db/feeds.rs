@@ -14,7 +14,10 @@ use super::{
 };
 use crate::{
     domain::OpmlOutline,
-    util::{clock::now_utc, media_urls::extract_arxiv_id},
+    util::{
+        clock::now_utc,
+        media_urls::{extract_arxiv_id, extract_youtube_channel_id},
+    },
 };
 
 /// Read-only feed subscription projection over the unified `entries` + `collection_specs`
@@ -27,6 +30,8 @@ pub struct Feed {
     pub url: Url,
     pub title: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
     pub language: Option<String>,
     pub poll_interval: i64,
     pub last_polled: Option<DateTime<Utc>>,
@@ -38,6 +43,8 @@ pub struct Feed {
     #[serde(default)]
     pub consecutive_failures: i64,
     pub is_active: bool,
+    #[serde(default)]
+    pub include_shorts: bool,
     pub created_at: DateTime<Utc>,
     pub unread_count: i64,
 }
@@ -50,6 +57,7 @@ macro_rules! feed_select_sql {
        fs.feed_url AS url,
        fs.feed_title AS title,
        e.summary AS description,
+       e.thumbnail_url,
        fs.language,
        fs.poll_interval,
        fs.last_polled_at AS last_polled,
@@ -58,6 +66,7 @@ macro_rules! feed_select_sql {
        fs.last_error_by,
        fs.consecutive_failures,
        fs.is_active,
+       fs.include_shorts,
        e.created_at,
        (SELECT COUNT(*)
         FROM collection_entries ce
@@ -83,6 +92,7 @@ const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.feed_url AS url,
        fs.feed_title AS title,
        e.summary AS description,
+       e.thumbnail_url,
        fs.language,
        fs.poll_interval,
        fs.last_polled_at AS last_polled,
@@ -91,6 +101,7 @@ const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.last_error_by,
        fs.consecutive_failures,
        fs.is_active,
+       fs.include_shorts,
        e.created_at,
        COALESCE(uc.unread_count, 0) AS unread_count
 FROM feed_sources fs
@@ -115,6 +126,7 @@ const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.feed_url AS url,
        fs.feed_title AS title,
        e.summary AS description,
+       e.thumbnail_url,
        fs.language,
        fs.poll_interval,
        fs.last_polled_at AS last_polled,
@@ -123,6 +135,7 @@ const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.last_error_by,
        fs.consecutive_failures,
        fs.is_active,
+       fs.include_shorts,
        e.created_at,
        0 AS unread_count
 FROM feed_sources fs
@@ -136,6 +149,7 @@ struct RawFeedRow {
     url: String,
     title: Option<String>,
     description: Option<String>,
+    thumbnail_url: Option<String>,
     language: Option<String>,
     poll_interval: i64,
     last_polled: Option<DateTime<Utc>>,
@@ -144,6 +158,7 @@ struct RawFeedRow {
     last_error_by: Option<String>,
     consecutive_failures: i64,
     is_active: bool,
+    include_shorts: bool,
     created_at: DateTime<Utc>,
     unread_count: i64,
 }
@@ -164,6 +179,7 @@ impl TryFrom<RawFeedRow> for Feed {
             url,
             title: raw.title,
             description: raw.description,
+            thumbnail_url: raw.thumbnail_url,
             language: raw.language,
             poll_interval: raw.poll_interval,
             last_polled: raw.last_polled,
@@ -172,6 +188,7 @@ impl TryFrom<RawFeedRow> for Feed {
             last_error_by: raw.last_error_by,
             consecutive_failures,
             is_active: raw.is_active,
+            include_shorts: raw.include_shorts,
             created_at: raw.created_at,
             unread_count: raw.unread_count,
         })
@@ -249,9 +266,11 @@ pub(super) struct NewFeedRow<'a> {
     pub feed_type: FeedType,
     pub title: Option<&'a str>,
     pub description: Option<&'a str>,
+    pub thumbnail_url: Option<&'a str>,
     pub language: Option<&'a str>,
     pub poll_interval: i64,
     pub is_active: bool,
+    pub include_shorts: bool,
     pub last_polled: Option<DateTime<Utc>>,
     pub last_polled_by: Option<&'a str>,
     pub last_error: Option<&'a str>,
@@ -307,7 +326,7 @@ impl<'a> FeedRepo<'a> {
         self.create_with_interval(feed_type, url, title, description, 30).await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
         url_str: &str,
@@ -315,6 +334,8 @@ impl<'a> FeedRepo<'a> {
         requested_feed_type: Option<FeedType>,
         title: Option<&str>,
         description: Option<&str>,
+        include_shorts: Option<bool>,
+        thumbnail_url: Option<&str>,
         prefer_incoming_title: bool,
         now: DateTime<Utc>,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
@@ -337,6 +358,13 @@ impl<'a> FeedRepo<'a> {
             _ => existing_type,
         };
         let target_kind = entry_kind_for_feed_type(target_type);
+        let yt_channel_id = (target_type == FeedType::Youtube)
+            .then(|| extract_youtube_channel_id(url_str))
+            .flatten();
+        let yt_channel_url =
+            yt_channel_id.as_deref().map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+        let yt_url_match_key =
+            yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
 
         let feed_hlc = tx.next_hlc().await?;
         let feed_sql = if prefer_incoming_title {
@@ -344,6 +372,7 @@ impl<'a> FeedRepo<'a> {
              SET is_active = 1,
                  source_type = ?,
                  feed_title = COALESCE(?, feed_title),
+                 include_shorts = COALESCE(?, include_shorts),
                  consecutive_failures = 0,
                  last_error = NULL,
                  last_error_by = NULL,
@@ -354,6 +383,7 @@ impl<'a> FeedRepo<'a> {
              SET is_active = 1,
                  source_type = ?,
                  feed_title = COALESCE(feed_title, ?),
+                 include_shorts = COALESCE(?, include_shorts),
                  consecutive_failures = 0,
                  last_error = NULL,
                  last_error_by = NULL,
@@ -363,6 +393,7 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(feed_sql)
             .bind(target_type)
             .bind(title)
+            .bind(include_shorts)
             .bind(&feed_hlc)
             .bind(&existing_id)
             .execute(tx.conn())
@@ -375,6 +406,9 @@ impl<'a> FeedRepo<'a> {
                  SET kind = ?,
                      title = COALESCE(?, title),
                      summary = COALESCE(?, summary),
+                     url = COALESCE(?, url),
+                     url_match_key = COALESCE(?, url_match_key),
+                     thumbnail_url = COALESCE(?, thumbnail_url),
                      updated_at = ?,
                      hlc = ?
                  WHERE id = ?",
@@ -382,6 +416,9 @@ impl<'a> FeedRepo<'a> {
             .bind(target_kind)
             .bind(title)
             .bind(description)
+            .bind(yt_channel_url.as_deref())
+            .bind(yt_url_match_key.as_deref())
+            .bind(thumbnail_url)
             .bind(now)
             .bind(&entry_hlc)
             .bind(&existing_id)
@@ -392,17 +429,28 @@ impl<'a> FeedRepo<'a> {
                 "UPDATE entries
                  SET kind = ?,
                      title = COALESCE((SELECT feed_title FROM feed_sources WHERE collection_id = ?), title),
+                     url = COALESCE(?, url),
+                     url_match_key = COALESCE(?, url_match_key),
+                     thumbnail_url = COALESCE(?, thumbnail_url),
                      updated_at = ?,
                      hlc = ?
                  WHERE id = ?",
             )
             .bind(target_kind)
             .bind(&existing_id)
+            .bind(yt_channel_url.as_deref())
+            .bind(yt_url_match_key.as_deref())
+            .bind(thumbnail_url)
             .bind(now)
             .bind(&entry_hlc)
             .bind(&existing_id)
             .execute(tx.conn())
             .await?;
+        }
+
+        if let Some(cid) = yt_channel_id {
+            entries_core::upsert_entry_identifier_in_tx(tx.conn(), &existing_id, "youtube", &cid)
+                .await?;
         }
 
         if target_type != existing_type {
@@ -430,6 +478,21 @@ impl<'a> FeedRepo<'a> {
         description: Option<&str>,
         poll_interval: i64,
     ) -> Result<Feed> {
+        self.create_with_options(feed_type, url, title, description, poll_interval, false, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_with_options(
+        &self,
+        feed_type: FeedType,
+        url: &Url,
+        title: Option<&str>,
+        description: Option<&str>,
+        poll_interval: i64,
+        include_shorts: bool,
+        thumbnail_url: Option<&str>,
+    ) -> Result<Feed> {
         let url_str = url.as_str();
         let id = deterministic_feed_id(url_str);
         let nat_key = feed_natural_key(url_str);
@@ -446,6 +509,8 @@ impl<'a> FeedRepo<'a> {
             Some(feed_type),
             title,
             description,
+            Some(include_shorts),
+            thumbnail_url,
             true,
             now,
         )
@@ -487,9 +552,11 @@ impl<'a> FeedRepo<'a> {
                 feed_type,
                 title,
                 description,
+                thumbnail_url,
                 language: None,
                 poll_interval,
                 is_active: true,
+                include_shorts,
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -505,12 +572,15 @@ impl<'a> FeedRepo<'a> {
 
         tx.commit().await?;
 
+        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
+
         Ok(Feed {
             id,
             feed_type,
             url: url.clone(),
             title: title.map(String::from),
             description: description.map(String::from),
+            thumbnail_url: clean_thumb.map(String::from),
             language: None,
             poll_interval,
             last_polled: None,
@@ -519,6 +589,7 @@ impl<'a> FeedRepo<'a> {
             last_error_by: None,
             consecutive_failures: 0,
             is_active: true,
+            include_shorts,
             created_at: now,
             unread_count: 0,
         })
@@ -534,6 +605,14 @@ impl<'a> FeedRepo<'a> {
         let nat_key = feed_natural_key(row.feed_url);
         let norm_failures =
             normalize_consecutive_failures(row.last_error, row.consecutive_failures);
+        let yt_channel_id = (row.feed_type == FeedType::Youtube)
+            .then(|| extract_youtube_channel_id(row.feed_url))
+            .flatten();
+        let entry_url =
+            yt_channel_id.as_deref().map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+        let url_match_key =
+            entry_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
+        let clean_thumb = row.thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
         let entry_hlc = match row.entry_hlc {
             Some(h) if !h.is_empty() => h.to_owned(),
             _ => tx.next_hlc().await?,
@@ -544,12 +623,16 @@ impl<'a> FeedRepo<'a> {
         };
 
         sqlx::query(
-            "INSERT INTO entries (id, kind, title, summary, created_at, updated_at, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO entries
+             (id, kind, title, url, url_match_key, summary, thumbnail_url, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                  kind = excluded.kind,
                  title = excluded.title,
+                 url = COALESCE(excluded.url, entries.url),
+                 url_match_key = COALESCE(excluded.url_match_key, entries.url_match_key),
                  summary = COALESCE(excluded.summary, entries.summary),
+                 thumbnail_url = COALESCE(excluded.thumbnail_url, entries.thumbnail_url),
                  created_at = excluded.created_at,
                  updated_at = excluded.updated_at,
                  hlc = excluded.hlc",
@@ -557,7 +640,10 @@ impl<'a> FeedRepo<'a> {
         .bind(row.id)
         .bind(entry_kind)
         .bind(entry_title)
+        .bind(entry_url.as_deref())
+        .bind(url_match_key.as_deref())
         .bind(row.description)
+        .bind(clean_thumb)
         .bind(row.created_at)
         .bind(row.updated_at)
         .bind(&entry_hlc)
@@ -578,9 +664,9 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(
             "INSERT OR IGNORE INTO feed_sources
              (collection_id, feed_url, source_type, feed_title, language, poll_interval,
-              is_active, last_polled_at, last_polled_by, last_error, last_error_by,
+              is_active, include_shorts, last_polled_at, last_polled_by, last_error, last_error_by,
               consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
@@ -589,6 +675,7 @@ impl<'a> FeedRepo<'a> {
         .bind(row.language)
         .bind(row.poll_interval)
         .bind(row.is_active)
+        .bind(row.include_shorts)
         .bind(row.last_polled)
         .bind(row.last_polled_by)
         .bind(row.last_error)
@@ -600,6 +687,9 @@ impl<'a> FeedRepo<'a> {
 
         entries_core::upsert_entry_identifier_in_tx(tx.conn(), row.id, "feed_url", &nat_key)
             .await?;
+        if let Some(cid) = yt_channel_id {
+            entries_core::upsert_entry_identifier_in_tx(tx.conn(), row.id, "youtube", &cid).await?;
+        }
 
         SyncRepo::record_activity(
             tx.conn(),
@@ -652,6 +742,8 @@ impl<'a> FeedRepo<'a> {
             (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast),
             clean_title,
             None,
+            None,
+            None,
             false,
             now,
         )
@@ -689,9 +781,11 @@ impl<'a> FeedRepo<'a> {
                 feed_type: outline.feed_type,
                 title: clean_title,
                 description: None,
+                thumbnail_url: None,
                 language: None,
                 poll_interval: default_interval,
                 is_active: true,
+                include_shorts: false,
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -711,6 +805,7 @@ impl<'a> FeedRepo<'a> {
             url: outline.xml_url,
             title: clean_title.map(String::from),
             description: None,
+            thumbnail_url: None,
             language: None,
             poll_interval: default_interval,
             last_polled: None,
@@ -719,6 +814,7 @@ impl<'a> FeedRepo<'a> {
             last_error_by: None,
             consecutive_failures: 0,
             is_active: true,
+            include_shorts: false,
             created_at: now,
             unread_count: 0,
         }))
@@ -748,7 +844,6 @@ impl<'a> FeedRepo<'a> {
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub async fn update(
         &self,
         id: &str,
@@ -758,11 +853,30 @@ impl<'a> FeedRepo<'a> {
         feed_type: Option<FeedType>,
         url: Option<&Url>,
     ) -> Result<bool> {
+        self.update_with_options(id, title, poll_interval, is_active, feed_type, url, None, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn update_with_options(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        poll_interval: Option<i64>,
+        is_active: Option<bool>,
+        feed_type: Option<FeedType>,
+        url: Option<&Url>,
+        include_shorts: Option<bool>,
+        thumbnail_url: Option<&str>,
+    ) -> Result<bool> {
+        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
         if title.is_none()
             && poll_interval.is_none()
             && is_active.is_none()
             && feed_type.is_none()
             && url.is_none()
+            && include_shorts.is_none()
+            && clean_thumb.is_none()
         {
             return Ok(self.get(id).await?.is_some());
         }
@@ -781,6 +895,7 @@ impl<'a> FeedRepo<'a> {
         };
 
         let mut current_feed_url = existing_feed_url.clone();
+        let mut url_changed = false;
         let mut mutated = false;
         let feed_hlc = tx.next_hlc().await?;
 
@@ -838,30 +953,94 @@ impl<'a> FeedRepo<'a> {
                 )
                 .await?;
 
+                let effective_type = feed_type.unwrap_or(existing_type);
+                let yt_channel_id = (effective_type == FeedType::Youtube)
+                    .then(|| extract_youtube_channel_id(new_url_str))
+                    .flatten();
+                let yt_channel_url = yt_channel_id
+                    .as_deref()
+                    .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+                let yt_url_match_key = yt_channel_url
+                    .as_deref()
+                    .and_then(roche_core::identity::canonicalize_url_match_key);
+                let clear_yt_channel_fields =
+                    effective_type == FeedType::Youtube && yt_channel_id.is_none();
+                if let Some(cid) = yt_channel_id {
+                    entries_core::replace_entry_identifier_in_tx(tx.conn(), id, "youtube", &cid)
+                        .await?;
+                } else if clear_yt_channel_fields {
+                    sqlx::query(
+                        "DELETE FROM entry_identifiers WHERE scheme = 'youtube' AND entry_id = ?",
+                    )
+                    .bind(id)
+                    .execute(tx.conn())
+                    .await?;
+                }
+
                 let entry_hlc = tx.next_hlc().await?;
                 if title.is_none()
                     && existing_feed_title.as_deref().map(str::trim).is_none_or(str::is_empty)
                 {
                     sqlx::query(
-                        "UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?",
+                        "UPDATE entries
+                         SET title = ?,
+                             url = CASE WHEN ? THEN NULL ELSE COALESCE(?, url) END,
+                             url_match_key = CASE WHEN ? THEN NULL ELSE COALESCE(?, url_match_key) END,
+                             thumbnail_url = ?,
+                             updated_at = ?,
+                             hlc = ?
+                         WHERE id = ?",
                     )
                     .bind(new_url_str)
+                    .bind(clear_yt_channel_fields)
+                    .bind(yt_channel_url.as_deref())
+                    .bind(clear_yt_channel_fields)
+                    .bind(yt_url_match_key.as_deref())
+                    .bind(clean_thumb)
                     .bind(now)
                     .bind(&entry_hlc)
                     .bind(id)
                     .execute(tx.conn())
                     .await?;
                 } else {
-                    sqlx::query("UPDATE entries SET updated_at = ?, hlc = ? WHERE id = ?")
-                        .bind(now)
-                        .bind(&entry_hlc)
-                        .bind(id)
-                        .execute(tx.conn())
-                        .await?;
+                    sqlx::query(
+                        "UPDATE entries
+                         SET url = CASE WHEN ? THEN NULL ELSE COALESCE(?, url) END,
+                             url_match_key = CASE WHEN ? THEN NULL ELSE COALESCE(?, url_match_key) END,
+                             thumbnail_url = ?,
+                             updated_at = ?,
+                             hlc = ?
+                         WHERE id = ?",
+                    )
+                    .bind(clear_yt_channel_fields)
+                    .bind(yt_channel_url.as_deref())
+                    .bind(clear_yt_channel_fields)
+                    .bind(yt_url_match_key.as_deref())
+                    .bind(clean_thumb)
+                    .bind(now)
+                    .bind(&entry_hlc)
+                    .bind(id)
+                    .execute(tx.conn())
+                    .await?;
                 }
                 current_feed_url = new_url_str.to_owned();
+                url_changed = true;
                 mutated = true;
             }
+        }
+
+        if !url_changed && let Some(thumb) = clean_thumb {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "UPDATE entries SET thumbnail_url = ?, updated_at = ?, hlc = ? WHERE id = ?",
+            )
+            .bind(thumb)
+            .bind(now)
+            .bind(&entry_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
+            mutated = true;
         }
 
         if let Some(t) = title {
@@ -887,6 +1066,17 @@ impl<'a> FeedRepo<'a> {
                 "UPDATE feed_sources SET poll_interval = ?, hlc = ? WHERE collection_id = ?",
             )
             .bind(interval)
+            .bind(&feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
+            mutated = true;
+        }
+        if let Some(shorts) = include_shorts {
+            sqlx::query(
+                "UPDATE feed_sources SET include_shorts = ?, hlc = ? WHERE collection_id = ?",
+            )
+            .bind(shorts)
             .bind(&feed_hlc)
             .bind(id)
             .execute(tx.conn())
@@ -2713,5 +2903,104 @@ mod tests {
         let manual_after = db.items().get(&manual.id).await.unwrap().unwrap();
         assert_eq!(manual_after.inbox_state, crate::db::InboxState::Unread);
         assert!(manual_after.read_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist_clears_channel_metadata()
+     {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let first_channel_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCAAAAAAAAAAAAAAAAAAAAAA",
+        )
+        .unwrap();
+        let second_channel_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCBBBBBBBBBBBBBBBBBBBBBB",
+        )
+        .unwrap();
+        let playlist_url =
+            Url::parse("https://www.youtube.com/feeds/videos.xml?playlist_id=PL1234567890abcdef")
+                .unwrap();
+        let avatar_a = "https://yt3.googleusercontent.com/ytc/avatar-a=s900";
+
+        let created = db
+            .feeds()
+            .create_with_options(
+                FeedType::Youtube,
+                &first_channel_url,
+                Some("Channel A"),
+                None,
+                30,
+                false,
+                Some(avatar_a),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.thumbnail_url.as_deref(), Some(avatar_a));
+
+        let fetched = db.feeds().get(&created.id).await.unwrap().unwrap();
+        assert_eq!(fetched.thumbnail_url.as_deref(), Some(avatar_a));
+
+        let listed = db.feeds().list().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].thumbnail_url.as_deref(), Some(avatar_a));
+
+        let active = db.feeds().get_active_for_cooperative_polling().await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].thumbnail_url.as_deref(), Some(avatar_a));
+
+        // Switching to another channel without a new avatar must clear stale `thumbnail_url`
+        let updated = db
+            .feeds()
+            .update_with_options(
+                &created.id,
+                None,
+                None,
+                None,
+                None,
+                Some(&second_channel_url),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(updated);
+        let after_chan_b = db.feeds().get(&created.id).await.unwrap().unwrap();
+        assert_eq!(after_chan_b.thumbnail_url, None);
+        let detail_b = db.catalog().get_entry_detail(&created.id).await.unwrap().unwrap();
+        assert_eq!(detail_b.entry.thumbnail_url, None);
+        assert_eq!(
+            detail_b.entry.url.as_deref(),
+            Some("https://www.youtube.com/channel/UCBBBBBBBBBBBBBBBBBBBBBB")
+        );
+        assert_eq!(detail_b.entry.identifier("youtube"), Some("UCBBBBBBBBBBBBBBBBBBBBBB"));
+
+        // Switching to a YouTube playlist URL must clear stale channel `url`, `url_match_key`,
+        // `youtube` identifier, and `thumbnail_url`
+        let updated_pl = db
+            .feeds()
+            .update_with_options(
+                &created.id,
+                None,
+                None,
+                None,
+                None,
+                Some(&playlist_url),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(updated_pl);
+        let detail_pl = db.catalog().get_entry_detail(&created.id).await.unwrap().unwrap();
+        assert_eq!(detail_pl.entry.url, None);
+        assert_eq!(detail_pl.entry.thumbnail_url, None);
+        assert_eq!(detail_pl.entry.identifier("youtube"), None);
+        let match_key: Option<String> =
+            sqlx::query_scalar("SELECT url_match_key FROM entries WHERE id = ?")
+                .bind(&created.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(match_key, None);
     }
 }

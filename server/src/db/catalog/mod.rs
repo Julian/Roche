@@ -17,6 +17,7 @@ mod song_dedup;
 mod tests;
 
 pub use collections::derive_manual_collection_slug_and_id;
+pub use consumption::remove_from_want_queues_in_tx;
 pub use models::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
     BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,

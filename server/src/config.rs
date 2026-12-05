@@ -155,6 +155,8 @@ pub struct MediaConfig {
     pub download_dir: PathBuf,
     pub max_concurrent_downloads: usize,
     pub max_video_size_mb: u64,
+    #[serde(default)]
+    pub auto_download_videos: bool,
 }
 
 impl Default for MediaConfig {
@@ -164,6 +166,7 @@ impl Default for MediaConfig {
             download_dir: PathBuf::from("./data/media/downloads"),
             max_concurrent_downloads: 2,
             max_video_size_mb: 500,
+            auto_download_videos: false,
         }
     }
 }
@@ -362,6 +365,9 @@ impl Config {
                 "media.max_concurrent_downloads".into()
             }
             "max_video_size_mb" | "media_max_video_size_mb" => "media.max_video_size_mb".into(),
+            "auto_download_videos" | "media_auto_download_videos" => {
+                "media.auto_download_videos".into()
+            }
             "op_log_prune_after" | "sync_op_log_prune_after" => "sync.op_log_prune_after".into(),
             "pairing_code_ttl" | "auth_pairing_code_ttl" => "auth.pairing_code_ttl".into(),
             "token_length" | "auth_token_length" => "auth.token_length".into(),

@@ -1409,7 +1409,7 @@ class RocheCatalogAndSyncTest {
         val rssNarratedItem = rssNarratedBatch.items.single()
         assertEquals("article", rssNarratedItem.contentType)
         assertEquals("https://pod.example.com/ep9.mp3", rssNarratedItem.audioUrl)
-        assertEquals("65:30", rssNarratedItem.duration)
+        assertEquals("1:05:30", rssNarratedItem.duration)
         assertEquals("https://pod.example.com/ep9-art.jpg", rssNarratedItem.thumbnailUrl)
         assertEquals("Linus & Friends", rssNarratedItem.author)
 
@@ -1422,7 +1422,7 @@ class RocheCatalogAndSyncTest {
         val podItem = podBatch.items.single()
         assertEquals("audio", podItem.contentType)
         assertEquals("https://pod.example.com/ep9.mp3", podItem.audioUrl)
-        assertEquals("65:30", podItem.duration)
+        assertEquals("1:05:30", podItem.duration)
         assertEquals("https://pod.example.com/ep9-art.jpg", podItem.thumbnailUrl)
         assertEquals("Linus & Friends", podItem.author)
 

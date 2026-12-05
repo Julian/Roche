@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use super::*;
+use crate::db::WANT_TO_READ_COLLECTION_ID;
 use crate::db::{
     ActivityAction, ActivityEntityType, ArchiveBatchScope, ConsumptionStatus, ContentType, Db,
     FeedType, ItemStatus, MediaType, ReadAtPatch,
@@ -955,4 +956,87 @@ async fn test_list_filtered_sort_by_added_at() {
         .await
         .unwrap();
     assert_eq!(fallback.len(), 2);
+}
+
+#[tokio::test]
+async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    // 1. Fresh DB: add_collection_entry("want:videos", ...) creates want:videos automatically
+    let manual_vid_entry = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Video),
+            title: "Catalog Video".to_owned(),
+            url: Some("https://www.youtube.com/watch?v=catVid00001".to_owned()),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry("want:videos", &manual_vid_entry.id, None).await.unwrap();
+    let wv = db.catalog().get_collection_summary("want:videos").await.unwrap();
+    assert_eq!(wv.member_count, 1);
+
+    // 2. save_manual_input_with_tags for ContentType::Video attaches to want:videos (NOT want:read)
+    let vid_url = Url::parse("https://www.youtube.com/watch?v=savedVid002").unwrap();
+    let (saved_vid, _) = items
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &vid_url,
+            title: "Saved Lecture",
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Video,
+            tags: &[],
+        })
+        .await
+        .unwrap();
+    assert!(saved_vid.in_want_to_read);
+    assert_eq!(saved_vid.status, ItemStatus::Unread);
+    assert_eq!(
+        db.catalog().get_collection_summary(WANT_TO_READ_COLLECTION_ID).await.unwrap().member_count,
+        0
+    );
+    assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 2);
+
+    // 3. Video in want:videos stays Unread even with read_at set, and appears in ItemStatusFilter::Unread
+    assert!(
+        items
+            .update(&saved_vid.id, None, None, None, ReadAtPatch::MarkRead(Utc::now()))
+            .await
+            .unwrap()
+    );
+    let read_vid = items.get(&saved_vid.id).await.unwrap().unwrap();
+    assert!(read_vid.in_want_to_read);
+    assert_eq!(read_vid.status, ItemStatus::Unread);
+    let unread_list = items
+        .list_filtered(&ItemFilter { status: Some(ItemStatusFilter::Unread), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(unread_list.iter().any(|i| i.id == saved_vid.id));
+
+    // 4. Dismiss removes from want:videos; unarchive re-adds to want:videos; log_consumption removes from want:videos
+    assert!(items.dismiss(&saved_vid.id).await.unwrap());
+    let dismissed = items.get(&saved_vid.id).await.unwrap().unwrap();
+    assert!(!dismissed.in_want_to_read);
+    assert_eq!(dismissed.status, ItemStatus::Archived);
+    assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 1);
+
+    assert!(items.unarchive(&saved_vid.id).await.unwrap());
+    let restored = items.get(&saved_vid.id).await.unwrap().unwrap();
+    assert!(restored.in_want_to_read);
+    assert_eq!(restored.status, ItemStatus::Unread);
+    assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 2);
+
+    let _ = db
+        .catalog()
+        .log_consumption(&saved_vid.id, crate::domain::ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    let consumed = items.get(&saved_vid.id).await.unwrap().unwrap();
+    assert!(!consumed.in_want_to_read);
+    assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 1);
 }

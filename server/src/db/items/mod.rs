@@ -15,10 +15,12 @@ mod tests;
 #[allow(unused_imports)]
 pub use fts::SearchTerm;
 
-pub use super::entries_core::{IS_FEED_INBOX_ITEM_SQL, IS_LIVE_ITEM_SQL};
+pub use super::entries_core::{
+    IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
+};
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
-    ItemStatusFilter, STARRED_COLLECTION_ID, SortOrder, WANT_TO_READ_COLLECTION_ID, WriteLock,
+    ItemStatusFilter, STARRED_COLLECTION_ID, SortOrder, WriteLock,
     entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
 
@@ -75,11 +77,18 @@ pub(super) fn push_item_select_projection(
            WHEN es.inbox_state = 'dismissed' THEN 'archived'
            WHEN COALESCE(es.inbox_state, 'none') = 'none'
                 AND es.read_at IS NOT NULL
-                AND ce_wtr.entry_id IS NULL THEN 'archived'
+                AND NOT ",
+    )
+    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+    .push(
+        " THEN 'archived'
            ELSE 'unread'
        END AS status,
-       COALESCE(es.inbox_state, 'none') AS inbox_state,
-       (ce_wtr.entry_id IS NOT NULL) AS in_want_to_read,
+       COALESCE(es.inbox_state, 'none') AS inbox_state, ",
+    )
+    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+    .push(
+        " AS in_want_to_read,
        (ce_fav.entry_id IS NOT NULL) AS is_favorite,
        EXISTS (
            SELECT 1 FROM consumption_log cl_fin
@@ -133,10 +142,8 @@ LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (
     ORDER BY ce_f.added_at ASC, ce_f.collection_id ASC
     LIMIT 1
 )
-LEFT JOIN collection_entries ce_wtr ON ce_wtr.collection_id = ",
+LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ",
     )
-    .push_bind(WANT_TO_READ_COLLECTION_ID)
-    .push(" AND ce_wtr.entry_id = i.id LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ")
     .push_bind(STARRED_COLLECTION_ID)
     .push(" AND ce_fav.entry_id = i.id");
 }

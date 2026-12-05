@@ -133,10 +133,14 @@ impl<'a> ItemService<'a> {
         arxiv_id: Option<&str>,
         has_explicit_title: bool,
     ) {
+        let is_youtube_video = content_type == ContentType::Video
+            && crate::util::media_urls::extract_youtube_video_id(item_url).is_some();
         let html_policy = if arxiv_id.is_some() {
             HtmlEnrichPolicy::Skip
         } else if content_type == ContentType::Article {
             HtmlEnrichPolicy::FullSnapshot
+        } else if is_youtube_video {
+            HtmlEnrichPolicy::VideoMetadata
         } else if !has_explicit_title
             && !matches!(content_type, ContentType::Pdf | ContentType::Audio)
         {
@@ -659,5 +663,78 @@ mod tests {
         crate::service::run_content_startup_maintenance(&db).await;
         let untouched = db.items().get(&item3.id).await.unwrap().unwrap();
         assert_eq!(untouched.summary.as_deref(), Some("<p>Should NOT be rescanned</p>"));
+    }
+
+    #[tokio::test]
+    async fn test_save_single_youtube_video_enriches_lightweight_metadata_and_queues_to_want_videos()
+     {
+        struct YouTubeWatchFetcher(String);
+        impl FeedFetcher for YouTubeWatchFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Ok(String::new()))
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let res = if url.as_str() == "https://www.youtube.com/watch?v=dQw4w9WgXcQ" {
+                    Some(self.0.clone())
+                } else {
+                    None
+                };
+                std::future::ready(Ok(res))
+            }
+        }
+
+        let watch_html = r#"<!doctype html><html><head>
+            <title>Saved Talk - YouTube</title>
+            <meta itemprop="duration" content="PT12M05S">
+            <meta property="og:image" content="https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg">
+            <script>var ytInitialPlayerResponse = {"videoDetails":{
+                "title":"Saved Talk",
+                "author":"Conference Channel",
+                "shortDescription":"Slides at https://example.org/slides\n\nThanks for watching!"
+            }};</script>
+        </head><body></body></html>"#
+            .to_owned();
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service =
+            RocheService::new(db.clone(), YouTubeWatchFetcher(watch_html), Config::default());
+        let saved_url = Url::parse("https://youtu.be/dQw4w9WgXcQ").unwrap();
+
+        let detail = service.items().save(&saved_url, None, &[]).await.unwrap();
+        assert!(service.shutdown_background_tasks(std::time::Duration::from_secs(5)).await);
+
+        let reloaded = service.items().get(&detail.item.id).await.unwrap();
+        assert_eq!(reloaded.item.title, "Saved Talk");
+        assert_eq!(reloaded.item.author.as_deref(), Some("Conference Channel"));
+        assert_eq!(reloaded.item.duration, Some(725));
+        assert_eq!(
+            reloaded.item.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+        assert!(
+            reloaded
+                .item
+                .content_html
+                .as_deref()
+                .unwrap_or("")
+                .contains("<a href=\"https://example.org/slides\"")
+        );
+        assert!(
+            reloaded.media.is_empty(),
+            "must not auto-download MP4 when auto_download_videos=false"
+        );
+        assert!(reloaded.item.in_want_to_read);
+        assert_eq!(reloaded.item.status, ItemStatus::Unread);
+
+        let want_videos = db.catalog().get_collection_summary("want:videos").await.unwrap();
+        assert_eq!(want_videos.member_count, 1);
     }
 }

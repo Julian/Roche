@@ -415,8 +415,10 @@ interface DiaryDao {
             "AND es.readAt IS NOT NULL " +
             "AND NOT EXISTS (" +
             "SELECT 1 FROM collection_entries ce_w " +
-            "WHERE ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-            "AND ce_w.entryId = sc.entryId" +
+            "LEFT JOIN collection_specs cs_w ON cs_w.collectionId = ce_w.collectionId " +
+            "WHERE ce_w.entryId = sc.entryId " +
+            "AND (ce_w.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
+            "OR LOWER(COALESCE(cs_w.role, '')) = 'want')" +
             ")" +
             ")" +
             ") " +

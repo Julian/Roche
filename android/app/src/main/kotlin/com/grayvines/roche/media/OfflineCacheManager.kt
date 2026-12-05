@@ -2,7 +2,6 @@ package com.grayvines.roche.media
 
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.extractAllImageUrlsFromHtml
@@ -498,8 +497,7 @@ internal class OfflineCacheManager(
     }
 
     private suspend fun loadArchivedEntryIds(): Set<String> {
-        val wantIds =
-            dao.getCollectionMemberships(WANT_TO_READ_COLLECTION_ID).mapTo(HashSet()) { it.entryId }
+        val wantIds = dao.getAllWantEntryIds().toHashSet()
         return dao.getAllEntryStates()
             .filter { state ->
                 state.inboxState.equals("dismissed", ignoreCase = true) ||

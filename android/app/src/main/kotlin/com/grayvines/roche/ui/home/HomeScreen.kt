@@ -59,6 +59,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -170,6 +171,7 @@ internal fun HomeScrollableGrid(
             excludeEntryIds = shownContinueIds,
             activeAudioEntryId = activeAudioEntryId,
             onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
         HomeBottomWidgetsSection(
             state = state,
@@ -294,6 +296,7 @@ internal fun HomeInboxWidget(
     modifier: Modifier = Modifier,
     excludeEntryIds: Set<String> = emptySet(),
     activeAudioEntryId: String? = null,
+    onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val newFeedEntries =
         remember(state.allEntries) { state.allEntries.filter { it.inFeedInbox && it.isNew } }
@@ -314,12 +317,7 @@ internal fun HomeInboxWidget(
                 filteredNew.ifEmpty { filteredRecent }.take(maxItems)
             }
         }
-    val headerBadge =
-        when {
-            newCount > 0 -> formatIntegerCount(newCount)
-            previewEntries.isNotEmpty() -> "Caught up · Recent"
-            else -> null
-        }
+    val headerBadge = resolveHomeInboxHeaderBadge(newCount, previewEntries.isNotEmpty())
     val openInbox = { onAction(MainAction.SelectTab(AppTab.INBOX)) }
 
     Column(
@@ -347,12 +345,33 @@ internal fun HomeInboxWidget(
                     HomeInboxPreviewList(
                         previewEntries = previewEntries,
                         activeAudioEntryId = activeAudioEntryId,
-                        onOpenEntry = { onAction(MainAction.OpenReader(it)) },
+                        onOpenEntry = { entry ->
+                            openHomeInboxEntry(entry, onAction, onOpenExternalUrl)
+                        },
                         onLongPressEntry = { onAction(MainAction.OpenContextSheet(it)) },
                     )
             }
         }
     }
+}
+
+private fun resolveHomeInboxHeaderBadge(newCount: Int, hasPreviewEntries: Boolean): String? =
+    when {
+        newCount > 0 -> formatIntegerCount(newCount)
+        hasPreviewEntries -> "Caught up · Recent"
+        else -> null
+    }
+
+private fun openHomeInboxEntry(
+    entry: InboxEntry,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    resolveInboxEntryOpenAction(
+        entry = entry,
+        onOpenReader = { onAction(MainAction.OpenReader(it)) },
+        onOpenExternalUrl = onOpenExternalUrl,
+    )()
 }
 
 @Composable
@@ -407,7 +426,7 @@ private fun HomeActionNoteCardBody(
 private fun HomeInboxPreviewList(
     previewEntries: List<InboxEntry>,
     activeAudioEntryId: String?,
-    onOpenEntry: (String) -> Unit,
+    onOpenEntry: (InboxEntry) -> Unit,
     onLongPressEntry: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -418,7 +437,7 @@ private fun HomeInboxPreviewList(
         HomeInboxPreviewRow(
             entry = entry,
             isPlayingAudio = entry.id == activeAudioEntryId,
-            onClick = { onOpenEntry(entry.id) },
+            onClick = { onOpenEntry(entry) },
             onLongClick = { onLongPressEntry(entry.id) },
         )
     }
@@ -501,9 +520,15 @@ private fun HomeInboxPreviewRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val durationSuffix =
+                entry.duration
+                    ?.trim()
+                    ?.takeIf { entry.isVideo && it.isNotEmpty() }
+                    ?.let { " · $it" }
+                    .orEmpty()
             EntrySourceMetadataRow(
                 entry = entry,
-                trailingMetaText = "· ${entry.formattedPublishedLabel}",
+                trailingMetaText = "· ${entry.formattedPublishedLabel}$durationSuffix",
                 showOfflineIndicator = true,
                 showStarDot = entry.isFavorite,
             )
@@ -687,6 +712,7 @@ private fun HomeWantQueuePreviewList(
         }
         HomeWantCatalogPreviewRow(
             item = item,
+            videoDuration = state.entryById[item.entry.id]?.takeIf { it.isVideo }?.duration,
             isCompactColumn = isCompactColumn,
             onClick = resolveHomeWantItemClick(item, state, onAction, onOpenExternalUrl),
             onLongClick = {
@@ -724,6 +750,7 @@ private fun resolveHomeWantItemClick(
 @Composable
 private fun HomeWantCatalogPreviewRow(
     item: RankedCatalogEntry,
+    videoDuration: String? = null,
     isCompactColumn: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -734,12 +761,13 @@ private fun HomeWantCatalogPreviewRow(
     val titleFontSize = if (isCompactColumn) 13.5.sp else 14.sp
     val titleLineHeight = if (isCompactColumn) 18.sp else 19.sp
     val meta =
-        remember(item.entry) {
+        remember(item.entry, videoDuration) {
             buildList {
                     item.entry.url
                         ?.let(::extractCleanDomain)
                         ?.takeIf { it.isNotBlank() }
                         ?.let(::add)
+                    videoDuration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
                     add(item.entry.kind.displayLabel)
                 }
                 .joinToString(" · ")

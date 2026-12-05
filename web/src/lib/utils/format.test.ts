@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatClockDuration,
   formatDuration,
   formatTrackDuration,
   isDynamicCollection,
@@ -16,14 +17,29 @@ describe('format utilities', () => {
     expect(formatDuration(3720)).toBe('1h 2m');
     expect(formatDuration(null)).toBeNull();
 
+    expect(formatClockDuration(45)).toBe('0:45');
+    expect(formatClockDuration(819)).toBe('13:39');
+    expect(formatClockDuration(3725)).toBe('1:02:05');
+    expect(formatClockDuration(0)).toBeNull();
+    expect(formatClockDuration(null)).toBeNull();
+
     expect(formatTrackDuration(65_000)).toBe('1:05');
     expect(formatTrackDuration(240_000)).toBe('4:00');
     expect(formatTrackDuration(null)).toBe('');
   });
 
-  it('normalizes bare host URLs cleanly', () => {
+  it('normalizes bare host URLs and preserves YouTube handles and channel IDs', () => {
     expect(normalizeUrlInput('danluu.com/latency')).toBe('https://danluu.com/latency');
+    expect(normalizeUrlInput('example.com/feed.xml')).toBe('https://example.com/feed.xml');
     expect(normalizeUrlInput('https://example.org/test')).toBe('https://example.org/test');
+    expect(normalizeUrlInput('youtube.com/@3Blue1Brown')).toBe('https://youtube.com/@3Blue1Brown');
+    expect(normalizeUrlInput('youtu.be/dQw4w9WgXcQ')).toBe('https://youtu.be/dQw4w9WgXcQ');
+    expect(normalizeUrlInput('@3Blue1Brown')).toBe('@3Blue1Brown');
+    expect(normalizeUrlInput('  @veritasium  ')).toBe('@veritasium');
+    expect(normalizeUrlInput('@café')).toBe('@café');
+    expect(normalizeUrlInput('  @日本語チャンネル  ')).toBe('@日本語チャンネル');
+    expect(normalizeUrlInput(`@${'a'.repeat(65)}`)).toBe(`https://@${'a'.repeat(65)}`);
+    expect(normalizeUrlInput('UCYO_jab_esuFRV4b17AJtAw')).toBe('UCYO_jab_esuFRV4b17AJtAw');
     expect(normalizeUrlInput('   ')).toBe('');
   });
 

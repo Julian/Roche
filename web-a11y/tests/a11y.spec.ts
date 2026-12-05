@@ -777,6 +777,14 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       await page.context().addCookies(sessionCookies);
       await gotoAndAssertOk(page, baseUrl, route, expectedPath);
       await expect(page.locator(checkSelector).first()).toBeVisible();
+      if (route === '/feeds') {
+        await expect(page.locator('#sub-url-hint')).toBeVisible();
+        await page.locator('#sub-url').fill('@3Blue1Brown');
+        await expect(page.locator('#sub-type')).toHaveValue('youtube');
+        await expect(page.locator('#sub-include-shorts')).toBeVisible();
+        await assertAccessible(page, '/feeds (YouTube channel subscribe state)');
+        await page.locator('#sub-url').fill('');
+      }
       if (route === '/lists') {
         await expect(page.locator('text=Design Classics').first()).toBeVisible();
         await expect(page.locator('a.list-row-title', { hasText: 'Books' })).toBeVisible();

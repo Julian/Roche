@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, ApiError } from '../lib/api/client';
-  import type { Feed, FeedType } from '../lib/api/types';
+  import type { CreateFeedRequest, Feed, FeedType, UpdateFeedRequest } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -11,6 +11,7 @@
     formatRelativeAge,
     normalizeUrlInput,
   } from '../lib/utils/format';
+  import { isYouTubeChannelInput } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
 
   let feeds = $state<Feed[]>([]);
@@ -25,7 +26,9 @@
   // Subscribe form
   let subUrl = $state('');
   let subType = $state<FeedType>('rss');
+  let subTypeTouched = $state(false);
   let subTitle = $state('');
+  let subIncludeShorts = $state(false);
   let subBusy = $state(false);
 
   // OPML import
@@ -33,7 +36,18 @@
   let opmlBusy = $state(false);
 
   // Per-feed inline edit drafts
-  let editDrafts = $state<Record<string, { url: string; title: string; poll_interval: string; feed_type: FeedType }>>({});
+  let editDrafts = $state<
+    Record<
+      string,
+      {
+        url: string;
+        title: string;
+        poll_interval: string;
+        feed_type: FeedType;
+        include_shorts: boolean;
+      }
+    >
+  >({});
   let busyIds = $state<Set<string>>(new Set());
   let loadController: AbortController | null = null;
 
@@ -87,6 +101,7 @@
           title: f.title ?? '',
           poll_interval: String(f.poll_interval),
           feed_type: f.feed_type,
+          include_shorts: Boolean(f.include_shorts),
         };
       }
       editDrafts = drafts;
@@ -124,19 +139,37 @@
     };
   });
 
+  function handleSubUrlInput(): void {
+    if (subTypeTouched) return;
+    if (isYouTubeChannelInput(subUrl)) {
+      subType = 'youtube';
+    } else if (subType === 'youtube') {
+      subType = 'rss';
+    }
+  }
+
   async function handleSubscribe(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     const url = normalizeUrlInput(subUrl);
     if (!url || subBusy) return;
+    const effectiveType: FeedType =
+      !subTypeTouched && isYouTubeChannelInput(url) ? 'youtube' : subType;
+    const payload: CreateFeedRequest = {
+      url,
+      feed_type: effectiveType,
+      title: subTitle.trim() || null,
+    };
+    if (effectiveType === 'youtube') {
+      payload.include_shorts = subIncludeShorts;
+    }
     subBusy = true;
     try {
-      const created = await api.post<Feed>('/api/v1/feeds?background=true', {
-        url,
-        feed_type: subType,
-        title: subTitle.trim() || null,
-      });
+      const created = await api.post<Feed>('/api/v1/feeds?background=true', payload);
       subUrl = '';
       subTitle = '';
+      subIncludeShorts = false;
+      subType = 'rss';
+      subTypeTouched = false;
       toast.show(`Subscribed to '${feedTitle(created)}' (refreshing in background)`);
       refresh.startPolling();
       await loadFeeds();
@@ -158,14 +191,29 @@
       const pollInt = Number.parseInt(draft.poll_interval, 10);
       const normalizedUrl = normalizeUrlInput(draft.url);
       const urlChanged = normalizedUrl !== feed.url;
-      await api.patch(`/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`, {
+      const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
+      const payload: UpdateFeedRequest = {
         url: urlChanged ? normalizedUrl : undefined,
         title: draft.title.trim() || undefined,
         poll_interval: Number.isFinite(pollInt) ? Math.max(5, Math.min(10080, pollInt)) : undefined,
         feed_type: draft.feed_type,
-      });
-      toast.show(urlChanged ? 'Updated feed URL (refreshing in background)' : 'Updated feed');
-      if (urlChanged) refresh.startPolling();
+        include_shorts: isYouTube ? draft.include_shorts : undefined,
+      };
+      const updated = await api.patch<Feed>(
+        `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
+        payload,
+      );
+      const shouldRefresh =
+        updated.is_active &&
+        (feed.url !== updated.url || (!feed.include_shorts && Boolean(updated.include_shorts)));
+      toast.show(
+        shouldRefresh
+          ? feed.url !== updated.url
+            ? 'Updated feed URL (refreshing in background)'
+            : 'Updated feed settings (refreshing in background)'
+          : 'Updated feed',
+      );
+      if (shouldRefresh) refresh.startPolling();
       await loadFeeds();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
@@ -346,7 +394,7 @@
           {@const title = feedTitle(feed)}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
-              <FeedFavicon {title} url={feed.url} size="lg" />
+              <FeedFavicon {title} url={feed.url} imageUrl={feed.thumbnail_url} size="lg" />
               <div class="feed-card-body">
                 <div class="feed-title-line">
                   <a
@@ -454,6 +502,16 @@
                       </div>
                     {/if}
                   </div>
+                  {#if feed.feed_type === 'youtube' || draft.feed_type === 'youtube'}
+                    <div class="field field-check mb-sm">
+                      <input
+                        id={`feed-shorts-${feed.id}`}
+                        type="checkbox"
+                        bind:checked={draft.include_shorts}
+                      />
+                      <label for={`feed-shorts-${feed.id}`}>Include YouTube Shorts</label>
+                    </div>
+                  {/if}
                   <div class="flex-row">
                     <button type="submit" class="btn btn-small btn-primary" disabled={busy}>
                       Save Changes
@@ -473,24 +531,45 @@
       <h3 class="mt-0">Subscribe to Feed</h3>
       <form class="rail-form" onsubmit={handleSubscribe}>
         <div class="field">
-          <label for="sub-url">Feed or Site URL</label>
+          <label for="sub-url">Feed, Site, or YouTube Channel</label>
           <input
             id="sub-url"
             type="text"
             required
-            placeholder="https://blog.example/rss.xml"
+            placeholder="https://blog.example/rss.xml or @handle"
+            aria-describedby="sub-url-hint"
             bind:value={subUrl}
+            oninput={handleSubUrlInput}
           />
+          <p id="sub-url-hint" class="field-hint">
+            RSS/Atom URL, podcast feed, or YouTube @handle, channel URL, video link, or UC… ID.
+          </p>
         </div>
         <div class="field">
           <label for="sub-type">Type</label>
-          <select id="sub-type" bind:value={subType}>
+          <select
+            id="sub-type"
+            bind:value={subType}
+            onchange={() => {
+              subTypeTouched = true;
+            }}
+          >
             <option value="rss">RSS / Atom</option>
             <option value="podcast">Podcast</option>
             <option value="youtube">YouTube</option>
             <option value="arxiv">arXiv</option>
           </select>
         </div>
+        {#if subType === 'youtube'}
+          <div class="field field-check">
+            <input
+              id="sub-include-shorts"
+              type="checkbox"
+              bind:checked={subIncludeShorts}
+            />
+            <label for="sub-include-shorts">Include YouTube Shorts</label>
+          </div>
+        {/if}
         <div class="field">
           <label for="sub-title">Title (optional)</label>
           <input id="sub-title" type="text" placeholder="Auto-detected if blank" bind:value={subTitle} />
@@ -717,5 +796,13 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
+  }
+
+  .field-hint {
+    margin: 0.15rem 0 0;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    color: var(--ink-soft);
+    overflow-wrap: break-word;
   }
 </style>

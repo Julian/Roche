@@ -83,8 +83,10 @@ internal const val STATUS_EXPR =
     "CASE WHEN es.inboxState = 'dismissed' " +
         "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
         "SELECT 1 FROM collection_entries ce_wtr " +
-        "WHERE ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-        "AND ce_wtr.entryId = e.id)) " +
+        "LEFT JOIN collection_specs cs_wtr ON cs_wtr.collectionId = ce_wtr.collectionId " +
+        "WHERE ce_wtr.entryId = e.id " +
+        "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
+        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))) " +
         "THEN 'archived' ELSE 'unread' END"
 
 internal const val CONTENT_TYPE_EXPR =
@@ -272,7 +274,9 @@ internal const val FEED_ROW_SELECT =
         "fs.autoDownloadEpisodes AS autoDownloadEpisodes, " +
         "fs.customPlaybackSpeed AS customPlaybackSpeed, " +
         "fs.hlc AS hlc, " +
-        "(fs.isLocalDirty OR e.isLocalDirty) AS isLocalDirty " +
+        "(fs.isLocalDirty OR e.isLocalDirty) AS isLocalDirty, " +
+        "fs.includeShorts AS includeShorts, " +
+        "e.thumbnailUrl AS thumbnailUrl " +
         "FROM feed_sources fs " +
         "INNER JOIN entries e ON e.id = fs.collectionId " +
         "WHERE e.mergedIntoId IS NULL"

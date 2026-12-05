@@ -92,6 +92,8 @@ pub struct SyncFeedSource {
     pub poll_interval: i64,
     #[serde(default = "default_true")]
     pub is_active: bool,
+    #[serde(default)]
+    pub include_shorts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_polled_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

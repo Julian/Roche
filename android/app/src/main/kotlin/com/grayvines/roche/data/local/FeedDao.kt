@@ -50,6 +50,17 @@ interface FeedDao {
     @Query("UPDATE feed_sources SET customPlaybackSpeed = :speed WHERE collectionId = :feedId")
     suspend fun updateFeedPlaybackSpeed(feedId: String, speed: Float?)
 
+    @Query(
+        "UPDATE feed_sources SET includeShorts = :includeShorts, hlc = :hlc, " +
+            "isLocalDirty = :isLocalDirty WHERE collectionId = :feedId"
+    )
+    suspend fun updateFeedIncludeShorts(
+        feedId: String,
+        includeShorts: Boolean,
+        hlc: String,
+        isLocalDirty: Boolean,
+    )
+
     // --- Tags (`collection_specs.role = 'tag'`) ---
 
     @Query(

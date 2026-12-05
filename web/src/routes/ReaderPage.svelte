@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, ApiError, sendProgressBeacon } from '../lib/api/client';
-  import {
-    WANT_TO_READ_COLLECTION_ID,
-    type FinishItemResponse,
-    type ItemDetail,
-    type ItemReaderPayload,
+  import type {
+    FinishItemResponse,
+    ItemDetail,
+    ItemReaderPayload,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
+    formatClockDuration,
     formatDuration,
     formatShortDate,
     safeHttpHref,
@@ -19,6 +19,12 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
+  import {
+    addItemToQueue,
+    isVideoItem,
+    isYouTubeUrl,
+    removeItemFromQueue,
+  } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -69,6 +75,32 @@
 
   let isFinished = $derived(data?.triage_state === 'finished');
   let isDismissed = $derived(data?.triage_state === 'dismissed');
+  let isVideo = $derived(isVideoItem(data?.detail));
+  let isYouTubeVideo = $derived(isYouTubeUrl(data?.detail.url));
+  let durationDisplay = $derived(
+    isVideo ? formatClockDuration(data?.detail.duration) : formatDuration(data?.detail.duration),
+  );
+  let videoChannelName = $derived(
+    data?.feed?.title?.trim() || data?.detail.feed_title || data?.detail.author || null,
+  );
+  let feedLabel = $derived(data?.feed ? data.feed.title?.trim() || data.feed.url : null);
+  let showAuthor = $derived.by(() => {
+    const author = data?.detail.author?.trim();
+    if (!author) return false;
+    const feedTitle = data?.feed?.title?.trim();
+    if (feedTitle && author.toLowerCase() === feedTitle.toLowerCase()) {
+      return false;
+    }
+    return true;
+  });
+  let videoHeroChannelName = $derived.by(() => {
+    const name = videoChannelName?.trim();
+    if (!name) return null;
+    const lower = name.toLowerCase();
+    if (feedLabel && feedLabel.toLowerCase() === lower) return null;
+    if (showAuthor && data?.detail.author?.trim().toLowerCase() === lower) return null;
+    return name;
+  });
   let hasAudio = $derived(
     Boolean(
       data &&
@@ -190,6 +222,7 @@
       Boolean(
         data &&
           (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
+          !isVideoItem(data.detail) &&
           pdfMode !== 'pdf' &&
           !player.isItemPlaying(data.detail.id),
       );
@@ -388,14 +421,10 @@
     data = { ...data, detail: { ...data.detail, in_want_to_read: next } };
     try {
       if (next) {
-        await api.post(`/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`, {
-          entry_id: data.detail.id,
-        });
-        toast.show('Added to Queue');
+        await addItemToQueue(data.detail.id, data.detail);
+        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
       } else {
-        await api.delete(
-          `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(data.detail.id)}`,
-        );
+        await removeItemFromQueue(data.detail.id, data.detail);
         toast.show('Removed from Queue');
       }
     } catch (err) {
@@ -430,12 +459,12 @@
           rank_slug: res.rank_slug ?? data.rank_slug,
         };
         if (rankAfter && res.rank_slug) {
-          toast.show('Marked finished & logged to Diary');
+          toast.show(isVideo ? 'Marked watched & logged to Diary' : 'Marked finished & logged to Diary');
           router.navigate(
             `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(data.detail.id)}`,
           );
         } else {
-          toast.show('Marked finished & logged to Diary');
+          toast.show(isVideo ? 'Marked watched & logged to Diary' : 'Marked finished & logged to Diary');
         }
       }
     } catch (err) {
@@ -544,11 +573,11 @@
       <div class="reader-crumb-row">
         <a class="reader-back-link" href={returnTo}>← {backLabel}</a>
         <div class="flex-row flex-center">
-          {#if data.reading_minutes}
+          {#if data.reading_minutes && !isVideo}
             <span>{data.reading_minutes} min read</span>
           {/if}
-          {#if data.detail.duration}
-            <span>{formatDuration(data.detail.duration)}</span>
+          {#if durationDisplay && !isVideo}
+            <span>{durationDisplay}</span>
           {/if}
           {#if (data.detail.content_type === 'article' || data.detail.content_type === 'paper') && data.detail.read_progress >= 0.05 && data.detail.read_progress < 0.95}
             <button type="button" class="link-btn" onclick={resumeScroll}>
@@ -602,22 +631,26 @@
         <div class="reader-meta-row">
           <div class="flex-row flex-center text-faint">
             {#if isFinished}
-              <span class="badge badge-finished">✓ Finished</span>
+              <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
             {:else if isDismissed}
               <span class="badge badge-dismissed">Dismissed</span>
             {/if}
-            {#if data.feed}
-              {@const feedLabel = data.feed.title?.trim() || data.feed.url}
+            {#if data.feed && feedLabel}
               <a
                 class="feed-meta-link"
                 href={`/inbox?status=all&feed=${encodeURIComponent(data.feed.id)}`}
               >
-                <FeedFavicon title={feedLabel} url={data.feed.url} size="sm" />
+                <FeedFavicon
+                  title={feedLabel}
+                  url={data.feed.url}
+                  imageUrl={data.feed.thumbnail_url}
+                  size="sm"
+                />
                 <span>{feedLabel}</span>
               </a>
             {/if}
-            {#if data.detail.author}
-              <span>{data.detail.author}</span>
+            {#if showAuthor && data.detail.author}
+              <span>{data.detail.author.trim()}</span>
             {/if}
             {#if data.detail.published_at}
               <span>{formatShortDate(data.detail.published_at)}</span>
@@ -768,19 +801,66 @@
             <track kind="captions" />
           </video>
         </div>
-      {:else if data.detail.content_type === 'video'}
+      {:else if isVideo}
         <div class="reader-media-box video-hero-card">
-          <p class="mb-sm">External video hosted at original source.</p>
-          {#if itemHref}
-            <a
-              class="btn btn-primary"
-              href={itemHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Watch Original ↗
-            </a>
+          {#if data.detail.thumbnail_url}
+            {#if itemHref}
+              <a
+                class="video-hero-thumb-link"
+                href={itemHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                tabindex="-1"
+                aria-hidden="true"
+              >
+                <img
+                  class="video-hero-thumb"
+                  src={data.detail.thumbnail_url}
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                />
+              </a>
+            {:else}
+              <div class="video-hero-thumb-link">
+                <img
+                  class="video-hero-thumb"
+                  src={data.detail.thumbnail_url}
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                />
+              </div>
+            {/if}
           {/if}
+          <div class="video-hero-body">
+            {#if videoHeroChannelName || durationDisplay}
+              <div class="video-hero-meta">
+                {#if videoHeroChannelName}
+                  <span class="video-hero-channel">{videoHeroChannelName}</span>
+                {/if}
+                {#if videoHeroChannelName && durationDisplay}
+                  <span aria-hidden="true">·</span>
+                {/if}
+                {#if durationDisplay}
+                  <span class="video-hero-duration">{durationDisplay}</span>
+                {/if}
+              </div>
+            {/if}
+            {#if itemHref}
+              <div class="video-hero-actions">
+                <a
+                  class="btn btn-primary"
+                  href={itemHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
+                  <span class="sr-only"> (opens in new tab)</span>
+                </a>
+              </div>
+            {/if}
+          </div>
         </div>
       {/if}
 
@@ -794,7 +874,11 @@
             {@html data.summary_html}
           </div>
         {:else if !data.pdf_media_id && !data.video_media_id}
-          <p class="empty">No extracted text available. Open the original link above to read.</p>
+          <p class="empty">
+            {isVideo
+              ? 'No video description available.'
+              : 'No extracted text available. Open the original link above to read.'}
+          </p>
         {/if}
 
         {#if data.pdf_media_id}
@@ -812,6 +896,9 @@
 
       <section class="reader-end-card" aria-label="Finish and triage actions">
         <div class="reader-end-primary">
+          {#if isVideo && !isFinished}
+            <span class="reader-end-prompt">Finished watching?</span>
+          {/if}
           <button
             type="button"
             class="btn btn-finished"
@@ -822,7 +909,13 @@
             disabled={triageBusy}
             onclick={() => void handleFinishToggle(false)}
           >
-            {isFinished ? '✓ Finished' : 'Mark Finished'}
+            {isFinished
+              ? isVideo
+                ? '✓ Watched'
+                : '✓ Finished'
+              : isVideo
+                ? 'Mark Watched'
+                : 'Mark Finished'}
           </button>
 
           {#if !isFinished && data.can_rank}
@@ -1153,6 +1246,70 @@
     max-height: 28rem;
     background: #000;
     display: block;
+  }
+
+  .video-hero-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.25rem;
+    border-radius: 2px;
+  }
+
+  .video-hero-thumb-link {
+    flex: 0 1 15rem;
+    max-width: 100%;
+    display: block;
+    text-decoration: none;
+  }
+
+  .video-hero-thumb {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    display: block;
+  }
+
+  .video-hero-body {
+    flex: 1 1 12rem;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .video-hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+  }
+
+  .video-hero-channel {
+    font-family: var(--display);
+    color: var(--ink);
+  }
+
+  .video-hero-duration {
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .video-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .reader-end-prompt {
+    font-size: 0.9rem;
+    color: var(--ink-soft);
   }
 
   .reader-pdf-box {

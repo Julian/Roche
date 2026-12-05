@@ -165,6 +165,7 @@ data class FeedSourceEntity(
     val customPlaybackSpeed: Float? = null,
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
+    val includeShorts: Boolean = false,
 )
 
 @Entity(
@@ -465,6 +466,8 @@ data class FeedRow(
     val customPlaybackSpeed: Float? = null,
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
+    val includeShorts: Boolean = false,
+    val thumbnailUrl: String? = null,
 )
 
 @Suppress("LongParameterList")

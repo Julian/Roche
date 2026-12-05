@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, ApiError } from '../lib/api/client';
-  import {
-    WANT_TO_READ_COLLECTION_ID,
-    type BoardPromoteViewResponse,
-    type BoardReaderRichPayload,
-    type ItemDetail,
+  import type {
+    BoardPromoteViewResponse,
+    BoardReaderRichPayload,
+    ItemDetail,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -17,6 +16,7 @@
     safeLocalReturnTo,
   } from '../lib/utils/format';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
+  import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
 
@@ -378,9 +378,11 @@
     busy = true;
     try {
       if (isInQueue && linkedEntryId) {
-        await api.delete(
-          `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(linkedEntryId)}`,
-        );
+        await removeItemFromQueue(linkedEntryId, {
+          url: item.url,
+          content_type: data.view.linked_entry?.content_type,
+          entry_kind: data.view.linked_entry?.entry_kind,
+        });
         data = { ...data, view: { ...data.view, item: { ...item, in_want_to_read: false } } };
         toast.show('Removed from Queue');
       } else {
@@ -400,7 +402,8 @@
             },
           },
         };
-        toast.show('Added to Queue');
+        const isVideo = isVideoItem(res.result.item) || isVideoItem({ url: item.url });
+        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
       }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', { isError: true });

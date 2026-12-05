@@ -106,11 +106,14 @@ private suspend fun shouldEnforceItemTombstones(
         }
         else -> {
             val feedIds = txCtx.feedSourcesById().keys
+            val wantColIds = loadWantCollectionIds(txCtx)
             response.collectionEntries.any { ce ->
                 val rawId = ce.collectionId.trim()
-                rawId == WANT_TO_READ_COLLECTION_ID ||
+                val resolvedId = redirects.resolve(rawId)
+                rawId in wantColIds ||
+                    resolvedId in wantColIds ||
                     rawId in feedIds ||
-                    redirects.resolve(rawId) in feedIds
+                    resolvedId in feedIds
             }
         }
     }
@@ -130,6 +133,7 @@ private suspend fun enforceLinkedItemTombstones(txCtx: SyncTransactionContext) {
     val matchedIds = matchedEntries.map { it.id }
     val feedUrlsByColId =
         txCtx.feedSources().associate { it.collectionId to canonicalizeSyncUrl(it.feedUrl) }
+    val wantColIds = loadWantCollectionIds(txCtx)
     val statesById = loadEntryStatesByIdsChunked(dao, matchedIds)
     val membershipsByEntry = loadMembershipsByEntryIds(dao, matchedIds)
 
@@ -140,8 +144,18 @@ private suspend fun enforceLinkedItemTombstones(txCtx: SyncTransactionContext) {
             state = statesById[entry.id],
             entryColIds = membershipsByEntry[entry.id].orEmpty(),
             feedUrlsByColId = feedUrlsByColId,
+            wantColIds = wantColIds,
             itemTombstones = itemTombstones,
         )
+    }
+}
+
+private suspend fun loadWantCollectionIds(txCtx: SyncTransactionContext): Set<String> = buildSet {
+    add(WANT_TO_READ_COLLECTION_ID)
+    for (spec in txCtx.specsById().values) {
+        if (CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT) {
+            add(spec.collectionId)
+        }
     }
 }
 
@@ -187,6 +201,7 @@ private suspend fun reconcileLinkedInboxTombstone(
     state: EntryStateEntity?,
     entryColIds: List<String>,
     feedUrlsByColId: Map<String, String>,
+    wantColIds: Set<String>,
     itemTombstones: Map<String, TombstoneEntity>,
 ) {
     if (state == null) return
@@ -194,7 +209,7 @@ private suspend fun reconcileLinkedInboxTombstone(
     val itemUrl = entry.url?.takeIf { it.isNotBlank() } ?: return
     val feedUrls = entryColIds.mapNotNull { feedUrlsByColId[it] }
     val isManualActive =
-        feedUrls.isEmpty() && isManualInboxItemActive(dao, entry.id, state, entryColIds)
+        feedUrls.isEmpty() && isManualInboxItemActive(dao, entry.id, state, entryColIds, wantColIds)
     val isFeedActive =
         feedUrls.isNotEmpty() && (state.inboxState == "unread" || state.inboxState == "dismissed")
     if (!isManualActive && !isFeedActive) return
@@ -224,12 +239,13 @@ private suspend fun isManualInboxItemActive(
     entryId: String,
     state: EntryStateEntity,
     entryColIds: List<String>,
+    wantColIds: Set<String>,
 ): Boolean =
     when (state.inboxState) {
         "unread",
         "dismissed" -> true
         "none" ->
-            WANT_TO_READ_COLLECTION_ID in entryColIds ||
+            entryColIds.any { it in wantColIds } ||
                 dao.getEntryContentById(entryId) != null ||
                 !dao.entryHasCatalogHistory(entryId)
         else -> false

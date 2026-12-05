@@ -5,24 +5,32 @@ import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
+import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.inferFeedTypeWireValue
+import com.grayvines.roche.core.isBareYoutubeHandle
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isYoutubeChannelOrFeed
+import com.grayvines.roche.core.isYoutubeFeedUrl
+import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseTagCsv
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
@@ -48,6 +56,7 @@ import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.updateFeedActiveGraph
+import com.grayvines.roche.data.local.updateFeedIncludeShortsGraph
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.updateFeedUrlGraph
@@ -61,6 +70,7 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.inferContentType
 import java.io.File
@@ -118,6 +128,24 @@ internal constructor(
             dao.updateFeedPlaybackSpeed(feedId = feedId, speed = clamped)
         }
     }
+
+    suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
+        runSuspendCatching {
+            val nodeId = syncManager.currentLocalPeerId()
+            val changed = database.inWriteTx {
+                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                dao.updateFeedIncludeShortsGraph(
+                    feedId = feedId,
+                    includeShorts = includeShorts,
+                    markDirty = isSyncablePublicUrl(existing.url),
+                    nodeId = nodeId,
+                )
+            }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            includeShorts
+        }
 
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         dao.getFeedById(feedId)?.let { feed ->
@@ -203,14 +231,17 @@ internal constructor(
         rawNewUrl: String,
     ): Result<Pair<String, Boolean>> = runSuspendCatching {
         val nodeId = syncManager.currentLocalPeerId()
+        val existingPre = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+        val resolvedTarget =
+            resolveEditedFeedUrlInput(publicWebFetcher, existingPre, rawNewUrl.trim())
+        val effectiveInput = resolvedTarget.url
         val outcome = database.inWriteTx {
             val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-            val trimmed = rawNewUrl.trim()
-            if (trimmed == existing.url) {
+            if (effectiveInput == existing.url) {
                 existing.url to false
             } else {
                 val feedType = FeedType.fromWireValue(existing.feedType)
-                val normalized = validateEditedFeedUrl(trimmed, feedType)
+                val normalized = validateEditedFeedUrl(effectiveInput, feedType)
                 if (canonicalizeSyncUrl(normalized) == canonicalizeSyncUrl(existing.url)) {
                     existing.url to false
                 } else {
@@ -220,6 +251,7 @@ internal constructor(
                             newFeedUrl = normalized,
                             markDirty = isSyncablePublicUrl(normalized),
                             nodeId = nodeId,
+                            thumbnailUrl = resolvedTarget.thumbnailUrl,
                         )
                     normalized to didUpdate
                 }
@@ -423,8 +455,10 @@ internal constructor(
         allowOverwriteExistingPdf: Boolean = false,
     ): SaveUrlResult =
         withContext(Dispatchers.Default) {
-            val normalizedUrl = normalizeUserSubmittedUrl(inputUrl)
-            check(normalizedUrl.isNotBlank()) { "Enter a valid URL" }
+            val rawNormalized = normalizeUserSubmittedUrl(inputUrl)
+            check(rawNormalized.isNotBlank()) { "Enter a valid URL" }
+            val ytVideoId = extractYoutubeVideoId(rawNormalized)
+            val normalizedUrl = ytVideoId?.let(::canonicalYoutubeWatchUrl) ?: rawNormalized
             val inferredType = forcedContentType ?: inferContentType(normalizedUrl)
             val isLocalPdf = isLocalPdfUrl(normalizedUrl)
             val hostTitle = if (isLocalPdf) "Local PDF" else extractHostTitle(normalizedUrl)
@@ -469,7 +503,11 @@ internal constructor(
                         !isPlaceholderEntryTitle(cleanTitleOverride, normalizedUrl),
                 pdfInputStream = remainingPdfStream,
             )
-            SaveUrlResult(title = persisted.row.title, kind = SavedResourceKind.ITEM)
+            SaveUrlResult(
+                title = persisted.row.title,
+                kind = SavedResourceKind.ITEM,
+                queueTitle = persisted.queueTitle,
+            )
         }
 
     suspend fun discoverAndSubscribeFeed(
@@ -479,7 +517,18 @@ internal constructor(
     ): Result<SaveUrlResult> = syncManager.withSyncIndicator {
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val explicitWireType = feedType?.takeIf { it == FeedType.PODCAST }?.wireValue
+                val isYtInput = isYoutubeFeedInput(inputUrl)
+                if (feedType == FeedType.YOUTUBE) {
+                    require(isYtInput) {
+                        "Enter a YouTube @handle, channel, video, or youtube.com feed URL"
+                    }
+                }
+                val explicitWireType =
+                    when (feedType) {
+                        FeedType.PODCAST -> FeedType.PODCAST.wireValue
+                        FeedType.YOUTUBE -> FeedType.YOUTUBE.wireValue
+                        else -> null
+                    }
                 val discovered =
                     discoverFeedFromUrl(
                             publicWebFetcher = publicWebFetcher,
@@ -493,6 +542,7 @@ internal constructor(
                         titleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() },
                         prefetchedBatch = discovered.prefetchedBatch,
                         discoveredSiteTitle = discovered.siteTitle,
+                        discoveredThumbnailUrl = discovered.thumbnailUrl,
                         requestedFeedType = feedType,
                     )
                 mutationNotifier.notifyLocalMutation()
@@ -611,11 +661,13 @@ internal constructor(
         return enriched
     }
 
+    @Suppress("LongParameterList")
     private suspend fun subscribeFeedLocal(
         url: String,
         titleOverride: String?,
         prefetchedBatch: ParsedFeedBatch? = null,
         discoveredSiteTitle: String? = null,
+        discoveredThumbnailUrl: String? = null,
         requestedFeedType: FeedType? = null,
     ): String {
         val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
@@ -637,6 +689,7 @@ internal constructor(
                 nodeId = nodeId,
                 hasPrefetchedBatch = prefetchedBatch != null,
                 requestedFeedType = requestedFeedType,
+                discoveredThumbnailUrl = discoveredThumbnailUrl,
             )
         val subscribedEntity = prepared.first ?: return prepared.second
         LocalFeedPoller.pollFeed(
@@ -659,6 +712,41 @@ internal constructor(
 }
 
 private const val FEED_LOG_TAG = "FeedRepository"
+
+internal data class EditedFeedUrlTarget(
+    val url: String,
+    val thumbnailUrl: String? = null,
+)
+
+internal fun isYoutubeFeedInput(rawInput: String): Boolean {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return false
+    if (isYoutubeChannelOrFeed(trimmed)) return true
+    return isYoutubeUrl(normalizeUserSubmittedUrl(trimmed))
+}
+
+internal suspend fun resolveEditedFeedUrlInput(
+    publicWebFetcher: PublicWebFetcher,
+    existing: FeedRow,
+    trimmed: String,
+): EditedFeedUrlTarget {
+    if (trimmed.isEmpty() || trimmed == existing.url) return EditedFeedUrlTarget(trimmed)
+    if (FeedType.fromWireValue(existing.feedType) != FeedType.YOUTUBE) {
+        return EditedFeedUrlTarget(trimmed)
+    }
+    val normalizedCandidate = canonicalizeFeedUrl(normalizeUserSubmittedUrl(trimmed))
+    if (isYoutubeFeedUrl(normalizedCandidate)) return EditedFeedUrlTarget(normalizedCandidate)
+    val needsYoutubeDiscovery = isBareYoutubeHandle(trimmed) || isYoutubeUrl(normalizedCandidate)
+    if (!needsYoutubeDiscovery) return EditedFeedUrlTarget(trimmed)
+    val discovered =
+        discoverFeedFromUrl(
+                publicWebFetcher = publicWebFetcher,
+                rawInputUrl = trimmed,
+                requestedFeedType = FeedType.YOUTUBE.wireValue,
+            )
+            .getOrThrow()
+    return EditedFeedUrlTarget(url = discovered.feedUrl, thumbnailUrl = discovered.thumbnailUrl)
+}
 
 @Suppress("LongParameterList")
 internal suspend fun handleSharedPdfCacheAttachment(
@@ -775,21 +863,35 @@ private suspend fun persistWantToReadInTx(
         } else {
             localEntity
         }
-    dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-    if (isSyncable) {
-        dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
-            dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+    val isVideo =
+        ContentType.fromWireValue(targetEntity.contentType) == ContentType.VIDEO ||
+            EntryKind.fromWireValue(targetEntity.entryKind) == EntryKind.VIDEO ||
+            extractYoutubeVideoId(normalizedUrl) != null
+    val (targetQueueId, targetQueueTitle) =
+        if (isVideo) {
+            val videoSpec = ensureWantCollectionInDao(dao, EntryKind.VIDEO, null, nowIso, nodeId)
+            val title = dao.getEntryById(videoSpec.collectionId)?.title ?: "Want: Videos"
+            videoSpec.collectionId to title
+        } else {
+            dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+            if (isSyncable) {
+                dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
+                    dao.upsertEntry(
+                        wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
+                    )
+                }
+            }
+            WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
         }
-    }
     dao.deleteTombstone("item", itemNaturalKey(null, normalizedUrl))
     dao.deleteTombstone(
         TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-        collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, targetEntity.id),
+        collectionEntryNaturalKey(targetQueueId, targetEntity.id),
     )
     dao.upsertItem(targetEntity, markDirty = isSyncable, hlcOverride = hlc, nodeId = nodeId)
     dao.upsertCollectionEntry(
         CollectionEntryEntity(
-            collectionId = WANT_TO_READ_COLLECTION_ID,
+            collectionId = targetQueueId,
             entryId = targetEntity.id,
             position = null,
             addedAt = nowIso,
@@ -804,7 +906,11 @@ private suspend fun persistWantToReadInTx(
         markDirty = isSyncable,
         nodeId = nodeId,
     )
-    return PersistedWantItem(row = targetEntity, wasNewlyInserted = existingItem == null)
+    return PersistedWantItem(
+        row = targetEntity,
+        wasNewlyInserted = existingItem == null,
+        queueTitle = targetQueueTitle,
+    )
 }
 
 private suspend fun findExistingItemForSavedUrl(
@@ -831,6 +937,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
     nodeId: String,
     hasPrefetchedBatch: Boolean,
     requestedFeedType: FeedType? = null,
+    discoveredThumbnailUrl: String? = null,
 ): Pair<FeedRow?, String> = database.inWriteTx {
     val dao = database.dao()
     val isPublic = isSyncablePublicUrl(canonicalUrl)
@@ -858,6 +965,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
                 requestedFeedType = requestedFeedType,
                 isPublic = isPublic,
                 nodeId = nodeId,
+                discoveredThumbnailUrl = discoveredThumbnailUrl,
             )
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.upsertFeed(
@@ -873,6 +981,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
 internal data class PersistedWantItem(
     val row: InboxItemRow,
     val wasNewlyInserted: Boolean,
+    val queueTitle: String = WANT_TO_READ_TITLE,
 )
 
 internal fun missingFeedError(feedId: String): Nothing = error("Feed not found: $feedId")
@@ -963,6 +1072,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
     requestedFeedType: FeedType?,
     isPublic: Boolean,
     nodeId: String,
+    discoveredThumbnailUrl: String? = null,
 ): FeedRow {
     if (existingLocal == null) {
         return FeedRow(
@@ -972,6 +1082,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
             siteUrl = null,
             feedType = resolvedNewType,
             lastPolled = null,
+            thumbnailUrl = discoveredThumbnailUrl,
         )
     }
     val nextFeedType =
@@ -986,6 +1097,7 @@ private suspend fun buildActiveSubscriptionFeedRow(
         title = cleanTitleOverride ?: existingLocal.title,
         feedType = nextFeedType,
         isActive = true,
+        thumbnailUrl = existingLocal.thumbnailUrl ?: discoveredThumbnailUrl,
     )
 }
 

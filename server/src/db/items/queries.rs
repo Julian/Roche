@@ -4,9 +4,9 @@ use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
-    IS_FEED_INBOX_ITEM_SQL, IS_LIVE_ITEM_SQL, Item, ItemContentProjection, ItemFilter, ItemPage,
-    ItemRepo, STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, item_select_query_builder,
-    push_item_select_projection,
+    IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item,
+    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, STARRED_COLLECTION_ID,
+    item_select_query_builder, push_item_select_projection,
 };
 use crate::db::{
     DbResult as Result, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField, ItemStatus,
@@ -144,15 +144,6 @@ impl ItemRepo<'_> {
         let needs_ec = filter.inbox_only != Some(true)
             || filter.content_type.is_some()
             || filter.has_audio.is_some();
-        let needs_wtr = filter.inbox_only != Some(true)
-            && matches!(
-                filter.status,
-                Some(
-                    ItemStatusFilter::Unread
-                        | ItemStatusFilter::Dismissed
-                        | ItemStatusFilter::Archived
-                )
-            );
         let needs_fav = filter.is_favorite.is_some();
 
         let mut qb = QueryBuilder::<Sqlite>::new(
@@ -170,11 +161,6 @@ impl ItemRepo<'_> {
         }
         if needs_ec {
             qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
-        }
-        if needs_wtr {
-            qb.push(" LEFT JOIN collection_entries ce_wtr ON ce_wtr.collection_id = ")
-                .push_bind(WANT_TO_READ_COLLECTION_ID)
-                .push(" AND ce_wtr.entry_id = i.id");
         }
         if needs_fav {
             qb.push(" LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ")
@@ -201,8 +187,10 @@ impl ItemRepo<'_> {
                     qb.push(" AND es.inbox_state = 'unread'");
                 } else {
                     qb.push(
-                        " AND (es.inbox_state = 'unread' OR (COALESCE(es.inbox_state, 'none') = 'none' AND (es.read_at IS NULL OR ce_wtr.entry_id IS NOT NULL)))",
-                    );
+                        " AND (es.inbox_state = 'unread' OR (COALESCE(es.inbox_state, 'none') = 'none' AND (es.read_at IS NULL OR ",
+                    )
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                    .push(")))");
                 }
                 qb.push(
                     " AND NOT EXISTS (SELECT 1 FROM consumption_log cl_f WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed')",
@@ -218,8 +206,10 @@ impl ItemRepo<'_> {
                     qb.push(" AND es.inbox_state = 'dismissed'");
                 } else {
                     qb.push(
-                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND ce_wtr.entry_id IS NULL))",
-                    );
+                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ",
+                    )
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                    .push("))");
                 }
                 qb.push(
                     " AND NOT EXISTS (SELECT 1 FROM consumption_log cl_f WHERE cl_f.entry_id = i.id AND cl_f.status = 'consumed')",
@@ -230,8 +220,10 @@ impl ItemRepo<'_> {
                     qb.push(" AND es.inbox_state = 'dismissed'");
                 } else {
                     qb.push(
-                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND ce_wtr.entry_id IS NULL))",
-                    );
+                        " AND (es.inbox_state = 'dismissed' OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ",
+                    )
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                    .push("))");
                 }
             }
             Some(ItemStatusFilter::All) | None => {}

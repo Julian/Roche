@@ -284,6 +284,7 @@ fun MainScreen(
                                         ),
                                     selectedFeedId = scopedKey.feedId,
                                     selectedTag = scopedKey.tag,
+                                    onOpenExternalUrl = currentOnOpenExternalUrl,
                                 )
                             }
 
@@ -293,6 +294,7 @@ fun MainScreen(
                                     activeAudioEntryId = currentActiveAudioEntryId,
                                     scrollStates = scrollStates,
                                     onAction = currentOnAction,
+                                    onOpenExternalUrl = currentOnOpenExternalUrl,
                                 )
                             }
 
@@ -864,6 +866,7 @@ private fun MainSearchDestination(
     activeAudioEntryId: String?,
     scrollStates: MainScrollStateHolder,
     onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     val normalizedQuery = state.searchQuery.trim().lowercase()
     val searchListState = scrollStates.lazyListState(SEARCH_SCROLL_STATE_KEY)
@@ -880,6 +883,7 @@ private fun MainSearchDestination(
         listState = searchListState,
         isSearchActive = state.isSearchOpen,
         activeAudioEntryId = activeAudioEntryId,
+        onOpenExternalUrl = onOpenExternalUrl,
     )
 }
 
@@ -1019,6 +1023,7 @@ internal fun MainTabDestinationContent(
                 entries = state.unscopedInboxEntries,
                 selectedFeedId = null,
                 selectedTag = null,
+                onOpenExternalUrl = onOpenExternalUrl,
             )
         AppTab.QUEUE ->
             QueueTabContent(

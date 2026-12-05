@@ -39,6 +39,7 @@ import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.data.catalog.addCollectionMemberInDao
 import com.grayvines.roche.data.catalog.appendConsumptionInDao
+import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -61,6 +62,7 @@ import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
@@ -458,44 +460,42 @@ internal suspend fun RocheDao.promoteBoardItemInTx(
     val hlc = PersistedHlcClock.tickInTx(this, params.nodeId)
     val isSyncable = isSyncableItemUrl(item.url)
     val hnDigits =
-        if (board.adapterType == SCHEME_HACKER_NEWS) {
-            extractHackerNewsItemId(item.externalId)
-        } else {
-            null
-        }
+        item.externalId
+            .takeIf { board.adapterType == SCHEME_HACKER_NEWS }
+            ?.let(::extractHackerNewsItemId)
     val discussionLink = buildBoardDiscussionLink(board.adapterType, item, hnDigits)
-    val existingId = resolveDedupEntryIdInDao(this, item.url, hnDigits)
-    val existingEntry = existingId?.let { getEntryById(it) }
+    val existingEntry = resolveDedupEntryIdInDao(this, item.url, hnDigits)?.let { getEntryById(it) }
 
     val (entryId, entryTitle, needsEnrichment) =
         if (existingEntry != null) {
             updatePromotedEntryInTx(
-                existing = existingEntry,
-                params = params,
-                discussionLink = discussionLink,
-                hnDigits = hnDigits,
-                nowIso = nowIso,
-                hlc = hlc,
-                isSyncable = isSyncable,
+                existingEntry,
+                params,
+                discussionLink,
+                hnDigits,
+                nowIso,
+                hlc,
+                isSyncable,
             )
         } else {
             createNewPromotedEntryInTx(
-                params = params,
-                discussionLink = discussionLink,
-                hnDigits = hnDigits,
-                nowIso = nowIso,
-                hlc = hlc,
-                isSyncable = isSyncable,
+                params,
+                discussionLink,
+                hnDigits,
+                nowIso,
+                hlc,
+                isSyncable,
             )
         }
 
-    applyBoardPromoteActionInTx(
-        entryId = entryId,
-        params = params,
-        nowIso = nowIso,
-        hlc = hlc,
-        isSyncable = isSyncable,
-    )
+    val queueTitle =
+        applyBoardPromoteActionInTx(
+            entryId = entryId,
+            params = params,
+            nowIso = nowIso,
+            hlc = hlc,
+            isSyncable = isSyncable,
+        )
     markBoardItemSeenInTx(
         boardId = board.id,
         externalId = item.externalId,
@@ -509,6 +509,7 @@ internal suspend fun RocheDao.promoteBoardItemInTx(
                 action = params.action,
                 title = entryTitle,
                 wasExistingEntry = existingEntry != null,
+                queueTitle = queueTitle,
             ),
         needsHtmlEnrichment = needsEnrichment,
     )
@@ -825,35 +826,50 @@ private suspend fun RocheDao.applyBoardPromoteActionInTx(
     nowIso: String,
     hlc: String,
     isSyncable: Boolean,
-) {
+): String? =
     when (params.action) {
         BoardPromoteAction.QUEUE -> {
-            ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = params.nodeId)
-            addBoardSystemCollectionInTx(
-                WANT_TO_READ_COLLECTION_ID,
-                entryId,
-                nowIso,
-                hlc,
-                isSyncable,
-            )
+            val isVideo =
+                classifyBoardItemEntryKind(params.item.url) == EntryKind.VIDEO ||
+                    getEntryById(entryId)?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true)
+            val (targetColId, targetTitle) =
+                if (isVideo) {
+                    val spec =
+                        ensureWantCollectionInDao(
+                            this,
+                            EntryKind.VIDEO,
+                            null,
+                            nowIso,
+                            params.nodeId,
+                        )
+                    spec.collectionId to (getEntryById(spec.collectionId)?.title ?: "Want: Videos")
+                } else {
+                    ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = params.nodeId)
+                    WANT_TO_READ_COLLECTION_ID to null
+                }
+            addBoardSystemCollectionInTx(targetColId, entryId, nowIso, hlc, isSyncable)
+            targetTitle
         }
         BoardPromoteAction.STAR -> {
             ensureStarredSpecExists()
             addBoardSystemCollectionInTx(STARRED_COLLECTION_ID, entryId, nowIso, hlc, isSyncable)
+            null
         }
         BoardPromoteAction.FINISH -> {
             finishBoardPromotedEntryInTx(entryId, params, nowIso, hlc, isSyncable)
+            null
         }
         BoardPromoteAction.TAG -> {
             val cleanTag = normalizeTagName(params.tagName.orEmpty())
             require(cleanTag.isNotEmpty()) { "Tag name cannot be empty" }
             attachTagsLocally(this, entryId, listOf(cleanTag), isSyncable, params.nodeId)
+            null
         }
         BoardPromoteAction.LIST -> {
             addBoardPromotedToListInTx(entryId, params, nowIso, isSyncable)
+            null
         }
     }
-}
 
 private suspend fun RocheDao.addBoardSystemCollectionInTx(
     collectionId: String,
@@ -930,14 +946,23 @@ private suspend fun RocheDao.removeWantMembershipInTx(
     hlc: String,
     isSyncable: Boolean,
 ) {
-    if (hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, entryId) <= 0) return
-    deleteMemberWithTombstoneInTx(
-        collectionId = WANT_TO_READ_COLLECTION_ID,
-        entryId = entryId,
-        nowIso = nowIso,
-        hlc = hlc,
-        recordTombstone = isSyncable,
-    )
+    val specsById = getAllCollectionSpecs().associateBy { it.collectionId }
+    for (mem in getCollectionEntriesForEntry(entryId)) {
+        val isWant =
+            mem.collectionId == WANT_TO_READ_COLLECTION_ID ||
+                specsById[mem.collectionId]?.let {
+                    CollectionRole.fromWireValue(it.role) == CollectionRole.WANT
+                } == true
+        if (isWant) {
+            deleteMemberWithTombstoneInTx(
+                collectionId = mem.collectionId,
+                entryId = entryId,
+                nowIso = nowIso,
+                hlc = hlc,
+                recordTombstone = isSyncable,
+            )
+        }
+    }
 }
 
 private suspend fun RocheDao.addBoardPromotedToListInTx(

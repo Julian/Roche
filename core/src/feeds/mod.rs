@@ -16,20 +16,22 @@ pub use youtube::{YouTubeFeed, YouTubeParser, YouTubeVideo};
 use crate::{
     domain::FeedType,
     media_urls::{
-        extract_youtube_channel_id, is_arxiv_host, is_direct_pdf_url, is_youtube_feed_url,
-        is_youtube_host, youtube_feed_url_for_channel_id,
+        extract_youtube_channel_id, is_arxiv_host, is_direct_pdf_url, is_valid_youtube_handle,
+        is_youtube_feed_url, is_youtube_host, youtube_feed_url_for_channel_id,
     },
     url_guard::parse_public_url,
 };
 
 pub const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
 
-/// Validated feed creation source: either a full [`Url`] or a 24-character `YouTube` channel ID (`UC...`).
+/// Validated feed creation source: a full [`Url`], a 24-character `YouTube` channel ID (`UC...`),
+/// or a bare `YouTube` `@handle` (e.g. `@3Blue1Brown`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum FeedSource {
     Url(Url),
     YouTubeChannelId(String),
+    YouTubeHandle(String),
 }
 
 impl FeedSource {
@@ -37,6 +39,12 @@ impl FeedSource {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Feed URL cannot be empty");
+        }
+        if trimmed.starts_with('@') {
+            if !is_valid_youtube_handle(trimmed) {
+                anyhow::bail!("Invalid YouTube handle '{trimmed}'");
+            }
+            return Ok(Self::YouTubeHandle(trimmed.to_owned()));
         }
         if let Some(channel_id) = extract_youtube_channel_id(trimmed)
             && !trimmed.contains("://")
@@ -65,6 +73,15 @@ impl FeedSource {
                     "Bare YouTube channel ID '{channel_id}' is only valid for youtube feeds"
                 ),
             },
+            Self::YouTubeHandle(handle) => match requested_type {
+                FeedType::Youtube | FeedType::Rss => Ok((
+                    FeedType::Youtube,
+                    parse_public_url(&format!("https://www.youtube.com/{handle}"))?,
+                )),
+                FeedType::Arxiv | FeedType::Podcast => {
+                    anyhow::bail!("Bare YouTube handle '{handle}' is only valid for youtube feeds")
+                }
+            },
             Self::Url(url) => {
                 let is_yt_feed = is_youtube_feed_url(&url);
                 match requested_type {
@@ -78,7 +95,7 @@ impl FeedSource {
                             ));
                         }
                         if !is_youtube_host(url.host_str()) {
-                            anyhow::bail!("YouTube feed URL must point to youtube.com");
+                            anyhow::bail!("YouTube feed URL must point to youtube.com or youtu.be");
                         }
                         Ok((FeedType::Youtube, url))
                     }
@@ -99,6 +116,9 @@ impl FeedSource {
                             ));
                         }
                         if is_yt_feed {
+                            return Ok((FeedType::Youtube, url));
+                        }
+                        if requested_type == FeedType::Rss && is_youtube_host(url.host_str()) {
                             return Ok((FeedType::Youtube, url));
                         }
                         if is_arxiv_host(url.host_str()) {
@@ -174,5 +194,44 @@ mod tests {
         .unwrap();
         let (yt_type, _) = real_yt.into_feed_url(FeedType::Rss).unwrap();
         assert_eq!(yt_type, FeedType::Youtube);
+    }
+
+    #[test]
+    fn test_feed_source_supports_youtube_handles_channel_ids_and_youtu_be() {
+        let handle = FeedSource::parse("@3Blue1Brown").unwrap();
+        let (htype, hurl) = handle.clone().into_feed_url(FeedType::Rss).unwrap();
+        assert_eq!(htype, FeedType::Youtube);
+        assert_eq!(hurl.as_str(), "https://www.youtube.com/@3Blue1Brown");
+        let (htype2, hurl2) = handle.clone().into_feed_url(FeedType::Youtube).unwrap();
+        assert_eq!(htype2, FeedType::Youtube);
+        assert_eq!(hurl2.as_str(), "https://www.youtube.com/@3Blue1Brown");
+        assert!(handle.into_feed_url(FeedType::Arxiv).is_err());
+
+        // Dotted handle must NOT be treated as https://@foo.bar
+        let dotted_handle = FeedSource::parse("@foo.bar").unwrap();
+        let (_, dotted_url) = dotted_handle.into_feed_url(FeedType::Youtube).unwrap();
+        assert_eq!(dotted_url.as_str(), "https://www.youtube.com/@foo.bar");
+
+        // Invalid handles rejected
+        for bad in ["@", "@has space", "@bad/path", "@bad?query=1"] {
+            assert!(FeedSource::parse(bad).is_err(), "expected error for {bad}");
+        }
+
+        // Bare UC... channel ID -> canonical videos.xml
+        let cid = FeedSource::parse("UCYO_jab_esuFRV4b17AJtAw").unwrap();
+        let (ctype, curl) = cid.into_feed_url(FeedType::Rss).unwrap();
+        assert_eq!(ctype, FeedType::Youtube);
+        assert_eq!(
+            curl.as_str(),
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw"
+        );
+
+        // youtu.be video link allowed for YouTube channel discovery
+        let short_link = FeedSource::parse("https://youtu.be/dQw4w9WgXcQ").unwrap();
+        let (stype, surl) = short_link.clone().into_feed_url(FeedType::Youtube).unwrap();
+        assert_eq!(stype, FeedType::Youtube);
+        assert_eq!(surl.as_str(), "https://youtu.be/dQw4w9WgXcQ");
+        let (stype_rss, _) = short_link.into_feed_url(FeedType::Rss).unwrap();
+        assert_eq!(stype_rss, FeedType::Youtube);
     }
 }

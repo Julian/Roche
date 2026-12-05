@@ -257,28 +257,49 @@ impl CatalogRepo<'_> {
             .execute(tx.conn())
             .await?;
 
-        // Migrate `entry_media` (both audio enclosures and downloaded local files)
-        let dup_enclosure = sqlx::query!(
-            r#"SELECT remote_url as "remote_url?", duration as "duration?: i64"
-               FROM entry_media
-               WHERE entry_id = ? AND local_path IS NULL
-               LIMIT 1"#,
-            dup_resolved,
+        // Migrate `entry_media` (remote audio enclosures, video metadata, and downloaded local files)
+        let dup_remote_media: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT media_type, remote_url, duration
+             FROM entry_media
+             WHERE entry_id = ? AND local_path IS NULL",
         )
-        .fetch_optional(tx.conn())
+        .bind(dup_resolved)
+        .fetch_all(tx.conn())
         .await?;
-        if let Some(enc) = dup_enclosure {
-            MediaRepo::upsert_audio_enclosure_in_tx(
-                tx.conn(),
-                canon_resolved,
-                enc.remote_url.as_deref(),
-                enc.duration,
-                now,
-            )
-            .await?;
+        if !dup_remote_media.is_empty() {
+            for (media_type, remote_url, duration) in dup_remote_media {
+                match media_type.as_str() {
+                    "audio" => {
+                        MediaRepo::upsert_audio_enclosure_in_tx(
+                            tx.conn(),
+                            canon_resolved,
+                            remote_url.as_deref(),
+                            duration,
+                            now,
+                        )
+                        .await?;
+                    }
+                    "video" => {
+                        if let Some(dur) = duration.filter(|&d| d > 0)
+                            && let Some(url) =
+                                remote_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            MediaRepo::upsert_video_metadata_in_tx(
+                                tx.conn(),
+                                canon_resolved,
+                                Some(url),
+                                dur,
+                                now,
+                            )
+                            .await?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             sqlx::query!(
                 "DELETE FROM entry_media WHERE entry_id = ? AND local_path IS NULL",
-                dup_resolved,
+                dup_resolved
             )
             .execute(tx.conn())
             .await?;

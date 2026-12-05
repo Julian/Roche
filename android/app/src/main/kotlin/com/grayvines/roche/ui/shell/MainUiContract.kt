@@ -630,6 +630,11 @@ sealed interface MainAction {
 
     data class SetFeedType(val feedId: String, val feedType: FeedType) : FeedManagementAction
 
+    data class SetFeedIncludeShorts(
+        val feedId: String,
+        val includeShorts: Boolean,
+    ) : FeedManagementAction
+
     data class ApplyTagToFeed(val feedId: String, val tagName: String) : FeedManagementAction
 
     data class ArchiveFeedUnread(val feedId: String) : FeedManagementAction

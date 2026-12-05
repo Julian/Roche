@@ -52,6 +52,7 @@ import com.grayvines.roche.data.catalog.computeRankedKindCounts
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -553,6 +554,7 @@ private fun UnifiedQueueLazyList(
                 filterQuery = filterQuery,
                 isLoadingQueue = isLoadingQueue,
                 readableIds = state.readableEntryIds,
+                entryById = state.entryById,
                 inProgressBadges = inProgressBadges,
                 onSelectKind = onSelectKind,
                 onClearFilters = onClearFilters,
@@ -614,6 +616,7 @@ private fun LazyListScope.activeWantQueueItems(
     filterQuery: String,
     isLoadingQueue: Boolean,
     readableIds: Set<String>,
+    entryById: Map<String, InboxEntry>,
     inProgressBadges: Map<String, String>,
     onSelectKind: (EntryKind?) -> Unit,
     onClearFilters: () -> Unit,
@@ -651,6 +654,7 @@ private fun LazyListScope.activeWantQueueItems(
         filterQuery = filterQuery,
         isLoadingQueue = isLoadingQueue,
         readableIds = readableIds,
+        entryById = entryById,
         inProgressBadges = inProgressBadges,
         onClearFilters = onClearFilters,
         onAction = onAction,
@@ -669,6 +673,7 @@ private fun LazyListScope.activeWantQueueBody(
     filterQuery: String,
     isLoadingQueue: Boolean,
     readableIds: Set<String>,
+    entryById: Map<String, InboxEntry>,
     inProgressBadges: Map<String, String>,
     onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
@@ -695,6 +700,7 @@ private fun LazyListScope.activeWantQueueBody(
                 items = visibleEntries,
                 key = { _, item -> "${activeQueue.collectionId}_${item.entry.id}" },
             ) { idx, item ->
+                val videoDuration = entryById[item.entry.id]?.takeIf { it.isVideo }?.duration
                 WantQueueLazyRowItem(
                     item = item,
                     displayRank =
@@ -702,6 +708,7 @@ private fun LazyListScope.activeWantQueueBody(
                     activeQueue = activeQueue,
                     readableIds = readableIds,
                     inProgressBadge = inProgressBadges[item.entry.id],
+                    duration = videoDuration,
                     isFirst = idx == 0,
                     isLast = idx == visibleEntries.lastIndex,
                     onAction = onAction,
@@ -872,6 +879,7 @@ private fun WantQueueLazyRowItem(
     activeQueue: CatalogListSummary?,
     readableIds: Set<String>,
     inProgressBadge: String?,
+    duration: String?,
     isFirst: Boolean,
     isLast: Boolean,
     onAction: (MainAction) -> Unit,
@@ -903,7 +911,14 @@ private fun WantQueueLazyRowItem(
             item = item,
             displayRank = displayRank,
             inProgressBadge = inProgressBadge,
+            duration = duration,
             onOpen = onOpen,
+            onOpenDetails =
+                if (item.entry.kind == EntryKind.VIDEO && item.entry.id in readableIds) {
+                    { onAction(MainAction.OpenReader(item.entry.id, forceArticleView = true)) }
+                } else {
+                    null
+                },
             onFinish = {
                 onAction(MainAction.CompleteWantEntry(item.entry.id, rankImmediately = false))
             },
@@ -997,14 +1012,19 @@ private fun WantQueueRow(
     item: RankedCatalogEntry,
     displayRank: Int,
     inProgressBadge: String?,
+    duration: String? = null,
     onOpen: (() -> Unit)?,
+    onOpenDetails: (() -> Unit)?,
     onFinish: () -> Unit,
     onFinishAndRank: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(item.entry.id) { mutableStateOf(false) }
-    val meta = remember(item.entry, item.addedAt) { buildWantMetaLine(item) }
+    val meta =
+        remember(item.entry, item.addedAt, duration) {
+            buildWantMetaLine(item, duration = duration)
+        }
 
     RocheCatalogEntryRow(
         title = item.entry.title,
@@ -1027,24 +1047,7 @@ private fun WantQueueRow(
             )
         },
         subtitleContent = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (inProgressBadge != null) {
-                    RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
-                }
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
+            WantQueueRowSubtitle(inProgressBadge = inProgressBadge, meta = meta)
         },
         trailingContent = {
             HeaderActionButton(label = "✓ Done", onClick = onFinish, horizontalPadding = 10.dp)
@@ -1053,11 +1056,35 @@ private fun WantQueueRow(
                 title = item.entry.title,
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it },
+                onOpenDetails = onOpenDetails,
                 onFinishAndRank = onFinishAndRank,
                 onRemove = onRemove,
             )
         },
     )
+}
+
+@Composable
+private fun WantQueueRowSubtitle(inProgressBadge: String?, meta: String) {
+    val colors = LocalRocheColors.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (inProgressBadge != null) {
+            RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
+        }
+        if (meta.isNotBlank()) {
+            Text(
+                text = meta,
+                color = colors.textSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
 }
 
 @Composable
@@ -1067,6 +1094,7 @@ private fun WantQueueRowOverflowMenu(
     title: String,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
+    onOpenDetails: (() -> Unit)?,
     onFinishAndRank: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1090,6 +1118,15 @@ private fun WantQueueRowOverflowMenu(
             onDismissRequest = { onExpandedChange(false) },
             containerColor = colors.surfaceElevated,
         ) {
+            if (onOpenDetails != null) {
+                DropdownMenuItem(
+                    text = { Text("Details & Description", color = colors.textPrimary) },
+                    onClick = {
+                        onExpandedChange(false)
+                        onOpenDetails()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Finish & Rank", color = colors.textPrimary) },
                 onClick = {

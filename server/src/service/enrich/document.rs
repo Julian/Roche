@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::{
     content::{
-        HtmlSanitizer, TextFetcher,
+        HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher,
         document::{
             discover_pdf_metadata_from_bytes, fetch_arxiv_atom_record, fetch_arxiv_html5,
             lookup_external_document_metadata, seed_identifiers_from_url, truncate_doc_summary,
@@ -21,17 +21,21 @@ use crate::{
     domain::{ContentType, EntryKind, MediaType},
     ingest::{FeedFetcher, FeedFetcherTextAdapter, FeedIngester},
     service::RocheService,
-    util::{media_urls::extract_arxiv_id, url_guard::validate_public_url},
+    util::{
+        media_urls::{canonical_youtube_watch_url, extract_arxiv_id, extract_youtube_video_id},
+        url_guard::validate_public_url,
+    },
 };
 
 const MAX_PDF_READ_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Controls whether background enrichment fetches the target HTML page and whether extracted
-/// article body HTML should be persisted into `entry_content`.
+/// body/description HTML should be persisted into `entry_content`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HtmlEnrichPolicy {
     Skip,
     MetadataOnly,
+    VideoMetadata,
     FullSnapshot,
 }
 
@@ -83,6 +87,112 @@ fn has_document_enrichment_source(detail: &EntryDetailView) -> bool {
         || entry.identifier("arxiv").is_some()
 }
 
+async fn apply_youtube_watch_html_enrichment(
+    service: &RocheService,
+    item_id: &str,
+    fetch_url: &Url,
+    raw_html: String,
+    persist_desc_html: bool,
+) {
+    let base_url = fetch_url.clone();
+    let Ok((doc_meta, thumb, body_html, duration_secs)) = tokio::task::spawn_blocking(move || {
+        let snapshot = HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url));
+        let yt_meta = HtmlSanitizer::parse_youtube_watch_metadata(&raw_html, &base_url);
+        let formatted_desc = yt_meta
+            .description
+            .as_deref()
+            .map(HtmlSanitizer::format_plain_text_description_html)
+            .filter(|h| !h.trim().is_empty());
+        let yt_summary = formatted_desc
+            .as_deref()
+            .map(|h| HtmlSanitizer::plain_text_excerpt_from_clean(h, MAX_SUMMARY_CHARS))
+            .filter(|s| !s.trim().is_empty());
+        let authors = yt_meta.author.map_or(snapshot.authors, |a| vec![a]);
+        let doc_meta = ExtractedDocumentMetadata {
+            title: yt_meta.title.or(snapshot.title),
+            authors,
+            published_at: snapshot.published_at,
+            release_year: snapshot.release_year,
+            summary: yt_summary.or(snapshot.summary),
+            doi: None,
+            arxiv_id: None,
+            isbn: None,
+        };
+        let thumb = yt_meta.thumbnail_url.or(snapshot.thumbnail_url);
+        let body = persist_desc_html.then_some(formatted_desc).flatten();
+        (doc_meta, thumb, body, yt_meta.duration_secs)
+    })
+    .await
+    else {
+        return;
+    };
+
+    let _ = service
+        .db
+        .items()
+        .apply_document_enrichment(
+            item_id,
+            &doc_meta,
+            thumb.as_deref(),
+            body_html.as_deref(),
+            false,
+        )
+        .await;
+    if let Some(duration) = duration_secs {
+        let _ = service
+            .db
+            .media()
+            .upsert_video_metadata(item_id, Some(fetch_url.as_str()), duration)
+            .await;
+    }
+}
+
+async fn apply_general_html_enrichment(
+    service: &RocheService,
+    spec: &SavedItemBackgroundEnrichSpec<'_>,
+    fetch_url: &Url,
+    raw_html: String,
+) {
+    let base_url = fetch_url.clone();
+    let Ok(snapshot) = tokio::task::spawn_blocking(move || {
+        HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
+    })
+    .await
+    else {
+        return;
+    };
+    let body_html = (spec.html_policy == HtmlEnrichPolicy::FullSnapshot)
+        .then_some(snapshot.content_html.as_str())
+        .filter(|h| !h.trim().is_empty());
+    let mut doc_meta = ExtractedDocumentMetadata {
+        title: snapshot.title,
+        authors: snapshot.authors,
+        published_at: snapshot.published_at,
+        release_year: snapshot.release_year,
+        summary: snapshot.summary,
+        doi: snapshot.doi,
+        arxiv_id: None,
+        isbn: snapshot.isbn,
+    };
+    if spec.lookup_doi_via_enricher
+        && doc_meta.doi.is_some()
+        && let Some(client) = service.artist_enricher.active_http_client()
+    {
+        lookup_external_document_metadata(&mut doc_meta, client).await;
+    }
+    let _ = service
+        .db
+        .items()
+        .apply_document_enrichment(
+            spec.item_id,
+            &doc_meta,
+            snapshot.thumbnail_url.as_deref(),
+            body_html,
+            false,
+        )
+        .await;
+}
+
 /// Shared background enrichment workflow for manually saved items and board-promoted items:
 /// 1. Queries the arXiv Atom API when `spec.arxiv_id` is present and valid.
 /// 2. Optionally fetches and sanitizes an HTML snapshot (with optional Crossref DOI lookup).
@@ -111,65 +221,59 @@ pub async fn enrich_saved_item_in_background(
         }
     }
 
+    let mut fetched_youtube_watch_html = false;
+
     if spec.html_policy != HtmlEnrichPolicy::Skip && spec.arxiv_id.is_none() {
-        match tokio::time::timeout(
-            Duration::from_secs(10),
-            service.fetcher.fetch_html(spec.item_url),
-        )
-        .await
+        let is_youtube_video = spec.content_type == ContentType::Video
+            && extract_youtube_video_id(spec.item_url).is_some();
+        let fetch_url = if is_youtube_video {
+            canonical_youtube_watch_url(spec.item_url).unwrap_or_else(|| spec.item_url.clone())
+        } else {
+            spec.item_url.clone()
+        };
+
+        match tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_html(&fetch_url))
+            .await
         {
             Ok(Ok(Some(raw_html))) => {
-                let base_url = spec.item_url.clone();
-                if let Ok(snapshot) = tokio::task::spawn_blocking(move || {
-                    HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
-                })
-                .await
-                {
-                    let body_html = (spec.html_policy == HtmlEnrichPolicy::FullSnapshot)
-                        .then_some(snapshot.content_html.as_str())
-                        .filter(|h| !h.trim().is_empty());
-                    let mut doc_meta = ExtractedDocumentMetadata {
-                        title: snapshot.title,
-                        authors: snapshot.authors,
-                        published_at: snapshot.published_at,
-                        release_year: snapshot.release_year,
-                        summary: snapshot.summary,
-                        doi: snapshot.doi,
-                        arxiv_id: None,
-                        isbn: snapshot.isbn,
-                    };
-                    if spec.lookup_doi_via_enricher
-                        && doc_meta.doi.is_some()
-                        && let Some(client) = service.artist_enricher.active_http_client()
-                    {
-                        lookup_external_document_metadata(&mut doc_meta, client).await;
-                    }
-                    let _ = service
-                        .db
-                        .items()
-                        .apply_document_enrichment(
-                            spec.item_id,
-                            &doc_meta,
-                            snapshot.thumbnail_url.as_deref(),
-                            body_html,
-                            false,
-                        )
-                        .await;
+                if is_youtube_video {
+                    fetched_youtube_watch_html = true;
+                    apply_youtube_watch_html_enrichment(
+                        service,
+                        spec.item_id,
+                        &fetch_url,
+                        raw_html,
+                        spec.html_policy == HtmlEnrichPolicy::VideoMetadata,
+                    )
+                    .await;
+                } else {
+                    apply_general_html_enrichment(service, &spec, &fetch_url, raw_html).await;
                 }
             }
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
-                tracing::warn!(url = %spec.item_url, error = %e, "Failed to fetch HTML snapshot in background");
+                tracing::warn!(url = %fetch_url, error = %e, "Failed to fetch HTML snapshot in background");
             }
             Err(_) => {
-                tracing::warn!(url = %spec.item_url, "Timed out fetching HTML snapshot in background");
+                tracing::warn!(url = %fetch_url, "Timed out fetching HTML snapshot in background");
             }
         }
     }
 
     if spec.run_media_ingest {
         let ctx = service.media_ingest_context();
-        FeedIngester::ingest_item_media(&ctx, spec.item_id, spec.content_type, spec.item_url).await;
+        if fetched_youtube_watch_html {
+            FeedIngester::ingest_item_media_without_youtube_meta(
+                &ctx,
+                spec.item_id,
+                spec.content_type,
+                spec.item_url,
+            )
+            .await;
+        } else {
+            FeedIngester::ingest_item_media(&ctx, spec.item_id, spec.content_type, spec.item_url)
+                .await;
+        }
     }
 }
 

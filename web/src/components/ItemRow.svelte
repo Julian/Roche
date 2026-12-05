@@ -1,20 +1,28 @@
 <script lang="ts">
   import { api, ApiError } from '../lib/api/client';
-  import { WANT_TO_READ_COLLECTION_ID, type Item } from '../lib/api/types';
+  import type { Item } from '../lib/api/types';
   import { player } from '../lib/stores/player.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     clampExcerpt,
     contentTypeBadge,
+    formatClockDuration,
     formatDuration,
     formatShortDate,
   } from '../lib/utils/format';
+  import {
+    addItemToQueue,
+    isVideoItem,
+    removeItemFromQueue,
+    videoExternalHref,
+  } from '../lib/utils/video';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
 
   interface Props {
     item: Item;
     titleHtml?: string;
+    feedThumbnailUrl?: string | null;
     returnTo?: string;
     selected?: boolean;
     compact?: boolean;
@@ -31,6 +39,7 @@
   let {
     item,
     titleHtml,
+    feedThumbnailUrl = null,
     returnTo = '/inbox',
     selected = false,
     compact = false,
@@ -55,13 +64,19 @@
       ? `/reader/${encodeURIComponent(item.id)}`
       : `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(returnTo)}`,
   );
+  let isVideo = $derived(isVideoItem(item));
+  let externalVideoHref = $derived(videoExternalHref(item));
+  let opensExternally = $derived(Boolean(externalVideoHref));
+  let primaryHref = $derived(externalVideoHref ?? readerHref);
   let hasAudio = $derived(
     Boolean(item.audio_url) ||
       item.content_type === 'audio' ||
       item.entry_kind === 'podcast_episode',
   );
   let kindBadge = $derived(contentTypeBadge(item.content_type, hasAudio, item.entry_kind));
-  let durationText = $derived(formatDuration(item.duration));
+  let durationText = $derived(
+    isVideo ? formatClockDuration(item.duration) : formatDuration(item.duration),
+  );
   let remainingText = $derived.by(() => {
     if (
       !item.duration ||
@@ -88,7 +103,7 @@
       return null;
     }
     const pct = Math.round(item.read_progress * 100);
-    const verb = hasAudio ? 'played' : item.content_type === 'video' ? 'watched' : 'read';
+    const verb = hasAudio ? 'played' : isVideo ? 'watched' : 'read';
     return `${pct}% ${verb}`;
   });
   let isPlayingThis = $derived(player.isItemPlaying(item.id));
@@ -124,28 +139,19 @@
     busyQueue = true;
     try {
       if (next) {
-        await api.post(`/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`, {
-          entry_id: item.id,
-        });
-        toast.show('Added to Queue', {
+        await addItemToQueue(item.id, item);
+        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue', {
           onUndo: async () => {
-            await api.delete(
-              `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(item.id)}`,
-            );
+            await removeItemFromQueue(item.id, item);
             inQueue = false;
             onQueueChanged?.(item.id, false);
           },
         });
       } else {
-        await api.delete(
-          `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/${encodeURIComponent(item.id)}`,
-        );
+        await removeItemFromQueue(item.id, item);
         toast.show('Removed from Queue', {
           onUndo: async () => {
-            await api.post(
-              `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`,
-              { entry_id: item.id },
-            );
+            await addItemToQueue(item.id, item);
             inQueue = true;
             onQueueChanged?.(item.id, true);
           },
@@ -205,12 +211,15 @@
     try {
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/finish`, {});
       onTriageRemoved?.(item.id);
-      toast.show('Marked finished & logged to Diary', {
-        onUndo: async () => {
-          await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
-          onTriageRestored?.();
+      toast.show(
+        isVideo ? 'Marked watched & logged to Diary' : 'Marked finished & logged to Diary',
+        {
+          onUndo: async () => {
+            await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
+            onTriageRestored?.();
+          },
         },
-      });
+      );
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to finish item.', {
         isError: true,
@@ -248,9 +257,17 @@
   {/if}
 
   {#if !compact && item.thumbnail_url}
-    <a href={readerHref} class="inbox-thumb-link" tabindex="-1" aria-hidden="true">
+    <a
+      href={primaryHref}
+      class="inbox-thumb-link"
+      target={opensExternally ? '_blank' : undefined}
+      rel={opensExternally ? 'noopener noreferrer' : undefined}
+      tabindex="-1"
+      aria-hidden="true"
+    >
       <img
         class="inbox-thumb"
+        class:inbox-thumb-video={isVideo}
         src={item.thumbnail_url}
         alt=""
         loading="lazy"
@@ -261,15 +278,23 @@
 
   <div class="inbox-body">
     <div class="inbox-title-line">
-      <a href={readerHref} class="inbox-title js-kbd-open">
+      <a
+        href={primaryHref}
+        class="inbox-title js-kbd-open"
+        target={opensExternally ? '_blank' : undefined}
+        rel={opensExternally ? 'noopener noreferrer' : undefined}
+      >
         {#if titleHtml}
           {@html titleHtml}
         {:else}
           {item.title}
         {/if}
+        {#if opensExternally}
+          <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+        {/if}
       </a>
       {#if isFinished}
-        <span class="badge badge-finished">✓ Finished</span>
+        <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
       {:else if isDismissed}
         <span class="badge badge-dismissed">Dismissed</span>
       {/if}
@@ -284,7 +309,12 @@
           class="feed-byline-link"
           href={`/inbox?status=new&feed=${encodeURIComponent(item.feed_id)}`}
         >
-          <FeedFavicon title={item.feed_title} url={item.feed_url ?? item.url} size="sm" />
+          <FeedFavicon
+            title={item.feed_title}
+            url={item.feed_url ?? item.url}
+            imageUrl={feedThumbnailUrl}
+            size="sm"
+          />
           <span>{item.feed_title}</span>
         </a>
       {/if}
@@ -347,6 +377,17 @@
       </button>
     {/if}
 
+    {#if opensExternally}
+      <a
+        class="btn btn-small btn-ghost btn-quiet"
+        href={readerHref}
+        data-item-action="details"
+        aria-label={`Details for ${item.title}`}
+      >
+        Details
+      </a>
+    {/if}
+
     {#if isDismissed}
       <button
         type="button"
@@ -365,13 +406,25 @@
         type="button"
         class="btn btn-small btn-ghost btn-quiet"
         data-item-action="done"
-        title="Mark finished"
+        title={isVideo ? 'Mark watched' : 'Mark finished'}
         disabled={busyTriage}
         onclick={handleFinish}
       >
-        ✓ Done
+        <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
       </button>
     {:else if !isFinished}
+      {#if opensExternally}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost btn-quiet"
+          data-item-action="done"
+          title="Mark watched"
+          disabled={busyTriage}
+          onclick={handleFinish}
+        >
+          <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
+        </button>
+      {/if}
       <button
         type="button"
         class="btn btn-small btn-ghost btn-quiet"
@@ -398,7 +451,13 @@
   }
 
   li.inbox-row.is-compact {
+    flex-wrap: wrap;
+    gap: 0.35rem 0.55rem;
     padding: 0.55rem 0.25rem;
+  }
+
+  li.inbox-row.is-compact .inbox-body {
+    flex: 1 1 11rem;
   }
 
   li.inbox-row.is-selected {
@@ -425,6 +484,11 @@
     border-radius: 2px;
     border: 1px solid var(--rule);
     display: block;
+  }
+
+  .inbox-thumb-video {
+    width: 5.2rem;
+    height: 2.95rem;
   }
 
   .inbox-body {
@@ -510,6 +574,7 @@
   .inbox-controls {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.32rem;
     flex-shrink: 0;
   }

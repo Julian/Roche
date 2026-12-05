@@ -25,18 +25,20 @@ use crate::{
 
 /// Removes `entry_id` from all `Want` queues inside `tx` and records `collection_entry`
 /// tombstones + activity events so peer sync propagates the promotion out of offline Want queues.
-pub(super) async fn remove_from_want_queues_in_tx(
+pub async fn remove_from_want_queues_in_tx(
     tx: &mut WriteTx<'_>,
     entry_id: &str,
     ts: DateTime<Utc>,
 ) -> std::result::Result<(), sqlx::Error> {
-    let want_col_ids = sqlx::query_scalar!(
-        r#"SELECT ce.collection_id as "collection_id!"
-           FROM collection_entries ce
-           JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-           WHERE ce.entry_id = ? AND cs.collection_role = 'want'"#,
-        entry_id,
+    let want_col_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT ce.collection_id
+         FROM collection_entries ce
+         LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+         WHERE ce.entry_id = ?
+           AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
     )
+    .bind(entry_id)
+    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
     .fetch_all(tx.conn())
     .await?;
 
@@ -863,8 +865,9 @@ impl CatalogRepo<'_> {
                              AND NOT EXISTS (
                                  SELECT 1
                                  FROM collection_entries ce_w
-                                 WHERE ce_w.collection_id = ?
-                                   AND ce_w.entry_id = sc.entry_id
+                                 LEFT JOIN collection_specs cs_w ON cs_w.collection_id = ce_w.collection_id
+                                 WHERE ce_w.entry_id = sc.entry_id
+                                   AND (ce_w.collection_id = ? OR cs_w.collection_role = 'want')
                              )
                          )
                      )

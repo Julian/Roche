@@ -20,13 +20,23 @@ private const val YOUTUBE_FEED_URL_PREFIX = "https://www.youtube.com/feeds/video
 private val ARXIV_HOSTS = setOf("arxiv.org", "www.arxiv.org", ARXIV_RSS_HOST, ARXIV_EXPORT_HOST)
 private val ARXIV_RSS_PATH_HOSTS = setOf("arxiv.org", "www.arxiv.org", ARXIV_EXPORT_HOST)
 private val YOUTUBE_WEB_HOSTS =
-    setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
+    setOf(
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+    )
 private val YOUTUBE_SHORT_HOSTS = setOf("youtu.be", "www.youtu.be")
 private val YOUTUBE_HOSTS = YOUTUBE_WEB_HOSTS + YOUTUBE_SHORT_HOSTS
-private val YOUTUBE_VIDEO_PREFIX_SEGMENTS = setOf("shorts", "embed", "v")
+private val YOUTUBE_VIDEO_PREFIX_SEGMENTS = setOf("shorts", "embed", "v", "live")
+private val YOUTUBE_CHANNEL_PREFIX_SEGMENTS = setOf("c", "user")
 private val FEED_PATH_SUFFIXES = listOf(".xml", ".rss", ".atom", "/rss", "/feed", "/atom")
 private val AUDIO_EXTENSIONS =
     listOf(".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac")
+private val YOUTUBE_CHANNEL_ID_REGEX = Regex("""^UC[A-Za-z0-9_-]{22}$""")
+private val YOUTUBE_BARE_HANDLE_REGEX = Regex("""^@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$""")
 private val YOUTUBE_CHANNEL_URL_REGEX =
     Regex(
         """^https?://(?:www\.|m\.)?youtube\.com/channel/([A-Za-z0-9_-]{24})(?:[/?#].*)?$""",
@@ -49,7 +59,66 @@ internal fun isYoutubeChannelId(value: String): Boolean {
     val trimmed = value.trim()
     return trimmed.length == YOUTUBE_CHANNEL_ID_LENGTH &&
         trimmed.startsWith(YOUTUBE_CHANNEL_PREFIX) &&
-        trimmed.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+        YOUTUBE_CHANNEL_ID_REGEX.matches(trimmed)
+}
+
+internal fun isBareYoutubeHandle(value: String): Boolean =
+    YOUTUBE_BARE_HANDLE_REGEX.matches(value.trim())
+
+internal fun canonicalYoutubeWatchUrl(videoId: String): String =
+    "https://www.youtube.com/watch?v=${videoId.trim()}"
+
+internal fun canonicalizeYoutubeWebUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    val videoId = extractYoutubeVideoId(trimmed)
+    if (videoId != null) return canonicalYoutubeWatchUrl(videoId)
+    val uri = parseHttpUriOrNull(trimmed) ?: return trimmed
+    val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+    val needsRewrite =
+        host in YOUTUBE_WEB_HOSTS &&
+            (host != "www.youtube.com" || uri.scheme.equals(SCHEME_HTTP, ignoreCase = true))
+    if (!needsRewrite) return trimmed
+    val path = uri.rawPath.orEmpty().ifEmpty { "/" }
+    val querySuffix = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+    return "https://www.youtube.com$path$querySuffix"
+}
+
+internal fun buildYoutubeChannelUrl(channelId: String): String =
+    "https://www.youtube.com/channel/${channelId.trim()}"
+
+internal fun extractYoutubeFeedChannelId(url: String): String? {
+    val trimmed = url.trim()
+    return extractYoutubeChannelId(trimmed)
+        ?: parseHttpUriOrNull(trimmed)
+            ?.takeIf { isYoutubeFeedUrl(trimmed) }
+            ?.let { extractQueryParam(it.rawQuery, "channel_id") }
+            ?.takeIf(::isYoutubeChannelId)
+}
+
+internal fun isYoutubeChannelPageUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return false
+    val direct = parseHttpUriOrNull(trimmed)
+    val uri =
+        if (direct != null) {
+            direct
+        } else
+            if ("://" !in trimmed) {
+                parseHttpUriOrNull("https://$trimmed")
+            } else {
+                null
+            } ?: return false
+    val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+    if (host !in YOUTUBE_WEB_HOSTS) return false
+    val segments = uri.path.orEmpty().split('/').filter { it.isNotEmpty() }
+    val first = segments.firstOrNull() ?: return false
+    val firstLower = first.lowercase(Locale.ROOT)
+    return when {
+        first.startsWith("@") -> isBareYoutubeHandle(first)
+        firstLower == "channel" -> segments.getOrNull(1)?.let(::isYoutubeChannelId) == true
+        firstLower in YOUTUBE_CHANNEL_PREFIX_SEGMENTS -> !segments.getOrNull(1).isNullOrBlank()
+        else -> false
+    }
 }
 
 internal fun extractYoutubeChannelId(rawInput: String, matchPathOnly: Boolean = false): String? {
@@ -68,6 +137,14 @@ internal fun buildYoutubeChannelFeedUrl(channelId: String): String =
     "$YOUTUBE_FEED_URL_PREFIX${channelId.trim()}"
 
 internal fun isYoutubeChannelFeedInput(url: String): Boolean = extractYoutubeChannelId(url) != null
+
+internal fun isYoutubeChannelOrFeed(rawInput: String): Boolean {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return false
+    val parts =
+        parseUrlParts(trimmed) ?: if ("://" !in trimmed) parseUrlParts("https://$trimmed") else null
+    return isYoutubeChannelOrFeed(trimmed, parts)
+}
 
 internal fun isArxivUrl(url: String): Boolean = isArxivHost(parseUrlParts(url))
 
@@ -96,9 +173,8 @@ internal fun extractYoutubeVideoId(url: String): String? {
     }
 }
 
-internal fun isLikelyFeedUrl(url: String): Boolean {
+internal fun isDirectFeedUrl(url: String): Boolean {
     val trimmed = url.trim()
-    if (isYoutubeChannelFeedInput(trimmed)) return true
     val parts = parseUrlParts(trimmed)
     val cleanPath = parts?.second ?: fallbackCleanPath(trimmed)
     return isYoutubeFeedParts(parts) ||
@@ -106,11 +182,26 @@ internal fun isLikelyFeedUrl(url: String): Boolean {
         FEED_PATH_SUFFIXES.any { cleanPath.endsWith(it) }
 }
 
+internal fun isLikelyFeedUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (
+        isBareYoutubeHandle(trimmed) ||
+            isYoutubeChannelFeedInput(trimmed) ||
+            isYoutubeChannelPageUrl(trimmed)
+    ) {
+        return true
+    }
+    return isDirectFeedUrl(trimmed)
+}
+
 internal fun inferFeedTypeWireValue(url: String): String {
     val parts = parseUrlParts(url)
     return when {
         isArxivHost(parts) -> "arxiv"
-        isYoutubeChannelFeedInput(url) || isYoutubeHost(parts) -> "youtube"
+        isBareYoutubeHandle(url) ||
+            isYoutubeChannelFeedInput(url) ||
+            isYoutubeChannelPageUrl(url) ||
+            isYoutubeHost(parts) -> "youtube"
         else -> "rss"
     }
 }
@@ -135,7 +226,7 @@ internal fun inferContentTypeWireValue(url: String): String {
 internal fun extractHostTitle(url: String): String {
     val trimmed = url.trim()
     val parts = parseUrlParts(trimmed)
-    if (isYoutubeChannelFeedInput(trimmed) || isYoutubeFeedParts(parts)) {
+    if (isYoutubeChannelOrFeed(trimmed, parts)) {
         return "YouTube Channel"
     }
     val parsedHost =
@@ -188,6 +279,12 @@ private fun isArxivPaperPath(parts: Pair<String, String>): Boolean =
 
 private fun isYoutubeHost(parts: Pair<String, String>?): Boolean =
     parts != null && parts.first in YOUTUBE_HOSTS
+
+private fun isYoutubeChannelOrFeed(trimmed: String, parts: Pair<String, String>?): Boolean =
+    isBareYoutubeHandle(trimmed) ||
+        isYoutubeChannelFeedInput(trimmed) ||
+        isYoutubeChannelPageUrl(trimmed) ||
+        isYoutubeFeedParts(parts)
 
 private fun isYoutubeFeedParts(parts: Pair<String, String>?): Boolean =
     parts != null && parts.first in YOUTUBE_WEB_HOSTS && parts.second == YOUTUBE_FEED_PATH

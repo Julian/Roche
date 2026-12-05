@@ -1,18 +1,17 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use super::{
     ActivityAction, ActivityEntityType, DbError, DbResult as Result, EntryKind, HexColor, SyncRepo,
-    WANT_TO_READ_COLLECTION_ID, WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams},
+    WriteLock, WriteTx,
+    entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_IE},
     sync::{deterministic_tag_id, tag_natural_key},
 };
 
-macro_rules! tag_select_sql {
-    ($suffix:literal) => {
-        concat!(
-            "SELECT e.id,
+fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::new(
+        "SELECT e.id,
        e.title AS name,
        cs.color,
        e.created_at,
@@ -42,35 +41,20 @@ macro_rules! tag_select_sql {
                   COALESCE(es.inbox_state, 'none') = 'none'
                   AND (
                       es.read_at IS NULL
-                      OR EXISTS (
-                          SELECT 1 FROM collection_entries ce_wtr
-                          WHERE ce_wtr.collection_id = ?
-                            AND ce_wtr.entry_id = ie.id
-                      )
+                      OR ",
+    );
+    qb.push(IS_IN_ANY_WANT_QUEUE_SQL_IE);
+    qb.push(
+        "
                   )
               )
           )) AS unread_count
 FROM entries e
 JOIN collection_specs cs ON cs.collection_id = e.id ",
-            $suffix
-        )
-    };
+    );
+    qb.push(suffix);
+    qb
 }
-
-const TAG_SELECT_BY_ID_SQL: &str =
-    tag_select_sql!("WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ?");
-const TAG_SELECT_ALL_SQL: &str = tag_select_sql!(
-    "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY e.title"
-);
-const TAG_SELECT_FOR_ITEM_SQL: &str = tag_select_sql!(
-    "WHERE cs.collection_role = 'tag'
-       AND e.merged_into_id IS NULL
-       AND EXISTS (
-           SELECT 1 FROM collection_entries ce_item
-           WHERE ce_item.collection_id = e.id AND ce_item.entry_id = ?
-       )
-     ORDER BY e.title"
-);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Tag {
@@ -135,11 +119,11 @@ impl<'a> TagRepo<'a> {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Tag>> {
-        Ok(sqlx::query_as::<_, Tag>(TAG_SELECT_BY_ID_SQL)
-            .bind(WANT_TO_READ_COLLECTION_ID)
-            .bind(id)
-            .fetch_optional(self.pool)
-            .await?)
+        let mut qb = build_tag_select_query(
+            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ",
+        );
+        qb.push_bind(id);
+        Ok(qb.build_query_as::<Tag>().fetch_optional(self.pool).await?)
     }
 
     pub async fn list(&self) -> Result<Vec<Tag>> {
@@ -162,10 +146,10 @@ impl<'a> TagRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {
-        Ok(sqlx::query_as::<_, Tag>(TAG_SELECT_ALL_SQL)
-            .bind(WANT_TO_READ_COLLECTION_ID)
-            .fetch_all(conn)
-            .await?)
+        let mut qb = build_tag_select_query(
+            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY e.title",
+        );
+        Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
     }
 
     pub async fn update(
@@ -394,11 +378,11 @@ impl<'a> TagRepo<'a> {
         let tag_id = Self::get_or_create_in_tx(tx, name, None, now, now).await?;
         Self::attach_in_tx(tx, item_id, &tag_id, now).await?;
 
-        let tag = sqlx::query_as::<_, Tag>(TAG_SELECT_BY_ID_SQL)
-            .bind(WANT_TO_READ_COLLECTION_ID)
-            .bind(&tag_id)
-            .fetch_one(tx.conn())
-            .await?;
+        let mut qb = build_tag_select_query(
+            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ",
+        );
+        qb.push_bind(&tag_id);
+        let tag = qb.build_query_as::<Tag>().fetch_one(tx.conn()).await?;
         Ok(tag)
     }
 
@@ -518,11 +502,16 @@ impl<'a> TagRepo<'a> {
     }
 
     pub async fn list_for_item(&self, item_id: &str) -> Result<Vec<Tag>> {
-        Ok(sqlx::query_as::<_, Tag>(TAG_SELECT_FOR_ITEM_SQL)
-            .bind(WANT_TO_READ_COLLECTION_ID)
-            .bind(item_id)
-            .fetch_all(self.pool)
-            .await?)
+        let mut qb = build_tag_select_query(
+            "WHERE cs.collection_role = 'tag'
+       AND e.merged_into_id IS NULL
+       AND EXISTS (
+           SELECT 1 FROM collection_entries ce_item
+           WHERE ce_item.collection_id = e.id AND ce_item.entry_id = ",
+        );
+        qb.push_bind(item_id);
+        qb.push(") ORDER BY e.title");
+        Ok(qb.build_query_as::<Tag>().fetch_all(self.pool).await?)
     }
 
     pub(crate) async fn list_item_tags_for_items_in_tx(

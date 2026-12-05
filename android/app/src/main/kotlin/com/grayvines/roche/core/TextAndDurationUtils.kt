@@ -82,9 +82,14 @@ internal fun parseDurationToSecondsLong(raw: String?): Long? {
 
 internal fun formatDurationSecondsLabel(seconds: Long): String? {
     if (seconds <= 0L) return null
-    val minutes = seconds / SECONDS_PER_MINUTE
+    val hours = seconds / SECONDS_PER_HOUR
+    val minutes = seconds % SECONDS_PER_HOUR / SECONDS_PER_MINUTE
     val remSeconds = seconds % SECONDS_PER_MINUTE
-    return "%d:%02d".format(Locale.US, minutes, remSeconds)
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(Locale.US, hours, minutes, remSeconds)
+    } else {
+        "%d:%02d".format(Locale.US, minutes, remSeconds)
+    }
 }
 
 internal fun formatAudioDurationEstimate(raw: String?): String? {

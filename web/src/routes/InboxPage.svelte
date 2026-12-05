@@ -7,6 +7,7 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
+  import { videoExternalHref } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import ItemRow from '../components/ItemRow.svelte';
 
@@ -53,6 +54,13 @@
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
+  let feedThumbnailById = $derived.by(() => {
+    const map: Record<string, string | null> = {};
+    for (const f of feeds) {
+      map[f.id] = f.thumbnail_url ?? null;
+    }
+    return map;
+  });
   let tagIdByLowerName = $derived.by(() => {
     const map: Record<string, string> = {};
     for (const t of tags) {
@@ -234,9 +242,17 @@
           scrollRowIntoView(selectedIdx);
         }
       } else if ((e.key === 'o' || e.key === 'Enter') && selectedIdx >= 0 && items[selectedIdx]) {
+        if (e.key === 'Enter' && target?.closest('a, button, summary')) {
+          return;
+        }
         e.preventDefault();
         const item = items[selectedIdx]!;
-        router.navigate(`/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`);
+        const extHref = videoExternalHref(item);
+        if (extHref) {
+          window.open(extHref, '_blank', 'noopener,noreferrer');
+        } else {
+          router.navigate(`/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`);
+        }
       } else if (e.key === 'e' && selectedIdx >= 0 && items[selectedIdx]) {
         e.preventDefault();
         const item = items[selectedIdx]!;
@@ -415,7 +431,12 @@
                 class:is-active={feedParam === feed.id}
               >
                 <span class="sidebar-label sidebar-feed-label">
-                  <FeedFavicon title={label} url={feed.url} size="sm" />
+                  <FeedFavicon
+                    title={label}
+                    url={feed.url}
+                    imageUrl={feed.thumbnail_url}
+                    size="sm"
+                  />
                   <span class="sidebar-feed-title">{label}</span>
                 </span>
                 {#if feed.unread_count > 0}
@@ -569,6 +590,7 @@
             <ItemRow
               {item}
               titleHtml={titleHtmlMap[item.id]}
+              feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
               returnTo={router.fullPath}
               selected={items[selectedIdx]?.id === item.id}
               {tagIdByLowerName}
