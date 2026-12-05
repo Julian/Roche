@@ -62,6 +62,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
+import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
@@ -289,6 +290,20 @@ private fun CatalogDetailSheetContent(
     }
 }
 
+internal fun resolveMusicLaunchAction(snapshot: CollectionDrawSnapshot): MainAction? =
+    when (snapshot.kind) {
+        EntryKind.ALBUM -> MainAction.LaunchCollectionDraw(snapshot)
+        EntryKind.SONG -> MainAction.PlayMusicTrack(snapshot.toMusicTrackLaunchRequest())
+        else -> null
+    }
+
+internal fun resolveEntryMusicLaunchAction(entry: CatalogEntryItem): MainAction? =
+    when (entry.kind) {
+        EntryKind.ALBUM,
+        EntryKind.SONG -> resolveMusicLaunchAction(entry.toMusicLaunchSnapshot())
+        else -> null
+    }
+
 @Composable
 internal fun CatalogDetailActionStrip(
     model: CatalogDetailModel,
@@ -297,11 +312,21 @@ internal fun CatalogDetailActionStrip(
 ) {
     val colors = LocalRocheColors.current
     val entry = model.entry
+    val playMusicAction = remember(entry) { resolveEntryMusicLaunchAction(entry) }
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (playMusicAction != null) {
+            FilterChipPill(
+                label = "▶ Play",
+                selected = false,
+                onClick = { onAction(playMusicAction) },
+                role = Role.Button,
+                modifier = Modifier.testTag("catalog_detail_play_music_btn"),
+            )
+        }
         FilterChipPill(
             label = if (model.isStarred) "★ Starred" else "☆ Star",
             selected = model.isStarred,

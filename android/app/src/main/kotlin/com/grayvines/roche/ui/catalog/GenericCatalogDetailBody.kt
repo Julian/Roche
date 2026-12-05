@@ -19,8 +19,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
-import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
-import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.shell.MainAction
@@ -41,7 +40,9 @@ internal fun GenericCatalogDetailBody(
     val entry = model.entry
     val openList: (String) -> Unit = { colId -> onAction(MainAction.OpenCatalogCollection(colId)) }
     val onPlaySong =
-        buildSongPlayCallback(entry) { track -> onAction(MainAction.PlayMusicTrack(track)) }
+        entry.toMusicTrackLaunchRequest()?.let { track ->
+            { onAction(MainAction.PlayMusicTrack(track)) }
+        }
     GenericCatalogDetailHero(model = model, onAction = onAction, onPlaySong = onPlaySong)
     CatalogDetailActionStrip(model, refreshState, onAction)
     if (!entry.summary.isNullOrBlank()) {
@@ -107,25 +108,6 @@ private fun GenericCatalogDetailSections(
     } else {
         listsSection()
         diarySection()
-    }
-}
-
-private fun buildSongPlayCallback(
-    entry: CatalogEntryItem,
-    onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
-): (() -> Unit)? {
-    if (entry.kind != EntryKind.SONG) return null
-    val spotifyId =
-        entry.identifiers.firstOrNull { it.scheme.equals("spotify", ignoreCase = true) }?.value
-    return {
-        onPlayMusicTrack(
-            MusicTrackLaunchRequest(
-                trackTitle = entry.title,
-                albumTitle = "",
-                artist = entry.primaryCreator,
-                spotifyUri = spotifyId,
-            )
-        )
     }
 }
 

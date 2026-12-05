@@ -1524,6 +1524,10 @@ internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): Ran
         mean = mean,
         variance = variance,
         selectionPriority = selectionPriority,
+        musicLaunchSnapshot =
+            entry
+                .takeIf { it.kind == EntryKind.ALBUM || it.kind == EntryKind.SONG }
+                ?.toMusicLaunchSnapshot(),
     )
 
 private const val WANT_SLUG_PREFIX = "want:"

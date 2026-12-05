@@ -349,6 +349,17 @@ internal fun CatalogEntryItem.toMusicLaunchSnapshot(): CollectionDrawSnapshot {
     )
 }
 
+internal fun CollectionDrawSnapshot.toMusicTrackLaunchRequest(): MusicTrackLaunchRequest =
+    MusicTrackLaunchRequest(
+        trackTitle = title,
+        albumTitle = "",
+        artist = creator,
+        spotifyUri = spotifyId,
+    )
+
+internal fun CatalogEntryItem.toMusicTrackLaunchRequest(): MusicTrackLaunchRequest? =
+    if (kind == EntryKind.SONG) toMusicLaunchSnapshot().toMusicTrackLaunchRequest() else null
+
 internal fun CatalogEntryItem.resolveWikipediaUrl(): String? =
     identifiers
         .firstOrNull { it.scheme.equals(SCHEME_WIKIPEDIA, ignoreCase = true) }
