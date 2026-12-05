@@ -273,7 +273,7 @@
   }
 </script>
 
-<div class="feeds-grid">
+<div class="layout-rail">
   <section class="feeds-main" aria-label="Subscribed feeds">
     <div class="list-detail-head">
       <div class="list-detail-title-group">
@@ -573,14 +573,6 @@
 </div>
 
 <style>
-  .feeds-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(20rem, 24.5rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .feeds-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -725,11 +717,5 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
-  }
-
-  @media (max-width: 880px) {
-    .feeds-grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

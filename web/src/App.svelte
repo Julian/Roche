@@ -83,6 +83,7 @@
         const searchEl =
           document.getElementById('roche-inbox-search') ??
           document.getElementById('roche-board-search') ??
+          document.getElementById('queue-filter-input') ??
           document.getElementById('roche-global-search');
         if (searchEl instanceof HTMLInputElement) {
           searchEl.focus();

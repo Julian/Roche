@@ -334,7 +334,7 @@
   }
 </script>
 
-<div class="inbox-grid">
+<div class="layout-sidebar">
   <aside class="inbox-sidebar" aria-label="Inbox filters">
     <div class="sidebar-group">
       <div class="sidebar-heading">Views</div>
@@ -594,13 +594,6 @@
 </div>
 
 <style>
-  .inbox-grid {
-    display: grid;
-    grid-template-columns: 16.5rem minmax(0, 56rem);
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .inbox-sidebar {
     position: sticky;
     top: 1.25rem;
@@ -718,9 +711,6 @@
   }
 
   @media (max-width: 880px) {
-    .inbox-grid {
-      grid-template-columns: 1fr;
-    }
     .inbox-sidebar {
       display: none;
     }

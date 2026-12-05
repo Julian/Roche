@@ -5,12 +5,26 @@
   line-height: 1.72;
   color: var(--ink);
   overflow-wrap: break-word;
+  width: 100%;
+  max-width: min(var(--prose-measure), 960px, 100%);
 }
 
-.reader-article[data-reader-size="0"] .reader-prose { font-size: 0.95rem; }
-.reader-article[data-reader-size="1"] .reader-prose { font-size: 1.06rem; }
-.reader-article[data-reader-size="2"] .reader-prose { font-size: 1.18rem; }
-.reader-article[data-reader-size="3"] .reader-prose { font-size: 1.3rem; }
+.reader-article[data-reader-size="0"] .reader-prose {
+  font-size: 0.95rem;
+  max-width: min(var(--prose-measure), 960px, 100%);
+}
+.reader-article[data-reader-size="1"] .reader-prose {
+  font-size: 1.06rem;
+  max-width: min(48rem, 960px, 100%);
+}
+.reader-article[data-reader-size="2"] .reader-prose {
+  font-size: 1.18rem;
+  max-width: min(51rem, 960px, 100%);
+}
+.reader-article[data-reader-size="3"] .reader-prose {
+  font-size: 1.3rem;
+  max-width: min(54rem, 960px, 100%);
+}
 
 .reader-prose p {
   margin: 0 0 1.1em;

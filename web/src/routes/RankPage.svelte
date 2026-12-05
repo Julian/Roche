@@ -634,7 +634,7 @@
       </div>
     </section>
   {:else}
-    <div class="rank-grid">
+    <div class="layout-rail">
       <section class="rank-main" aria-label="Comparison board">
         {#if sizeOptions.length > 1}
           <div class="rank-size-bar" role="group" aria-label="Comparison cluster size">
@@ -902,14 +902,6 @@
     margin-bottom: 0.45rem;
   }
 
-  .rank-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(18.5rem, 22rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .rank-size-bar {
     display: flex;
     align-items: center;
@@ -1112,12 +1104,6 @@
     text-transform: none;
     letter-spacing: 0;
     color: var(--ink);
-  }
-
-  @media (max-width: 960px) {
-    .rank-grid {
-      grid-template-columns: 1fr;
-    }
   }
 
   @media (max-width: 600px) {

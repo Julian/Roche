@@ -150,7 +150,7 @@
   }
 </script>
 
-<div class="lists-grid">
+<div class="layout-rail">
   <section class="lists-main" id="roche-lists-main" data-lists-view={viewMode} aria-label="Lists">
     <div class="lists-top-bar">
       <h2>Lists</h2>
@@ -432,14 +432,6 @@
 </div>
 
 <style>
-  .lists-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(20rem, 24.5rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .lists-top-bar {
     display: flex;
     align-items: baseline;
@@ -532,6 +524,7 @@
     margin: 0.2rem 0 0;
     font-size: 0.84rem;
     color: var(--ink-soft);
+    max-width: var(--prose-measure);
   }
 
   .preview-strip {
@@ -629,11 +622,5 @@
     margin: 0;
     font-family: var(--mono);
     color: var(--ink);
-  }
-
-  @media (max-width: 880px) {
-    .lists-grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

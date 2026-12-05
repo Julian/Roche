@@ -428,7 +428,7 @@
   {@const doiVal = entry.identifiers.find((i) => i.scheme === 'doi')?.value}
   {@const arxivVal = entry.identifiers.find((i) => i.scheme === 'arxiv')?.value}
   {@const isbnVal = entry.identifiers.find((i) => i.scheme === 'isbn')?.value}
-  <div class="entry-grid">
+  <div class="layout-rail">
     <section class="entry-main" aria-label="Entry details">
       <div class="list-detail-crumb">
         {#if defaultListSlug}
@@ -946,14 +946,6 @@
 {/if}
 
 <style>
-  .entry-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(20rem, 24.5rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .entry-hero {
     display: grid;
     grid-template-columns: 1fr;
@@ -1019,6 +1011,7 @@
   .entry-summary {
     font-size: 0.95rem;
     margin-bottom: 0.85rem;
+    max-width: var(--prose-measure);
   }
 
   .entry-facts {
@@ -1174,6 +1167,7 @@
   .log-notes {
     margin: 0.3rem 0 0;
     color: var(--ink-soft);
+    max-width: var(--prose-measure);
   }
 
   .log-edit-details summary {
@@ -1192,12 +1186,6 @@
     border: 1px solid var(--rule);
     padding: 0.65rem;
     border-radius: 2px;
-  }
-
-  @media (max-width: 880px) {
-    .entry-grid {
-      grid-template-columns: 1fr;
-    }
   }
 
   @media (max-width: 600px) {

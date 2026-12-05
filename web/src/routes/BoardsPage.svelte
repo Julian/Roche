@@ -787,7 +787,7 @@
     </details>
   </section>
 {:else if selectedBoard}
-  <div class="boards-grid">
+  <div class="layout-sidebar">
     <aside class="inbox-sidebar boards-sidebar" aria-label="Boards navigation">
       <div class="sidebar-group">
         <div class="sidebar-heading">Boards ({boards.length})</div>
@@ -1155,13 +1155,6 @@
 {/if}
 
 <style>
-  .boards-grid {
-    display: grid;
-    grid-template-columns: 16.5rem minmax(0, 56rem);
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .boards-sidebar {
     position: sticky;
     top: 1.25rem;
@@ -1471,6 +1464,7 @@
     margin: 0.3rem 0 0;
     font-size: 0.86rem;
     color: var(--ink-soft);
+    max-width: var(--prose-measure);
   }
 
   .inbox-controls {
@@ -1557,9 +1551,6 @@
   }
 
   @media (max-width: 880px) {
-    .boards-grid {
-      grid-template-columns: 1fr;
-    }
     .boards-sidebar {
       display: none;
     }
