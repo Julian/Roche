@@ -16,7 +16,7 @@ use crate::{
         CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage,
         WANT_TO_READ_COLLECTION_ID,
     },
-    domain::{CollectionRole, ConsumptionStatus, ItemStatusFilter},
+    domain::{CollectionRole, ConsumptionStatus, ItemSortField, ItemStatusFilter},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
     web::links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
 };
@@ -82,6 +82,7 @@ pub(in crate::api) async fn home_get(
     let wtr_filter = ItemFilter {
         collection_id: Some(WANT_TO_READ_COLLECTION_ID.to_owned()),
         include_content: Some(false),
+        sort: Some(ItemSortField::AddedAt),
         per_page: Some(12),
         ..ItemFilter::default()
     };

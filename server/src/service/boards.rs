@@ -32,7 +32,10 @@ pub const BOARD_READER_CACHE_TTL: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone)]
 pub struct CachedBoardReaderSnapshot {
-    pub author: Option<String>,
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -438,7 +441,7 @@ impl BoardService<'_> {
             None => None,
         };
 
-        let is_self_post = raw_item.discussion_url.as_deref() == Some(raw_item.url.as_str());
+        let is_self_post = raw_item.is_self_post();
         if is_self_post {
             let content_html = raw_item.self_text_html.filter(|h| !h.trim().is_empty());
             let fallback_reason =
@@ -601,13 +604,18 @@ impl BoardService<'_> {
         let raw_item = self.resolve_board_item(&board, external_id).await?;
         let canon_url = canonicalize_sync_url(&raw_item.url);
 
+        let is_self_post = raw_item.is_self_post();
         let cached = self.service.board_reader_cache.get(&canon_url);
+        let had_cached_snapshot = cached.is_some();
         let content =
             cached.map_or_else(BoardPromoteContent::default, |snap| BoardPromoteContent {
+                title: snap.title,
+                authors: snap.authors,
+                published_at: snap.published_at,
+                release_year: snap.release_year,
                 content_html: snap.content_html,
                 summary: snap.summary,
                 thumbnail_url: snap.thumbnail_url,
-                author: snap.author,
             });
 
         let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
@@ -618,15 +626,25 @@ impl BoardService<'_> {
             .promote_item_to_entry(&board, &raw_item, &content, &action)
             .await?;
 
-        let should_run_media =
-            outcome.created_new && !is_finish && outcome.content_type != ContentType::Article;
-        if (outcome.needs_html_enrichment || should_run_media)
+        let is_uncached_non_article = outcome.created_new
+            && !is_self_post
+            && !had_cached_snapshot
+            && matches!(
+                outcome.content_type,
+                ContentType::Paper | ContentType::Pdf | ContentType::Video
+            );
+        let should_run_media = outcome.created_new
+            && !is_self_post
+            && outcome.content_type != ContentType::Article
+            && (!is_finish || outcome.content_type == ContentType::Pdf);
+        if (outcome.needs_html_enrichment || should_run_media || is_uncached_non_article)
             && let Ok(parsed_url) = parse_public_url(&raw_item.url)
         {
             let service_clone = self.service.clone();
             let entry_id = outcome.entry_id.clone();
             let content_type = outcome.content_type;
             let needs_html = outcome.needs_html_enrichment;
+            let skip_arxiv_atom = had_cached_snapshot && should_run_media;
             self.service.spawn_background(async move {
                 Self::enrich_promoted_entry_in_background(
                     &service_clone,
@@ -635,6 +653,7 @@ impl BoardService<'_> {
                     content_type,
                     needs_html,
                     should_run_media,
+                    skip_arxiv_atom,
                 )
                 .await;
             });
@@ -742,8 +761,15 @@ impl BoardService<'_> {
         if snap.content_html.trim().is_empty() {
             return Err(BoardReaderFallbackReason::Unextractable);
         }
+        let clean_title = snap.title.map(|t| t.trim().to_owned()).filter(|t| {
+            !t.is_empty()
+                && !roche_core::document_meta::is_placeholder_entry_title(t, Some(raw_url))
+        });
         Ok(CachedBoardReaderSnapshot {
-            author: snap.author,
+            title: clean_title,
+            authors: snap.authors,
+            published_at: snap.published_at,
+            release_year: snap.release_year,
             summary: snap.summary,
             content_html: Some(snap.content_html),
             thumbnail_url: snap.thumbnail_url,
@@ -761,10 +787,14 @@ impl BoardService<'_> {
             .ok_or(BoardReaderFallbackReason::Paper)?;
         let abstract_html = format_arxiv_abstract_html(&record.raw_summary)
             .ok_or(BoardReaderFallbackReason::Paper)?;
-        let author =
-            (!record.metadata.authors.is_empty()).then(|| record.metadata.authors.join(", "));
+        let clean_title = record.metadata.title.map(|t| t.trim().to_owned()).filter(|t| {
+            !t.is_empty() && !roche_core::document_meta::is_placeholder_entry_title(t, None)
+        });
         Ok(CachedBoardReaderSnapshot {
-            author,
+            title: clean_title,
+            authors: record.metadata.authors,
+            published_at: record.metadata.published_at,
+            release_year: record.metadata.release_year,
             summary: record.metadata.summary,
             content_html: Some(abstract_html),
             thumbnail_url: None,
@@ -778,10 +808,16 @@ impl BoardService<'_> {
         content_type: ContentType,
         needs_html: bool,
         run_media_ingest: bool,
+        skip_arxiv_atom: bool,
     ) {
-        let arxiv_id = extract_arxiv_id(item_url.as_str());
-        let html_policy = if needs_html && arxiv_id.is_none() {
+        let detected_arxiv_id = extract_arxiv_id(item_url.as_str());
+        let arxiv_id = (!skip_arxiv_atom).then_some(detected_arxiv_id.as_deref()).flatten();
+        let html_policy = if detected_arxiv_id.is_some() {
+            HtmlEnrichPolicy::Skip
+        } else if needs_html {
             HtmlEnrichPolicy::FullSnapshot
+        } else if !matches!(content_type, ContentType::Pdf | ContentType::Audio) {
+            HtmlEnrichPolicy::MetadataOnly
         } else {
             HtmlEnrichPolicy::Skip
         };
@@ -792,7 +828,7 @@ impl BoardService<'_> {
                 item_id: entry_id,
                 item_url,
                 content_type,
-                arxiv_id: arxiv_id.as_deref(),
+                arxiv_id,
                 html_policy,
                 lookup_doi_via_enricher: false,
                 run_media_ingest,
@@ -903,7 +939,10 @@ mod tests {
     fn test_board_reader_cache_lru_eviction_at_capacity_64() {
         let cache = BoardReaderCache::new();
         let make_snap = |idx: usize| CachedBoardReaderSnapshot {
-            author: None,
+            title: None,
+            authors: Vec::new(),
+            published_at: None,
+            release_year: None,
             summary: Some(format!("sum-{idx}")),
             content_html: Some(format!("<p>{idx}</p>")),
             thumbnail_url: None,
@@ -1329,5 +1368,404 @@ Second paragraph of the abstract.</summary>
         }
 
         db.pool().close().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_finish_uncached_board_items_enriches_and_matches_diary_attribution() {
+        #[derive(Clone, Default)]
+        struct FinishEnrichFetcher {
+            html_calls: Arc<AtomicUsize>,
+            arxiv_calls: Arc<AtomicUsize>,
+        }
+
+        impl FeedFetcher for FinishEnrichFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                let arxiv_calls = Arc::clone(&self.arxiv_calls);
+                async move {
+                    if s == HackerNewsSection::Top.api_stories_url() {
+                        Ok("[701, 702]".to_owned())
+                    } else if s.ends_with("/item/701.json") {
+                        Ok(r#"{"id":701,"type":"story","title":"HN Essay Submission","url":"https://blog.example.org/essay","by":"pg","score":250,"descendants":90,"time":1735689600}"#.to_owned())
+                    } else if s.ends_with("/item/702.json") {
+                        Ok(r#"{"id":702,"type":"story","title":"HN Paper Submission","url":"https://arxiv.org/abs/2402.54321","by":"bob","score":180,"descendants":30,"time":1735689600}"#.to_owned())
+                    } else if s == "https://export.arxiv.org/api/query?id_list=2402.54321" {
+                        arxiv_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <title>ArXiv Query</title>
+                          <entry>
+                            <id>http://arxiv.org/abs/2402.54321v1</id>
+                            <title>Deterministic Consensus Revisited</title>
+                            <published>2024-02-10T00:00:00Z</published>
+                            <summary>We revisit consensus under partial synchrony.</summary>
+                            <author><name>Ada Lovelace</name></author>
+                            <author><name>Alan Turing</name></author>
+                            <link rel="alternate" href="https://arxiv.org/abs/2402.54321"/>
+                          </entry>
+                        </feed>"#
+                            .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected feed url: {s}"))
+                    }
+                }
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let calls = Arc::clone(&self.html_calls);
+                let s = url.as_str().to_owned();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if s == "https://blog.example.org/essay" {
+                        Ok(Some(
+                            r#"<html><head>
+                                <title>Systems Thinking in Practice</title>
+                                <meta name="author" content="Jane Doe"/>
+                                <meta name="author" content="John Smith"/>
+                                <meta property="article:published_time" content="2023-08-14T00:00:00Z"/>
+                                <meta name="description" content="A deep essay on systems thinking."/>
+                            </head><body><article><p>Real essay body text.</p></article></body></html>"#
+                                .to_owned(),
+                        ))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let fetcher = FinishEnrichFetcher::default();
+        let html_calls = Arc::clone(&fetcher.html_calls);
+        let arxiv_calls = Arc::clone(&fetcher.arxiv_calls);
+        let service = RocheService::new(db.clone(), fetcher, Config::default());
+
+        let board = service
+            .boards()
+            .create(CreateBoardInput {
+                url: Some("https://news.ycombinator.com/".to_owned()),
+                ..CreateBoardInput::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(board.item_count, 2);
+
+        // Finish both uncached items directly from the board list (without opening reader first).
+        let fin_article = service
+            .boards()
+            .promote(&board.id, "701", BoardPromoteAction::Finish { notes: None })
+            .await
+            .unwrap();
+        let fin_paper = service
+            .boards()
+            .promote(&board.id, "702", BoardPromoteAction::Finish { notes: None })
+            .await
+            .unwrap();
+
+        assert!(service.shutdown_background_tasks(Duration::from_secs(5)).await);
+        assert_eq!(
+            html_calls.load(Ordering::SeqCst),
+            1,
+            "uncached article must enrich HTML on Finish"
+        );
+        assert_eq!(
+            arxiv_calls.load(Ordering::SeqCst),
+            1,
+            "uncached arXiv paper must enrich via Atom API on Finish"
+        );
+
+        // Both entries remain finished and appear in Diary with real article/paper authors & years
+        // (NEVER attributed to HN submitters "pg" or "bob").
+        let diary = db
+            .catalog()
+            .list_diary(None, Some(crate::domain::ConsumptionStatus::Consumed), 10)
+            .await
+            .unwrap();
+        let diary_article = diary.iter().find(|d| d.entry.id == fin_article.entry_id).unwrap();
+        assert_eq!(diary_article.entry.creators, vec!["Jane Doe", "John Smith"]);
+        assert_eq!(diary_article.entry.release_year, Some(2023));
+        assert_eq!(
+            diary_article.entry.summary.as_deref(),
+            Some("A deep essay on systems thinking.")
+        );
+        let refreshed_article = db.items().get(&fin_article.entry_id).await.unwrap().unwrap();
+        assert!(refreshed_article.is_finished);
+        assert!(
+            refreshed_article.content_html.as_deref().unwrap().contains("Real essay body text.")
+        );
+
+        let diary_paper = diary.iter().find(|d| d.entry.id == fin_paper.entry_id).unwrap();
+        assert_eq!(diary_paper.entry.creators, vec!["Ada Lovelace", "Alan Turing"]);
+        assert_eq!(diary_paper.entry.release_year, Some(2024));
+        let refreshed_paper = db.items().get(&fin_paper.entry_id).await.unwrap().unwrap();
+        assert!(refreshed_paper.is_finished);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_finish_uncached_video_metadata_only_and_existing_entry_cached_backfill() {
+        #[derive(Clone, Default)]
+        struct VideoAndExistingFetcher {
+            html_calls: Arc<AtomicUsize>,
+            arxiv_calls: Arc<AtomicUsize>,
+        }
+
+        impl FeedFetcher for VideoAndExistingFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                let arxiv_calls = Arc::clone(&self.arxiv_calls);
+                async move {
+                    if s == HackerNewsSection::Top.api_stories_url() {
+                        Ok("[801, 802, 803, 804, 805]".to_owned())
+                    } else if s.ends_with("/item/801.json") {
+                        Ok(r#"{"id":801,"type":"story","title":"HN Video Talk","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","by":"dave","score":120,"descendants":25,"time":1735689600}"#.to_owned())
+                    } else if s.ends_with("/item/802.json") {
+                        Ok(r#"{"id":802,"type":"story","title":"Backfill Story","url":"https://blog.example.org/backfill-story","by":"eve","score":95,"descendants":14,"time":1735689600}"#.to_owned())
+                    } else if s.ends_with("/item/803.json") {
+                        Ok(r#"{"id":803,"type":"story","title":"Preserve Authors Story","url":"https://blog.example.org/preserve-story","by":"frank","score":80,"descendants":11,"time":1735689600}"#.to_owned())
+                    } else if s.ends_with("/item/804.json") {
+                        Ok(r#"{"id":804,"type":"story","title":"Podcast Audio","url":"https://media.example.org/episode-1.mp3","by":"grace","score":60,"descendants":5,"time":1735689600}"#.to_owned())
+                    } else if s.ends_with("/item/805.json") {
+                        Ok(r#"{"id":805,"type":"story","title":"Cached ArXiv Paper","url":"https://arxiv.org/abs/2403.11111","by":"heidi","score":150,"descendants":20,"time":1735689600}"#.to_owned())
+                    } else if s == "https://export.arxiv.org/api/query?id_list=2403.11111" {
+                        arxiv_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <title>ArXiv Query</title>
+                          <entry>
+                            <id>http://arxiv.org/abs/2403.11111v1</id>
+                            <title>Cached ArXiv Paper</title>
+                            <published>2024-03-01T00:00:00Z</published>
+                            <summary>Abstract for cached arXiv paper.</summary>
+                            <author><name>Barbara Liskov</name></author>
+                            <link rel="alternate" href="https://arxiv.org/abs/2403.11111"/>
+                          </entry>
+                        </feed>"#
+                            .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected feed url: {s}"))
+                    }
+                }
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let calls = Arc::clone(&self.html_calls);
+                let s = url.as_str().to_owned();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if s == "https://www.youtube.com/watch?v=dQw4w9WgXcQ" {
+                        Ok(Some(
+                            r#"<html><head>
+                                <title>Rust Async Internals Talk</title>
+                                <meta name="author" content="Systems Conf"/>
+                                <meta property="article:published_time" content="2024-05-20T00:00:00Z"/>
+                                <meta name="description" content="A deep dive into Rust async runtimes."/>
+                            </head><body><article><p>Transcript body that must not be stored for MetadataOnly.</p></article></body></html>"#
+                                .to_owned(),
+                        ))
+                    } else if s == "https://blog.example.org/backfill-story" {
+                        Ok(Some(
+                            r#"<html><head>
+                                <title>Backfill Story</title>
+                                <meta name="author" content="Grace Hopper"/>
+                                <meta property="article:published_time" content="2022-04-15T00:00:00Z"/>
+                                <meta name="description" content="Backfilled summary."/>
+                            </head><body><article><p>Cached backfill article body.</p></article></body></html>"#
+                                .to_owned(),
+                        ))
+                    } else if s == "https://blog.example.org/preserve-story" {
+                        Ok(Some(
+                            r#"<html><head>
+                                <title>Preserve Authors Story</title>
+                                <meta name="author" content="Different Cached Author"/>
+                                <meta property="article:published_time" content="2025-07-01T00:00:00Z"/>
+                                <meta name="description" content="Cached summary."/>
+                            </head><body><article><p>Cached preserved article body.</p></article></body></html>"#
+                                .to_owned(),
+                        ))
+                    } else {
+                        Err(anyhow::anyhow!("fetch_html should not be called for {s}"))
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let fetcher = VideoAndExistingFetcher::default();
+        let html_calls = Arc::clone(&fetcher.html_calls);
+        let arxiv_calls = Arc::clone(&fetcher.arxiv_calls);
+        let service = RocheService::new(db.clone(), fetcher, Config::default());
+
+        // Pre-seed two existing catalog entries (no content_html yet so open_reader caches snapshots):
+        // 1) Empty creators & release_year -> should be backfilled on Finish.
+        let existing_empty = db
+            .catalog()
+            .upsert_entry(&crate::db::UpsertEntryInput {
+                kind: Some(crate::domain::EntryKind::Article),
+                title: "Backfill Story".to_owned(),
+                url: Some("https://blog.example.org/backfill-story".to_owned()),
+                ..crate::db::UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        // 2) Existing author & release_year -> must NOT be clobbered by cached Board Reader snapshot.
+        let existing_authored = db
+            .catalog()
+            .upsert_entry(&crate::db::UpsertEntryInput {
+                kind: Some(crate::domain::EntryKind::Article),
+                title: "Preserve Authors Story".to_owned(),
+                url: Some("https://blog.example.org/preserve-story".to_owned()),
+                creators: vec!["Original Author".to_owned()],
+                release_year: Some(2019),
+                ..crate::db::UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let board = service
+            .boards()
+            .create(CreateBoardInput {
+                url: Some("https://news.ycombinator.com/".to_owned()),
+                ..CreateBoardInput::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(board.item_count, 5);
+
+        // 1. Uncached Video Finish: triggers MetadataOnly enrichment without downloading video or
+        //    clearing read_at / read_progress / consumption_log.
+        let fin_video = service
+            .boards()
+            .promote(
+                &board.id,
+                "801",
+                BoardPromoteAction::Finish { notes: Some("Great talk".to_owned()) },
+            )
+            .await
+            .unwrap();
+        assert!(fin_video.created_new);
+        let initial_video_read_at = fin_video.item.read_at.expect("Finish must set read_at");
+
+        // 2. Uncached Audio Finish: must NOT trigger an empty background fetch task.
+        let fin_audio = service
+            .boards()
+            .promote(&board.id, "804", BoardPromoteAction::Finish { notes: None })
+            .await
+            .unwrap();
+        assert!(fin_audio.created_new);
+
+        // 3. Cached arXiv paper promoted to Queue (`had_cached_snapshot && should_run_media`):
+        //    must NOT perform a second redundant arXiv Atom API call or HTML fetch.
+        let arxiv_reader = service.boards().open_reader(&board.id, "805").await.unwrap();
+        assert!(arxiv_reader.content_html.is_some());
+        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
+        let queued_arxiv =
+            service.boards().promote(&board.id, "805", BoardPromoteAction::Queue).await.unwrap();
+        assert!(queued_arxiv.created_new);
+
+        // 4. Open Board Reader on existing entries 802 and 803 to populate board_reader_cache,
+        //    then Finish both to exercise `enrich_existing_promoted_entry_in_tx`.
+        let r802 = service.boards().open_reader(&board.id, "802").await.unwrap();
+        assert!(r802.content_html.as_deref().unwrap().contains("Cached backfill article body."));
+        let r803 = service.boards().open_reader(&board.id, "803").await.unwrap();
+        assert!(r803.content_html.as_deref().unwrap().contains("Cached preserved article body."));
+
+        let fin_backfill = service
+            .boards()
+            .promote(&board.id, "802", BoardPromoteAction::Finish { notes: None })
+            .await
+            .unwrap();
+        assert!(!fin_backfill.created_new);
+        assert_eq!(fin_backfill.entry_id, existing_empty.id);
+
+        let fin_preserve = service
+            .boards()
+            .promote(&board.id, "803", BoardPromoteAction::Finish { notes: None })
+            .await
+            .unwrap();
+        assert!(!fin_preserve.created_new);
+        assert_eq!(fin_preserve.entry_id, existing_authored.id);
+
+        assert!(service.shutdown_background_tasks(Duration::from_secs(5)).await);
+
+        // Exactly 3 HTML fetches total: video 801 (MetadataOnly), reader 802, reader 803.
+        // Audio 804 and cached arXiv 805 must NOT trigger any HTML fetch or extra arXiv Atom fetch.
+        assert_eq!(html_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            arxiv_calls.load(Ordering::SeqCst),
+            1,
+            "cached arXiv Queue promote must not trigger redundant Atom API fetch"
+        );
+
+        // Verify uncached Video Finish enriched metadata while preserving completion state & no download.
+        let video_item = db.items().get(&fin_video.entry_id).await.unwrap().unwrap();
+        assert!(video_item.is_finished);
+        assert_eq!(video_item.read_at, Some(initial_video_read_at));
+        assert!((video_item.read_progress - 1.0).abs() < f64::EPSILON);
+        assert!(
+            db.media().list_for_item(&fin_video.entry_id).await.unwrap().is_empty(),
+            "Video Finish must not download video"
+        );
+        assert!(
+            video_item.content_html.is_none(),
+            "MetadataOnly enrichment must not store full HTML body on Video"
+        );
+        let video_detail =
+            db.catalog().get_entry_detail(&fin_video.entry_id).await.unwrap().unwrap();
+        assert_eq!(video_detail.entry.creators, vec!["Systems Conf"]);
+        assert_eq!(video_detail.entry.release_year, Some(2024));
+        assert_eq!(
+            video_detail.entry.summary.as_deref(),
+            Some("A deep dive into Rust async runtimes.")
+        );
+        assert_eq!(video_detail.log_history.len(), 1);
+        assert_eq!(video_detail.log_history[0].status, crate::domain::ConsumptionStatus::Consumed);
+        assert_eq!(video_detail.log_history[0].notes.as_deref(), Some("Great talk"));
+
+        // Verify existing entry with empty creators/year got backfilled from cached Board Reader snapshot.
+        let backfilled_detail =
+            db.catalog().get_entry_detail(&existing_empty.id).await.unwrap().unwrap();
+        assert_eq!(backfilled_detail.entry.creators, vec!["Grace Hopper"]);
+        assert_eq!(backfilled_detail.entry.release_year, Some(2022));
+        assert_eq!(backfilled_detail.entry.summary.as_deref(), Some("Backfilled summary."));
+        assert!(fin_backfill.item.is_finished);
+        assert!(
+            fin_backfill
+                .item
+                .content_html
+                .as_deref()
+                .unwrap()
+                .contains("Cached backfill article body.")
+        );
+
+        // Verify existing entry with existing author/year was NOT clobbered.
+        let preserved_detail =
+            db.catalog().get_entry_detail(&existing_authored.id).await.unwrap().unwrap();
+        assert_eq!(preserved_detail.entry.creators, vec!["Original Author"]);
+        assert_eq!(preserved_detail.entry.release_year, Some(2019));
+        assert!(fin_preserve.item.is_finished);
+        assert!(
+            fin_preserve
+                .item
+                .content_html
+                .as_deref()
+                .unwrap()
+                .contains("Cached preserved article body.")
+        );
     }
 }

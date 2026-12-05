@@ -878,3 +878,81 @@ async fn test_new_finished_dismissed_triage_semantics() {
     );
     assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().unread_count, 0);
 }
+
+#[tokio::test]
+async fn test_list_filtered_sort_by_added_at() {
+    use chrono::TimeZone;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    let newer_pub = Utc.with_ymd_and_hms(2025, 5, 1, 0, 0, 0).unwrap();
+    let older_pub = Utc.with_ymd_and_hms(2019, 1, 1, 0, 0, 0).unwrap();
+
+    let item_a = items
+        .create(&NewItem {
+            feed_id: None,
+            title: "Alpha Newer Pub Queued Earlier",
+            url: &Url::parse("https://example.com/a-queued-earlier").unwrap(),
+            author: None,
+            published_at: Some(newer_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let item_z = items
+        .create(&NewItem {
+            feed_id: None,
+            title: "Zulu Older Pub Queued Later",
+            url: &Url::parse("https://example.com/z-queued-later").unwrap(),
+            author: None,
+            published_at: Some(older_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    db.catalog().add_collection_entry(WANT_TO_READ_COLLECTION_ID, &item_a.id, None).await.unwrap();
+    db.catalog().add_collection_entry(WANT_TO_READ_COLLECTION_ID, &item_z.id, None).await.unwrap();
+
+    let added_earlier = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let added_later = Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    sqlx::query(
+        "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+    )
+    .bind(added_earlier)
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .bind(&item_a.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+    )
+    .bind(added_later)
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .bind(&item_z.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let sorted = items
+        .list_filtered(&ItemFilter {
+            collection_id: Some(WANT_TO_READ_COLLECTION_ID.to_owned()),
+            sort: Some(ItemSortField::AddedAt),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ids: Vec<&str> = sorted.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec![item_z.id.as_str(), item_a.id.as_str()]);
+
+    // Without collection_id, ItemSortField::AddedAt falls back cleanly to created_at DESC.
+    let fallback = items
+        .list_filtered(&ItemFilter { sort: Some(ItemSortField::AddedAt), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(fallback.len(), 2);
+}

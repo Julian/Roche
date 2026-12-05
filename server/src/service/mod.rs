@@ -35,6 +35,7 @@ pub use self::{
         EpScoreCache, QuickLogInput, QuickLogOutcome, RankedCollectionFilter, RankedCollectionView,
         RankedEntryRow, ResolveAddListEntryOutcome, SongDedupGroupOutcome, SongDedupMemberSummary,
         SongDedupProgress, SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
+        WantQueueSort,
     },
     error::AppError,
     feeds::FeedService,

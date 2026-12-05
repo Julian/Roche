@@ -39,7 +39,7 @@ pub use catalog::{
     ExportConsumptionLog, LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult,
     LocalDocDbInput, ManualWantQueueBatch, PREFERRED_IDENTIFIER_SCHEMES, SongDedupApplyCounts,
     SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp,
-    SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput, WantSearchMatch,
+    SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
     choose_deterministic_entry_id, derive_manual_collection_slug_and_id, external_identifier_label,
     external_identifier_url, external_identifier_url_for_kind, matches_dynamic_collection_rule,
     normalize_identifier_scheme, normalize_identifier_value, parse_dynamic_collection_rule,

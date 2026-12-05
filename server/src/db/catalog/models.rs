@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 pub use roche_core::domain::{DynamicCollectionRule, EntryIdentifier};
@@ -599,6 +599,30 @@ impl CatalogBatchStreamResult {
     }
 }
 
+/// Sort order for Want queue overviews (`/api/v1/catalog/queues`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WantQueueSort {
+    #[default]
+    AddedDesc,
+    Priority,
+    PublishedDesc,
+    TitleAsc,
+}
+
+impl WantQueueSort {
+    /// Parses an optional `?sort=` query parameter, defaulting to [`Self::AddedDesc`].
+    #[must_use]
+    pub fn parse_optional(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("priority") => Self::Priority,
+            Some("published_desc") => Self::PublishedDesc,
+            Some("title_asc") => Self::TitleAsc,
+            _ => Self::AddedDesc,
+        }
+    }
+}
+
 /// Pure database snapshot of a collection and its rankable members, consumed by
 /// `CatalogService` to run EP inference and cluster selection outside the DB layer.
 #[derive(Debug, Clone)]
@@ -606,6 +630,7 @@ pub struct CollectionRankingInputs {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
     pub members: Vec<CatalogEntry>,
+    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
 }
 
 /// Lightweight collection snapshot containing only rankable member IDs (avoiding full-collection
@@ -626,6 +651,7 @@ pub struct CollectionPageMeta {
     pub total_count: usize,
     pub kind_counts: Vec<(EntryKind, usize)>,
     pub compared_members: Vec<CatalogEntry>,
+    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
     pub present_member_ids: HashSet<String>,
 }
 
@@ -638,6 +664,7 @@ pub struct ManualWantQueueBatch {
     pub orderings: Vec<Vec<Vec<String>>>,
     pub compared_members: Vec<CatalogEntry>,
     pub uncompared_slice: Vec<CatalogEntry>,
+    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
 }
 
 /// Exported catalog entry record (alias for [`CatalogEntry`]).

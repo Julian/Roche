@@ -211,6 +211,7 @@ pub enum ItemSortField {
     CreatedAt,
     #[default]
     PublishedAt,
+    AddedAt,
     Title,
     Relevance,
 }

@@ -1294,8 +1294,10 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     assert!(candidate_cols.iter().any(|c| c.role != CollectionRole::Want));
 
     for page_size in [2, 3, 4, 50] {
-        let (overview, total_items) =
-            svc.load_want_queues_overview(&candidate_cols, page_size).await.unwrap();
+        let (overview, total_items) = svc
+            .load_want_queues_overview(&candidate_cols, page_size, WantQueueSort::Priority)
+            .await
+            .unwrap();
         assert_eq!(overview.len(), 2, "empty queue and non-Want list should be excluded");
 
         // Cross-path EpScoreCache parity: `load_want_queues_overview` warmed the cache, so
@@ -1325,6 +1327,8 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
                 assert_eq!(got_row.rank, exp_row.rank);
                 assert_eq!(got_row.entry.id, exp_row.entry.id);
                 assert_eq!(got_row.tier, exp_row.tier);
+                assert!(got_row.added_at.is_some());
+                assert_eq!(got_row.added_at, exp_row.added_at);
                 assert!((got_row.score.mean - exp_row.score.mean).abs() <= 1e-12);
                 assert!((got_row.score.variance - exp_row.score.variance).abs() <= 1e-12);
                 assert!((got_row.bar_pct - exp_row.bar_pct).abs() <= 1e-9);
@@ -1337,9 +1341,234 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     // Re-running with warm cache must perform zero additional EP solves.
     let solves_before = cache.component_solve_count();
     candidate_cols.retain(|c| c.role == CollectionRole::Want);
-    let (overview_cached, _) = svc.load_want_queues_overview(&candidate_cols, 10).await.unwrap();
+    let (overview_cached, _) =
+        svc.load_want_queues_overview(&candidate_cols, 10, WantQueueSort::Priority).await.unwrap();
     assert_eq!(overview_cached.len(), 2);
     assert_eq!(cache.component_solve_count(), solves_before);
+}
+
+#[tokio::test]
+async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
+    use chrono::TimeZone;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let cache = EpScoreCache::new();
+    let svc = CatalogService::with_cache(&db, &cache);
+    let read_q = svc.get_or_create_want_collection("read").await.unwrap();
+
+    let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2025, 1, 3, 10, 0, 0).unwrap();
+    let t4 = Utc.with_ymd_and_hms(2025, 1, 4, 10, 0, 0).unwrap();
+
+    // Create 4 items with distinct titles, publication dates, and added_at timestamps:
+    // - "Alpha Oldest" (added t1, published 2024)
+    // - "Bravo Mid"    (added t2, no pub date)
+    // - "Charlie New"  (added t3, published 2025-06-01)
+    // - "Zulu Latest"  (added t4, published 2020)
+    let specs = [
+        ("Alpha Oldest", Some(Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).unwrap()), Some(2024), t1),
+        ("Bravo Mid", None, None, t2),
+        ("Charlie New", Some(Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap()), Some(2025), t3),
+        ("Zulu Latest", Some(Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()), Some(2020), t4),
+    ];
+    let mut ids = Vec::new();
+    for (title, pub_at, year, added_at) in specs {
+        let e = svc
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Article),
+                title: title.to_owned(),
+                published_at: pub_at,
+                release_year: year,
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+        sqlx::query(
+            "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(added_at)
+        .bind(&read_q.id)
+        .bind(&e.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        ids.push(e.id);
+    }
+
+    // Priority comparison: Bravo > Alpha
+    svc.append_comparison(Some(&read_q.id), &[vec![ids[1].clone()], vec![ids[0].clone()]], None)
+        .await
+        .unwrap();
+
+    let want_cols: Vec<CollectionSummary> = svc
+        .list_collections(true, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.role == CollectionRole::Want)
+        .collect();
+
+    // 1. Default (`WantQueueSort::default()` -> AddedDesc): even with page_size=2,
+    //    newly queued "Zulu Latest" (t4) and "Charlie New" (t3) are NEVER cut off!
+    let (default_top2, total_top2) =
+        svc.load_want_queues_overview(&want_cols, 2, WantQueueSort::default()).await.unwrap();
+    assert_eq!(total_top2, 4);
+    let top2_titles: Vec<&str> =
+        default_top2[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(top2_titles, vec!["Zulu Latest", "Charlie New"]);
+    assert_eq!(default_top2[0].rows[0].added_at, Some(t4));
+    assert_eq!(default_top2[0].rows[1].added_at, Some(t3));
+
+    // Full AddedDesc order
+    let (added_all, _) =
+        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::default()).await.unwrap();
+    let added_titles: Vec<&str> =
+        added_all[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(added_titles, vec!["Zulu Latest", "Charlie New", "Bravo Mid", "Alpha Oldest"]);
+
+    // 2. Priority: Bravo (>0), then zero-band (Charlie New, Zulu Latest), then Alpha (<0)
+    let (prio, _) =
+        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::Priority).await.unwrap();
+    let prio_titles: Vec<&str> = prio[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(prio_titles, vec!["Bravo Mid", "Charlie New", "Zulu Latest", "Alpha Oldest"]);
+
+    // 3. PublishedDesc: 2025 -> 2024 -> 2020 -> NULL (Bravo Mid last)
+    let (pub_desc, _) =
+        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::PublishedDesc).await.unwrap();
+    let pub_titles: Vec<&str> = pub_desc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(pub_titles, vec!["Charlie New", "Alpha Oldest", "Zulu Latest", "Bravo Mid"]);
+
+    // 4. TitleAsc: Alpha -> Bravo -> Charlie -> Zulu
+    let (title_asc, _) =
+        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::TitleAsc).await.unwrap();
+    let alpha_titles: Vec<&str> =
+        title_asc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    assert_eq!(alpha_titles, vec!["Alpha Oldest", "Bravo Mid", "Charlie New", "Zulu Latest"]);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
+    use chrono::TimeZone;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let cache = EpScoreCache::new();
+    let svc = CatalogService::with_cache(&db, &cache);
+    let read_q = svc.get_or_create_want_collection("read").await.unwrap();
+
+    let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2025, 1, 3, 10, 0, 0).unwrap();
+    let t4 = Utc.with_ymd_and_hms(2025, 1, 4, 10, 0, 0).unwrap();
+    let t5 = Utc.with_ymd_and_hms(2025, 1, 5, 10, 0, 0).unwrap();
+    let t6 = Utc.with_ymd_and_hms(2025, 1, 6, 10, 0, 0).unwrap();
+
+    // 6 items (3 compared: Charlie > Echo > Alpha; 3 uncompared: Bravo, Delta, Foxtrot) arranged
+    // so EVERY sort mode mixes compared and uncompared items on both sides of page_size = 2 and 3.
+    let specs = [
+        ("Alpha", Some(Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).unwrap()), Some(2024), t1),
+        ("Bravo", Some(Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).unwrap()), Some(2021), t5),
+        ("Charlie", Some(Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap()), Some(2025), t3),
+        ("Delta", None, None, t2),
+        ("Echo", Some(Utc.with_ymd_and_hms(2022, 5, 1, 0, 0, 0).unwrap()), Some(2022), t6),
+        ("Foxtrot", Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()), Some(2026), t4),
+    ];
+    let mut ids = Vec::new();
+    for (title, pub_at, year, added_at) in specs {
+        let e = svc
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Article),
+                title: title.to_owned(),
+                published_at: pub_at,
+                release_year: year,
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+        sqlx::query(
+            "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(added_at)
+        .bind(&read_q.id)
+        .bind(&e.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        ids.push(e.id);
+    }
+
+    // Priority chain: Charlie (>0) > Echo (0) > Alpha (<0).
+    svc.append_comparison(
+        Some(&read_q.id),
+        &[vec![ids[2].clone()], vec![ids[4].clone()], vec![ids[0].clone()]],
+        None,
+    )
+    .await
+    .unwrap();
+
+    let manual_cols: Vec<CollectionSummary> = svc
+        .list_collections(true, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.role == CollectionRole::Want)
+        .collect();
+    // Clone with `has_generator = true` to also exercise the defensive dynamic/generator fallback.
+    let generator_fallback_cols: Vec<CollectionSummary> = manual_cols
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            c.has_generator = true;
+            c
+        })
+        .collect();
+
+    let expected_by_sort = [
+        (WantQueueSort::AddedDesc, vec!["Echo", "Bravo", "Foxtrot", "Charlie", "Delta", "Alpha"]),
+        (WantQueueSort::Priority, vec!["Charlie", "Bravo", "Delta", "Echo", "Foxtrot", "Alpha"]),
+        (
+            WantQueueSort::PublishedDesc,
+            vec!["Foxtrot", "Charlie", "Alpha", "Echo", "Bravo", "Delta"],
+        ),
+        (WantQueueSort::TitleAsc, vec!["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]),
+    ];
+
+    for cols in [&manual_cols, &generator_fallback_cols] {
+        for (sort, full_expected) in &expected_by_sort {
+            let (full_views, full_total) =
+                svc.load_want_queues_overview(cols, 20, *sort).await.unwrap();
+            assert_eq!(full_total, 6);
+            assert_eq!(full_views[0].collection.member_count, 6);
+            let full_titles: Vec<&str> =
+                full_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+            assert_eq!(full_titles, *full_expected);
+
+            for page_size in [2usize, 3usize] {
+                let (paged_views, paged_total) =
+                    svc.load_want_queues_overview(cols, page_size, *sort).await.unwrap();
+                assert_eq!(paged_total, 6, "total count must stay 6 for {sort:?} page={page_size}");
+                assert_eq!(paged_views[0].collection.member_count, 6);
+                assert_eq!(paged_views[0].rows.len(), page_size);
+                let paged_titles: Vec<&str> =
+                    paged_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+                assert_eq!(
+                    paged_titles,
+                    full_expected[..page_size],
+                    "paginated prefix mismatch for {sort:?} page_size={page_size}"
+                );
+                let ranks: Vec<usize> = paged_views[0].rows.iter().map(|r| r.rank).collect();
+                let expected_ranks: Vec<usize> = (1..=page_size).collect();
+                assert_eq!(ranks, expected_ranks);
+                for (got, exp) in paged_views[0].rows.iter().zip(full_views[0].rows.iter()) {
+                    assert_eq!(got.entry.id, exp.entry.id);
+                    assert_eq!(got.added_at, exp.added_at);
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]
