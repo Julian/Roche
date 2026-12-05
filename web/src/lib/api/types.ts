@@ -218,6 +218,7 @@ export interface RankedEntryRow {
   score: RankingScore;
   tier: 'S' | 'A' | 'B' | 'C' | 'D' | null;
   bar_pct: number;
+  added_at?: string | null;
 }
 
 export interface RankedCollectionView {

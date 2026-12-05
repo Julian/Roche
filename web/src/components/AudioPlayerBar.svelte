@@ -114,7 +114,7 @@
     z-index: 80;
     background: var(--paper-deep);
     border-top: 2px solid var(--rule);
-    padding: 0.6rem 1.25rem;
+    padding: 0.6rem var(--page-gutter);
     box-shadow: 0 -6px 24px var(--shadow-art);
   }
 
@@ -123,8 +123,8 @@
   }
 
   .player-inner {
-    max-width: 68rem;
-    margin: 0 auto;
+    width: 100%;
+    margin: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -173,7 +173,7 @@
 
   @media (max-width: 600px) {
     .player-bar {
-      padding: 0.55rem 0.8rem;
+      padding: 0.55rem 1rem;
     }
     .player-controls {
       width: 100%;

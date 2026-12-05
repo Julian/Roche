@@ -15,9 +15,10 @@ html {
 }
 
 body {
-  margin: 0 auto;
-  max-width: 84rem;
-  padding: 2.25rem 2.25rem 6rem;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 1.75rem var(--page-gutter) 5.5rem;
 }
 
 html.has-player-bar,
@@ -116,6 +117,10 @@ p.meta {
   margin: 0.25rem 0 1.35rem;
 }
 
+p.lede {
+  max-width: var(--prose-measure);
+}
+
 p.lede em,
 p.meta em {
   color: var(--ink);
@@ -181,7 +186,7 @@ a:hover {
     scroll-padding-bottom: 12.5rem;
   }
   body {
-    padding: 1.45rem 1.05rem 6.5rem;
+    padding: 1.35rem 1rem 6rem;
   }
   body.has-player-bar {
     padding-bottom: 12.5rem;

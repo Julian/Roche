@@ -115,7 +115,7 @@
 {:else if loading && !data}
   <p class="empty">Loading home…</p>
 {:else if data}
-  <div class="home-grid">
+  <div class="layout-rail">
     <section class="home-main" aria-label="Feed Inbox">
       {#if data.in_progress.length > 0}
         <div class="section-head section-head-link">
@@ -300,14 +300,6 @@
 {/if}
 
 <style>
-  .home-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(21rem, 25rem);
-    justify-content: space-between;
-    gap: 2.5rem;
-    align-items: start;
-  }
-
   ul.inbox-list {
     list-style: none;
     padding: 0;
@@ -375,11 +367,5 @@
   .home-diary-sub :global(a) {
     display: inline-block;
     padding: 0.15rem 0;
-  }
-
-  @media (max-width: 880px) {
-    .home-grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

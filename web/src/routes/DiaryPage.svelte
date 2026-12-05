@@ -230,7 +230,7 @@
   }
 </script>
 
-<div class="diary-grid">
+<div class="layout-rail">
   <section class="diary-main" aria-label="Diary log">
     <div class="list-detail-head">
       <div class="list-detail-title-group">
@@ -494,14 +494,6 @@
 </div>
 
 <style>
-  .diary-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(20rem, 24.5rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .diary-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -583,6 +575,7 @@
     margin: 0.3rem 0 0;
     font-size: 0.86rem;
     color: var(--ink-soft);
+    max-width: var(--prose-measure);
   }
 
   .diary-edit-details summary {
@@ -643,11 +636,5 @@
     background: var(--paper);
     color: var(--accent);
     font-weight: 600;
-  }
-
-  @media (max-width: 880px) {
-    .diary-grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

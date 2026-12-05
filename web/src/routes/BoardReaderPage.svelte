@@ -308,7 +308,12 @@
         e.preventDefault();
         window.open(discHref, '_blank', 'noopener,noreferrer');
       } else if (e.key === 'Escape') {
-        router.navigate(returnTo);
+        const openDetails = document.querySelector('main details[open]');
+        if (openDetails) {
+          openDetails.removeAttribute('open');
+        } else {
+          router.navigate(returnTo);
+        }
       }
     };
 
@@ -632,6 +637,51 @@
         </div>
       </header>
 
+      {#if hasProse || tocItems.length > 0}
+        <div class="reader-compact-tools">
+          {#if hasProse}
+            <div class="reader-compact-size">
+              <span class="reader-compact-label">Text Size</span>
+              <div class="reader-size-controls" role="group" aria-label="Text size">
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost js-font-dec"
+                  title="Decrease text size"
+                  disabled={fontSizeIdx <= 0}
+                  onclick={() => adjustFont(-1)}
+                >
+                  A−<span class="sr-only"> decrease text size</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost js-font-inc"
+                  title="Increase text size"
+                  disabled={fontSizeIdx >= 3}
+                  onclick={() => adjustFont(1)}
+                >
+                  A+<span class="sr-only"> increase text size</span>
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          {#if tocItems.length > 0}
+            <details class="reader-compact-toc">
+              <summary>Contents ({tocItems.length})</summary>
+              <ul class="reader-toc">
+                {#each tocItems as heading (heading.id)}
+                  <li class:toc-sub={heading.level >= 4}>
+                    <a href={`#${heading.id}`} class:is-current={activeTocId === heading.id}>
+                      {heading.text}
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
+        </div>
+      {/if}
+
       {#if data.content_html}
         <div bind:this={proseEl} class="reader-prose">
           {@html data.content_html}
@@ -888,24 +938,6 @@
     background: var(--accent);
   }
 
-  .reader-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 44rem) 14.5rem;
-    justify-content: center;
-    gap: 3rem;
-    align-items: start;
-  }
-
-  .reader-layout.no-toc {
-    grid-template-columns: minmax(0, 44rem) 11.5rem;
-  }
-
-  article.reader-article {
-    margin: 0;
-    max-width: 44rem;
-    min-width: 0;
-  }
-
   .reader-crumb-row {
     display: flex;
     flex-wrap: wrap;
@@ -1155,15 +1187,5 @@
     font-size: 0.78rem;
     color: var(--ink-soft);
     text-decoration: none;
-  }
-
-  @media (max-width: 1020px) {
-    .reader-layout,
-    .reader-layout.no-toc {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .reader-rail {
-      display: none;
-    }
   }
 </style>

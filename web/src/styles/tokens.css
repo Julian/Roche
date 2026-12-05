@@ -48,6 +48,14 @@
   --display: "Iowan Old Style", "Sitka Display", "Palatino Linotype",
     Palatino, "Book Antiqua", Georgia, serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Fluid page shell & bounded reading measure tokens (prose strictly <= 960px) */
+  --page-gutter: clamp(1.25rem, 2.5vw, 2.75rem);
+  --sidebar-width: clamp(13.5rem, 16vw, 17rem);
+  --rail-width: clamp(17.5rem, 22vw, 23rem);
+  --reader-rail-width: clamp(13rem, 17vw, 16.5rem);
+  --prose-measure: 46rem;
+  --reader-header-measure: 56rem;
 }
 
 @media (prefers-color-scheme: dark) {

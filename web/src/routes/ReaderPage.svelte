@@ -533,7 +533,7 @@
 {:else if data}
   <div
     class="reader-layout"
-    class:no-toc={tocItems.length === 0}
+    class:no-toc={tocItems.length === 0 || pdfMode === 'pdf'}
     data-pdf-mode={pdfMode ?? undefined}
   >
     <article
@@ -658,6 +658,51 @@
           </div>
         </div>
       </header>
+
+      {#if showProseTools || (tocItems.length > 0 && pdfMode !== 'pdf')}
+        <div class="reader-compact-tools">
+          {#if showProseTools}
+            <div class="reader-compact-size">
+              <span class="reader-compact-label">Text Size</span>
+              <div class="reader-size-controls" role="group" aria-label="Text size">
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost js-font-dec"
+                  title="Decrease text size"
+                  disabled={fontSizeIdx <= 0}
+                  onclick={() => adjustFont(-1)}
+                >
+                  A−<span class="sr-only"> decrease text size</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost js-font-inc"
+                  title="Increase text size"
+                  disabled={fontSizeIdx >= 3}
+                  onclick={() => adjustFont(1)}
+                >
+                  A+<span class="sr-only"> increase text size</span>
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          {#if tocItems.length > 0 && pdfMode !== 'pdf'}
+            <details class="reader-compact-toc">
+              <summary>Contents ({tocItems.length})</summary>
+              <ul class="reader-toc">
+                {#each tocItems as item (item.id)}
+                  <li class:toc-sub={item.level >= 4}>
+                    <a href={`#${item.id}`} class:is-current={activeTocId === item.id}>
+                      {item.text}
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
+        </div>
+      {/if}
 
       {#if data.pdf_media_id}
         <div class="reader-pdf-toolbar">
@@ -982,24 +1027,6 @@
     background: var(--accent);
   }
 
-  .reader-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 44rem) 14.5rem;
-    justify-content: center;
-    gap: 3rem;
-    align-items: start;
-  }
-
-  .reader-layout.no-toc {
-    grid-template-columns: minmax(0, 44rem) 11.5rem;
-  }
-
-  article.reader-article {
-    margin: 0;
-    max-width: 44rem;
-    min-width: 0;
-  }
-
   .reader-crumb-row {
     display: flex;
     flex-wrap: wrap;
@@ -1146,12 +1173,8 @@
     display: none;
   }
 
-  .reader-layout[data-pdf-mode="pdf"] {
-    grid-template-columns: minmax(0, 56rem) 11.5rem;
-  }
-
   .reader-layout[data-pdf-mode="pdf"] article.reader-article {
-    max-width: 56rem;
+    max-width: none;
   }
 
   .reader-layout[data-pdf-mode="pdf"] :global(.reader-prose) {
@@ -1159,8 +1182,8 @@
   }
 
   .reader-layout[data-pdf-mode="split"] {
-    grid-template-columns: minmax(0, 1fr) 12rem;
-    gap: 1.75rem;
+    grid-template-columns: minmax(0, 1fr) clamp(11rem, 15vw, 14rem);
+    gap: clamp(1.25rem, 2vw, 2rem);
   }
 
   .reader-layout[data-pdf-mode="split"] article.reader-article {
@@ -1350,14 +1373,8 @@
   }
 
   @media (max-width: 1020px) {
-    .reader-layout,
-    .reader-layout.no-toc,
-    .reader-layout[data-pdf-mode="pdf"],
     .reader-layout[data-pdf-mode="split"] {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .reader-rail {
-      display: none;
     }
   }
 </style>

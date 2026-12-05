@@ -781,6 +781,71 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
         await expect(page.locator('text=Design Classics').first()).toBeVisible();
         await expect(page.locator('a.list-row-title', { hasText: 'Books' })).toBeVisible();
       }
+      if (route === '/queue') {
+        const sortSelect = page.locator('#queue-sort');
+        await expect(sortSelect).toHaveValue('added_desc');
+        await expect(page.locator('.queue-rank-num')).toHaveCount(0);
+
+        // Kind filter pills span both In Progress (Album) and Want (Book) items
+        const kindStrip = page.locator('[role="group"][aria-label="Filter by media type"]');
+        await expect(kindStrip).toBeVisible();
+        await kindStrip.locator('button', { hasText: 'Album' }).click();
+        await expect(page.locator('section[aria-label="In Progress"]')).toBeVisible();
+        await expect(page.locator('.queue-item-row')).toHaveCount(0);
+        await kindStrip.locator('button', { hasText: 'Book' }).click();
+        await expect(page.locator('section[aria-label="In Progress"]')).toHaveCount(0);
+        await expect(page.locator('.queue-item-row')).toHaveCount(2);
+        await kindStrip.locator('button', { hasText: 'All types' }).click();
+        await expect(page.locator('section[aria-label="In Progress"]')).toBeVisible();
+
+        const [priorityResp] = await Promise.all([
+          page.waitForResponse(
+            (r) =>
+              new URL(r.url()).pathname === '/api/v1/catalog/queues' &&
+              new URL(r.url()).searchParams.get('sort') === 'priority'
+          ),
+          sortSelect.selectOption('priority'),
+        ]);
+        expect(priorityResp.status()).toBe(200);
+        await expect(page.locator('.queue-rank-num')).toHaveCount(2);
+        await assertAccessible(page, '/queue (priority sort)');
+
+        const [publishedResp] = await Promise.all([
+          page.waitForResponse(
+            (r) =>
+              new URL(r.url()).pathname === '/api/v1/catalog/queues' &&
+              new URL(r.url()).searchParams.get('sort') === 'published_desc'
+          ),
+          sortSelect.selectOption('published_desc'),
+        ]);
+        expect(publishedResp.status()).toBe(200);
+        await expect(page.locator('.queue-rank-num')).toHaveCount(0);
+        await expect(page.locator('.queue-item-row').nth(0)).toContainText(
+          'The Elements of Typographic Style'
+        );
+        await expect(page.locator('.queue-item-row').nth(0)).toContainText('1992');
+        await expect(page.locator('.queue-item-row').nth(1)).toContainText(
+          'Grid Systems in Graphic Design'
+        );
+        await expect(page.locator('.queue-item-row').nth(1)).toContainText('1981');
+
+        const filterInput = page.locator('#queue-filter-input');
+        await filterInput.fill('Bringhurst');
+        await expect(page.locator('.queue-item-row')).toHaveCount(1);
+        await filterInput.fill('definitely-no-match-xyz');
+        await expect(page.locator('.queue-empty-filter')).toBeVisible();
+        await assertAccessible(page, '/queue (empty filter state)');
+        await page.locator('.queue-empty-filter button', { hasText: 'Clear filters' }).click();
+        await expect(page.locator('.queue-item-row')).toHaveCount(2);
+      }
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(
+        scrollWidth,
+        `${route}: horizontal overflow (${scrollWidth} > ${clientWidth})`
+      ).toBeLessThanOrEqual(clientWidth);
       await assertAccessible(page, route);
     });
   }
@@ -1291,7 +1356,33 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await expect(page).toHaveURL(/\/reader\/[^/?]+/);
     await expect(page.locator('.reader-prose')).toContainText('live Hacker News comments link');
     await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (12 comments)');
+    await assertNoHorizontalOverflow('/reader (feed-backed entry)');
+    const readerProseBox = await page.locator('.reader-prose').boundingBox();
+    expect(readerProseBox).toBeTruthy();
+    expect(readerProseBox!.width).toBeLessThanOrEqual(960);
     await assertAccessible(page, '/reader (feed-backed entry with live board discussion)');
+
+    // Wide-viewport (1920x1080) prose measure bound check at max font size (data-reader-size="3")
+    const originalViewport = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      const incBtn = page.locator('.reader-rail .js-font-inc');
+      while ((await page.locator('.reader-article').getAttribute('data-reader-size')) !== '3') {
+        await incBtn.click();
+      }
+      await expect(page.locator('.reader-article')).toHaveAttribute('data-reader-size', '3');
+      const wideProseBox = await page.locator('.reader-prose').boundingBox();
+      expect(wideProseBox).toBeTruthy();
+      expect(wideProseBox!.width).toBeLessThanOrEqual(960);
+      const decBtn = page.locator('.reader-rail .js-font-dec');
+      while ((await page.locator('.reader-article').getAttribute('data-reader-size')) !== '1') {
+        await decBtn.click();
+      }
+    } finally {
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport);
+      }
+    }
 
     // 8. On-demand Board Reader: Ask HN prose view + tailored PDF fallback card pass axe WCAG AA
     await gotoAndAssertOk(
@@ -1304,6 +1395,16 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (38 comments)');
     await expect(page.locator('.reader-star-btn')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.reader-quick-tools')).toContainText('In Queue');
+    const boardViewportWidth = page.viewportSize()?.width ?? 1280;
+    if (boardViewportWidth <= 1020) {
+      await expect(page.locator('.reader-compact-tools')).toBeVisible();
+      await page.locator('.reader-compact-toc > summary').click();
+      await expect(page.locator('.reader-compact-toc .reader-toc')).toBeVisible();
+    }
+    await assertNoHorizontalOverflow('/boards/{id}/read/40001 (Ask HN prose)');
+    const boardProseBox = await page.locator('.reader-prose').boundingBox();
+    expect(boardProseBox).toBeTruthy();
+    expect(boardProseBox!.width).toBeLessThanOrEqual(960);
     await assertAccessible(page, '/boards/{id}/read/40001 (Ask HN prose)');
 
     await gotoAndAssertOk(

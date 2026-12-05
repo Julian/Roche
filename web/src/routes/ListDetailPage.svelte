@@ -215,7 +215,7 @@
 {:else if data}
   {@const col = data.view.collection}
   {@const canonicalSlug = col.slug ?? col.id}
-  <div class="lists-grid">
+  <div class="layout-rail">
     <section class="lists-main" aria-label="List entries">
       <div class="list-detail-crumb">
         <a class="reader-back-link" href="/lists">← All Lists</a>
@@ -464,14 +464,6 @@
 {/if}
 
 <style>
-  .lists-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 56rem) minmax(20rem, 24.5rem);
-    justify-content: space-between;
-    gap: 2.25rem;
-    align-items: start;
-  }
-
   .list-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -517,11 +509,5 @@
     font-family: var(--mono);
     text-align: right;
     color: var(--ink-faint);
-  }
-
-  @media (max-width: 880px) {
-    .lists-grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

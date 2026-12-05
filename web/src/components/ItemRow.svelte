@@ -504,6 +504,7 @@
     font-size: 0.86rem;
     color: var(--ink-soft);
     line-height: 1.45;
+    max-width: var(--prose-measure);
   }
 
   .inbox-controls {

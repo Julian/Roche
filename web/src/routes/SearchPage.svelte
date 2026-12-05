@@ -252,7 +252,7 @@
 
 <style>
   .search-page {
-    max-width: 56rem;
+    width: 100%;
   }
 
   ul.search-results-list {
@@ -283,5 +283,6 @@
     font-size: 0.82rem;
     color: var(--ink-faint);
     margin-top: 0.15rem;
+    max-width: var(--prose-measure);
   }
 </style>
