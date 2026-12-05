@@ -69,6 +69,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
 import com.grayvines.roche.ui.inbox.MAX_FILTER_DRAWER_HEIGHT
@@ -182,82 +183,37 @@ private fun FeedsTabHeaderBlock(
 ) {
     FeedsTopHeaderBar(
         activeFeedCount = state.activeFeeds.size,
+        sortOrder = sortOrder,
+        hasActiveDrawerFilter = hasActiveDrawer,
         showBackToHome = state.isUnpinnedDestination(AppTab.FEEDS),
         onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        onSelectSortOrder = onSelectSortOrder,
+        onToggleFilterDrawer = onToggleFilterDrawer,
     )
     FeedsFilterControlBar(
         availableFilters = derived.availableFilters,
         selectedFilter = derived.effectiveFilter,
         failingCount = derived.failingCount,
-        sortOrder = sortOrder,
-        hasActiveDrawerFilter = hasActiveDrawer,
         onSelectFilter = onSelectFilter,
-        onSelectSortOrder = onSelectSortOrder,
-        onToggleFilterDrawer = onToggleFilterDrawer,
     )
 }
 
 @Composable
 internal fun FeedsTopHeaderBar(
     activeFeedCount: Int,
-    showBackToHome: Boolean = false,
-    onBackToHome: () -> Unit = {},
-    onOpenSearch: () -> Unit,
-) {
-    RocheTabTopHeader(
-        title = "Feeds",
-        badgeText = activeFeedCount.toString(),
-        onBackToHome = onBackToHome.takeIf { showBackToHome },
-        onOpenSearch = onOpenSearch,
-        searchButtonTestTag = "feeds_search_btn",
-    )
-}
-
-@Composable
-private fun FeedsFilterControlBar(
-    availableFilters: List<FeedListFilter>,
-    selectedFilter: FeedListFilter,
-    failingCount: Int,
     sortOrder: FeedSortOrder,
     hasActiveDrawerFilter: Boolean,
-    onSelectFilter: (FeedListFilter) -> Unit,
+    showBackToHome: Boolean = false,
+    onBackToHome: () -> Unit = {},
     onSelectSortOrder: (FeedSortOrder) -> Unit,
     onToggleFilterDrawer: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    RocheTabTopHeader(
+        title = "Feeds",
+        badgeText = activeFeedCount.toString(),
+        onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            availableFilters.forEach { filter ->
-                val label =
-                    if (filter == FeedListFilter.ERRORS) {
-                        "${filter.label} ($failingCount)"
-                    } else {
-                        filter.label
-                    }
-                RocheStripTab(
-                    label = label,
-                    selected = selectedFilter == filter,
-                    warning = filter == FeedListFilter.ERRORS,
-                    onClick = { onSelectFilter(filter) },
-                    modifier = Modifier.testTag("feeds_filter_tab_${filter.name.lowercase()}"),
-                )
-            }
-        }
-        Box(
-            modifier =
-                Modifier.padding(horizontal = 4.dp)
-                    .width(1.dp)
-                    .height(20.dp)
-                    .background(colors.border)
-        )
         FeedsSortMenuButton(sortOrder = sortOrder, onSelectSortOrder = onSelectSortOrder)
         FeedsBarToolButton(
             contentDescription = "Filter Feeds & Tags",
@@ -268,6 +224,40 @@ private fun FeedsFilterControlBar(
             FilterFunnelIcon(
                 tint = if (hasActiveDrawerFilter) colors.accentBlue else colors.textSecondary,
                 size = 16.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeedsFilterControlBar(
+    availableFilters: List<FeedListFilter>,
+    selectedFilter: FeedListFilter,
+    failingCount: Int,
+    onSelectFilter: (FeedListFilter) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        availableFilters.forEach { filter ->
+            val label =
+                if (filter == FeedListFilter.ERRORS) {
+                    "${filter.label} ($failingCount)"
+                } else {
+                    filter.label
+                }
+            RocheStripTab(
+                label = label,
+                selected = selectedFilter == filter,
+                warning = filter == FeedListFilter.ERRORS,
+                onClick = { onSelectFilter(filter) },
+                modifier = Modifier.testTag("feeds_filter_tab_${filter.name.lowercase()}"),
             )
         }
     }
@@ -571,7 +561,12 @@ private fun SubscribedFeedsCardList(
         modifier =
             Modifier.fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = 14.dp,
+                    bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
+                ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (feeds.isEmpty()) {
@@ -594,7 +589,6 @@ private fun SubscribedFeedsCardList(
                 ArchivedFeedsCardSection(feeds = archivedRows, onAction = onAction)
             }
         }
-        Spacer(modifier = Modifier.height(72.dp))
     }
 }
 

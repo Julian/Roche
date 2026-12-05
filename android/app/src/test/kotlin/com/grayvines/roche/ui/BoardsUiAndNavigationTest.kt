@@ -131,8 +131,9 @@ class BoardsUiAndNavigationTest {
         )
         val boardTabChrome = computeChromeFlags(RocheNavKey.Tab(AppTab.BOARDS))
         assertTrue(boardTabChrome.showChrome)
+        assertTrue(boardTabChrome.showSearchFab)
         assertFalse(boardTabChrome.showAddFab)
-        assertFalse(boardTabChrome.hasFab)
+        assertTrue(boardTabChrome.hasFab)
 
         nav.openBoardReader("b-hn", "42001")
         assertEquals(
@@ -150,6 +151,7 @@ class BoardsUiAndNavigationTest {
 
         val readerChrome = computeChromeFlags(RocheNavKey.BoardReader("b-hn", "42001"))
         assertFalse(readerChrome.showChrome)
+        assertFalse(readerChrome.showSearchFab)
         assertFalse(readerChrome.hasFab)
     }
 

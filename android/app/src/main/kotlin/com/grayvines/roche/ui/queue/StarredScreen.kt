@@ -39,6 +39,7 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -228,8 +229,6 @@ private fun StarredListHeaderBar(
             } else {
                 null
             },
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
-        searchButtonTestTag = "starred_search_btn",
     ) {
         if (totalCount >= 2) {
             HeaderActionButton(
@@ -291,7 +290,7 @@ private fun StarredEntriesList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("starred_list"),
-            contentPadding = PaddingValues(bottom = 88.dp),
+            contentPadding = PaddingValues(bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
         ) {
             items(items = rows, key = { it.stableKey }) { row ->
                 when (row) {

@@ -86,12 +86,12 @@ class MainScreenTest {
         composeRule.onNodeWithTag("bottom_tab_feeds").assertExists()
         composeRule.onNodeWithTag("bottom_tab_starred").assertExists()
         composeRule.onNodeWithTag("bottom_tab_offline").assertExists()
-        composeRule.onNodeWithTag("inbox_search_btn").assertExists()
+        composeRule.onNodeWithTag("inbox_search_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("inbox_spare_settings_btn").assertDoesNotExist()
         composeRule.onNodeWithText(sample.title).assertExists()
         composeRule.onNodeWithTag("star_btn_${sample.id}").assertDoesNotExist()
         composeRule.onNodeWithTag("archive_btn_${sample.id}").assertDoesNotExist()
-        composeRule.onNodeWithTag("search_fab").assertDoesNotExist()
+        composeRule.onNodeWithTag("search_fab").assertExists()
         composeRule.onNodeWithTag("save_fab").assertDoesNotExist()
 
         composeRule.onNodeWithTag("inbox_tag_filter_drawer").assertDoesNotExist()
@@ -321,12 +321,18 @@ class MainScreenTest {
         composeRule.onNodeWithTag("home_widget_inbox").assertExists()
         composeRule.onNodeWithTag("home_open_inbox_btn").assertExists()
         composeRule.onNodeWithTag("home_spare_settings_btn").assertExists()
-        composeRule.onNodeWithTag("home_search_btn").assertExists()
+        composeRule.onNodeWithTag("home_search_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("home_widget_queue_want").performScrollTo().assertExists()
         composeRule.onNodeWithTag("home_open_queue_btn").performScrollTo().assertExists()
         composeRule.onNodeWithTag("home_open_offline_btn").performScrollTo().assertExists()
-        composeRule.onNodeWithTag("save_fab").assertExists()
-        composeRule.onNodeWithTag("search_fab").assertDoesNotExist()
+        val saveFabBounds =
+            composeRule.onNodeWithTag("save_fab").assertExists().fetchSemanticsNode().boundsInRoot
+        val searchFabBounds =
+            composeRule.onNodeWithTag("search_fab").assertExists().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(
+            "Expected search_fab above save_fab without overlap",
+            searchFabBounds.bottom <= saveFabBounds.top,
+        )
         composeRule.onNodeWithTag("global_sync_indicator").assertDoesNotExist()
 
         uiState = uiState.copy(isSyncing = true)
@@ -334,7 +340,7 @@ class MainScreenTest {
         composeRule.onNodeWithTag("global_sync_pill").assertDoesNotExist()
         uiState = uiState.copy(isSyncing = false)
 
-        composeRule.onNodeWithTag("home_search_btn").performClick()
+        composeRule.onNodeWithTag("search_fab").performClick()
         composeRule.onNodeWithTag("search_overlay").assertExists()
         composeRule.onNodeWithTag("close_search_btn").performClick()
         composeRule.onNodeWithTag("home_screen").assertExists()

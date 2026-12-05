@@ -5,6 +5,8 @@ package com.grayvines.roche.ui.shell
 import android.os.Bundle
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
@@ -73,6 +76,7 @@ import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
 import com.grayvines.roche.ui.catalog.isEditableManualUserList
 import com.grayvines.roche.ui.components.PlusIcon
 import com.grayvines.roche.ui.components.RocheBottomBar
+import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.UndoOrStatusSnackbar
 import com.grayvines.roche.ui.diary.DiaryScreen
 import com.grayvines.roche.ui.feeds.FeedsAndTagsTabContent
@@ -214,6 +218,7 @@ fun MainScreen(
                 activePlayerEntry = activePlayerEntry,
                 playerStateFlow = playerStateFlow,
                 showBottomBar = chromeFlags.showChrome,
+                showSearchFab = chromeFlags.showSearchFab,
                 showAddFab = chromeFlags.showAddFab,
                 activeTabForBar = activeTabForBar,
                 onChromeBottomHeightChange = { chromeBottomPx = it },
@@ -382,10 +387,11 @@ private fun handleBottomBarTabSelect(
 
 internal data class MainChromeFlags(
     val showChrome: Boolean,
+    val showSearchFab: Boolean,
     val showAddFab: Boolean,
 ) {
     val hasFab: Boolean
-        get() = showAddFab
+        get() = showSearchFab || showAddFab
 }
 
 internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
@@ -396,13 +402,13 @@ internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
     val topTab = (topKey as? RocheNavKey.Tab)?.tab
     val isInboxTop = topKey is RocheNavKey.ScopedInbox || topTab == AppTab.INBOX
     val isSettingsTop = topKey is RocheNavKey.SettingsPage || topTab == AppTab.SETTINGS
-    val showAddFab =
-        showChrome &&
-            topKey !is RocheNavKey.Search &&
-            !isSettingsTop &&
-            !isInboxTop &&
-            topTab != AppTab.BOARDS
-    return MainChromeFlags(showChrome = showChrome, showAddFab = showAddFab)
+    val showSearchFab = showChrome && topKey !is RocheNavKey.Search && !isSettingsTop
+    val showAddFab = showSearchFab && !isInboxTop && topTab != AppTab.BOARDS
+    return MainChromeFlags(
+        showChrome = showChrome,
+        showSearchFab = showSearchFab,
+        showAddFab = showAddFab,
+    )
 }
 
 internal fun resolveBarTab(topKey: RocheNavKey, state: MainUiState): AppTab =
@@ -424,6 +430,7 @@ internal fun MainDestinationScaffold(
     activePlayerEntry: InboxEntry?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     showBottomBar: Boolean,
+    showSearchFab: Boolean,
     showAddFab: Boolean,
     activeTabForBar: AppTab,
     onChromeBottomHeightChange: (Int) -> Unit,
@@ -436,17 +443,20 @@ internal fun MainDestinationScaffold(
         modifier = Modifier.fillMaxSize().background(colors.background),
         containerColor = colors.background,
         floatingActionButton = {
-            if (showAddFab) {
+            if (showSearchFab || showAddFab) {
                 val addAction = resolveAddFabAction(state)
                 val addLabel =
-                    when (addAction) {
-                        is MainAction.OpenQuickLogSheet -> "Log or Add Entry"
-                        MainAction.OpenAddBoardSheet -> "Add Board"
-                        else -> SAVE_FAB_DEFAULT_LABEL
+                    if (addAction is MainAction.OpenQuickLogSheet) {
+                        "Log or Add Entry"
+                    } else {
+                        SAVE_FAB_DEFAULT_LABEL
                     }
-                SaveFloatingActionButton(
-                    onClick = { onAction(addAction) },
-                    contentDescription = addLabel,
+                FloatingOverlayButtonStack(
+                    showSearchFab = showSearchFab,
+                    showAddFab = showAddFab,
+                    addFabContentDescription = addLabel,
+                    onOpenSearch = { onAction(MainAction.OpenSearch) },
+                    onOpenAddSheet = { onAction(addAction) },
                 )
             }
         },
@@ -562,7 +572,12 @@ internal fun MainSnackbarOverlay(
     }
 
     if (undo != null || banner != null) {
-        val bottomPadding = if (chromeFlags.hasFab) 76.dp else 14.dp
+        val bottomPadding =
+            when {
+                chromeFlags.showSearchFab && chromeFlags.showAddFab -> 138.dp
+                chromeFlags.hasFab -> 76.dp
+                else -> 14.dp
+            }
         UndoOrStatusSnackbar(
             message = undo?.message ?: banner.orEmpty(),
             showUndo = undo != null,
@@ -570,6 +585,54 @@ internal fun MainSnackbarOverlay(
             onDismiss = { onAction(MainAction.DismissMessages) },
             modifier = modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomPadding),
         )
+    }
+}
+
+@Composable
+internal fun FloatingOverlayButtonStack(
+    onOpenSearch: () -> Unit,
+    onOpenAddSheet: () -> Unit,
+    showSearchFab: Boolean = true,
+    showAddFab: Boolean = true,
+    addFabContentDescription: String = SAVE_FAB_DEFAULT_LABEL,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (showSearchFab) {
+            SearchFloatingActionButton(onClick = onOpenSearch)
+        }
+        if (showAddFab) {
+            SaveFloatingActionButton(
+                onClick = onOpenAddSheet,
+                contentDescription = addFabContentDescription,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SearchFloatingActionButton(onClick: () -> Unit) {
+    val colors = LocalRocheColors.current
+    val shape = RoundedCornerShape(14.dp)
+    FloatingActionButton(
+        onClick = onClick,
+        shape = shape,
+        containerColor = colors.surfaceElevated,
+        contentColor = colors.textPrimary,
+        elevation =
+            FloatingActionButtonDefaults.elevation(
+                defaultElevation = 2.dp,
+                pressedElevation = 4.dp,
+            ),
+        modifier =
+            Modifier.size(48.dp)
+                .border(width = 1.dp, color = colors.controlOutline, shape = shape)
+                .semantics { contentDescription = "Search" }
+                .testTag("search_fab"),
+    ) {
+        SearchIcon(tint = colors.textPrimary, size = 18.dp)
     }
 }
 

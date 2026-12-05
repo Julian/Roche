@@ -72,6 +72,7 @@ import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -191,7 +192,7 @@ internal fun InboxEntryListBody(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("inbox_list"),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = SINGLE_FAB_LIST_BOTTOM_PADDING),
         ) {
             itemsIndexed(items = entries, key = { _, item -> item.id }) { index, entry ->
                 val bucket = dayBuckets[index]
@@ -322,8 +323,6 @@ private fun InboxHeaderSection(
         badgeText = badgeText,
         onBackToHome = onBackToHome,
         navigationAction = scopeBackAction,
-        onOpenSearch = { onAction(MainAction.OpenSearch) },
-        searchButtonTestTag = "inbox_search_btn",
     ) {
         InboxHeaderActions(
             state = state,

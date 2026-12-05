@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
@@ -54,9 +52,11 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TopHeaderCountPill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.shell.MainAction
@@ -88,7 +88,9 @@ fun MediaCompanionScreen(
         remember(lists) {
             lists.count { !it.isDynamic || it.entryCount > 0 || it.generatorEnabled }
         }
-    val headerCount = formatIntegerCount(activeList?.entryCount ?: overviewCount)
+    val effectiveDetailTotalCount = resolveDetailTotalCount(activeList, activeCollection)
+    val headerCount =
+        formatIntegerCount(if (activeList != null) effectiveDetailTotalCount else overviewCount)
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
     RocheRefreshableTabScaffold(
@@ -98,10 +100,14 @@ fun MediaCompanionScreen(
         modifier = Modifier.testTag("lists_companion_screen"),
         header = {
             ListsTopHeaderBar(
+                activeList = activeList,
                 countBadge = headerCount,
+                canRankActiveList = effectiveDetailTotalCount >= 2,
                 showBackToHome = activeList == null && state.isUnpinnedDestination(AppTab.LISTS),
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-                onOpenSearch = { onAction(MainAction.OpenSearch) },
+                onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
+                onOpenCreateList = { showCreateListDialog = true },
+                onAction = onAction,
             )
         },
     ) {
@@ -113,7 +119,6 @@ fun MediaCompanionScreen(
             listState = listState,
             overviewScrollState = overviewScrollState,
             onAction = onAction,
-            onOpenCreateList = { showCreateListDialog = true },
             onOpenCollectionDraw = onOpenCollectionDraw,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -128,6 +133,11 @@ fun MediaCompanionScreen(
         )
     }
 }
+
+private fun resolveDetailTotalCount(
+    activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+): Int = if (activeCollection.isLoaded) activeCollection.totalCount else activeList?.entryCount ?: 0
 
 private fun resolveActiveCollectionState(
     activeList: CatalogListSummary?,
@@ -149,7 +159,6 @@ private fun MediaCompanionBody(
     listState: LazyListState,
     overviewScrollState: ScrollState,
     onAction: (MainAction) -> Unit,
-    onOpenCreateList: () -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -159,7 +168,6 @@ private fun MediaCompanionBody(
             overviewScrollState = overviewScrollState,
             onOpenList = { onAction(MainAction.SelectCatalogCollection(it)) },
             onRankList = { onAction(MainAction.StartRankingSession(it)) },
-            onOpenCreateList = onOpenCreateList,
         )
     } else {
         RankedListDetailPane(
@@ -175,21 +183,54 @@ private fun MediaCompanionBody(
 }
 
 @Composable
+@Suppress("LongParameterList")
 private fun ListsTopHeaderBar(
+    activeList: CatalogListSummary?,
     countBadge: String,
+    canRankActiveList: Boolean,
     showBackToHome: Boolean,
     onBackToHome: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onBackToOverview: () -> Unit,
+    onOpenCreateList: () -> Unit,
+    onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    RocheTabTopHeader(
-        title = "Lists",
-        badgeText = countBadge,
-        onBackToHome = onBackToHome.takeIf { showBackToHome },
-        onOpenSearch = onOpenSearch,
-        searchButtonTestTag = "lists_search_btn",
-    )
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    if (activeList == null) {
+        RocheTabTopHeader(
+            title = "Lists",
+            badgeText = countBadge,
+            onBackToHome = onBackToHome.takeIf { showBackToHome },
+        ) {
+            HeaderActionButton(
+                label = "+ New List",
+                horizontalPadding = 10.dp,
+                onClick = onOpenCreateList,
+                modifier = Modifier.testTag("companion_new_list_btn"),
+            )
+        }
+    } else {
+        RocheTabTopHeader(
+            title = activeList.title,
+            badgeText = countBadge,
+            navigationAction = {
+                RocheIconActionButton(
+                    contentDescription = "Back to Lists",
+                    outlined = false,
+                    onClick = onBackToOverview,
+                    modifier = Modifier.testTag("lists_back_to_overview_btn"),
+                ) {
+                    Text(text = "←", color = colors.accentBlue, fontSize = 18.sp)
+                }
+            },
+        ) {
+            ListDetailHeaderActions(
+                list = activeList,
+                canRank = canRankActiveList,
+                canEditManualList = isEditableManualUserList(activeList),
+                onAction = onAction,
+            )
+        }
+    }
 }
 
 @Composable
@@ -198,7 +239,6 @@ private fun ListsOverviewPane(
     overviewScrollState: ScrollState,
     onOpenList: (String) -> Unit,
     onRankList: (String) -> Unit,
-    onOpenCreateList: () -> Unit,
 ) {
     val manualLists =
         remember(lists) {
@@ -232,7 +272,12 @@ private fun ListsOverviewPane(
             modifier =
                 Modifier.fillMaxSize()
                     .verticalScroll(overviewScrollState)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
+                    ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             YourListsOverviewSection(
@@ -240,7 +285,6 @@ private fun ListsOverviewPane(
                 isWide = isWide,
                 onOpenList = onOpenList,
                 onRankList = onRankList,
-                onOpenCreateList = onOpenCreateList,
             )
             if (activeDynamic.isNotEmpty() || emptyDynamic.isNotEmpty()) {
                 MediaTypeOverviewSection(
@@ -251,7 +295,6 @@ private fun ListsOverviewPane(
                     onRankList = onRankList,
                 )
             }
-            Spacer(modifier = Modifier.height(72.dp))
         }
     }
 }
@@ -262,36 +305,17 @@ private fun YourListsOverviewSection(
     isWide: Boolean,
     onOpenList: (String) -> Unit,
     onRankList: (String) -> Unit,
-    onOpenCreateList: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "YOUR LISTS",
-                color = colors.textMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier.semantics { heading() },
-            )
-            TextButton(
-                onClick = onOpenCreateList,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                modifier = Modifier.testTag("companion_new_list_btn"),
-            ) {
-                Text(
-                    text = "+ New List",
-                    color = colors.accentBlue,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Normal,
-                )
-            }
-        }
+        Text(
+            text = "YOUR LISTS",
+            color = colors.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(horizontal = 2.dp).semantics { heading() },
+        )
         if (manualLists.isEmpty()) {
             RocheSurfaceCard {
                 Text(

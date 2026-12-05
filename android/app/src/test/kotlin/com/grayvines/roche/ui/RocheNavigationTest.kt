@@ -17,6 +17,7 @@ import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.applyOpenBoardReaderSelection
 import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.MainChromeFlags
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.RocheNavController
@@ -83,7 +84,9 @@ class RocheNavigationTest {
 
         val chrome = computeChromeFlags(controller.current().last())
         assertTrue(chrome.showChrome)
+        assertFalse(chrome.showSearchFab)
         assertFalse(chrome.showAddFab)
+        assertFalse(chrome.hasFab)
         assertEquals(AppTab.SETTINGS, resolveBarTab(controller.current().last(), MainUiState()))
 
         controller.closeSettingsSubpage()
@@ -352,6 +355,43 @@ class RocheNavigationTest {
             vm.uiState.first { it.selectedReaderEntryId == null }
             assertNull(vm.navBackStack.value.selectedReaderEntryId)
             uiJob.cancel()
+        }
+    }
+
+    @Test
+    fun `computeChromeFlags covers all navigation destinations`() {
+        val dualFab = MainChromeFlags(showChrome = true, showSearchFab = true, showAddFab = true)
+        val searchOnly =
+            MainChromeFlags(showChrome = true, showSearchFab = true, showAddFab = false)
+        val chromeOnly =
+            MainChromeFlags(showChrome = true, showSearchFab = false, showAddFab = false)
+        val fullscreen =
+            MainChromeFlags(showChrome = false, showSearchFab = false, showAddFab = false)
+
+        val expectedByDestination =
+            listOf(
+                RocheNavKey.Tab(AppTab.HOME) to dualFab,
+                RocheNavKey.Tab(AppTab.QUEUE) to dualFab,
+                RocheNavKey.Tab(AppTab.STARRED) to dualFab,
+                RocheNavKey.Tab(AppTab.FEEDS) to dualFab,
+                RocheNavKey.Tab(AppTab.OFFLINE) to dualFab,
+                RocheNavKey.Tab(AppTab.LISTS) to dualFab,
+                RocheNavKey.Tab(AppTab.DIARY) to dualFab,
+                RocheNavKey.Tab(AppTab.INBOX) to searchOnly,
+                RocheNavKey.ScopedInbox(feedId = "feed-1", tag = null) to searchOnly,
+                RocheNavKey.Tab(AppTab.BOARDS) to searchOnly,
+                RocheNavKey.Tab(AppTab.SETTINGS) to chromeOnly,
+                RocheNavKey.SettingsPage(SettingsNavKey.Appearance) to chromeOnly,
+                RocheNavKey.Search to chromeOnly,
+                RocheNavKey.Reader("entry-1") to fullscreen,
+                RocheNavKey.BoardReader("board-1", "story-1") to fullscreen,
+                RocheNavKey.FullscreenPlayer("audio-1") to fullscreen,
+            )
+
+        expectedByDestination.forEach { (key, expected) ->
+            val actual = computeChromeFlags(key)
+            assertEquals(expected, actual, "chromeFlags mismatch for $key")
+            assertEquals(expected.showSearchFab || expected.showAddFab, actual.hasFab)
         }
     }
 }
