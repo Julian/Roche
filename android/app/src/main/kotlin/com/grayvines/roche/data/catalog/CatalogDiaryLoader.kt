@@ -53,7 +53,6 @@ internal suspend fun loadDiaryPageFromDao(
     return DiaryPageResult(
         entries = rows.map { toDiaryEntryItem(it, tiers) },
         availableYears = availableYears,
-        monthCounts = monthRows.associate { it.monthKey to it.count },
         nonSongKindCounts = nonSongKindCounts,
         hasSongLogs = hasSongLogs,
         kindFilter = kindFilter,

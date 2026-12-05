@@ -64,8 +64,10 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 private const val SCHEME_URL = "url"
+private const val EMPTY_CREATORS_JSON = "[]"
 private const val INBOX_STATE_NONE = "none"
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_DISMISSED = "dismissed"
@@ -82,7 +84,9 @@ internal data class BoardPromoteParams(
     val action: BoardPromoteAction,
     val extractedHtml: String? = null,
     val extractedSummary: String? = null,
-    val extractedAuthor: String? = null,
+    val extractedAuthors: List<String> = emptyList(),
+    val extractedPublishedAt: String? = null,
+    val extractedReleaseYear: Int? = null,
     val extractedThumbnailUrl: String? = null,
     val notes: String? = null,
     val tagName: String? = null,
@@ -533,26 +537,14 @@ private suspend fun RocheDao.updatePromotedEntryInTx(
     isSyncable: Boolean,
 ): Triple<String, String, Boolean> {
     val targetUrl = canonicalArxivAbstractUrl(params.item.url) ?: params.item.url
-    val mergedMetadata =
-        if (discussionLink != null) {
-            mergeDiscussionIntoMetadata(existing.metadataJson, discussionLink)
-        } else {
-            existing.metadataJson
-        }
-    val nextSummary =
-        existing.summary?.takeIf { it.isNotBlank() }
-            ?: (params.extractedSummary ?: params.item.summary)?.take(MAX_SQLITE_SUMMARY_CHARS)
-    val nextThumb =
-        existing.thumbnailUrl?.takeIf { it.isNotBlank() }
-            ?: sanitizeHttpUrl(params.extractedThumbnailUrl)
     val updated =
-        existing.copy(
-            summary = nextSummary,
-            thumbnailUrl = nextThumb,
-            metadataJson = mergedMetadata,
-            updatedAt = nowIso,
+        mergePromotedEntryMetadata(
+            existing = existing,
+            params = params,
+            discussionLink = discussionLink,
+            nowIso = nowIso,
             hlc = hlc,
-            isLocalDirty = isSyncable || existing.isLocalDirty,
+            isSyncable = isSyncable,
         )
     deleteTombstone(TOMBSTONE_ENTITY_ENTRY, existing.id)
     upsertEntry(updated)
@@ -569,10 +561,64 @@ private suspend fun RocheDao.updatePromotedEntryInTx(
             params = params,
             targetUrl = targetUrl,
             htmlCandidate = htmlCandidate,
-            summary = nextSummary,
+            entry = updated,
         )
     return Triple(existing.id, updated.title, needsEnrichment)
 }
+
+@Suppress("LongParameterList")
+private fun mergePromotedEntryMetadata(
+    existing: EntryEntity,
+    params: BoardPromoteParams,
+    discussionLink: DiscussionLink?,
+    nowIso: String,
+    hlc: String,
+    isSyncable: Boolean,
+): EntryEntity {
+    val mergedMetadata =
+        if (discussionLink != null) {
+            mergeDiscussionIntoMetadata(existing.metadataJson, discussionLink)
+        } else {
+            existing.metadataJson
+        }
+    val cleanAuthors = normalizeExtractedAuthors(params.extractedAuthors)
+    val nextCreators =
+        if (
+            (existing.creatorsJson == EMPTY_CREATORS_JSON || existing.creatorsJson.isBlank()) &&
+                cleanAuthors.isNotEmpty()
+        ) {
+            encodeCreatorsJson(cleanAuthors)
+        } else {
+            existing.creatorsJson
+        }
+    val extractedPub = params.extractedPublishedAt?.trim()?.takeIf { it.isNotEmpty() }
+    val nextPublishedAt =
+        existing.publishedAt?.takeIf { it.isNotBlank() }
+            ?: extractedPub
+            ?: params.item.publishedAt?.takeIf { params.item.isSelfPost && it.isNotBlank() }
+    val nextReleaseYear =
+        existing.releaseYear ?: params.extractedReleaseYear ?: extractYearPrefix(nextPublishedAt)
+    val nextSummary =
+        existing.summary?.takeIf { it.isNotBlank() }
+            ?: (params.extractedSummary ?: params.item.summary)?.take(MAX_SQLITE_SUMMARY_CHARS)
+    val nextThumb =
+        existing.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: sanitizeHttpUrl(params.extractedThumbnailUrl)
+    return existing.copy(
+        creatorsJson = nextCreators,
+        publishedAt = nextPublishedAt,
+        releaseYear = nextReleaseYear,
+        summary = nextSummary,
+        thumbnailUrl = nextThumb,
+        metadataJson = mergedMetadata,
+        updatedAt = nowIso,
+        hlc = hlc,
+        isLocalDirty = isSyncable || existing.isLocalDirty,
+    )
+}
+
+private fun normalizeExtractedAuthors(rawAuthors: List<String>): List<String> =
+    rawAuthors.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
 
 @Suppress("LongParameterList")
 private suspend fun RocheDao.createNewPromotedEntryInTx(
@@ -604,7 +650,7 @@ private suspend fun RocheDao.createNewPromotedEntryInTx(
             params = params,
             targetUrl = targetUrl,
             htmlCandidate = htmlCandidate,
-            summary = entry.summary,
+            entry = entry,
         )
     // Promoted board items NEVER enter Feed Inbox (`inboxState = "none"`).
     val isFinish = params.action == BoardPromoteAction.FINISH
@@ -635,11 +681,7 @@ private fun buildNewPromotedEntry(
 ): EntryEntity {
     val item = params.item
     val entryKind = classifyBoardItemEntryKind(targetUrl)
-    val creators =
-        listOfNotNull(params.extractedAuthor?.trim(), item.author?.trim())
-            .firstOrNull { it.isNotEmpty() }
-            ?.let(::listOf)
-            .orEmpty()
+    val creators = normalizeExtractedAuthors(params.extractedAuthors)
     val entryId = deterministicItemId(null, targetUrl)
     val metadataJson =
         if (discussionLink != null) mergeDiscussionIntoMetadata("{}", discussionLink) else "{}"
@@ -647,14 +689,18 @@ private fun buildNewPromotedEntry(
         (params.extractedSummary ?: item.summary)
             ?.takeIf { it.isNotBlank() }
             ?.take(MAX_SQLITE_SUMMARY_CHARS)
+    val extractedPub = params.extractedPublishedAt?.trim()?.takeIf { it.isNotEmpty() }
+    val publishedAt =
+        extractedPub ?: item.publishedAt?.takeIf { item.isSelfPost && it.isNotBlank() }
+    val releaseYear = params.extractedReleaseYear ?: extractYearPrefix(publishedAt)
     return EntryEntity(
         id = entryId,
         kind = entryKind.wireValue,
         title = item.title.trim().ifEmpty { targetUrl },
         creatorsJson = encodeCreatorsJson(creators),
         url = targetUrl,
-        publishedAt = item.publishedAt,
-        releaseYear = extractYearPrefix(item.publishedAt),
+        publishedAt = publishedAt,
+        releaseYear = releaseYear,
         summary = summary,
         thumbnailUrl = sanitizeHttpUrl(params.extractedThumbnailUrl),
         metadataJson = metadataJson,
@@ -695,14 +741,16 @@ private suspend fun RocheDao.upsertPromotedContentInTx(
     params: BoardPromoteParams,
     targetUrl: String,
     htmlCandidate: String?,
-    summary: String?,
+    entry: EntryEntity,
 ): Boolean {
     val contentType = existingContent?.contentType ?: inferContentTypeWireValue(targetUrl)
+    val resolvedType = ContentType.fromWireValue(contentType)
     val effectiveHtml = existingContent?.contentHtml?.takeIf { it.isNotBlank() } ?: htmlCandidate
+    val summary = entry.summary
     val duration =
         resolveArticleDuration(
             existingDuration = existingContent?.duration,
-            isArticle = ContentType.fromWireValue(contentType) == ContentType.ARTICLE,
+            isArticle = resolvedType == ContentType.ARTICLE,
             hasExtendedContent =
                 effectiveHtml.orEmpty().length > LIST_PREVIEW_HTML_CHARS ||
                     summary.orEmpty().length > LIST_PREVIEW_SUMMARY_CHARS,
@@ -726,9 +774,31 @@ private suspend fun RocheDao.upsertPromotedContentInTx(
             )
         )
     }
-    return effectiveHtml.isNullOrBlank() &&
-        !params.item.isSelfPost &&
-        isExtractableBoardHtmlUrl(targetUrl)
+    return needsPromotedContentEnrichment(
+        isSelfPost = params.item.isSelfPost,
+        resolvedType = resolvedType,
+        targetUrl = targetUrl,
+        effectiveHtml = effectiveHtml,
+        entry = entry,
+    )
+}
+
+private fun needsPromotedContentEnrichment(
+    isSelfPost: Boolean,
+    resolvedType: ContentType,
+    targetUrl: String,
+    effectiveHtml: String?,
+    entry: EntryEntity,
+): Boolean {
+    if (isSelfPost) return false
+    val needsVideoMetadata =
+        resolvedType == ContentType.VIDEO &&
+            (entry.creatorsJson == EMPTY_CREATORS_JSON ||
+                entry.creatorsJson.isBlank() ||
+                entry.publishedAt.isNullOrBlank())
+    return needsVideoMetadata ||
+        effectiveHtml.isNullOrBlank() &&
+            (isExtractableBoardHtmlUrl(targetUrl) || resolvedType == ContentType.PDF)
 }
 
 @Suppress("LongParameterList")

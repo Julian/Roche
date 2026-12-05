@@ -389,7 +389,7 @@ private fun QuickLogModeChipsRow(
     addToWant: Boolean,
     onSelectMode: (listOnly: Boolean, want: Boolean) -> Unit,
 ) {
-    RocheSegmentedTrack(modifier = Modifier.fillMaxWidth(), cornerRadius = 10.dp) {
+    RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
         if (hasTargetList) {
             QuickLogModeSegment(
                 label = "List Only",
@@ -431,7 +431,6 @@ private fun RowScope.QuickLogModeSegment(
         label = label,
         selected = selected,
         onClick = onClick,
-        cornerRadius = 7.dp,
         fontSize = 13.sp,
         modifier = Modifier.weight(1f),
     )

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grayvines.roche.media.PdfRendererSession
+import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.roundToInt
 
 internal sealed interface ReaderLightboxTarget {
@@ -434,7 +434,7 @@ private fun LightboxPdfPageCanvas(
                     modifier
                         .padding(6.dp)
                         .aspectRatio(state.aspectRatio)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RocheShapes.Small)
                         .background(Color.White),
             ) {
                 Image(
@@ -570,7 +570,7 @@ private fun LightboxActionPill(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .clickable(enabled = enabled, onClick = onClick)
                 .semantics {
                     role = Role.Button

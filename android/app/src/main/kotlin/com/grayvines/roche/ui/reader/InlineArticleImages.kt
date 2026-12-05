@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,6 +48,7 @@ import com.grayvines.roche.ui.components.LocalThumbnailLoader
 import com.grayvines.roche.ui.components.drawArticleImagePlaceholder
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 internal sealed interface InlineImageLoadState {
@@ -116,7 +116,7 @@ private fun RenderLoadedInlineImage(
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Card
     val aspectRatio =
         (bitmap.width.toFloat() / bitmap.height.toFloat().coerceAtLeast(1f)).coerceIn(
             MIN_INLINE_ASPECT_RATIO,
@@ -175,7 +175,7 @@ private fun RenderLoadingInlineImage(
     onOpenUrl: ((String) -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Card
     val landscapePath = remember { Path() }
     val placeholderRatio = resolvePlaceholderAspectRatio(block.width, block.height)
     Column(
@@ -216,7 +216,7 @@ private fun RenderErrorInlineImage(
 ) {
     val colors = LocalRocheColors.current
     val scale = LocalReaderFontScale.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Card
     val fallbackLabel = block.alt?.takeIf { it.isNotBlank() } ?: "Image unavailable"
     Column(modifier = Modifier.fillMaxWidth().testTag(READER_INLINE_IMAGE_TAG)) {
         Row(

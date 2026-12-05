@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -88,6 +87,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -186,7 +186,7 @@ private fun SearchIntegratedTopBar(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val pillShape = RoundedCornerShape(11.dp)
+    val pillShape = RocheShapes.Control
     Row(
         modifier =
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
@@ -894,7 +894,7 @@ internal fun SearchMatchContextBanner(
                 .clickable(onClick = onClick)
                 .semantics { role = Role.Button }
                 .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                .clip(RoundedCornerShape(7.dp))
+                .clip(RocheShapes.Card)
                 .background(colors.surface)
                 .padding(horizontal = 10.dp, vertical = 7.dp)
                 .testTag("search_match_snippet_$entryId"),
@@ -940,7 +940,7 @@ private fun SearchQuickTagChip(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg = if (isSelected) colors.accentBlue.copy(alpha = 0.16f) else colors.surface
     val borderColor = if (isSelected) colors.accentBlue else colors.border
     val textColor = if (isSelected) colors.accentBlue else colors.textSecondary

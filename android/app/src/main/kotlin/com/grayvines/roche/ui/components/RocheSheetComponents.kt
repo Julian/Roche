@@ -46,6 +46,7 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.data.settings.PLAYBACK_SPEED_PRESETS
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.abs
 
 private const val SPEED_MATCH_EPSILON = 0.02f
@@ -67,6 +68,7 @@ internal fun RocheModalBottomSheet(
         modifier = modifier,
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
+        shape = RocheShapes.SheetTop,
         dragHandle = dragHandle,
         containerColor = colors.surface,
         properties = properties,

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -98,6 +97,7 @@ import com.grayvines.roche.ui.search.SearchOverlay
 import com.grayvines.roche.ui.settings.SettingsSubpageContent
 import com.grayvines.roche.ui.settings.SettingsTabContent
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -615,7 +615,7 @@ internal fun FloatingOverlayButtonStack(
 @Composable
 internal fun SearchFloatingActionButton(onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RocheShapes.Artwork
     FloatingActionButton(
         onClick = onClick,
         shape = shape,
@@ -644,7 +644,7 @@ internal fun SaveFloatingActionButton(
     val colors = LocalRocheColors.current
     FloatingActionButton(
         onClick = onClick,
-        shape = RoundedCornerShape(15.dp),
+        shape = RocheShapes.Artwork,
         containerColor = colors.accentBlueFilled,
         contentColor = Color.White,
         modifier =

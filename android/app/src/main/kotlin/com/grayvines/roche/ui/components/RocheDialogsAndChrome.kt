@@ -10,6 +10,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -27,6 +28,7 @@ internal fun RocheAlertDialog(
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
+        shape = RocheShapes.Dialog,
         containerColor = containerColor,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,

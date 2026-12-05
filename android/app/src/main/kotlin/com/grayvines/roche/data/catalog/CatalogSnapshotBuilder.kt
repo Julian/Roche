@@ -125,6 +125,7 @@ internal fun rankEntriesByOrderings(
     isPriorityScoped: Boolean,
     orderings: List<List<List<String>>>,
     precomputedScores: Map<String, EpRankingEngine.Score>? = null,
+    addedAtByEntryId: Map<String, String> = emptyMap(),
 ): List<RankedCatalogEntry> {
     if (entries.isEmpty()) return emptyList()
     val memberIds = entries.map { it.id }
@@ -156,6 +157,7 @@ internal fun rankEntriesByOrderings(
             variance = score.variance,
             scoreOutOfTen = EpRankingEngine.displayScoreOutOfTen(score.mean, minMean, maxMean),
             tier = quantiles[domain.id]?.let(EpRankingEngine::tierLabel),
+            addedAt = addedAtByEntryId[domain.id],
         )
     }
 }

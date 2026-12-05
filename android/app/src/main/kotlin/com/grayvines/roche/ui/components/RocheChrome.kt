@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -76,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.abs
 
@@ -211,7 +211,7 @@ private fun RowScope.BottomBarTabItem(
         verticalArrangement = Arrangement.Center,
         modifier =
             Modifier.weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RocheShapes.Control)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Tab
@@ -231,7 +231,7 @@ private fun RowScope.BottomBarTabItem(
                 modifier =
                     Modifier.width(48.dp)
                         .height(28.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RocheShapes.Control)
                         .background(pillBg),
                 contentAlignment = Alignment.Center,
             ) {
@@ -269,7 +269,7 @@ internal fun BottomBarTabBadge(
         modifier =
             modifier
                 .widthIn(min = 18.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RocheShapes.Pill)
                 .background(colors.accentBlueFilled)
                 .padding(horizontal = 4.dp, vertical = 1.dp)
                 .testTag(testTag),
@@ -369,7 +369,7 @@ private fun TopHeaderTitleCluster(
 @Composable
 internal fun TopHeaderCountPill(text: String) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RocheShapes.Pill
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -398,7 +398,7 @@ fun FilterChipPill(
     role: Role = Role.Tab,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg =
         if (selected) {
             colors.accentBlue.copy(alpha = 0.16f)
@@ -506,7 +506,7 @@ fun HeaderActionButton(
     enabled: Boolean = true,
 ) {
     val palette = resolveHeaderActionColors(LocalRocheColors.current, style, enabled)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val labelModifier =
         if (contentDescription != null) Modifier.clearAndSetSemantics {} else Modifier
 
@@ -558,7 +558,7 @@ fun RocheIconActionButton(
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val visualModifier =
         if (outlined) {
             Modifier.size(36.dp)
@@ -604,7 +604,7 @@ fun SettingToggleRow(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .toggleable(
                     value = checked,
                     role = Role.Switch,
@@ -635,7 +635,7 @@ fun UndoOrStatusSnackbar(
     val dismissThresholdPx = with(density) { SNACKBAR_DISMISS_THRESHOLD_DP.toPx() }
     val dismissFadePx = with(density) { SNACKBAR_DISMISS_FADE_DP.toPx() }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Card
     var dragOffsetPx by remember(message) { mutableFloatStateOf(0f) }
     val alpha = (1f - abs(dragOffsetPx) / dismissFadePx).coerceIn(0.25f, 1f)
     Row(
@@ -705,7 +705,7 @@ private fun SnackbarActionButtons(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RocheShapes.Control)
                     .clickable(onClick = onDismiss)
                     .semantics {
                         role = Role.Button
@@ -786,7 +786,7 @@ private fun SingleActionSectionHeaderRow(
         modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RocheShapes.Small)
             .clickable(onClick = onActionClick)
             .semantics { role = Role.Button }
             .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -872,7 +872,7 @@ private fun SectionHeaderInlineAction(
 ) {
     val mod =
         Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RocheShapes.Small)
             .clickable(onClick = onClick)
             .semantics { role = Role.Button }
             .padding(horizontal = 6.dp, vertical = 6.dp)
@@ -913,7 +913,7 @@ internal fun SectionHeaderLabelGroup(
             modifier = Modifier.weight(1f, fill = false).semantics { heading() },
         )
         if (!badgeText.isNullOrBlank()) {
-            val badgeShape = RoundedCornerShape(999.dp)
+            val badgeShape = RocheShapes.Pill
             Box(
                 contentAlignment = Alignment.Center,
                 modifier =
@@ -945,7 +945,7 @@ internal fun RocheSurfaceCard(
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RocheShapes.Card
     Column(
         modifier =
             modifier

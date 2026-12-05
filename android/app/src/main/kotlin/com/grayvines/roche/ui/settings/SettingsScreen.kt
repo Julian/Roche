@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -64,6 +63,7 @@ import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.SettingsNavKey
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
 
@@ -450,7 +450,7 @@ internal fun SettingsSubPageHeader(
                 contentAlignment = Alignment.Center,
                 modifier =
                     Modifier.minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RocheShapes.Control)
                         .clickable(onClick = onBack)
                         .semantics { role = Role.Button }
                         .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -728,7 +728,7 @@ internal fun SettingsDrilldownRow(
 @Composable
 internal fun SettingsIconContainer(content: @Composable () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =

@@ -82,7 +82,15 @@ data class RankedCatalogEntry(
     val variance: Double,
     val scoreOutOfTen: Double,
     val tier: Char?,
+    val addedAt: String? = null,
 )
+
+enum class WantQueueSort(val shortLabel: String, val menuLabel: String) {
+    RECENTLY_ADDED(shortLabel = "Recent", menuLabel = "Recently added"),
+    PRIORITY(shortLabel = "Priority", menuLabel = "Priority rank"),
+    NEWEST_PUBLISHED(shortLabel = "Published", menuLabel = "Newest published"),
+    TITLE_ASC(shortLabel = "Title", menuLabel = "Title A–Z"),
+}
 
 data class CatalogThumbnailPreview(
     val thumbnailUrl: String,
@@ -192,7 +200,6 @@ data class DiaryEntryItem(
 data class DiaryPageResult(
     val entries: List<DiaryEntryItem> = emptyList(),
     val availableYears: List<String> = emptyList(),
-    val monthCounts: Map<String, Int> = emptyMap(),
     val nonSongKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     val hasSongLogs: Boolean = false,
     val kindFilter: DiaryKindFilter = DiaryKindFilter.DefaultNonSong,

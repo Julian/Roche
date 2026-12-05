@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -53,6 +53,7 @@ import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -151,7 +152,7 @@ private fun RankCandidateCardBody(
     val contentClickModifier =
         if (onPlayMusic != null) {
             Modifier.minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RocheShapes.Control)
                 .clickable(
                     role = Role.Button,
                     onClickLabel = "Play ${candidate.title} in music app",
@@ -234,7 +235,7 @@ private fun Modifier.rankCardChrome(
     isDraggingSource: Boolean,
     colors: RocheColors,
 ): Modifier {
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RocheShapes.Card
     val borderColor =
         when {
             isDraggingSource -> colors.accentBlue
@@ -392,7 +393,7 @@ private fun PlacingPillBadge() {
     val colors = LocalRocheColors.current
     Box(
         modifier =
-            Modifier.clip(RoundedCornerShape(999.dp))
+            Modifier.clip(RocheShapes.Pill)
                 .background(colors.accentBlue.copy(alpha = 0.16f))
                 .padding(horizontal = 6.dp, vertical = 1.dp)
     ) {
@@ -413,7 +414,7 @@ private fun RankQuickTieButton(
     testTag: String,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg = if (isTied) colors.accentEcru.copy(alpha = 0.16f) else Color.Transparent
     val border = if (isTied) colors.accentEcru.copy(alpha = 0.55f) else Color.Transparent
     val tint = if (isTied) colors.accentEcru else colors.textMuted
@@ -451,7 +452,7 @@ private fun RankQuickExcludeButton(
     testTag: String,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -488,7 +489,7 @@ internal fun FloatingDraggedRankCard(
     val colors = LocalRocheColors.current
     val density = LocalDensity.current
     val cardWidthDp = with(density) { drag.widthPx.toDp() }
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RocheShapes.Card
     Row(
         modifier =
             Modifier.zIndex(10f)
@@ -531,7 +532,7 @@ internal fun RankCoverThumb(
     showPlayBadge: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val bitmap = rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = thumbnailUrl)
     Box(
         contentAlignment = Alignment.Center,
@@ -564,7 +565,7 @@ internal fun RankCoverThumb(
                     Modifier.align(Alignment.BottomEnd)
                         .padding(3.dp)
                         .size(16.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f))
                         .clearAndSetSemantics {},
             ) {

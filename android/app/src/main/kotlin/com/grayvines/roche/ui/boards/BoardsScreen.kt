@@ -32,7 +32,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -95,6 +94,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -798,7 +798,7 @@ private fun BoardQuickAddPresetChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg = if (isCreating) colors.accentBlue.copy(alpha = 0.14f) else colors.surface
     val border = if (isCreating) colors.accentBlue else colors.border
     val textColor = if (isCreating) colors.accentBlue else colors.textSecondary
@@ -1277,7 +1277,7 @@ private fun BoardCommentsChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val compactCount = formatBoardCompactComments(commentCount)
     val a11yDesc =
         if (commentCount != null && commentCount > 0) {
@@ -1330,7 +1330,7 @@ private fun BoardQueueQuickButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val bg = if (isInQueue) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
     val border = if (isInQueue) colors.accentBlue.copy(alpha = 0.5f) else colors.border
     val fg = if (isInQueue) colors.accentBlue else colors.textSecondary
@@ -1374,7 +1374,7 @@ private fun BoardRestoreQuickButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     Box(
         contentAlignment = Alignment.Center,
         modifier =

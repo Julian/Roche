@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -72,6 +71,7 @@ import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -463,7 +463,7 @@ private fun CollectionDrawWikiIconButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -555,7 +555,7 @@ private fun CollectionDrawProgressMeter(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val barShape = RoundedCornerShape(999.dp)
+    val barShape = CircleShape
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -614,7 +614,7 @@ private fun CompactRankButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -651,7 +651,7 @@ private fun CollectionDrawCompactCover(
     coverSize: Dp = 74.dp,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RocheShapes.Small
     val bitmap =
         rememberHighResImageBitmap(
             primaryKey = draw.imageUrl,

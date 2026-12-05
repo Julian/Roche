@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -47,6 +46,7 @@ import androidx.compose.ui.zIndex
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 
 @Composable
 internal fun ReaderScaffoldFrame(
@@ -124,7 +124,7 @@ internal fun ReaderToolbarShell(
             modifier =
                 Modifier.weight(1f, fill = false)
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RocheShapes.Control)
                     .clickable(onClick = onBack)
                     .semantics { role = Role.Button }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -157,7 +157,7 @@ private fun ReaderTypographyToggleButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RocheShapes.Control
     val bg = if (active) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
     val fg = if (active) colors.accentBlue else colors.textSecondary
     Box(

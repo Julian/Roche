@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +75,8 @@ import com.grayvines.roche.ui.shell.ActiveRankSessionUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.maxSelectableClusterSize
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -564,7 +566,7 @@ private fun ClusterSizeOptionPill(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RocheShapes.Control
     val bg = if (isActive) colors.accentBlue.copy(alpha = 0.16f) else colors.background
     val borderColor = if (isActive) colors.accentBlue else colors.border
     val fg = if (isActive) colors.accentBlue else colors.textSecondary
@@ -609,7 +611,7 @@ private fun ExcludedCandidatesTray(
     onRestoreAll: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RocheShapes.Card
     val manualCount = excluded.count { it.entryId in manualExcludedIds }
     val headingText =
         when {
@@ -622,7 +624,7 @@ private fun ExcludedCandidatesTray(
             Modifier.fillMaxWidth()
                 .clip(shape)
                 .background(colors.background)
-                .dashedRoundBorder(colors.border, 11.dp)
+                .dashedRoundBorder(colors.border, RocheCornerRadius.Card)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .testTag("rank_excluded_tray"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -672,7 +674,7 @@ private fun ExcludedTrayHeader(
                 contentAlignment = Alignment.Center,
                 modifier =
                     Modifier.minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RocheShapes.Small)
                         .clickable(onClick = onRestoreAll)
                         .semantics { role = Role.Button }
                         .testTag("rank_restore_all_btn"),
@@ -696,10 +698,13 @@ private fun ExcludedCandidateChip(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val chipShape = RoundedCornerShape(999.dp)
+    val chipShape = RocheShapes.Control
     val borderMod =
         if (isManualExcluded) {
-            Modifier.dashedRoundBorder(colors.accentEcru.copy(alpha = 0.65f), 999.dp)
+            Modifier.dashedRoundBorder(
+                colors.accentEcru.copy(alpha = 0.65f),
+                RocheCornerRadius.Control,
+            )
         } else {
             Modifier.border(1.dp, colors.border, chipShape)
         }
@@ -784,7 +789,7 @@ private fun ClusterRankHeader(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RocheShapes.Control)
                     .clickable(onClick = onDonePlacing)
                     .semantics { role = Role.Button }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -856,9 +861,9 @@ private fun ClusterRankKickerRow(session: ActiveRankSessionUiState) {
         )
         Box(
             modifier =
-                Modifier.clip(RoundedCornerShape(999.dp))
+                Modifier.clip(RocheShapes.Pill)
                     .background(colors.background)
-                    .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                    .border(1.dp, colors.border, RocheShapes.Pill)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
         ) {
             Text(
@@ -879,16 +884,13 @@ private fun ClusterRankProgressAndHint(session: ActiveRankSessionUiState) {
         val fraction = ((session.roundIndex + 1).toFloat() / cap.toFloat()).coerceIn(0.15f, 1f)
         Box(
             modifier =
-                Modifier.fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.border)
+                Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(colors.border)
         ) {
             Box(
                 modifier =
                     Modifier.fillMaxWidth(fraction)
                         .height(3.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .background(colors.accentBlue)
             )
         }
@@ -962,7 +964,7 @@ private fun ClusterRankFooter(
 @Composable
 private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Control
     val bg = if (active) colors.accentEcru.copy(alpha = 0.16f) else Color.Transparent
     val border = if (active) colors.accentEcru.copy(alpha = 0.65f) else colors.border
     Box(

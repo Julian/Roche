@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +72,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.util.Locale
 
@@ -538,7 +538,7 @@ private fun OverviewDrawPill() {
     val colors = LocalRocheColors.current
     Box(
         modifier =
-            Modifier.clip(RoundedCornerShape(999.dp))
+            Modifier.clip(RocheShapes.Pill)
                 .background(colors.accentVerdigris.copy(alpha = 0.14f))
                 .padding(horizontal = 6.dp, vertical = 1.dp)
     ) {
@@ -569,7 +569,7 @@ private fun EmptyDynamicListsGrid(
     onOpenList: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RocheShapes.Card
     val rows = remember(emptyLists, columns) { emptyLists.chunked(columns) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { chunk ->

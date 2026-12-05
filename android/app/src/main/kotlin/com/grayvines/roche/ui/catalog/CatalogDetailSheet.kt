@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -77,6 +76,7 @@ import com.grayvines.roche.ui.diary.DiaryEditLogDialogHost
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -428,7 +428,7 @@ private fun RefreshMetadataChip(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RocheShapes.Control
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -523,7 +523,7 @@ internal fun HeroCompactRankBadge(
     val clickMod =
         if (canRank) {
             Modifier.minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RocheShapes.Control)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
@@ -602,7 +602,7 @@ private fun CatalogListLinkButton(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RocheShapes.Card
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -644,7 +644,7 @@ internal fun QuietWikiButton(onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RocheShapes.Small)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
@@ -665,7 +665,7 @@ private fun CatalogDiaryAddLogButton(entry: CatalogEntryItem, onAction: (MainAct
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RocheShapes.Small)
                 .clickable {
                     onAction(
                         MainAction.OpenQuickLogSheet(
@@ -807,7 +807,7 @@ private fun CatalogDiaryHistoryHeader(
         ) {
             Box(
                 modifier =
-                    Modifier.clip(RoundedCornerShape(6.dp))
+                    Modifier.clip(RocheShapes.Pill)
                         .background(statusTint.copy(alpha = 0.14f))
                         .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {

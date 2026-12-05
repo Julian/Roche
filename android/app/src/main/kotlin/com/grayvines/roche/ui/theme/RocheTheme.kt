@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
@@ -135,6 +137,7 @@ fun RocheTheme(
     ) {
         MaterialTheme(
             colorScheme = buildMaterialScheme(rocheColors),
+            shapes = RocheMaterialShapes,
             typography = buildTypography(headlineFamily),
             content = content,
         )
@@ -148,13 +151,38 @@ internal tailrec fun Context.findActivity(): Activity? =
         else -> null
     }
 
-object RocheShapes {
-    val Pill = RoundedCornerShape(5.dp)
-    val Control = RoundedCornerShape(8.dp)
-    val Card = RoundedCornerShape(12.dp)
-    val Sheet = RoundedCornerShape(16.dp)
-    val Dialog = RoundedCornerShape(24.dp)
+object RocheCornerRadius {
+    val Micro: Dp = 2.dp
+    val Small: Dp = 3.dp
+    val Control: Dp = 4.dp
+    val Card: Dp = 5.dp
+    val Artwork: Dp = 6.dp
+    val Sheet: Dp = 8.dp
 }
+
+object RocheShapes {
+    val Pill = RoundedCornerShape(RocheCornerRadius.Micro)
+    val Small = RoundedCornerShape(RocheCornerRadius.Small)
+    val Control = RoundedCornerShape(RocheCornerRadius.Control)
+    val Card = RoundedCornerShape(RocheCornerRadius.Card)
+    val Artwork = RoundedCornerShape(RocheCornerRadius.Artwork)
+    val Sheet = RoundedCornerShape(RocheCornerRadius.Sheet)
+    val SheetTop =
+        RoundedCornerShape(
+            topStart = RocheCornerRadius.Sheet,
+            topEnd = RocheCornerRadius.Sheet,
+        )
+    val Dialog = RoundedCornerShape(RocheCornerRadius.Sheet)
+}
+
+val RocheMaterialShapes =
+    Shapes(
+        extraSmall = RocheShapes.Small,
+        small = RocheShapes.Control,
+        medium = RocheShapes.Card,
+        large = RocheShapes.Artwork,
+        extraLarge = RocheShapes.Sheet,
+    )
 
 internal fun buildMaterialScheme(rocheColors: RocheColors): ColorScheme =
     if (rocheColors.isDark) {
