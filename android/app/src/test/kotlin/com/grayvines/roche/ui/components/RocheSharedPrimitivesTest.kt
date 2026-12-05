@@ -2,6 +2,8 @@ package com.grayvines.roche.ui.components
 
 import java.time.Instant
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RocheSharedPrimitivesTest {
@@ -29,22 +31,91 @@ class RocheSharedPrimitivesTest {
     }
 
     @Test
-    fun `formatLoadMoreLabel formats loading, remaining count, and plain fallback`() {
-        assertEquals(
-            "Loading…",
-            formatLoadMoreLabel("Load More", remaining = 15, isLoadingMore = true),
+    fun `shouldAutoLoadMore triggers near end of list and respects loading and hasMore guards`() {
+        assertFalse(
+            shouldAutoLoadMore(-1, totalItemsCount = 0, hasMore = true, isLoadingMore = false)
         )
-        assertEquals(
-            "Load More (15 remaining)",
-            formatLoadMoreLabel("Load More", remaining = 15, isLoadingMore = false),
+        assertFalse(
+            shouldAutoLoadMore(-1, totalItemsCount = 10, hasMore = true, isLoadingMore = false)
         )
-        assertEquals(
-            "Show more (3 remaining)",
-            formatLoadMoreLabel("Show more", remaining = 3, isLoadingMore = false),
+        assertFalse(
+            shouldAutoLoadMore(19, totalItemsCount = 20, hasMore = false, isLoadingMore = false)
         )
-        assertEquals(
-            "Load More",
-            formatLoadMoreLabel("Load More", remaining = 0, isLoadingMore = false),
+        assertFalse(
+            shouldAutoLoadMore(19, totalItemsCount = 20, hasMore = true, isLoadingMore = true)
+        )
+        assertFalse(
+            shouldAutoLoadMore(
+                13,
+                totalItemsCount = 20,
+                hasMore = true,
+                isLoadingMore = false,
+                prefetchThreshold = 5,
+            )
+        )
+        assertTrue(
+            shouldAutoLoadMore(
+                14,
+                totalItemsCount = 20,
+                hasMore = true,
+                isLoadingMore = false,
+                prefetchThreshold = 5,
+            )
+        )
+        assertTrue(
+            shouldAutoLoadMore(
+                2,
+                totalItemsCount = 3,
+                hasMore = true,
+                isLoadingMore = false,
+                prefetchThreshold = 5,
+            )
+        )
+    }
+
+    @Test
+    fun `shouldAutoLoadMoreScroll handles unmeasured short viewport and threshold boundaries`() {
+        assertFalse(
+            shouldAutoLoadMoreScroll(
+                scrollValue = 0,
+                maxValue = Int.MAX_VALUE,
+                hasMore = true,
+                isLoadingMore = false,
+            )
+        )
+        assertTrue(
+            shouldAutoLoadMoreScroll(
+                scrollValue = 0,
+                maxValue = 0,
+                hasMore = true,
+                isLoadingMore = false,
+            )
+        )
+        assertFalse(
+            shouldAutoLoadMoreScroll(
+                scrollValue = 759,
+                maxValue = 1000,
+                hasMore = true,
+                isLoadingMore = false,
+                prefetchThresholdPx = 240,
+            )
+        )
+        assertTrue(
+            shouldAutoLoadMoreScroll(
+                scrollValue = 760,
+                maxValue = 1000,
+                hasMore = true,
+                isLoadingMore = false,
+                prefetchThresholdPx = 240,
+            )
+        )
+        assertFalse(
+            shouldAutoLoadMoreScroll(
+                scrollValue = 1000,
+                maxValue = 1000,
+                hasMore = false,
+                isLoadingMore = false,
+            )
         )
     }
 }

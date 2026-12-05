@@ -90,7 +90,6 @@ private fun GenericCatalogDetailSections(
             entry = entry,
             logs = model.diaryLogs,
             totalCount = model.diaryLogsTotalCount,
-            hasMore = model.hasMoreDiaryLogs,
             isLoading = model.isLoadingDiaryLogs,
             onAction = onAction,
             onEditDiaryLog = onEditDiaryLog,

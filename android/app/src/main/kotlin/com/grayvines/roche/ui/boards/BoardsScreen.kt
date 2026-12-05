@@ -71,6 +71,7 @@ import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DismissIcon
@@ -81,6 +82,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -487,6 +489,18 @@ private fun BoardsStoryLazyColumn(
         stream.items.isEmpty() && isUnfilteredActive && activeBoard.id in state.refreshingBoardIds
     val swipeEnabled =
         state.settings.swipeToArchive && state.boardStreamFilter == BoardStreamFilter.ACTIVE
+    val canAutoLoadMore =
+        isUnfilteredActive &&
+            !isInitialBoardLoad &&
+            (stream.hasMoreLocalBuffer || stream.canLoadMoreLive) &&
+            stream.loadMoreError.isNullOrBlank()
+    AutoLoadMoreEffect(
+        listState = listState,
+        loadedCount = stream.items.size,
+        hasMore = canAutoLoadMore,
+        isLoadingMore = stream.isLoadingMore,
+        onLoadMore = { onAction(MainAction.LoadMoreBoardItems(activeBoard.id)) },
+    )
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag("boards_story_list"),
@@ -521,9 +535,8 @@ private fun BoardsStoryLazyColumn(
         }
         if (isUnfilteredActive && !isInitialBoardLoad) {
             boardLoadMoreFooterItem(
-                board = activeBoard,
                 stream = stream,
-                onLoadMore = { onAction(MainAction.LoadMoreBoardItems(activeBoard.id)) },
+                onRetry = { onAction(MainAction.LoadMoreBoardItems(activeBoard.id)) },
             )
         }
     }
@@ -1396,95 +1409,51 @@ private fun BoardRestoreQuickButton(
 }
 
 private fun LazyListScope.boardLoadMoreFooterItem(
-    board: BoardSummary,
     stream: VisibleBoardStream,
-    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
 ) {
-    val showFooter = stream.hasMoreLocalBuffer || stream.canLoadMoreLive || stream.isLoadingMore
-    if (!showFooter) return
-    item(key = "board_load_more_footer") {
-        BoardLoadMoreFooter(board = board, stream = stream, onLoadMore = onLoadMore)
+    val err = stream.loadMoreError
+    when {
+        stream.isLoadingMore -> {
+            item(key = BOARD_LOAD_MORE_FOOTER_TAG) {
+                RocheLoadingMoreFooter(
+                    isLoadingMore = true,
+                    modifier = Modifier.testTag(BOARD_LOAD_MORE_FOOTER_TAG),
+                )
+            }
+        }
+        !err.isNullOrBlank() -> {
+            item(key = BOARD_LOAD_MORE_FOOTER_TAG) {
+                BoardLoadMoreErrorFooter(errorMessage = err, onRetry = onRetry)
+            }
+        }
     }
 }
 
 @Composable
-private fun BoardLoadMoreFooter(
-    board: BoardSummary,
-    stream: VisibleBoardStream,
-    onLoadMore: () -> Unit,
+private fun BoardLoadMoreErrorFooter(
+    errorMessage: String,
+    onRetry: () -> Unit,
 ) {
+    val colors = LocalRocheColors.current
     Column(
         modifier =
             Modifier.fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 16.dp)
-                .testTag("board_load_more_footer"),
+                .testTag(BOARD_LOAD_MORE_FOOTER_TAG),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (stream.isLoadingMore) {
-            BoardLoadMoreSpinnerRow()
-        } else {
-            BoardLoadMoreControls(board = board, stream = stream, onLoadMore = onLoadMore)
-        }
-    }
-}
-
-@Composable
-private fun BoardLoadMoreSpinnerRow() {
-    val colors = LocalRocheColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(18.dp),
-            strokeWidth = 2.dp,
-            color = colors.accentBlue,
-        )
-        Text(
-            text = "Loading more stories…",
-            color = colors.textSecondary,
-            fontSize = 13.sp,
+        Text(text = errorMessage, color = colors.accentIndianRed, fontSize = 12.sp)
+        HeaderActionButton(
+            label = "Retry",
+            onClick = onRetry,
+            modifier = Modifier.testTag("board_load_more_btn"),
         )
     }
 }
 
-@Composable
-private fun BoardLoadMoreControls(
-    board: BoardSummary,
-    stream: VisibleBoardStream,
-    onLoadMore: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val err = stream.loadMoreError
-    if (!err.isNullOrBlank()) {
-        Text(text = err, color = colors.accentIndianRed, fontSize = 12.sp)
-    }
-    val buttonLabel =
-        when {
-            !err.isNullOrBlank() -> "Retry Load More"
-            stream.hasMoreLocalBuffer -> "Load More Stories"
-            else -> "Load More from ${board.adapterType.displayLabel}"
-        }
-    HeaderActionButton(
-        label = buttonLabel,
-        onClick = onLoadMore,
-        modifier = Modifier.testTag("board_load_more_btn"),
-    )
-    val countCaption =
-        when {
-            stream.hasMoreLocalBuffer ->
-                "Showing ${stream.items.size} of ${stream.activeCount} cached"
-            stream.items.isEmpty() -> "Fetch next 30 stories live"
-            else -> "Showing ${stream.items.size} stories · fetches next 30 live"
-        }
-    Text(
-        text = countCaption,
-        color = colors.textMuted,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 11.sp,
-    )
-}
+private const val BOARD_LOAD_MORE_FOOTER_TAG = "board_load_more_footer"
 
 private val QUICK_ADD_HN_PRESETS: List<Pair<HackerNewsSection, String>> =
     listOf(

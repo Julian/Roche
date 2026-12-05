@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,12 +30,13 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheLoadMoreFooter
+import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -161,22 +163,18 @@ private fun StarredTabBody(
 ) {
     val loadedKey = state.starredCollection.selectedFilterKey ?: StarredFilterTab.ALL.key
     val isFilterSettled = state.starredCollection.isLoaded && loadedKey == activeChip.key
-    val remainingToLoad =
-        (state.starredCollection.filteredTotalCount - state.starredCollection.entries.size)
-            .coerceAtLeast(0)
     if (visibleRows.isEmpty()) {
         if (isFilterSettled && state.starredCollection.hasMore) {
+            LaunchedEffect(state.starredCollection.entries.size) {
+                if (!state.starredCollection.isLoadingMore) {
+                    onAction(MainAction.LoadMoreStarredCollection)
+                }
+            }
             Box(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                RocheLoadMoreFooter(
-                    remaining = remainingToLoad,
-                    isLoadingMore = state.starredCollection.isLoadingMore,
-                    onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
-                    buttonTestTag = "starred_load_more_btn",
-                    topSpacerHeight = 0.dp,
-                )
+                RocheLoadingMoreFooter(isLoadingMore = true, topSpacerHeight = 0.dp)
             }
         } else if (isFilterSettled || state.catalog.starredEntryIds.isEmpty()) {
             StarredEmptyPlaceholder(activeChip = activeChip)
@@ -190,7 +188,6 @@ private fun StarredTabBody(
         activeAudioEntryId = activeAudioEntryId,
         hasMore = state.starredCollection.hasMore,
         isLoadingMore = state.starredCollection.isLoadingMore,
-        remainingCount = remainingToLoad,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
         listState = listState,
@@ -278,13 +275,19 @@ private fun StarredEntriesList(
     activeAudioEntryId: String?,
     hasMore: Boolean,
     isLoadingMore: Boolean,
-    remainingCount: Int,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     listState: LazyListState,
 ) {
     val colors = LocalRocheColors.current
     val nextQueuedAudioId = state.resolveNextQueuedAudioEntry(activeAudioEntryId)?.id
+    AutoLoadMoreEffect(
+        listState = listState,
+        loadedCount = state.starredCollection.entries.size,
+        hasMore = hasMore,
+        isLoadingMore = isLoadingMore,
+        onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
+    )
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
         LazyColumn(
@@ -364,14 +367,9 @@ private fun StarredEntriesList(
                 }
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
-            if (hasMore) {
-                item(key = "starred_load_more") {
-                    RocheLoadMoreFooter(
-                        remaining = remainingCount,
-                        isLoadingMore = isLoadingMore,
-                        onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
-                        buttonTestTag = "starred_load_more_btn",
-                    )
+            if (isLoadingMore) {
+                item(key = "starred_loading_more") {
+                    RocheLoadingMoreFooter(isLoadingMore = true)
                 }
             }
         }
