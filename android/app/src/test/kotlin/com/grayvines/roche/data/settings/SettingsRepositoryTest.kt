@@ -74,7 +74,7 @@ class SettingsRepositoryTest {
                     AppTab.INBOX,
                     AppTab.LISTS,
                     AppTab.FEEDS,
-                    AppTab.STARRED,
+                    AppTab.BOARDS,
                 ),
                 current.bottomNavTabs,
             )
@@ -570,7 +570,7 @@ class SettingsRepositoryTest {
                     AppTab.INBOX,
                     AppTab.LISTS,
                     AppTab.FEEDS,
-                    AppTab.STARRED,
+                    AppTab.BOARDS,
                 ),
                 AppTab.defaultBottomTabs,
             )

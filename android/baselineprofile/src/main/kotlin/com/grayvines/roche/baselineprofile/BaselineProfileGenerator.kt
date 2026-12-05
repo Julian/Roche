@@ -62,7 +62,7 @@ class BaselineProfileGenerator {
                 "bottom_tab_inbox",
                 "bottom_tab_lists",
                 "bottom_tab_feeds",
-                "bottom_tab_starred",
+                "bottom_tab_boards",
             )
     }
 }
