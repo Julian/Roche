@@ -31,10 +31,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.settings.canDecreaseReaderFontScale
+import com.grayvines.roche.data.settings.canIncreaseReaderFontScale
+import com.grayvines.roche.data.settings.stepReaderFontScale
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
@@ -159,8 +163,8 @@ private fun ReaderFontSizeStepper(
 ) {
     val colors = LocalRocheColors.current
     val pct = (currentScale * PERCENT_MULTIPLIER).roundToInt()
-    val canDecrease = currentScale > Settings.MIN_READER_FONT_SCALE + READER_SCALE_EPSILON
-    val canIncrease = currentScale < Settings.MAX_READER_FONT_SCALE - READER_SCALE_EPSILON
+    val canDecrease = canDecreaseReaderFontScale(currentScale)
+    val canIncrease = canIncreaseReaderFontScale(currentScale)
     val shape = RoundedCornerShape(8.dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -179,9 +183,7 @@ private fun ReaderFontSizeStepper(
             onClick = {
                 onAction(
                     MainAction.SetReaderFontScale(
-                        (currentScale - READER_SCALE_STEP).coerceAtLeast(
-                            Settings.MIN_READER_FONT_SCALE
-                        )
+                        stepReaderFontScale(currentScale, increase = false)
                     )
                 )
             },
@@ -192,7 +194,8 @@ private fun ReaderFontSizeStepper(
             fontFamily = FontFamily.Monospace,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.widthIn(min = 38.dp),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(min = 42.dp),
         )
         ReaderStepperButton(
             label = "A+",
@@ -202,9 +205,7 @@ private fun ReaderFontSizeStepper(
             onClick = {
                 onAction(
                     MainAction.SetReaderFontScale(
-                        (currentScale + READER_SCALE_STEP).coerceAtMost(
-                            Settings.MAX_READER_FONT_SCALE
-                        )
+                        stepReaderFontScale(currentScale, increase = true)
                     )
                 )
             },
@@ -319,5 +320,3 @@ private fun ReaderSectionsOutlineList(
 }
 
 private const val PERCENT_MULTIPLIER = 100
-private const val READER_SCALE_STEP = 0.10f
-private const val READER_SCALE_EPSILON = 0.005f

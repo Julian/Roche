@@ -846,7 +846,10 @@ private fun RenderTableRow(
                 fontWeight = style.fontWeight,
                 fontSize = (13.5f * scale).sp,
                 lineHeight = (20f * scale).sp,
-                modifier = Modifier.width((widthDp * scale).dp),
+                modifier =
+                    Modifier.width(
+                        (widthDp * scale).coerceAtMost(MAX_SCALED_TABLE_COL_WIDTH_DP).dp
+                    ),
             )
         }
     }
@@ -889,4 +892,5 @@ private const val TABLE_CHAR_WIDTH_DP = 7
 private const val TABLE_CELL_PADDING_DP = 24
 private const val MIN_TABLE_COL_WIDTH_DP = 72
 private const val MAX_TABLE_COL_WIDTH_DP = 240
+private const val MAX_SCALED_TABLE_COL_WIDTH_DP = 280f
 private const val COPIED_BADGE_DURATION_MS = 2_000L

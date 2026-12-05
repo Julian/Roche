@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 
@@ -97,7 +98,7 @@ internal val LightRocheColors =
 
 val LocalRocheColors = staticCompositionLocalOf { DarkRocheColors }
 val LocalHeadlineFont = staticCompositionLocalOf { HeadlineFont.SERIF }
-val LocalReaderFontScale = staticCompositionLocalOf { 1.0f }
+val LocalReaderFontScale = staticCompositionLocalOf { Settings.DEFAULT_READER_FONT_SCALE }
 
 fun HeadlineFont.toFontFamily(): FontFamily =
     if (this == HeadlineFont.SERIF) FontFamily.Serif else FontFamily.SansSerif
@@ -108,7 +109,7 @@ fun HeadlineFont.toFontFamily(): FontFamily =
 fun RocheTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     headlineFont: HeadlineFont = HeadlineFont.SERIF,
-    readerFontScale: Float = 1.0f,
+    readerFontScale: Float = Settings.DEFAULT_READER_FONT_SCALE,
     content: @Composable () -> Unit,
 ) {
     val rocheColors = if (themeMode == ThemeMode.DARK) DarkRocheColors else LightRocheColors
