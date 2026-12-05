@@ -628,6 +628,38 @@ impl CatalogRepo<'_> {
                             "isbn" => roche_core::document_meta::normalize_isbn(raw_v).ok_or_else(
                                 || CatalogError::InvalidInput(format!("Invalid ISBN: {raw_v}")),
                             )?,
+                            "isrc" => roche_core::identity_norm::normalize_isrc(raw_v).ok_or_else(
+                                || CatalogError::InvalidInput(format!("Invalid ISRC: {raw_v}")),
+                            )?,
+                            "musicbrainz_recording" => {
+                                roche_core::identity_norm::normalize_musicbrainz_id(
+                                    raw_v,
+                                    "recording",
+                                )
+                                .ok_or_else(|| {
+                                    CatalogError::InvalidInput(format!(
+                                        "Invalid MusicBrainz recording ID: {raw_v}"
+                                    ))
+                                })?
+                            }
+                            "musicbrainz_release" => {
+                                roche_core::identity_norm::normalize_musicbrainz_id(
+                                    raw_v, "release",
+                                )
+                                .ok_or_else(|| {
+                                    CatalogError::InvalidInput(format!(
+                                        "Invalid MusicBrainz release ID: {raw_v}"
+                                    ))
+                                })?
+                            }
+                            "musicbrainz_artist" => {
+                                roche_core::identity_norm::normalize_musicbrainz_id(raw_v, "artist")
+                                    .ok_or_else(|| {
+                                        CatalogError::InvalidInput(format!(
+                                            "Invalid MusicBrainz artist ID: {raw_v}"
+                                        ))
+                                    })?
+                            }
                             _ => normalize_identifier_value(target_kind, &scheme, raw_v),
                         };
                     (!validated.is_empty()).then_some(validated)

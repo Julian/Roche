@@ -2,6 +2,7 @@ mod cluster;
 mod ep_cache;
 mod identifiers;
 mod ranking;
+mod song_dedup;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ pub use self::{
     cluster::{ClusterSelectFilter, RankSessionSelection},
     ep_cache::EpScoreCache,
     ranking::{EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow},
+    song_dedup::{SongDedupMemberSummary, SongDeduplicationOptions, SongDeduplicationReport},
 };
 use super::AppError;
 use crate::{

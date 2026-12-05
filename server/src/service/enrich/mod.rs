@@ -1,5 +1,6 @@
 mod document;
 mod itunes;
+pub mod musicbrainz;
 mod spotify;
 mod wikipedia;
 

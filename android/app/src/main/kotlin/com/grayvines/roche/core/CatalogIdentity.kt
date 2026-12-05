@@ -53,6 +53,7 @@ internal val WANT_TO_READ_BASE_SLUGS: Set<String> =
 internal const val SCHEME_DOI = "doi"
 internal const val SCHEME_ARXIV = "arxiv"
 internal const val SCHEME_ISBN = "isbn"
+internal const val SCHEME_ISRC = "isrc"
 private const val ROLE_LIST = "list"
 private const val ROLE_WANT = "want"
 private const val WANT_SLUG_PREFIX = "want:"
@@ -209,19 +210,36 @@ internal fun normalizeIdentifierValueRaw(
     }
 }
 
+private val MUSICBRAINZ_SCHEME_SEGMENTS: Map<String, String> =
+    mapOf(
+        SCHEME_MUSICBRAINZ_RECORDING to "recording",
+        SCHEME_MUSICBRAINZ_RELEASE to "release",
+        SCHEME_MUSICBRAINZ_ARTIST to "artist",
+    )
+
+private val OPTIONAL_STRING_NORMALIZERS: Map<String, (String) -> String?> =
+    mapOf(
+        SCHEME_ARXIV to ::extractArxivIdentifier,
+        SCHEME_DOI to ::normalizeDoi,
+        SCHEME_ISBN to ::normalizeIsbn,
+        SCHEME_ISRC to ::normalizeIsrc,
+        SCHEME_HACKER_NEWS to ::extractHackerNewsItemId,
+    )
+
 private fun normalizeTypedIdentifier(
     kindWireValue: String,
     normalizedScheme: String,
     trimmed: String,
 ): String =
-    when (normalizedScheme) {
-        SCHEME_SPOTIFY -> normalizeSpotifyIdentifier(kindWireValue, trimmed)
-        "imdb" -> normalizeImdbIdentifier(trimmed)
-        SCHEME_WIKIPEDIA -> normalizeWikipediaIdentifier(trimmed)
-        SCHEME_ARXIV -> extractArxivIdentifier(trimmed) ?: trimmed
-        SCHEME_DOI -> normalizeDoi(trimmed) ?: trimmed
-        SCHEME_ISBN -> normalizeIsbn(trimmed) ?: trimmed
-        SCHEME_HACKER_NEWS -> extractHackerNewsItemId(trimmed) ?: trimmed
+    when {
+        normalizedScheme in MUSICBRAINZ_SCHEME_SEGMENTS ->
+            normalizeMusicBrainzId(trimmed, MUSICBRAINZ_SCHEME_SEGMENTS.getValue(normalizedScheme))
+                ?: trimmed
+        normalizedScheme in OPTIONAL_STRING_NORMALIZERS ->
+            OPTIONAL_STRING_NORMALIZERS.getValue(normalizedScheme)(trimmed) ?: trimmed
+        normalizedScheme == SCHEME_SPOTIFY -> normalizeSpotifyIdentifier(kindWireValue, trimmed)
+        normalizedScheme == "imdb" -> normalizeImdbIdentifier(trimmed)
+        normalizedScheme == SCHEME_WIKIPEDIA -> normalizeWikipediaIdentifier(trimmed)
         else -> trimmed
     }
 
@@ -247,8 +265,8 @@ private fun extractSpotifyFromWebUrl(raw: String): Pair<String, String>? {
     val uri = parseLenientUri(raw) ?: return null
     val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
     if (host != "open.spotify.com" && host != "play.spotify.com") return null
-    val segments = uri.path.orEmpty().split('/').filter { it.isNotEmpty() }
-    if (segments.size < MIN_SPOTIFY_URI_PARTS) return null
+    val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+    if (segments.size < MIN_ENTITY_PATH_SEGMENTS) return null
     val entity = segments[segments.size - 2].lowercase(Locale.ROOT)
     val ident = segments.last()
     return if (entity in SPOTIFY_ENTITY_TYPES && ident.isNotEmpty()) {
@@ -283,6 +301,82 @@ private fun formatBareSpotifyIdentifier(kindWireValue: String, raw: String): Str
         raw
     }
 }
+
+private const val ISRC_LENGTH = 12
+private const val ISRC_COUNTRY_LEN = 2
+private const val ISRC_REGISTRANT_END = 5
+private const val MBID_UUID_LENGTH = 36
+private const val MBID_DASH_1 = 8
+private const val MBID_DASH_2 = 13
+private const val MBID_DASH_3 = 18
+private const val MBID_DASH_4 = 23
+private const val MIN_ENTITY_PATH_SEGMENTS = 2
+
+private fun normalizeIsrc(raw: String): String? {
+    val trimmed = raw.trim()
+    val body =
+        when {
+            trimmed.startsWith("urn:isrc:", ignoreCase = true) ->
+                trimmed.substring("urn:isrc:".length)
+            trimmed.startsWith("isrc:", ignoreCase = true) -> trimmed.substring("isrc:".length)
+            else -> trimmed
+        }
+    val cleaned =
+        buildString(ISRC_LENGTH) {
+            for (ch in body) {
+                if (ch == '-' || ch == ' ' || ch == '\t') continue
+                if (!ch.isAsciiAlphanumeric()) return null
+                append(ch.uppercaseChar())
+            }
+        }
+    if (cleaned.length != ISRC_LENGTH) return null
+    val valid =
+        cleaned.substring(0, ISRC_COUNTRY_LEN).all { it in 'A'..'Z' } &&
+            cleaned.substring(ISRC_COUNTRY_LEN, ISRC_REGISTRANT_END).all {
+                it.isAsciiAlphanumeric()
+            } &&
+            cleaned.substring(ISRC_REGISTRANT_END).all { it in '0'..'9' }
+    return if (valid) cleaned else null
+}
+
+private fun isValidMusicBrainzUuid(candidate: String): Boolean {
+    if (candidate.length != MBID_UUID_LENGTH) return false
+    for (idx in candidate.indices) {
+        val ch = candidate[idx]
+        val ok =
+            when (idx) {
+                MBID_DASH_1,
+                MBID_DASH_2,
+                MBID_DASH_3,
+                MBID_DASH_4 -> ch == '-'
+                else -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+            }
+        if (!ok) return false
+    }
+    return true
+}
+
+private fun normalizeMusicBrainzId(raw: String, entitySegment: String): String? {
+    val trimmed = raw.trim()
+    if (isValidMusicBrainzUuid(trimmed)) return trimmed.lowercase(Locale.ROOT)
+    val uri = parseLenientUri(trimmed) ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.trimEnd('.')?.lowercase(Locale.ROOT) ?: return null
+    if (host != "musicbrainz.org" && host != "www.musicbrainz.org") return null
+    val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+    if (segments.size < MIN_ENTITY_PATH_SEGMENTS) return null
+    val seg = segments[0]
+    val id = segments[1]
+    return if (seg.equals(entitySegment, ignoreCase = true) && isValidMusicBrainzUuid(id)) {
+        id.lowercase(Locale.ROOT)
+    } else {
+        null
+    }
+}
+
+private fun Char.isAsciiAlphanumeric(): Boolean =
+    this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z'
 
 private fun normalizeImdbIdentifier(raw: String): String {
     val tokens = raw.split(Regex("[^A-Za-z0-9]+"))
