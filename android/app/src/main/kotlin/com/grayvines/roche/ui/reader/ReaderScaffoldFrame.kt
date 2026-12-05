@@ -96,6 +96,7 @@ internal fun ReaderScaffoldFrame(
                 ) {
                     content(maxWidth, linkStyles)
                 }
+                ReaderVerticalScrollbarHint(listState = listState)
             }
         }
         footer?.invoke()
