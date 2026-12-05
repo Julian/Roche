@@ -2266,3 +2266,126 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
             .await;
     assert!(diary_all_ci["total_for_filter"].as_u64().unwrap() >= 5);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
+    use chrono::{TimeZone, Utc};
+
+    let (db, app) = setup_web_app(Config::default()).await;
+    let (cookie, _csrf) = login_browser(&db, &app).await;
+
+    let pub_2025 = Utc.with_ymd_and_hms(2025, 4, 1, 0, 0, 0).unwrap();
+    let pub_2018 = Utc.with_ymd_and_hms(2018, 2, 1, 0, 0, 0).unwrap();
+
+    // Queue an "A..." article first (newer published_at) and a "Z..." article second (older published_at).
+    let item_a = db
+        .items()
+        .create(&NewItem {
+            feed_id: None,
+            title: "Alpha Article Queued Earlier",
+            url: &Url::parse("https://queue-sort.example/alpha").unwrap(),
+            author: Some("Author One"),
+            published_at: Some(pub_2025),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let item_z = db
+        .items()
+        .create(&NewItem {
+            feed_id: None,
+            title: "Zulu Article Queued Later",
+            url: &Url::parse("https://queue-sort.example/zulu").unwrap(),
+            author: Some("Author Two"),
+            published_at: Some(pub_2018),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    db.catalog()
+        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &item_a.id, None)
+        .await
+        .unwrap();
+    db.catalog()
+        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &item_z.id, None)
+        .await
+        .unwrap();
+
+    let added_t1 = Utc.with_ymd_and_hms(2026, 2, 1, 10, 0, 0).unwrap();
+    let added_t2 = Utc.with_ymd_and_hms(2026, 2, 5, 10, 0, 0).unwrap();
+    sqlx::query(
+        "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+    )
+    .bind(added_t1)
+    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+    .bind(&item_a.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+    )
+    .bind(added_t2)
+    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+    .bind(&item_z.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    // Rank Alpha > Zulu in Want to Read priority scope so `?sort=priority` differs from default.
+    db.catalog()
+        .append_comparison(
+            Some(crate::db::WANT_TO_READ_COLLECTION_ID),
+            &[vec![item_a.id.clone()], vec![item_z.id.clone()]],
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Default `/api/v1/catalog/queues` returns `added_at` on each row and sorts by `added_at DESC`
+    //    ("Zulu" newly queued appears BEFORE older "Alpha").
+    let queues_default =
+        read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
+    let default_rows = queues_default["queues"][0]["rows"].as_array().unwrap();
+    assert_eq!(default_rows.len(), 2);
+    assert_eq!(default_rows[0]["entry"]["id"], item_z.id);
+    assert_eq!(default_rows[1]["entry"]["id"], item_a.id);
+    assert!(default_rows[0]["added_at"].is_string());
+    assert!(default_rows[1]["added_at"].is_string());
+
+    // 2. `?sort=priority` follows EP comparison order (Alpha > Zulu)
+    let queues_prio =
+        read_body_json(get_authed(&app, "/api/v1/catalog/queues?sort=priority", &cookie).await)
+            .await;
+    let prio_rows = queues_prio["queues"][0]["rows"].as_array().unwrap();
+    assert_eq!(prio_rows[0]["entry"]["id"], item_a.id);
+    assert_eq!(prio_rows[1]["entry"]["id"], item_z.id);
+
+    // 3. `?sort=published_desc` puts 2025 (Alpha) before 2018 (Zulu)
+    let queues_pub = read_body_json(
+        get_authed(&app, "/api/v1/catalog/queues?sort=published_desc", &cookie).await,
+    )
+    .await;
+    let pub_rows = queues_pub["queues"][0]["rows"].as_array().unwrap();
+    assert_eq!(pub_rows[0]["entry"]["id"], item_a.id);
+    assert_eq!(pub_rows[1]["entry"]["id"], item_z.id);
+
+    // 4. `?sort=title_asc` puts Alpha before Zulu
+    let queues_title =
+        read_body_json(get_authed(&app, "/api/v1/catalog/queues?sort=title_asc", &cookie).await)
+            .await;
+    let title_rows = queues_title["queues"][0]["rows"].as_array().unwrap();
+    assert_eq!(title_rows[0]["entry"]["id"], item_a.id);
+    assert_eq!(title_rows[1]["entry"]["id"], item_z.id);
+
+    // 5. `/api/v1/home` returns `want_to_read_items` sorted by `added_at DESC` even though Zulu
+    //    has an older `published_at` than Alpha!
+    let home_json = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
+    let home_wtr = home_json["want_to_read_items"].as_array().unwrap();
+    assert_eq!(home_wtr.len(), 2);
+    assert_eq!(home_wtr[0]["id"], item_z.id);
+    assert_eq!(home_wtr[1]["id"], item_a.id);
+}

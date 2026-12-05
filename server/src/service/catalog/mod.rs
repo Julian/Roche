@@ -14,7 +14,10 @@ use serde::Serialize;
 pub use self::{
     cluster::{ClusterSelectFilter, RankSessionSelection},
     ep_cache::EpScoreCache,
-    ranking::{EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow},
+    ranking::{
+        EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow,
+        WantQueueSort,
+    },
     song_dedup::{
         SongDedupGroupOutcome, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
         SongDeduplicationReport, SongMatchReason,

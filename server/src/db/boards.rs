@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use roche_core::{
     boards::{
         BoardOrderMode, BoardSourceSpec, BoardType, DiscussionLink, extract_hn_item_id,
@@ -267,6 +267,13 @@ pub struct BoardItem {
     pub fetched_at: DateTime<Utc>,
 }
 
+impl BoardItem {
+    #[must_use]
+    pub fn is_self_post(&self) -> bool {
+        self.discussion_url.as_deref() == Some(self.url.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct BoardItemState {
     pub board_id: String,
@@ -404,10 +411,13 @@ pub enum BoardPromoteAction {
 
 #[derive(Debug, Default, Clone)]
 pub struct BoardPromoteContent {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub release_year: Option<i32>,
     pub content_html: Option<String>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
-    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -461,8 +471,6 @@ struct RawLiveDiscussionRow {
 
 #[derive(sqlx::FromRow)]
 struct ExistingPromoteEntry {
-    summary: Option<String>,
-    thumbnail_url: Option<String>,
     metadata_json: String,
     existing_html: Option<String>,
 }
@@ -2006,7 +2014,13 @@ impl<'a> BoardRepo<'a> {
         let det_item_id = deterministic_item_id(None, url_str);
         let now = now_utc();
 
+        let is_self_post = item.is_self_post();
         let discussion_links = build_board_discussion_links(board, item);
+        let extracted_title = content.title.as_deref().map(str::trim).filter(|t| {
+            !t.is_empty()
+                && !roche_core::document_meta::is_placeholder_entry_title(t, Some(url_str))
+        });
+        let effective_title = extracted_title.unwrap_or(item.title.as_str());
         let effective_html = content
             .content_html
             .as_deref()
@@ -2018,15 +2032,31 @@ impl<'a> BoardRepo<'a> {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| item.summary.as_deref().filter(|s| !s.trim().is_empty()));
         let effective_thumb = content.thumbnail_url.as_deref().filter(|s| !s.trim().is_empty());
+
+        // Never fall back to `item.author` (the board submitter username, e.g. HN poster):
+        // populate `creators_json` strictly from extracted article/paper authors so background
+        // enrichment can fill real authors when no cached extract was available.
+        let mut seen_creators: HashSet<String> = HashSet::new();
         let creators_vec: Vec<String> = content
-            .author
-            .as_deref()
-            .or(item.author.as_deref())
+            .authors
+            .iter()
+            .map(String::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_default(|a| vec![a.to_owned()]);
+            .filter(|a| !a.is_empty() && seen_creators.insert(a.to_ascii_lowercase()))
+            .map(ToOwned::to_owned)
+            .collect();
         let creators_json =
             serialize_creators_json(&creators_vec).unwrap_or_else(|| "[]".to_owned());
+
+        // For external links, never treat the board submission timestamp (`item.published_at`) as
+        // the article's publication date/year; leave NULL until extracted from the article itself.
+        let effective_published_at = if is_self_post {
+            content.published_at.or(item.published_at)
+        } else {
+            content.published_at
+        };
+        let effective_release_year =
+            content.release_year.or_else(|| effective_published_at.map(|dt| dt.year()));
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         SyncRepo::clear_tombstone(
@@ -2062,6 +2092,10 @@ impl<'a> BoardRepo<'a> {
             let has_html = Self::enrich_existing_promoted_entry_in_tx(
                 &mut tx,
                 &existing_id,
+                extracted_title,
+                &creators_vec,
+                effective_published_at,
+                effective_release_year,
                 effective_summary,
                 effective_thumb,
                 effective_html,
@@ -2077,9 +2111,11 @@ impl<'a> BoardRepo<'a> {
                 &det_item_id,
                 entry_kind,
                 content_type,
-                item,
+                effective_title,
                 url_str,
                 &creators_json,
+                effective_published_at,
+                effective_release_year,
                 effective_summary,
                 effective_thumb,
                 effective_html,
@@ -2116,7 +2152,6 @@ impl<'a> BoardRepo<'a> {
         let projected_item: Item = qb.build_query_as().fetch_one(tx.conn()).await?;
         tx.commit().await?;
 
-        let is_self_post = item.discussion_url.as_deref() == Some(item.url.as_str());
         let needs_html_enrichment =
             !has_html_after && !is_self_post && content_type == ContentType::Article;
 
@@ -2135,9 +2170,11 @@ impl<'a> BoardRepo<'a> {
         entry_id: &str,
         entry_kind: EntryKind,
         content_type: ContentType,
-        item: &BoardItem,
+        title: &str,
         url_str: &str,
         creators_json: &str,
+        published_at: Option<DateTime<Utc>>,
+        release_year: Option<i32>,
         summary: Option<&str>,
         thumbnail_url: Option<&str>,
         content_html: Option<&str>,
@@ -2150,11 +2187,12 @@ impl<'a> BoardRepo<'a> {
             &EntryInsertParams {
                 creators_json,
                 url: Some(url_str),
-                published_at: item.published_at,
+                published_at,
+                release_year,
                 summary,
                 thumbnail_url,
                 metadata_json: &meta_json,
-                ..EntryInsertParams::minimal(entry_id, entry_kind, &item.title, now, now)
+                ..EntryInsertParams::minimal(entry_id, entry_kind, title, now, now)
             },
         )
         .await?;
@@ -2175,6 +2213,10 @@ impl<'a> BoardRepo<'a> {
     async fn enrich_existing_promoted_entry_in_tx(
         tx: &mut WriteTx<'_>,
         existing_id: &str,
+        title: Option<&str>,
+        creators: &[String],
+        published_at: Option<DateTime<Utc>>,
+        release_year: Option<i32>,
         summary: Option<&str>,
         thumbnail_url: Option<&str>,
         content_html: Option<&str>,
@@ -2183,7 +2225,7 @@ impl<'a> BoardRepo<'a> {
         now: DateTime<Utc>,
     ) -> std::result::Result<bool, sqlx::Error> {
         let cur: ExistingPromoteEntry = sqlx::query_as(
-            "SELECT e.summary, e.thumbnail_url, e.metadata_json,
+            "SELECT e.metadata_json,
                     (SELECT ec.content_html FROM entry_content ec WHERE ec.entry_id = e.id) AS existing_html
              FROM entries e
              WHERE e.id = ?",
@@ -2194,25 +2236,15 @@ impl<'a> BoardRepo<'a> {
 
         let merged_meta =
             merge_discussions_into_metadata_json(&cur.metadata_json, discussion_links);
-        let fill_summary =
-            cur.summary.as_deref().is_none_or(|s| s.trim().is_empty()) && summary.is_some();
-        let fill_thumb = cur.thumbnail_url.as_deref().is_none_or(|s| s.trim().is_empty())
-            && thumbnail_url.is_some();
-        let meta_changed = merged_meta != cur.metadata_json;
-
-        if fill_summary || fill_thumb || meta_changed {
+        if merged_meta != cur.metadata_json {
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query(
                 "UPDATE entries
-                 SET summary = COALESCE(NULLIF(TRIM(summary), ''), ?),
-                     thumbnail_url = COALESCE(NULLIF(TRIM(thumbnail_url), ''), ?),
-                     metadata_json = ?,
+                 SET metadata_json = ?,
                      updated_at = ?,
                      hlc = ?
                  WHERE id = ?",
             )
-            .bind(summary)
-            .bind(thumbnail_url)
             .bind(&merged_meta)
             .bind(now)
             .bind(&entry_hlc)
@@ -2220,6 +2252,19 @@ impl<'a> BoardRepo<'a> {
             .execute(tx.conn())
             .await?;
         }
+
+        let backfill = entries_core::EntryMetadataBackfill {
+            title,
+            creators_json: serialize_creators_json(creators),
+            published_at,
+            release_year,
+            summary,
+            thumbnail_url,
+            promote_article_to_kind: None,
+            respect_user_edits: true,
+        };
+        let _ =
+            entries_core::backfill_entry_metadata_in_tx(tx, existing_id, &backfill, now).await?;
 
         let existing_has_html = cur.existing_html.as_deref().is_some_and(|h| !h.trim().is_empty());
         if let Some(html) = content_html {
@@ -2708,10 +2753,13 @@ mod tests {
                 &board,
                 &item_202,
                 &BoardPromoteContent {
+                    title: None,
+                    authors: vec!["Author A".to_owned()],
+                    published_at: None,
+                    release_year: None,
                     content_html: Some("<p>Cached reader HTML</p>".to_owned()),
                     summary: Some("Cached summary".to_owned()),
                     thumbnail_url: None,
-                    author: Some("Author A".to_owned()),
                 },
                 &BoardPromoteAction::Queue,
             )
@@ -3220,5 +3268,148 @@ mod tests {
         let resolved =
             resolve_dedup_entry_id(&mut conn, &standalone_unread_id, dual_url, None).await.unwrap();
         assert_eq!(resolved.as_deref(), Some(feed_unread_id));
+    }
+
+    #[tokio::test]
+    async fn test_promote_never_stores_board_submitter_as_creator_and_preserves_multi_authors() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+
+        let mut self_post = sample_candidate(
+            "303",
+            3,
+            "Ask HN: Favorite systems papers?",
+            "https://news.ycombinator.com/item?id=303",
+            1_700_000_300,
+        );
+        self_post.discussion_url = Some("https://news.ycombinator.com/item?id=303".to_owned());
+        self_post.self_text_html = Some("<p>Share recommendations</p>".to_owned());
+
+        let batch = BoardPollBatch {
+            items: vec![
+                sample_candidate(
+                    "301",
+                    1,
+                    "Uncached External Essay",
+                    "https://blog.example.org/uncached-essay",
+                    1_700_000_100,
+                ),
+                sample_candidate(
+                    "302",
+                    2,
+                    "HN Title For Cached Paper",
+                    "https://blog.example.org/cached-paper",
+                    1_700_000_200,
+                ),
+                self_post,
+            ],
+        };
+        db.boards().record_poll_batch(&board.id, &batch).await.unwrap();
+
+        // 1. External HN item with `author = Some("pg")` and no cached extract stores `creators = []`
+        //    and `published_at = None`, allowing document enrichment to fill real article metadata.
+        let item_301 = db.boards().get_item(&board.id, "301").await.unwrap().unwrap();
+        assert_eq!(item_301.author.as_deref(), Some("pg"));
+        let promo_301 = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item_301,
+                &BoardPromoteContent::default(),
+                &BoardPromoteAction::Finish { notes: None },
+            )
+            .await
+            .unwrap();
+        assert!(promo_301.created_new);
+        assert!(promo_301.needs_html_enrichment);
+        assert!(promo_301.item.is_finished);
+
+        let entry_301 = db.catalog().get_entry_detail(&promo_301.entry_id).await.unwrap().unwrap();
+        assert!(
+            entry_301.entry.creators.is_empty(),
+            "board submitter username must never be stored in entries.creators_json"
+        );
+        assert!(
+            entry_301.entry.published_at.is_none() && entry_301.entry.release_year.is_none(),
+            "HN submission timestamp must not be stored as external article publication date"
+        );
+
+        let enriched_pub = Utc.with_ymd_and_hms(2023, 8, 14, 0, 0, 0).unwrap();
+        let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
+            title: Some("Real Essay Title".to_owned()),
+            authors: vec!["Jane Doe".to_owned(), "John Smith".to_owned()],
+            published_at: Some(enriched_pub),
+            release_year: Some(2023),
+            summary: Some("Enriched essay summary".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            db.items()
+                .apply_document_enrichment(
+                    &promo_301.entry_id,
+                    &doc_meta,
+                    None,
+                    Some("<p>Full body</p>"),
+                    false,
+                )
+                .await
+                .unwrap()
+        );
+        let after_enrich =
+            db.catalog().get_entry_detail(&promo_301.entry_id).await.unwrap().unwrap();
+        assert_eq!(after_enrich.entry.creators, vec!["Jane Doe", "John Smith"]);
+        assert_eq!(after_enrich.entry.published_at, Some(enriched_pub));
+        assert_eq!(after_enrich.entry.release_year, Some(2023));
+        assert!(after_enrich.has_consumed_log, "enrichment must preserve consumption_log");
+
+        // 2. Cached multi-author extract stores distinct deduped authors, real title, and real year,
+        //    ignoring `item.author` ("pg").
+        let item_302 = db.boards().get_item(&board.id, "302").await.unwrap().unwrap();
+        let cached_pub = Utc.with_ymd_and_hms(2021, 5, 10, 0, 0, 0).unwrap();
+        let promo_302 = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item_302,
+                &BoardPromoteContent {
+                    title: Some("Real Cached Paper Title".to_owned()),
+                    authors: vec![
+                        " Ada Lovelace ".to_owned(),
+                        "Alan Turing".to_owned(),
+                        "ada lovelace".to_owned(),
+                        "   ".to_owned(),
+                    ],
+                    published_at: Some(cached_pub),
+                    release_year: None,
+                    content_html: Some("<p>Cached body</p>".to_owned()),
+                    summary: Some("Cached summary".to_owned()),
+                    thumbnail_url: None,
+                },
+                &BoardPromoteAction::Finish { notes: None },
+            )
+            .await
+            .unwrap();
+        let entry_302 = db.catalog().get_entry_detail(&promo_302.entry_id).await.unwrap().unwrap();
+        assert_eq!(entry_302.entry.title, "Real Cached Paper Title");
+        assert_eq!(entry_302.entry.creators, vec!["Ada Lovelace", "Alan Turing"]);
+        assert_eq!(entry_302.entry.published_at, Some(cached_pub));
+        assert_eq!(entry_302.entry.release_year, Some(2021));
+
+        // 3. Self-post retains its own submission timestamp while still not storing `item.author`.
+        let item_303 = db.boards().get_item(&board.id, "303").await.unwrap().unwrap();
+        let promo_303 = db
+            .boards()
+            .promote_item_to_entry(
+                &board,
+                &item_303,
+                &BoardPromoteContent::default(),
+                &BoardPromoteAction::Finish { notes: None },
+            )
+            .await
+            .unwrap();
+        let entry_303 = db.catalog().get_entry_detail(&promo_303.entry_id).await.unwrap().unwrap();
+        assert_eq!(entry_303.entry.creators, Vec::<String>::new());
+        assert_eq!(entry_303.entry.published_at, item_303.published_at);
     }
 }

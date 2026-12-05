@@ -113,10 +113,13 @@ impl CatalogService<'_> {
 
         let (focus_row, focus_missing) = if let Some(fid) = focus_clean {
             if focus_in_col {
+                let manual_col_id =
+                    (!inputs.collection.is_dynamic()).then_some(inputs.collection.id.as_str());
                 let row = self
                     .compute_focus_ranked_row(
                         slug_or_id,
                         want,
+                        manual_col_id,
                         fid,
                         is_priority,
                         total_rows,
@@ -194,6 +197,7 @@ impl CatalogService<'_> {
         &self,
         slug_or_id: &str,
         want: bool,
+        manual_col_id: Option<&str>,
         focus_id: &str,
         is_priority: bool,
         total_rows: usize,
@@ -204,6 +208,10 @@ impl CatalogService<'_> {
         let focus_loaded = self.repo.load_entries_by_ids(&[focus_id.to_owned()]).await?;
         let Some(focus_entry) = focus_loaded.into_values().next() else {
             return Ok(None);
+        };
+        let added_at = match manual_col_id {
+            Some(col_id) => self.repo.load_collection_entry_added_at(col_id, focus_id).await?,
+            None => None,
         };
 
         let mut titles_by_id = self.repo.load_entry_titles_by_ids(compared_member_ids).await?;
@@ -276,7 +284,7 @@ impl CatalogService<'_> {
                 .clamp(1, total_rows.max(1))
         };
 
-        Ok(Some(RankedEntryRow { rank, entry: focus_entry, score, tier, bar_pct }))
+        Ok(Some(RankedEntryRow { rank, entry: focus_entry, score, tier, bar_pct, added_at }))
     }
 
     async fn materialize_prioritized_cluster(

@@ -11,7 +11,10 @@ use crate::{
     api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
     db::{CatalogEntry, CollectionSummary, ConsumptionLogView, DiaryKindFilter},
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
-    service::{InProgressRow, QuickLogInput, QuickLogOutcome, RankedCollectionView, RocheService},
+    service::{
+        InProgressRow, QuickLogInput, QuickLogOutcome, RankedCollectionView, RocheService,
+        WantQueueSort,
+    },
 };
 
 const DIARY_PAGE_SIZE: usize = 200;
@@ -131,6 +134,12 @@ pub(in crate::api) async fn diary_page_get(
     }))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct QueuesQuery {
+    #[serde(default)]
+    sort: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub(in crate::api) struct QueuesPayload {
     in_progress: Vec<InProgressRow>,
@@ -143,7 +152,9 @@ pub(in crate::api) struct QueuesPayload {
 
 pub(in crate::api) async fn queues_get(
     State(service): State<Arc<RocheService>>,
+    ProblemQuery(q): ProblemQuery<QueuesQuery>,
 ) -> Result<Json<QueuesPayload>, ApiError> {
+    let sort = WantQueueSort::parse_optional(q.sort.as_deref());
     let catalog = service.catalog();
     let (collections_res, in_progress_res) =
         tokio::join!(catalog.list_collections(true, false), service.list_in_progress(Some(100)));
@@ -158,7 +169,7 @@ pub(in crate::api) async fn queues_get(
     let in_progress_ids: Vec<String> =
         in_progress.iter().map(|row| row.entry_id().to_owned()).collect();
     let ((queues, mut total_items), in_progress_in_want) = tokio::try_join!(
-        catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE),
+        catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE, sort),
         catalog.want_entry_ids_in(&in_progress_ids),
     )?;
     let in_progress_only_count =

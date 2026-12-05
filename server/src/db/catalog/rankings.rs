@@ -10,7 +10,7 @@ use super::{
     models::{
         CatalogEntry, CatalogError, CatalogResult, CollectionPageMeta, CollectionRankableIds,
         CollectionRankingInputs, ComparisonRecord, DynamicCollectionRule, ManualWantQueueBatch,
-        RawCollectionRow, RawEntryRow, raw_entry_columns,
+        RawCollectionRow, RawEntryRow, WantQueueSort, raw_entry_columns,
     },
 };
 use crate::{
@@ -164,9 +164,20 @@ impl CatalogRepo<'_> {
         };
         let is_priority_scope = raw_col.collection_role == CollectionRole::Want;
         let members = Self::resolve_rankable_members_in_tx(tx.conn(), &raw_col).await?;
+        let added_at_by_id = if raw_col.is_dynamic() || members.is_empty() {
+            HashMap::new()
+        } else {
+            let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
+        };
         tx.commit().await?;
         let summary = raw_col.into_summary(members.len(), 0);
-        Ok(CollectionRankingInputs { collection: summary, is_priority_scope, members })
+        Ok(CollectionRankingInputs {
+            collection: summary,
+            is_priority_scope,
+            members,
+            added_at_by_id,
+        })
     }
 
     /// Loads a collection and ONLY its rankable member IDs without hydrating full entries,
@@ -469,6 +480,12 @@ impl CatalogRepo<'_> {
         let compared_members =
             Self::load_collection_members_in_id_set_in_tx(tx.conn(), &raw_col, compared_ids)
                 .await?;
+        let added_at_by_id = if raw_col.is_dynamic() || compared_members.is_empty() {
+            HashMap::new()
+        } else {
+            let ids: Vec<String> = compared_members.iter().map(|m| m.id.clone()).collect();
+            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
+        };
         let mut present_member_ids: HashSet<String> = HashSet::new();
         if !check_member_ids.is_empty() {
             let compared_id_set: HashSet<&str> =
@@ -504,6 +521,7 @@ impl CatalogRepo<'_> {
             total_count,
             kind_counts,
             compared_members,
+            added_at_by_id,
             present_member_ids,
         })
     }
@@ -553,6 +571,35 @@ impl CatalogRepo<'_> {
         limit: usize,
         offset: usize,
     ) -> CatalogResult<Vec<CatalogEntry>> {
+        Ok(self
+            .load_collection_zero_band_slice_with_added_at(
+                slug_or_id,
+                want,
+                kind_filter,
+                query,
+                exclude_ids,
+                limit,
+                offset,
+            )
+            .await?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
+    }
+
+    /// Loads a paginated SQL slice of zero-band entries together with each entry's
+    /// `collection_entries.added_at` timestamp (for manual collections; `None` for dynamic ones).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn load_collection_zero_band_slice_with_added_at(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        kind_filter: Option<EntryKind>,
+        query: Option<&str>,
+        exclude_ids: &HashSet<String>,
+        limit: usize,
+        offset: usize,
+    ) -> CatalogResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -579,8 +626,59 @@ impl CatalogRepo<'_> {
             .push_bind(i64::try_from(offset).unwrap_or(0));
         let page_raw: Vec<RawEntryRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
         let hydrated = Self::hydrate_entries_in_tx(tx.conn(), page_raw).await?;
+        let added_at_by_id = if raw_col.is_dynamic() || hydrated.is_empty() {
+            HashMap::new()
+        } else {
+            let ids: Vec<String> = hydrated.iter().map(|e| e.id.clone()).collect();
+            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
+        };
         tx.commit().await?;
-        Ok(hydrated)
+        Ok(hydrated
+            .into_iter()
+            .map(|entry| {
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                (entry, added_at)
+            })
+            .collect())
+    }
+
+    /// Loads `collection_entries.added_at` for a single `(collection_id, entry_id)` membership.
+    pub async fn load_collection_entry_added_at(
+        &self,
+        collection_id: &str,
+        entry_id: &str,
+    ) -> CatalogResult<Option<DateTime<Utc>>> {
+        let added_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT added_at FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
+        )
+        .bind(collection_id)
+        .bind(entry_id)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(added_at)
+    }
+
+    async fn load_collection_entry_added_at_in_tx(
+        conn: &mut SqliteConnection,
+        collection_id: &str,
+        entry_ids: &[String],
+    ) -> CatalogResult<HashMap<String, DateTime<Utc>>> {
+        if entry_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let col_id_owned = collection_id.to_owned();
+        let rows: Vec<(String, DateTime<Utc>)> =
+            crate::db::query_util::fetch_chunked_with_builder(&mut *conn, entry_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT entry_id, added_at FROM collection_entries WHERE collection_id = ",
+                );
+                qb.push_bind(col_id_owned.clone()).push(" AND entry_id IN (");
+                crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Counts members in `slug_or_id` sorting strictly before `(target_ascii_lower_title, target_id)`
@@ -620,13 +718,15 @@ impl CatalogRepo<'_> {
     }
 
     /// Loads total counts, scoped comparison revisions/orderings, all compared entries, and the
-    /// first `page_size` alphabetical uncompared entries across all requested manual,
-    /// non-generator Want queues in a single read transaction (O(1) SQL roundtrips instead of N+1).
+    /// top `page_size` uncompared entries (ordered per `sort`) together with `collection_entries.added_at`
+    /// across all requested manual, non-generator Want queues in a single read transaction
+    /// (O(1) SQL roundtrips instead of N+1).
     #[allow(clippy::too_many_lines)]
     pub async fn load_manual_want_queues_overview_batch(
         &self,
         collection_ids: &[String],
         page_size: usize,
+        sort: WantQueueSort,
     ) -> CatalogResult<HashMap<String, ManualWantQueueBatch>> {
         if collection_ids.is_empty() || page_size == 0 {
             return Ok(HashMap::new());
@@ -682,7 +782,7 @@ impl CatalogRepo<'_> {
                      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
                      FROM json_each(?)
                  )
-                 SELECT ce.collection_id AS q_col_id, ",
+                 SELECT ce.collection_id AS q_col_id, ce.added_at AS q_added_at, ",
                 raw_entry_columns!(e),
                 " FROM cmp_pairs cp
                  JOIN collection_entries ce ON ce.collection_id = cp.cid AND ce.entry_id = cp.eid
@@ -694,6 +794,20 @@ impl CatalogRepo<'_> {
             .await?
         } else {
             Vec::new()
+        };
+
+        let uncompared_order_sql = match sort {
+            WantQueueSort::AddedDesc => {
+                "strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', e.created_at) DESC, e.id DESC"
+            }
+            WantQueueSort::Priority | WantQueueSort::TitleAsc => "LOWER(e.title) ASC, e.id ASC",
+            WantQueueSort::PublishedDesc => {
+                "CASE WHEN e.published_at IS NOT NULL OR e.release_year IS NOT NULL THEN 0 ELSE 1 END ASC, \
+                 COALESCE(e.release_year, CAST(strftime('%Y', e.published_at) AS INTEGER)) DESC, \
+                 COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', e.published_at), '') DESC, \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, e.id DESC"
+            }
         };
 
         let limit_i64 = i64::try_from(page_size).unwrap_or(i64::MAX);
@@ -712,16 +826,20 @@ impl CatalogRepo<'_> {
                     qb.push("WITH ranked AS (");
                 }
                 qb.push(concat!(
-                    "SELECT ce.collection_id AS q_col_id, ",
+                    "SELECT ce.collection_id AS q_col_id, ce.added_at AS q_added_at, ",
                     raw_entry_columns!(e),
                     ", ROW_NUMBER() OVER (
                            PARTITION BY ce.collection_id
-                           ORDER BY LOWER(e.title) ASC, e.id ASC
+                           ORDER BY "
+                ));
+                qb.push(uncompared_order_sql);
+                qb.push(
+                    "
                        ) AS rn
                      FROM collection_entries ce
                      JOIN entries e ON e.id = ce.entry_id
-                     WHERE ce.collection_id IN ("
-                ));
+                     WHERE ce.collection_id IN (",
+                );
                 crate::db::query_util::push_bound_id_list(&mut qb, chunk);
                 qb.push(") AND e.merged_into_id IS NULL");
                 if cmp_pairs_json.is_some() {
@@ -733,7 +851,7 @@ impl CatalogRepo<'_> {
                     );
                 }
                 qb.push(concat!(
-                    ") SELECT q_col_id, ",
+                    ") SELECT q_col_id, q_added_at, ",
                     raw_entry_columns!(),
                     " FROM ranked WHERE rn <= "
                 ))
@@ -758,14 +876,23 @@ impl CatalogRepo<'_> {
         tx.commit().await?;
 
         let mut compared_by_col: HashMap<String, Vec<CatalogEntry>> = HashMap::new();
+        let mut added_at_by_col: HashMap<String, HashMap<String, DateTime<Utc>>> = HashMap::new();
         for row in compared_raw {
             if let Some(entry) = hydrated_by_id.get(&row.entry.id) {
+                added_at_by_col
+                    .entry(row.q_col_id.clone())
+                    .or_default()
+                    .insert(entry.id.clone(), row.q_added_at);
                 compared_by_col.entry(row.q_col_id).or_default().push(entry.clone());
             }
         }
         let mut uncompared_by_col: HashMap<String, Vec<CatalogEntry>> = HashMap::new();
         for row in uncompared_raw {
             if let Some(entry) = hydrated_by_id.get(&row.entry.id) {
+                added_at_by_col
+                    .entry(row.q_col_id.clone())
+                    .or_default()
+                    .insert(entry.id.clone(), row.q_added_at);
                 uncompared_by_col.entry(row.q_col_id).or_default().push(entry.clone());
             }
         }
@@ -780,6 +907,7 @@ impl CatalogRepo<'_> {
                     orderings: orderings_by_col.remove(col_id).unwrap_or_default(),
                     compared_members: compared_by_col.remove(col_id).unwrap_or_default(),
                     uncompared_slice: uncompared_by_col.remove(col_id).unwrap_or_default(),
+                    added_at_by_id: added_at_by_col.remove(col_id).unwrap_or_default(),
                 },
             );
         }
@@ -919,6 +1047,7 @@ impl CatalogRepo<'_> {
 #[derive(sqlx::FromRow)]
 struct ScopedRawEntryRow {
     q_col_id: String,
+    q_added_at: DateTime<Utc>,
     #[sqlx(flatten)]
     entry: RawEntryRow,
 }

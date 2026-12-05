@@ -163,6 +163,11 @@ impl ItemRepo<'_> {
                      FROM entries i
                      LEFT JOIN entry_state es ON es.entry_id = i.id",
         );
+        if let Some(col_id) = &filter.collection_id {
+            qb.push(" JOIN collection_entries ce_cf ON ce_cf.collection_id = ")
+                .push_bind(col_id)
+                .push(" AND ce_cf.entry_id = i.id");
+        }
         if needs_ec {
             qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
         }
@@ -245,13 +250,6 @@ impl ItemRepo<'_> {
             .push_bind(f)
             .push(")");
         }
-        if let Some(col_id) = &filter.collection_id {
-            qb.push(
-                " AND EXISTS (SELECT 1 FROM collection_entries ce_cf WHERE ce_cf.entry_id = i.id AND ce_cf.collection_id = ",
-            )
-            .push_bind(col_id)
-            .push(")");
-        }
         if let Some(t) = &filter.tag_id {
             qb.push(
                 " AND EXISTS (SELECT 1 FROM collection_entries ce_tf WHERE ce_tf.entry_id = i.id AND ce_tf.collection_id = ",
@@ -319,7 +317,8 @@ impl ItemRepo<'_> {
                 " ORDER BY CASE WHEN fts.fts_rank IS NULL THEN 1 ELSE 0 END ASC, fts.fts_rank {rank_dir}, COALESCE(i.published_at, i.created_at) DESC, i.id DESC"
             ));
         } else {
-            let sort_col = item_sort_sql_expr(filter.sort.unwrap_or_default());
+            let sort_col =
+                item_sort_sql_expr(filter.sort.unwrap_or_default(), filter.collection_id.is_some());
             let sort_dir = sort_order_sql(filter.order.unwrap_or_default());
             qb.push(format_args!(" ORDER BY {sort_col} {sort_dir}, i.id DESC"));
         }
@@ -413,11 +412,18 @@ impl ItemRepo<'_> {
     }
 }
 
-const fn item_sort_sql_expr(field: ItemSortField) -> &'static str {
+const fn item_sort_sql_expr(field: ItemSortField, has_collection_join: bool) -> &'static str {
     match field {
         ItemSortField::CreatedAt => "i.created_at",
         ItemSortField::PublishedAt | ItemSortField::Relevance => {
             "COALESCE(i.published_at, i.created_at)"
+        }
+        ItemSortField::AddedAt => {
+            if has_collection_join {
+                "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ce_cf.added_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at))"
+            } else {
+                "strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)"
+            }
         }
         ItemSortField::Title => "i.title COLLATE NOCASE",
     }

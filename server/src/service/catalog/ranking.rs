@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogService, ep_cache::EpScoreCache};
+pub use crate::db::WantQueueSort;
 use crate::{
     db::{CatalogEntry, CollectionSummary, EntryDetailView},
     domain::{CollectionRole, EntryKind},
@@ -20,6 +22,8 @@ pub struct RankedEntryRow {
     pub score: Score,
     pub tier: Option<char>,
     pub bar_pct: f64,
+    #[serde(default)]
+    pub added_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,7 +185,8 @@ impl CatalogService<'_> {
                 let score = scores.get(&entry.id).copied().unwrap_or_default();
                 let tier = tiers_by_id.get(&entry.id).copied();
                 let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-                RankedEntryRow { rank: idx + 1, entry, score, tier, bar_pct }
+                let added_at = inputs.added_at_by_id.get(&entry.id).copied();
+                RankedEntryRow { rank: idx + 1, entry, score, tier, bar_pct, added_at }
             })
             .collect();
 
@@ -286,12 +291,14 @@ impl CatalogService<'_> {
             .map(|q| q.chars().take(256).collect::<String>().to_lowercase());
         let is_unfiltered = target_tier.is_none() && filter.kind.is_none() && needle.is_none();
 
-        let make_row = |rank: usize, entry: CatalogEntry| -> RankedEntryRow {
-            let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
-            let tier = compared_tiers.get(&entry.id).copied().or(uncompared_tier);
-            let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-            RankedEntryRow { rank, entry, score, tier, bar_pct }
-        };
+        let added_at_by_id = &meta.added_at_by_id;
+        let make_row =
+            |rank: usize, entry: CatalogEntry, added_at: Option<DateTime<Utc>>| -> RankedEntryRow {
+                let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
+                let tier = compared_tiers.get(&entry.id).copied().or(uncompared_tier);
+                let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
+                RankedEntryRow { rank, entry, score, tier, bar_pct, added_at }
+            };
 
         let mut above_filtered: Vec<RankedEntryRow> = Vec::new();
         for (idx, entry) in bands.above.iter().enumerate() {
@@ -299,7 +306,8 @@ impl CatalogService<'_> {
                 let row_tier = compared_tiers.get(&entry.id).copied();
                 if target_tier.is_none() || target_tier == row_tier {
                     let rank = if is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
-                    above_filtered.push(make_row(rank, entry.clone()));
+                    let added_at = added_at_by_id.get(&entry.id).copied();
+                    above_filtered.push(make_row(rank, entry.clone(), added_at));
                 }
             }
         }
@@ -368,7 +376,10 @@ impl CatalogService<'_> {
             let matched_near_zero: Vec<RankedEntryRow> = matched_entries
                 .into_iter()
                 .enumerate()
-                .map(|(i, e)| make_row(above_len_now + i + 1, e))
+                .map(|(i, e)| {
+                    let added_at = added_at_by_id.get(&e.id).copied();
+                    make_row(above_len_now + i + 1, e, added_at)
+                })
                 .collect();
             let z_total = matched_near_zero.len();
             (z_total, Some(matched_near_zero))
@@ -406,7 +417,7 @@ impl CatalogService<'_> {
                 } else if z_limit > 0 {
                     let zero_entries = self
                         .repo
-                        .load_collection_zero_band_slice(
+                        .load_collection_zero_band_slice_with_added_at(
                             slug_or_id,
                             want,
                             filter.kind,
@@ -416,13 +427,13 @@ impl CatalogService<'_> {
                             z_offset,
                         )
                         .await?;
-                    for (i, entry) in zero_entries.into_iter().enumerate() {
+                    for (i, (entry, added_at)) in zero_entries.into_iter().enumerate() {
                         let rank = if is_unfiltered {
                             bands.above.len() + z_offset + i + 1
                         } else {
                             zero_start_global + z_offset + i + 1
                         };
-                        page_rows.push(make_row(rank, entry));
+                        page_rows.push(make_row(rank, entry, added_at));
                     }
                 }
             }
@@ -441,7 +452,8 @@ impl CatalogService<'_> {
                         } else {
                             zero_end_global + b_offset + i + 1
                         };
-                        page_rows.push(make_row(rank, entry));
+                        let added_at = added_at_by_id.get(&entry.id).copied();
+                        page_rows.push(make_row(rank, entry, added_at));
                     }
                 }
             }
@@ -464,12 +476,14 @@ impl CatalogService<'_> {
     }
 
     /// Loads page 1 of all non-empty Want queues in a single batched DB transaction (eliminating
-    /// N+1 per-queue queries) while preserving exact banded EP ranking order, cache reuse, and
-    /// total item counts.
+    /// N+1 per-queue queries), ordering rows by `sort` while still computing/caching EP priority
+    /// scores and preserving exact total item counts.
+    #[allow(clippy::too_many_lines)]
     pub async fn load_want_queues_overview(
         &self,
         want_cols: &[CollectionSummary],
         page_size: usize,
+        sort: WantQueueSort,
     ) -> Result<(Vec<RankedCollectionView>, usize), AppError> {
         let safe_page_size = page_size.clamp(1, 2_000);
         if want_cols.is_empty() {
@@ -482,8 +496,10 @@ impl CatalogService<'_> {
             .map(|c| c.id.clone())
             .collect();
         let generation = self.ep_cache.map_or(0, EpScoreCache::allocate_generation);
-        let mut batched =
-            self.repo.load_manual_want_queues_overview_batch(&manual_ids, safe_page_size).await?;
+        let mut batched = self
+            .repo
+            .load_manual_want_queues_overview_batch(&manual_ids, safe_page_size, sort)
+            .await?;
 
         let mut queues = Vec::with_capacity(want_cols.len());
         let mut total_items = 0usize;
@@ -495,12 +511,31 @@ impl CatalogService<'_> {
             }
             if col.is_dynamic() || col.has_generator {
                 let slug = col.slug.as_deref().unwrap_or(&col.id);
-                let page = self
-                    .get_ranked_collection_page(slug, true, &empty_filter, 1, safe_page_size, false)
-                    .await?;
-                if !page.view.rows.is_empty() {
-                    total_items = total_items.saturating_add(page.full_total);
-                    queues.push(page.view);
+                if sort == WantQueueSort::Priority {
+                    let page = self
+                        .get_ranked_collection_page(
+                            slug,
+                            true,
+                            &empty_filter,
+                            1,
+                            safe_page_size,
+                            false,
+                        )
+                        .await?;
+                    if !page.view.rows.is_empty() {
+                        total_items = total_items.saturating_add(page.full_total);
+                        queues.push(page.view);
+                    }
+                } else {
+                    let mut view = self.get_ranked_collection(slug, true).await?;
+                    if !view.rows.is_empty() {
+                        let full_total = view.rows.len();
+                        view.collection.member_count = full_total;
+                        sort_ranked_rows(&mut view.rows, sort);
+                        view.rows.truncate(safe_page_size);
+                        total_items = total_items.saturating_add(full_total);
+                        queues.push(view);
+                    }
                 }
                 continue;
             }
@@ -537,27 +572,71 @@ impl CatalogService<'_> {
                 .filter(|v| v.is_finite())
                 .fold(0.0_f64, f64::max);
             let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
+            let added_at_by_id = batch.added_at_by_id;
 
-            let bands = split_compared_bands_around_zero(
-                batch.compared_members,
-                &compared_scores,
-                uncompared_count > 0,
-            );
-            let mut zero_entries = bands.zero_compared;
-            zero_entries.extend(batch.uncompared_slice);
-            zero_entries.sort_by(cmp_entry_title_id_ascii);
+            let ordered_entries: Vec<CatalogEntry> = match sort {
+                WantQueueSort::Priority => {
+                    let bands = split_compared_bands_around_zero(
+                        batch.compared_members,
+                        &compared_scores,
+                        uncompared_count > 0,
+                    );
+                    let mut zero_entries = bands.zero_compared;
+                    zero_entries.extend(batch.uncompared_slice);
+                    zero_entries.sort_by(cmp_entry_title_id_ascii);
+                    bands
+                        .above
+                        .into_iter()
+                        .chain(zero_entries)
+                        .chain(bands.below)
+                        .take(safe_page_size)
+                        .collect()
+                }
+                WantQueueSort::AddedDesc => {
+                    let mut combined = batch.compared_members;
+                    combined.extend(batch.uncompared_slice);
+                    combined.sort_by(|a, b| {
+                        cmp_added_desc(
+                            a,
+                            added_at_by_id.get(&a.id).copied(),
+                            b,
+                            added_at_by_id.get(&b.id).copied(),
+                        )
+                    });
+                    combined.truncate(safe_page_size);
+                    combined
+                }
+                WantQueueSort::PublishedDesc => {
+                    let mut combined = batch.compared_members;
+                    combined.extend(batch.uncompared_slice);
+                    combined.sort_by(|a, b| {
+                        cmp_published_desc(
+                            a,
+                            added_at_by_id.get(&a.id).copied(),
+                            b,
+                            added_at_by_id.get(&b.id).copied(),
+                        )
+                    });
+                    combined.truncate(safe_page_size);
+                    combined
+                }
+                WantQueueSort::TitleAsc => {
+                    let mut combined = batch.compared_members;
+                    combined.extend(batch.uncompared_slice);
+                    combined.sort_by(cmp_entry_title_id_ascii);
+                    combined.truncate(safe_page_size);
+                    combined
+                }
+            };
 
-            let rows: Vec<RankedEntryRow> = bands
-                .above
+            let rows: Vec<RankedEntryRow> = ordered_entries
                 .into_iter()
-                .chain(zero_entries)
-                .chain(bands.below)
-                .take(safe_page_size)
                 .enumerate()
                 .map(|(idx, entry)| {
                     let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
                     let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-                    RankedEntryRow { rank: idx + 1, entry, score, tier: None, bar_pct }
+                    let added_at = added_at_by_id.get(&entry.id).copied();
+                    RankedEntryRow { rank: idx + 1, entry, score, tier: None, bar_pct, added_at }
                 })
                 .collect();
 
@@ -925,6 +1004,51 @@ where
 
 pub(super) fn cmp_entry_title_id_ascii(a: &CatalogEntry, b: &CatalogEntry) -> std::cmp::Ordering {
     a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()).then_with(|| a.id.cmp(&b.id))
+}
+
+fn cmp_added_desc(
+    a: &CatalogEntry,
+    a_added: Option<DateTime<Utc>>,
+    b: &CatalogEntry,
+    b_added: Option<DateTime<Utc>>,
+) -> std::cmp::Ordering {
+    b_added
+        .cmp(&a_added)
+        .then_with(|| b.created_at.cmp(&a.created_at))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
+fn cmp_published_desc(
+    a: &CatalogEntry,
+    a_added: Option<DateTime<Utc>>,
+    b: &CatalogEntry,
+    b_added: Option<DateTime<Utc>>,
+) -> std::cmp::Ordering {
+    let a_year = a.release_year.or_else(|| a.published_at.map(|dt| dt.year()));
+    let b_year = b.release_year.or_else(|| b.published_at.map(|dt| dt.year()));
+    b_year
+        .cmp(&a_year)
+        .then_with(|| b.published_at.cmp(&a.published_at))
+        .then_with(|| b_added.cmp(&a_added))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
+fn sort_ranked_rows(rows: &mut [RankedEntryRow], sort: WantQueueSort) {
+    match sort {
+        WantQueueSort::Priority => return,
+        WantQueueSort::AddedDesc => {
+            rows.sort_by(|a, b| cmp_added_desc(&a.entry, a.added_at, &b.entry, b.added_at));
+        }
+        WantQueueSort::PublishedDesc => {
+            rows.sort_by(|a, b| cmp_published_desc(&a.entry, a.added_at, &b.entry, b.added_at));
+        }
+        WantQueueSort::TitleAsc => {
+            rows.sort_by(|a, b| cmp_entry_title_id_ascii(&a.entry, &b.entry));
+        }
+    }
+    for (idx, row) in rows.iter_mut().enumerate() {
+        row.rank = idx + 1;
+    }
 }
 
 fn entry_matches_kind_and_query(
