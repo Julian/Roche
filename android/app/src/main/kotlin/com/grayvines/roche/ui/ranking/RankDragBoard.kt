@@ -48,6 +48,7 @@ internal fun DraggableRankBoard(
     allowDirectCardDrag: Boolean,
     dragController: RankBoardDragController,
     onBoardChange: (RankBoardState) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit = {},
 ) {
     var boardOrigin by remember { mutableStateOf(Offset.Zero) }
     val activeDrag = dragController.activeDrag
@@ -66,6 +67,7 @@ internal fun DraggableRankBoard(
             activeDrag = activeDrag,
             dragController = dragController,
             onBoardChange = onBoardChange,
+            onPlayCandidate = onPlayCandidate,
         )
         if (activeDrag != null) {
             FloatingDraggedRankCard(
@@ -86,6 +88,7 @@ private fun RankBucketsColumn(
     activeDrag: ActiveRankDragState?,
     dragController: RankBoardDragController,
     onBoardChange: (RankBoardState) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -113,6 +116,7 @@ private fun RankBucketsColumn(
                 onMoveDown = { id -> onBoardChange(board.moveDown(id)) },
                 onToggleTie = { id -> onBoardChange(board.toggleTieWithAbove(id)) },
                 onExclude = { id -> onBoardChange(board.exclude(id, focusEntryId)) },
+                onPlayCandidate = onPlayCandidate,
             )
         }
     }
@@ -136,6 +140,7 @@ private fun RankBucketRow(
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
     onExclude: (String) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val isTiedBucket = bucket.size > 1
@@ -169,6 +174,7 @@ private fun RankBucketRow(
                 onMoveDown,
                 onToggleTie,
                 onExclude,
+                onPlayCandidate,
                 Modifier.weight(1f),
             )
         }
@@ -225,6 +231,7 @@ private fun RankBucketCardsArea(
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
     onExclude: (String) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (isWide && bucket.size > 1) {
@@ -242,6 +249,7 @@ private fun RankBucketCardsArea(
             onMoveDown,
             onToggleTie,
             onExclude,
+            onPlayCandidate,
             modifier,
         )
     } else {
@@ -259,6 +267,7 @@ private fun RankBucketCardsArea(
             onMoveDown,
             onToggleTie,
             onExclude,
+            onPlayCandidate,
             modifier,
         )
     }
@@ -279,6 +288,7 @@ private fun SideBySideBucketCards(
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
     onExclude: (String) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val chunked = remember(bucket) { bucket.withIndex().toList().chunked(2) }
@@ -309,6 +319,7 @@ private fun SideBySideBucketCards(
                             { onToggleTie(candidate.entryId) },
                             { onExclude(candidate.entryId) },
                             Modifier.weight(1f),
+                            candidate.musicLaunchSnapshot?.let { { onPlayCandidate(candidate) } },
                         )
                     }
                 }
@@ -333,6 +344,7 @@ private fun StackedBucketCards(
     onMoveDown: (String) -> Unit,
     onToggleTie: (String) -> Unit,
     onExclude: (String) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -357,6 +369,7 @@ private fun StackedBucketCards(
                     { onToggleTie(candidate.entryId) },
                     { onExclude(candidate.entryId) },
                     Modifier.fillMaxWidth(),
+                    candidate.musicLaunchSnapshot?.let { { onPlayCandidate(candidate) } },
                 )
             }
         }

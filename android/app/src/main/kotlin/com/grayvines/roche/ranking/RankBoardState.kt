@@ -1,5 +1,7 @@
 package com.grayvines.roche.ranking
 
+import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+
 data class RankClusterCandidate(
     val entryId: String,
     val title: String,
@@ -8,6 +10,7 @@ data class RankClusterCandidate(
     val mean: Double,
     val variance: Double,
     val selectionPriority: Int = 0,
+    val musicLaunchSnapshot: CollectionDrawSnapshot? = null,
 )
 
 @Suppress("DataClassContainsFunctions", "TooManyFunctions")

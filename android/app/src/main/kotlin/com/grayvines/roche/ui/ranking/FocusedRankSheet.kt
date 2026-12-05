@@ -65,6 +65,7 @@ import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
+import com.grayvines.roche.ui.catalog.resolveMusicLaunchAction
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
@@ -251,6 +252,9 @@ private fun ActiveClusterRankScaffold(
                 horizontalPad = hPad,
                 onBoardChange = onBoardChange,
                 onSelectClusterSize = onSelectClusterSize,
+                onPlayCandidate = { candidate ->
+                    candidate.musicLaunchSnapshot?.let(::resolveMusicLaunchAction)?.let(onAction)
+                },
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (visibleNotice != null) {
@@ -325,6 +329,7 @@ private fun ClusterRankBoardScrollArea(
     horizontalPad: Dp,
     onBoardChange: (RankBoardState) -> Unit,
     onSelectClusterSize: (Int) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val maxSelectableK = session.maxSelectableClusterSize()
@@ -369,6 +374,7 @@ private fun ClusterRankBoardScrollArea(
             allowDirectCardDrag = allowDirectCardDrag,
             dragController = dragController,
             onBoardChange = onBoardChange,
+            onPlayCandidate = onPlayCandidate,
         )
         if (board.excluded.isNotEmpty()) {
             ExcludedCandidatesTray(

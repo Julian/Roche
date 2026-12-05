@@ -74,6 +74,7 @@ internal fun RankCandidateCard(
     onToggleTie: () -> Unit,
     onExclude: () -> Unit,
     modifier: Modifier = Modifier,
+    onPlayMusic: (() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     val canTie = itemIndexInBucket > 0 || bucketIndex > 0
@@ -89,6 +90,7 @@ internal fun RankCandidateCard(
             onMoveDown = onMoveDown,
             onToggleTie = onToggleTie,
             onExclude = onExclude,
+            onPlayMusic = onPlayMusic,
         )
     val cardDragMod =
         if (allowDirectCardDrag) {
@@ -108,15 +110,13 @@ internal fun RankCandidateCard(
         val stackControls = (canTie || canExclude) && (isCompactTied || maxWidth < 356.dp)
         RankCandidateCardBody(
             candidate = candidate,
+            flatIndex = flatIndex,
             isFocused = isFocused,
             isCompactTied = isCompactTied,
             stackControls = stackControls,
+            onPlayMusic = onPlayMusic,
             dragHandle = {
-                RankDragGripHandle(
-                    entryId = candidate.entryId,
-                    isDragging = isDraggingSource,
-                    dragController = dragController,
-                )
+                RankDragGripHandle(candidate.entryId, isDraggingSource, dragController)
             },
             trailingControls = {
                 RankCardTrailingControls(
@@ -136,9 +136,11 @@ internal fun RankCandidateCard(
 @Composable
 private fun RankCandidateCardBody(
     candidate: RankClusterCandidate,
+    flatIndex: Int,
     isFocused: Boolean,
     isCompactTied: Boolean,
     stackControls: Boolean,
+    onPlayMusic: (() -> Unit)?,
     dragHandle: @Composable () -> Unit,
     trailingControls: @Composable () -> Unit,
 ) {
@@ -146,6 +148,19 @@ private fun RankCandidateCardBody(
     val endPad = if (isCompactTied) 7.dp else 9.dp
     val gap = if (isCompactTied) 7.dp else 9.dp
     val thumbSize = if (isCompactTied) 38.dp else 44.dp
+    val contentClickModifier =
+        if (onPlayMusic != null) {
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Play ${candidate.title} in music app",
+                    onClick = onPlayMusic,
+                )
+                .testTag("rank_candidate_play_$flatIndex")
+        } else {
+            Modifier
+        }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -157,8 +172,19 @@ private fun RankCandidateCardBody(
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             dragHandle()
-            RankCoverThumb(candidate.thumbnailUrl, candidate.title, thumbSize)
-            RankCandidateTextBlock(candidate, isFocused, isCompactTied, Modifier.weight(1f))
+            Row(
+                modifier = Modifier.weight(1f).then(contentClickModifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                RankCoverThumb(
+                    thumbnailUrl = candidate.thumbnailUrl,
+                    fallbackLabel = candidate.title,
+                    size = thumbSize,
+                    showPlayBadge = onPlayMusic != null,
+                )
+                RankCandidateTextBlock(candidate, isFocused, isCompactTied, Modifier.weight(1f))
+            }
             if (!stackControls) {
                 trailingControls()
             }
@@ -233,7 +259,16 @@ private fun rankCardA11yActions(
     onMoveDown: () -> Unit,
     onToggleTie: () -> Unit,
     onExclude: () -> Unit,
+    onPlayMusic: (() -> Unit)? = null,
 ): List<CustomAccessibilityAction> = buildList {
+    if (onPlayMusic != null) {
+        add(
+            CustomAccessibilityAction("Play in music app") {
+                onPlayMusic()
+                true
+            }
+        )
+    }
     if (canMoveUp) {
         add(
             CustomAccessibilityAction("Move up") {
@@ -493,6 +528,7 @@ internal fun RankCoverThumb(
     thumbnailUrl: String?,
     fallbackLabel: String,
     size: Dp,
+    showPlayBadge: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(7.dp)
@@ -520,6 +556,20 @@ internal fun RankCoverThumb(
                 fontSize = 15.sp,
                 modifier = Modifier.clearAndSetSemantics {},
             )
+        }
+        if (showPlayBadge) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .clearAndSetSemantics {},
+            ) {
+                Text(text = "▶", color = Color.White, fontSize = 8.sp)
+            }
         }
     }
 }

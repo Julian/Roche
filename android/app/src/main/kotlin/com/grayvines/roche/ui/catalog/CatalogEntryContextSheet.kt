@@ -361,11 +361,25 @@ private fun buildPrimaryContextActions(
     onAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
+    val playMusicAction = resolveEntryMusicLaunchAction(entry)
+    if (playMusicAction != null) {
+        add(
+            RocheSheetActionSpec(
+                label = "▶ Play in Music App",
+                textColor = accentBlue,
+                onClick = {
+                    onAction(MainAction.CloseCatalogEntryContextSheet)
+                    onAction(playMusicAction)
+                },
+                modifier = Modifier.testTag("catalog_ctx_play_music_btn"),
+            )
+        )
+    }
     if (presentation.isReadable) {
         add(
             RocheSheetActionSpec(
                 label = "Open in Reader",
-                textColor = accentBlue,
+                textColor = if (playMusicAction == null) accentBlue else null,
                 onClick = { onAction(MainAction.OpenReader(entry.id)) },
                 modifier = Modifier.testTag("catalog_ctx_open_reader_btn"),
             )
@@ -374,7 +388,8 @@ private fun buildPrimaryContextActions(
     add(
         RocheSheetActionSpec(
             label = "View Details",
-            textColor = if (presentation.isReadable) null else accentBlue,
+            textColor =
+                if (presentation.isReadable || playMusicAction != null) null else accentBlue,
             onClick = { onAction(MainAction.OpenCatalogDetailSheet(entry.id)) },
             modifier = Modifier.testTag("catalog_ctx_view_details_btn"),
         )
