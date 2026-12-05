@@ -11,7 +11,8 @@ use crate::{
     db::{CatalogBatchInput, Db, DiaryKindFilter},
     domain::ConsumptionStatus,
     service::{
-        CatalogService, SongDedupMemberSummary, SongDeduplicationOptions, SongDeduplicationReport,
+        CatalogService, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
+        SongDeduplicationReport,
     },
     util::terminal::sanitize_terminal_text,
 };
@@ -57,7 +58,26 @@ pub(super) async fn run_catalog_cmd(cfg: &Config, action: CatalogCommand) -> any
         CatalogCommand::DeduplicateSongs { dry_run, offline, limit, json } => {
             let db = crate::RocheServer::connect_db(cfg).await?;
             let opts = SongDeduplicationOptions { dry_run, offline, limit };
-            let report = CatalogService::new(&db).deduplicate_songs(&opts).await?;
+            let mut on_progress = |progress: SongDedupProgress| {
+                if json {
+                    return;
+                }
+                if progress.groups_done == 0 {
+                    eprintln!(
+                        "Scanned {} songs -> {} candidate duplicate group(s)...",
+                        progress.songs_scanned, progress.groups_total
+                    );
+                } else if let Some(label) = progress.current_label {
+                    eprintln!(
+                        "  [{}/{}] {}",
+                        progress.groups_done,
+                        progress.groups_total,
+                        sanitize_terminal_text(&label)
+                    );
+                }
+            };
+            let report =
+                CatalogService::new(&db).deduplicate_songs(&opts, &mut on_progress).await?;
             print_song_dedup_report(&report, json)
         }
     }
@@ -234,7 +254,7 @@ fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyh
     println!("  Unresolved candidate groups: {}", report.unresolved_candidate_groups);
     if report.lookup_errors > 0 {
         println!(
-            "  Warning: {} upstream MusicBrainz/ListenBrainz lookup(s) failed after retries; re-run later to retry affected groups.",
+            "  Warning: {} upstream Deezer/MusicBrainz lookup(s) failed after retries; re-run later to retry affected groups.",
             report.lookup_errors
         );
     }

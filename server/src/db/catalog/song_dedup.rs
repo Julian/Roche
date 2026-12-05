@@ -18,6 +18,7 @@ pub struct SongDedupSnapshot {
     pub id: String,
     pub title: String,
     pub creators: Vec<String>,
+    pub album_titles: Vec<String>,
     pub release_year: Option<i32>,
     pub duration_ms: Option<u64>,
     pub identifiers: Vec<EntryIdentifier>,
@@ -75,6 +76,7 @@ impl CatalogRepo<'_> {
         }
 
         let log_counts = load_song_log_counts_in_tx(tx.conn()).await?;
+        let album_titles_map = load_song_album_titles_in_tx(tx.conn()).await?;
         let song_id_set: HashSet<&str> = raw_rows.iter().map(|r| r.id.as_str()).collect();
         let comp_counts = load_song_comparison_counts_in_tx(tx.conn(), &song_id_set).await?;
         let entries = Self::hydrate_entries_in_tx(tx.conn(), raw_rows).await?;
@@ -90,10 +92,12 @@ impl CatalogRepo<'_> {
                     .filter(|&ms| ms > 0);
                 let logs = log_counts.get(&entry.id).copied().unwrap_or(0);
                 let comps = comp_counts.get(&entry.id).copied().unwrap_or(0);
+                let album_titles = album_titles_map.get(&entry.id).cloned().unwrap_or_default();
                 SongDedupSnapshot {
                     id: entry.id,
                     title: entry.title,
                     creators: entry.creators,
+                    album_titles,
                     release_year: entry.release_year,
                     duration_ms,
                     identifiers: entry.identifiers,
@@ -219,6 +223,32 @@ impl CatalogRepo<'_> {
         .await?;
         Ok(inserted.then_some(target_id))
     }
+}
+
+async fn load_song_album_titles_in_tx(
+    conn: &mut SqliteConnection,
+) -> std::result::Result<HashMap<String, Vec<String>>, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT ce.entry_id, album.title
+         FROM collection_entries ce
+         JOIN entries song ON song.id = ce.entry_id
+         JOIN entries album ON album.id = ce.collection_id
+         WHERE song.kind = 'song'
+           AND song.merged_into_id IS NULL
+           AND album.kind = 'album'
+           AND album.merged_into_id IS NULL
+         ORDER BY album.title ASC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for (song_id, album_title) in rows {
+        let trimmed = album_title.trim();
+        if !trimmed.is_empty() {
+            map.entry(song_id).or_default().push(trimmed.to_owned());
+        }
+    }
+    Ok(map)
 }
 
 async fn load_song_log_counts_in_tx(

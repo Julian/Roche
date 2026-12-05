@@ -36,6 +36,15 @@ pub struct SongDeduplicationOptions {
     pub limit: Option<usize>,
 }
 
+/// Progress update emitted while scanning and resolving candidate duplicate song groups.
+#[derive(Debug, Clone)]
+pub struct SongDedupProgress {
+    pub songs_scanned: usize,
+    pub groups_total: usize,
+    pub groups_done: usize,
+    pub current_label: Option<String>,
+}
+
 /// Canonical proof explaining why a group of songs was unified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -156,28 +165,36 @@ impl DisjointSet {
 }
 
 impl CatalogService<'_> {
-    /// Finds and canonically deduplicates live song recordings using `MusicBrainz`/`ListenBrainz`
-    /// recording IDs, `MusicBrainz` `remaster` relationships, and ISRCs.
-    pub async fn deduplicate_songs(
+    /// Finds and canonically deduplicates live song recordings using Deezer ISRC lookup and
+    /// `MusicBrainz` recording IDs / `remaster` relationships.
+    pub async fn deduplicate_songs<P: FnMut(SongDedupProgress)>(
         &self,
         options: &SongDeduplicationOptions,
+        on_progress: &mut P,
     ) -> Result<SongDeduplicationReport, AppError> {
         if options.offline {
-            return self.deduplicate_songs_with_resolver::<NoopFetcher>(options, None).await;
+            return self
+                .deduplicate_songs_with_resolver::<NoopFetcher, P>(options, None, on_progress)
+                .await;
         }
         let client = SafeHttpClient::new_json_api(DEDUP_HTTP_TIMEOUT, MUSICBRAINZ_USER_AGENT)
             .map_err(|e| {
                 AppError::Internal(anyhow::anyhow!("Failed to initialize HTTP client: {e}"))
             })?;
         let mut resolver = CanonicalSongResolver::new(client);
-        self.deduplicate_songs_with_resolver(options, Some(&mut resolver)).await
+        self.deduplicate_songs_with_resolver(options, Some(&mut resolver), on_progress).await
     }
 
-    /// Testable entry point accepting an optional injected [`CanonicalSongResolver`].
-    pub async fn deduplicate_songs_with_resolver<F: CanonicalJsonFetcher>(
+    /// Testable entry point accepting an optional injected [`CanonicalSongResolver`] and progress
+    /// callback.
+    pub async fn deduplicate_songs_with_resolver<
+        F: CanonicalJsonFetcher,
+        P: FnMut(SongDedupProgress),
+    >(
         &self,
         options: &SongDeduplicationOptions,
         mut resolver: Option<&mut CanonicalSongResolver<F>>,
+        on_progress: &mut P,
     ) -> Result<SongDeduplicationReport, AppError> {
         let snapshots = self.repo.load_live_songs_for_dedup().await?;
         let songs_scanned = snapshots.len();
@@ -191,17 +208,26 @@ impl CatalogService<'_> {
         };
         let candidate_groups_processed = selected_groups.len();
 
+        on_progress(SongDedupProgress {
+            songs_scanned,
+            groups_total: candidate_groups_processed,
+            groups_done: 0,
+            current_label: None,
+        });
+
         let mut candidate_indices: Vec<usize> =
             selected_groups.iter().flat_map(|g| g.iter().copied()).collect();
         candidate_indices.sort_unstable();
         candidate_indices.dedup();
 
-        // Resolve canonical MBIDs and ISRCs ONLY for songs inside candidate duplicate groups.
-        let (mut resolved_map, raw_new_idents) = resolve_candidate_songs(
+        // Resolve candidate groups one by one (Deezer fast pass first, MusicBrainz only when needed).
+        let (mut resolved_map, raw_new_idents) = resolve_candidate_groups(
             &prepared,
-            &candidate_indices,
+            &selected_groups,
+            songs_scanned,
             options.offline,
             resolver.as_deref_mut(),
+            on_progress,
         )
         .await;
         let lookup_errors = resolver.as_ref().map_or(0, |r| r.lookup_errors());
@@ -265,61 +291,171 @@ impl CanonicalJsonFetcher for NoopFetcher {
     }
 }
 
-async fn resolve_candidate_songs<F: CanonicalJsonFetcher>(
+async fn resolve_candidate_groups<F: CanonicalJsonFetcher, P: FnMut(SongDedupProgress)>(
     prepared: &[PreparedSong],
-    candidate_indices: &[usize],
+    selected_groups: &[Vec<usize>],
+    songs_scanned: usize,
     offline: bool,
     mut resolver: Option<&mut CanonicalSongResolver<F>>,
+    on_progress: &mut P,
 ) -> (HashMap<usize, ResolvedSongState>, Vec<SongDedupIdentifierOp>) {
-    let mut resolved_map: HashMap<usize, ResolvedSongState> =
-        HashMap::with_capacity(candidate_indices.len());
+    let mut resolved_map: HashMap<usize, ResolvedSongState> = HashMap::new();
     let mut new_ident_ops: Vec<SongDedupIdentifierOp> = Vec::new();
+    let groups_total = selected_groups.len();
 
-    for &idx in candidate_indices {
-        let song = &prepared[idx];
-        let mut all_mbids = song.stored_mbids.clone();
-        let mut all_isrcs = song.stored_isrcs.clone();
-        let mut canonical_mbid = song.stored_mbids.iter().next().cloned();
-        let mut used_remaster_hop = false;
-
-        if !offline && let Some(res) = resolver.as_deref_mut() {
-            let existing_mbids: Vec<String> = song.stored_mbids.iter().cloned().collect();
-            let existing_isrcs: Vec<String> = song.stored_isrcs.iter().cloned().collect();
-            let query = SongLookupQuery {
-                title: &song.snapshot.title,
-                primary_artist: song.snapshot.creators.first().map(String::as_str),
-                duration_ms: song.snapshot.duration_ms,
-                existing_mbids: &existing_mbids,
-                existing_isrcs: &existing_isrcs,
-            };
-            if let Some(resolved) = res.resolve_song(&query).await {
-                used_remaster_hop = resolved.remaster_hop_count > 0;
-                new_ident_ops.push(SongDedupIdentifierOp {
-                    entry_id: song.snapshot.id.clone(),
-                    scheme: "musicbrainz_recording".to_owned(),
-                    value: resolved.canonical_mbid.clone(),
-                });
-                all_mbids.insert(resolved.canonical_mbid.clone());
-                canonical_mbid = Some(resolved.canonical_mbid);
-
-                for isrc in resolved.isrcs {
-                    new_ident_ops.push(SongDedupIdentifierOp {
-                        entry_id: song.snapshot.id.clone(),
-                        scheme: "isrc".to_owned(),
-                        value: isrc.clone(),
-                    });
-                    all_isrcs.insert(isrc);
+    for (group_num, group) in selected_groups.iter().enumerate() {
+        for &idx in group {
+            resolved_map.entry(idx).or_insert_with(|| {
+                let song = &prepared[idx];
+                ResolvedSongState {
+                    canonical_mbid: song.stored_mbids.iter().next().cloned(),
+                    all_mbids: song.stored_mbids.clone(),
+                    all_isrcs: song.stored_isrcs.clone(),
+                    used_remaster_hop: false,
                 }
-            }
+            });
         }
 
-        resolved_map.insert(
-            idx,
-            ResolvedSongState { canonical_mbid, all_mbids, all_isrcs, used_remaster_hop },
-        );
+        if !offline && let Some(res) = resolver.as_deref_mut() {
+            resolve_one_group_online(prepared, group, res, &mut resolved_map, &mut new_ident_ops)
+                .await;
+        }
+
+        let label = group.first().map(|&idx| {
+            let s = &prepared[idx].snapshot;
+            match s.creators.first() {
+                Some(artist) if !artist.is_empty() => format!("{artist} — {}", s.title),
+                _ => s.title.clone(),
+            }
+        });
+        on_progress(SongDedupProgress {
+            songs_scanned,
+            groups_total,
+            groups_done: group_num + 1,
+            current_label: label,
+        });
     }
 
     (resolved_map, new_ident_ops)
+}
+
+async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
+    prepared: &[PreparedSong],
+    group: &[usize],
+    resolver: &mut CanonicalSongResolver<F>,
+    resolved_map: &mut HashMap<usize, ResolvedSongState>,
+    new_ident_ops: &mut Vec<SongDedupIdentifierOp>,
+) {
+    // Fast pass: check if all members already share a stored canonical MBID or ISRC.
+    if group_already_unified_by_canonical_id(group, resolved_map) {
+        return;
+    }
+
+    // Phase 1 (fast, ~0.3s, cached per group): Deezer ISRC lookup for members without stored IDs.
+    let mut deezer_isrcs: HashMap<usize, String> = HashMap::new();
+    for &idx in group {
+        let song = &prepared[idx];
+        if !song.stored_mbids.is_empty() || !song.stored_isrcs.is_empty() {
+            continue;
+        }
+        let existing_mbids: Vec<String> = song.stored_mbids.iter().cloned().collect();
+        let existing_isrcs: Vec<String> = song.stored_isrcs.iter().cloned().collect();
+        let query = SongLookupQuery {
+            title: &song.snapshot.title,
+            primary_artist: song.snapshot.creators.first().map(String::as_str),
+            album_titles: &song.snapshot.album_titles,
+            duration_ms: song.snapshot.duration_ms,
+            existing_mbids: &existing_mbids,
+            existing_isrcs: &existing_isrcs,
+        };
+        if let Some(isrc) = resolver.resolve_deezer_isrc(&query).await {
+            if let Some(state) = resolved_map.get_mut(&idx) {
+                state.all_isrcs.insert(isrc.clone());
+            }
+            new_ident_ops.push(SongDedupIdentifierOp {
+                entry_id: song.snapshot.id.clone(),
+                scheme: "isrc".to_owned(),
+                value: isrc.clone(),
+            });
+            deezer_isrcs.insert(idx, isrc);
+        }
+    }
+
+    // If fast Deezer ISRCs already unified the entire candidate group, skip slow MusicBrainz calls!
+    if group_already_unified_by_canonical_id(group, resolved_map) {
+        return;
+    }
+
+    // Phase 2 (MusicBrainz WS/2, 1 req/sec): only invoked for groups with differing remaster ISRCs
+    // or missing Deezer hits so MusicBrainz `remaster` links and sibling ISRCs can unify them.
+    for &idx in group {
+        let song = &prepared[idx];
+        let existing_mbids: Vec<String> = song.stored_mbids.iter().cloned().collect();
+        let existing_isrcs: Vec<String> = song.stored_isrcs.iter().cloned().collect();
+        let extra_isrcs: Vec<String> = deezer_isrcs.get(&idx).cloned().into_iter().collect();
+        let query = SongLookupQuery {
+            title: &song.snapshot.title,
+            primary_artist: song.snapshot.creators.first().map(String::as_str),
+            album_titles: &song.snapshot.album_titles,
+            duration_ms: song.snapshot.duration_ms,
+            existing_mbids: &existing_mbids,
+            existing_isrcs: &existing_isrcs,
+        };
+        if let Some(resolved) = resolver.resolve_via_musicbrainz(&query, &extra_isrcs).await
+            && let Some(state) = resolved_map.get_mut(&idx)
+        {
+            if resolved.remaster_hop_count > 0 {
+                state.used_remaster_hop = true;
+            }
+            if let Some(mbid) = resolved.canonical_mbid {
+                new_ident_ops.push(SongDedupIdentifierOp {
+                    entry_id: song.snapshot.id.clone(),
+                    scheme: "musicbrainz_recording".to_owned(),
+                    value: mbid.clone(),
+                });
+                state.all_mbids.insert(mbid.clone());
+                state.canonical_mbid = Some(mbid);
+            }
+            for isrc in resolved.isrcs {
+                new_ident_ops.push(SongDedupIdentifierOp {
+                    entry_id: song.snapshot.id.clone(),
+                    scheme: "isrc".to_owned(),
+                    value: isrc.clone(),
+                });
+                state.all_isrcs.insert(isrc);
+            }
+            if group_already_unified_by_canonical_id(group, resolved_map) {
+                break;
+            }
+        }
+    }
+}
+
+/// Returns `true` when every member of `group` already shares at least one common canonical MBID
+/// or ISRC (allowing us to skip unnecessary 1 req/sec `MusicBrainz` calls).
+fn group_already_unified_by_canonical_id(
+    group: &[usize],
+    resolved_map: &HashMap<usize, ResolvedSongState>,
+) -> bool {
+    let Some((&first_idx, rest)) = group.split_first() else {
+        return true;
+    };
+    let Some(first) = resolved_map.get(&first_idx) else {
+        return false;
+    };
+    let mut common_mbids: BTreeSet<&str> = first.all_mbids.iter().map(String::as_str).collect();
+    let mut common_isrcs: BTreeSet<&str> = first.all_isrcs.iter().map(String::as_str).collect();
+    for &idx in rest {
+        let Some(state) = resolved_map.get(&idx) else {
+            return false;
+        };
+        common_mbids.retain(|id| state.all_mbids.contains(*id));
+        common_isrcs.retain(|id| state.all_isrcs.contains(*id));
+        if common_mbids.is_empty() && common_isrcs.is_empty() {
+            return false;
+        }
+    }
+    !common_mbids.is_empty() || !common_isrcs.is_empty()
 }
 
 fn expand_with_existing_canonical_owners(
@@ -385,8 +521,6 @@ fn canonicalize_new_identifiers(
     raw_ops: Vec<SongDedupIdentifierOp>,
     merged_id_to_survivor: &HashMap<String, String>,
 ) -> Vec<SongDedupIdentifierOp> {
-    // Build post-merge ownership map of exact `(scheme, value)` rows already in `entry_identifiers`
-    // so both dry-run and live apply skip duplicates and avoid claiming another live entry's ID.
     let mut existing_owners: HashMap<(String, String), String> = HashMap::new();
     for song in prepared {
         let live_owner =
@@ -565,8 +699,6 @@ fn build_confirmed_merges(
     let mut component_members: HashMap<usize, Vec<usize>> =
         (0..candidate_indices.len()).map(|pos| (pos, vec![candidate_indices[pos]])).collect();
 
-    // Check all pairs `(i, j)` in each MBID/ISRC bucket so a single incompatible member (e.g. a
-    // mis-tagged live cut or radio edit at index 0) never blocks valid merges among the rest.
     for bucket in by_mbid.values().chain(by_isrc.values()) {
         if bucket.len() < 2 {
             continue;
@@ -833,28 +965,25 @@ mod tests {
             .id
     }
 
-    fn beatles_mock_responses(
-        orig_mbid: &str,
-        remaster_mbid: &str,
-        live_mbid: &str,
-    ) -> HashMap<String, String> {
+    fn beatles_mock_responses(orig_mbid: &str, remaster_mbid: &str) -> HashMap<String, String> {
         let mut responses = HashMap::new();
         responses.insert(
-            "https://mapper.listenbrainz.org/mapping/lookup?artist_credit_name=The+Beatles&recording_name=Come+Together".to_owned(),
+            "https://api.deezer.com/search?q=artist%3A%22The+Beatles%22+track%3A%22Come+Together%22&limit=15".to_owned(),
+            r#"{"data":[
+                {"title":"Come Together","isrc":"GBAYE6900522","duration":259,"artist":{"name":"The Beatles"},"album":{"title":"Abbey Road"}},
+                {"title":"Come Together (Remastered 2009)","isrc":"GBAYE0601690","duration":260,"artist":{"name":"The Beatles"},"album":{"title":"Abbey Road (Remastered 2009)"}}
+            ]}"#.to_owned(),
+        );
+        responses.insert(
+            "https://musicbrainz.org/ws/2/isrc/GBAYE6900522?inc=recording-rels+isrcs+artist-credits&fmt=json".to_owned(),
             format!(
-                r#"{{"recording_mbid":"{orig_mbid}","artist_credit_name":"The Beatles","recording_name":"Come Together"}}"#
+                r#"{{"recordings":[{{"id":"{orig_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"original studio mix","length":259000,"isrcs":["GBAYE6900522"],"relations":[]}}]}}"#
             ),
         );
         responses.insert(
-            "https://mapper.listenbrainz.org/mapping/lookup?artist_credit_name=The+Beatles&recording_name=Come+Together+-+Remastered+2009".to_owned(),
+            "https://musicbrainz.org/ws/2/isrc/GBAYE0601690?inc=recording-rels+isrcs+artist-credits&fmt=json".to_owned(),
             format!(
-                r#"{{"recording_mbid":"{remaster_mbid}","artist_credit_name":"The Beatles","recording_name":"Come Together"}}"#
-            ),
-        );
-        responses.insert(
-            "https://mapper.listenbrainz.org/mapping/lookup?artist_credit_name=The+Beatles&recording_name=Come+Together+%28Live%29".to_owned(),
-            format!(
-                r#"{{"recording_mbid":"{live_mbid}","artist_credit_name":"The Beatles","recording_name":"Come Together (Live)"}}"#
+                r#"{{"recordings":[{{"id":"{remaster_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"2009 remaster","length":260000,"isrcs":["GBAYE0601690"],"relations":[{{"type":"remaster","direction":"forward","recording":{{"id":"{orig_mbid}","title":"Come Together"}}}}]}}]}}"#
             ),
         );
         responses.insert(
@@ -862,23 +991,7 @@ mod tests {
                 "https://musicbrainz.org/ws/2/recording/{orig_mbid}?inc=recording-rels+isrcs+artist-credits&fmt=json"
             ),
             format!(
-                r#"{{"id":"{orig_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"","length":259000,"isrcs":["GBAYE6900522"],"relations":[]}}"#
-            ),
-        );
-        responses.insert(
-            format!(
-                "https://musicbrainz.org/ws/2/recording/{remaster_mbid}?inc=recording-rels+isrcs+artist-credits&fmt=json"
-            ),
-            format!(
-                r#"{{"id":"{remaster_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"2009 remaster","length":260000,"isrcs":["GBAYE0601690"],"relations":[{{"type":"remaster","direction":"forward","recording":{{"id":"{orig_mbid}","title":"Come Together"}}}}]}}"#
-            ),
-        );
-        responses.insert(
-            format!(
-                "https://musicbrainz.org/ws/2/recording/{live_mbid}?inc=recording-rels+isrcs+artist-credits&fmt=json"
-            ),
-            format!(
-                r#"{{"id":"{live_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"live","length":262000,"isrcs":[],"relations":[]}}"#
+                r#"{{"id":"{orig_mbid}","title":"Come Together","artist-credit":[{{"name":"The Beatles","joinphrase":""}}],"disambiguation":"original studio mix","length":259000,"isrcs":["GBAYE6900522"],"relations":[]}}"#
             ),
         );
         responses
@@ -889,15 +1002,34 @@ mod tests {
     }
 
     async fn seed_beatles_and_indie_catalog(db: &Db) -> (String, String, String, String, String) {
-        let orig = insert_song(
-            db,
-            "Come Together",
-            "The Beatles",
-            Some(1969),
-            Some(259_000),
-            spotify_ident("spotify:track:origtrack001"),
-        )
-        .await;
+        let album_id = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Abbey Road".to_owned(),
+                creators: vec!["The Beatles".to_owned()],
+                release_year: Some(1969),
+                ..Default::default()
+            })
+            .await
+            .expect("insert album")
+            .id;
+        let orig = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Come Together".to_owned(),
+                creators: vec!["The Beatles".to_owned()],
+                release_year: Some(1969),
+                identifiers: spotify_ident("spotify:track:origtrack001"),
+                metadata: Some(json!({ "duration_ms": 259_000 })),
+                parent_collection_id: Some(album_id),
+                ..Default::default()
+            })
+            .await
+            .expect("insert orig song")
+            .id;
+
         let remaster = insert_song(
             db,
             "Come Together - Remastered 2009",
@@ -938,19 +1070,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deduplicates_remaster_via_musicbrainz_with_exact_dry_run_counts() {
+    async fn deduplicates_remaster_via_deezer_and_musicbrainz_with_exact_dry_run_counts() {
         let db = Db::connect("sqlite::memory:").await.expect("memory db");
         let orig_mbid = "11111111-1111-1111-1111-111111111111";
         let remaster_mbid = "22222222-2222-2222-2222-222222222222";
-        let live_mbid = "33333333-3333-3333-3333-333333333333";
 
         let (orig_song_id, remaster_song_id, live_song_id, unindexed_a, unindexed_b) =
             seed_beatles_and_indie_catalog(&db).await;
 
-        let responses = beatles_mock_responses(orig_mbid, remaster_mbid, live_mbid);
+        let responses = beatles_mock_responses(orig_mbid, remaster_mbid);
         let svc = CatalogService::new(&db);
+        let mut progress_events = Vec::new();
 
-        // 1. Dry run previews exact counts without mutating DB
         let mut dry_resolver = CanonicalSongResolver::with_timing(
             MockFetcher { responses: responses.clone() },
             Duration::ZERO,
@@ -961,6 +1092,7 @@ mod tests {
             .deduplicate_songs_with_resolver(
                 &SongDeduplicationOptions { dry_run: true, offline: false, limit: None },
                 Some(&mut dry_resolver),
+                &mut |p| progress_events.push(p),
             )
             .await
             .expect("dry run");
@@ -971,9 +1103,9 @@ mod tests {
         assert_eq!(dry_report.unresolved_candidate_groups, 1);
         assert_eq!(dry_report.merged_groups[0].match_reason, SongMatchReason::MusicbrainzRemaster);
         assert_eq!(dry_report.merged_groups[0].survivor.id, orig_song_id);
+        assert_eq!(progress_events.len(), 3); // initial + 2 groups
         assert_eq!(db.catalog().load_live_songs_for_dedup().await.expect("live").len(), 5);
 
-        // 2. Live run matches dry-run identifier count exactly (3: orig_mbid + 2 ISRCs)
         let mut live_resolver = CanonicalSongResolver::with_timing(
             MockFetcher { responses },
             Duration::ZERO,
@@ -984,6 +1116,7 @@ mod tests {
             .deduplicate_songs_with_resolver(
                 &SongDeduplicationOptions { dry_run: false, offline: false, limit: None },
                 Some(&mut live_resolver),
+                &mut |_| {},
             )
             .await
             .expect("live run");
@@ -1027,10 +1160,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deezer_fast_path_unifies_shared_isrc_without_hitting_musicbrainz() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let a = insert_song(
+            &db,
+            "Dreams",
+            "Fleetwood Mac",
+            Some(1977),
+            Some(257_000),
+            spotify_ident("spotify:track:dreams_orig"),
+        )
+        .await;
+        let b = insert_song(
+            &db,
+            "Dreams",
+            "Fleetwood Mac",
+            Some(1988),
+            Some(257_500),
+            spotify_ident("spotify:track:dreams_gh"),
+        )
+        .await;
+
+        // Only Deezer mock is provided (no MusicBrainz mock at all!) — proves zero MB calls.
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://api.deezer.com/search?q=artist%3A%22Fleetwood+Mac%22+track%3A%22Dreams%22&limit=15".to_owned(),
+            r#"{"data":[
+                {"title":"Dreams (2004 Remaster)","isrc":"USWB10400046","duration":257,"artist":{"name":"Fleetwood Mac"},"album":{"title":"Rumours"}},
+                {"title":"Dreams","isrc":"USWB10400046","duration":257,"artist":{"name":"Fleetwood Mac"},"album":{"title":"Greatest Hits"}}
+            ]}"#.to_owned(),
+        );
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions { dry_run: false, offline: false, limit: None },
+                Some(&mut resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("fast path dedup");
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.duplicates_folded, 1);
+        assert_eq!(report.merged_groups[0].match_reason, SongMatchReason::Isrc);
+        assert_eq!(report.merged_groups[0].survivor.id, a);
+        assert_eq!(db.catalog().get_entry(&b).await.expect("get").expect("exists").id, a);
+    }
+
+    #[tokio::test]
     async fn offline_mode_merges_shared_isrc_uses_comparison_tiebreak_and_handles_incompatible_first_member()
      {
         let db = Db::connect("sqlite::memory:").await.expect("memory db");
-        // Insert an incompatible short edit PLUS two compatible copies sharing an ISRC.
         let edit_id = insert_song(
             &db,
             "Dreams",
@@ -1059,7 +1244,6 @@ mod tests {
         )
         .await;
 
-        // Give `studio_b` a real k-way comparison (`Vec<Vec<String>>`) so it beats `studio_a`!
         let other_song = insert_song(
             &db,
             "Go Your Own Way",
@@ -1074,7 +1258,6 @@ mod tests {
             .await
             .expect("append comparison");
 
-        // Attach legacy unnormalized variants of the same ISRC to all three
         for (val, eid) in [
             ("USRE10400888", &edit_id),
             ("us-re1-04-00888", &studio_a),
@@ -1092,17 +1275,13 @@ mod tests {
 
         let svc = CatalogService::new(&db);
         let report = svc
-            .deduplicate_songs(&SongDeduplicationOptions {
-                dry_run: false,
-                offline: true,
-                limit: None,
-            })
+            .deduplicate_songs(
+                &SongDeduplicationOptions { dry_run: false, offline: true, limit: None },
+                &mut |_| {},
+            )
             .await
             .expect("offline dedup");
 
-        // All-pairs check merges `studio_a` into `studio_b` despite incompatible `edit_id` in bucket,
-        // comparison tie-break picks `studio_b`, and remaining pair `[edit_id, studio_b]` is
-        // surfaced in `unresolved_groups`!
         assert_eq!(report.groups_merged, 1);
         assert_eq!(report.duplicates_folded, 1);
         assert_eq!(report.merged_groups[0].match_reason, SongMatchReason::Isrc);
