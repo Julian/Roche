@@ -55,9 +55,9 @@ pub(super) async fn run_catalog_cmd(cfg: &Config, action: CatalogCommand) -> any
             let report = crate::RocheServer::import_local_documents(cfg, &manifest, &opts).await?;
             print_import_docs_report(&report, enrich, json)
         }
-        CatalogCommand::DeduplicateSongs { dry_run, offline, limit, json } => {
+        CatalogCommand::DeduplicateSongs { dry_run, offline, limit, offset, json } => {
             let db = crate::RocheServer::connect_db(cfg).await?;
-            let opts = SongDeduplicationOptions { dry_run, offline, limit };
+            let opts = SongDeduplicationOptions { dry_run, offline, limit, offset };
             let mut on_progress = |progress: SongDedupProgress| {
                 if json {
                     return;
@@ -242,10 +242,12 @@ fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyh
     } else {
         "Canonical IDs persisted:    "
     };
+    let offset_note =
+        if report.offset > 0 { format!(" (offset {})", report.offset) } else { String::new() };
     println!("Deduplicated catalog songs{suffix}:");
     println!("  Songs scanned:              {}", report.songs_scanned);
     println!(
-        "  Candidate groups processed: {} / {}",
+        "  Candidate groups processed: {} / {}{offset_note}",
         report.candidate_groups_processed, report.candidate_groups_found
     );
     println!("  Canonical groups merged:    {}", report.groups_merged);

@@ -326,6 +326,8 @@ fn test_cli_parses_catalog_deduplicate_songs_command() {
         "--offline",
         "--limit",
         "25",
+        "--offset",
+        "50",
         "--json",
     ])
     .unwrap();
@@ -337,6 +339,7 @@ fn test_cli_parses_catalog_deduplicate_songs_command() {
                 dry_run: true,
                 offline: true,
                 limit: Some(25),
+                offset: 50,
                 json: true,
             },
         })

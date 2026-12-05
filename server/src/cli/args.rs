@@ -223,6 +223,9 @@ pub enum CatalogCommand {
         /// Maximum number of candidate duplicate groups to inspect in one run
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Number of candidate duplicate groups to skip before inspecting (for batched runs)
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        offset: usize,
         /// Emit machine-readable JSON report to stdout
         #[arg(long)]
         json: bool,
