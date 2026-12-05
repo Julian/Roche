@@ -386,7 +386,7 @@ class MainViewModelTest {
                     AppTab.INBOX,
                     AppTab.LISTS,
                     AppTab.FEEDS,
-                    AppTab.STARRED,
+                    AppTab.BOARDS,
                 ),
                 afterUnread.settings.bottomNavTabs,
             )
@@ -400,7 +400,7 @@ class MainViewModelTest {
                     AppTab.OFFLINE,
                     AppTab.LISTS,
                     AppTab.FEEDS,
-                    AppTab.STARRED,
+                    AppTab.BOARDS,
                 ),
                 afterNavUpdate.settings.bottomNavTabs,
             )
@@ -414,7 +414,7 @@ class MainViewModelTest {
                     AppTab.INBOX,
                     AppTab.LISTS,
                     AppTab.FEEDS,
-                    AppTab.STARRED,
+                    AppTab.BOARDS,
                 ),
                 afterNavReset.settings.bottomNavTabs,
             )

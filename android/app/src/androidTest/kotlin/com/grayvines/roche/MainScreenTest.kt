@@ -181,9 +181,11 @@ class MainScreenTest {
         composeRule.onNodeWithTag("settings_nav_row").performScrollTo().assertExists()
         composeRule.onNodeWithTag("settings_data_row").performScrollTo().assertExists()
         composeRule
-            .onNodeWithText("Home · Inbox · Lists · Feeds · Stars")
+            .onNodeWithText("Home · Inbox · Lists · Feeds · Boards")
             .performScrollTo()
             .assertExists()
+        composeRule.onNodeWithTag("settings_unpinned_tab_starred").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("settings_unpinned_tab_boards").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_unpinned_tab_diary").performScrollTo().assertExists()
         composeRule.onNodeWithTag("settings_unpinned_tab_queue").performScrollTo().assertExists()
         composeRule.onNodeWithTag("settings_unpinned_tab_offline").performScrollTo().assertExists()

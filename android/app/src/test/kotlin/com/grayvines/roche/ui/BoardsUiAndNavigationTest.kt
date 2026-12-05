@@ -95,23 +95,25 @@ import org.junit.jupiter.api.io.TempDir
 @OptIn(ExperimentalCoroutinesApi::class)
 class BoardsUiAndNavigationTest {
     @Test
-    fun `AppTab BOARDS is available in bottomTabCandidates without changing defaultBottomTabs`() {
+    fun `AppTab BOARDS is pinned in defaultBottomTabs while STARRED remains unpinned and pinnable`() {
         assertTrue(AppTab.BOARDS in AppTab.bottomTabCandidates)
-        assertFalse(AppTab.BOARDS in AppTab.defaultBottomTabs)
+        assertTrue(AppTab.BOARDS in AppTab.defaultBottomTabs)
+        assertFalse(AppTab.STARRED in AppTab.defaultBottomTabs)
         assertEquals(
-            listOf(AppTab.HOME, AppTab.INBOX, AppTab.LISTS, AppTab.FEEDS, AppTab.STARRED),
+            listOf(AppTab.HOME, AppTab.INBOX, AppTab.LISTS, AppTab.FEEDS, AppTab.BOARDS),
             AppTab.defaultBottomTabs,
         )
 
         val defaultState = MainUiState()
-        assertTrue(defaultState.isUnpinnedDestination(AppTab.BOARDS))
+        assertFalse(defaultState.isUnpinnedDestination(AppTab.BOARDS))
+        assertTrue(defaultState.isUnpinnedDestination(AppTab.STARRED))
 
-        val pinnedTabs = updateBottomNavSlot(AppTab.defaultBottomTabs, 3, AppTab.BOARDS)
-        assertEquals(AppTab.BOARDS, pinnedTabs[3])
+        val pinnedTabs = updateBottomNavSlot(AppTab.defaultBottomTabs, 3, AppTab.STARRED)
+        assertEquals(AppTab.STARRED, pinnedTabs[3])
         assertTrue(AppTab.hasSettingsAccessTab(pinnedTabs))
         assertFalse(
             MainUiState(settings = Settings(bottomNavTabs = pinnedTabs))
-                .isUnpinnedDestination(AppTab.BOARDS)
+                .isUnpinnedDestination(AppTab.STARRED)
         )
 
         assertEquals(

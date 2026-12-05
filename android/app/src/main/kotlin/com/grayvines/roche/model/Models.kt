@@ -116,7 +116,7 @@ enum class AppTab(val label: String) {
             listOf(HOME, INBOX, BOARDS, LISTS, FEEDS, STARRED, DIARY, QUEUE, OFFLINE, SETTINGS)
         val sideTabCandidates: List<AppTab> = bottomTabCandidates
 
-        val defaultBottomTabs: List<AppTab> = listOf(HOME, INBOX, LISTS, FEEDS, STARRED)
+        val defaultBottomTabs: List<AppTab> = listOf(HOME, INBOX, LISTS, FEEDS, BOARDS)
         val defaultSideTabs: List<AppTab> = defaultBottomTabs
 
         private val settingsReachableTabs: Set<AppTab> = setOf(HOME, SETTINGS)
