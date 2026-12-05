@@ -187,6 +187,19 @@ pub fn normalize_song_candidate_key(artist: &str, title: &str) -> Option<(String
     (!artist_norm.is_empty() && !title_norm.is_empty()).then_some((artist_norm, title_norm))
 }
 
+/// Produces an exact normalized `(sorted_creators, exact_title)` key without stripping remaster or
+/// version suffixes, used for the exact title + exact millisecond duration fallback when upstream
+/// canonical APIs return no match.
+#[must_use]
+pub fn normalize_exact_song_key(creators: &[String], title: &str) -> Option<(Vec<String>, String)> {
+    let mut norm_creators: Vec<String> =
+        creators.iter().map(|c| normalize_candidate_text(c)).filter(|c| !c.is_empty()).collect();
+    norm_creators.sort();
+    norm_creators.dedup();
+    let norm_title = normalize_candidate_text(title);
+    (!norm_creators.is_empty() && !norm_title.is_empty()).then_some((norm_creators, norm_title))
+}
+
 /// Extracts distinct-recording version markers (live, acoustic, remix, radio edit, demo,
 /// instrumental, acappella, mono, re-recording, extended, speed edit) from qualifier clauses of a
 /// song title (`(...)`, `[...]`, or after ` - ` / ` – ` / ` — `) and optionally from a

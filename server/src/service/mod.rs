@@ -34,7 +34,7 @@ pub use self::{
         CatalogService, ClusterSelectFilter, EntryListAppearance, EntryQueueToggleOutcome,
         EpScoreCache, QuickLogInput, QuickLogOutcome, RankedCollectionFilter, RankedCollectionView,
         RankedEntryRow, ResolveAddListEntryOutcome, SongDedupMemberSummary, SongDedupProgress,
-        SongDeduplicationOptions, SongDeduplicationReport,
+        SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
     },
     error::AppError,
     feeds::FeedService,
