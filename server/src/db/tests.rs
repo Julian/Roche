@@ -17,7 +17,7 @@ async fn test_startup_maintenance_marks_completion_and_skips_on_reconnect() {
             .fetch_one(db1.pool())
             .await
             .unwrap();
-    assert_eq!(recorded_count, 4);
+    assert_eq!(recorded_count, 5);
 
     // Simulate a legacy database needing one-shot task execution
     let url1 = Url::parse("https://example.com/legacy-post").unwrap();
@@ -59,7 +59,7 @@ async fn test_startup_maintenance_marks_completion_and_skips_on_reconnect() {
     assert_eq!(normalized_item.thumbnail_url.as_deref(), Some("https://example.com/hero.jpg"));
 
     let first_runs = list_maintenance_runs(&db2).await;
-    assert_eq!(first_runs.len(), 5);
+    assert_eq!(first_runs.len(), 6);
 
     // Inject raw unnormalized state while maintenance_runs already marks tasks completed
     let url2 = Url::parse("https://example.com/post-after-maint").unwrap();
@@ -440,6 +440,131 @@ async fn test_db_connect_enforces_private_unix_permissions() {
     db.pool().close().await;
     drop(db);
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_db_connect_preserves_wal_shm_posix_locks_across_processes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("roche-wal-lock-test-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+    let db_path = temp_dir.join("roche.db");
+
+    // Process 1 opens `Db::connect` (which must NOT drop SQLite's POSIX fcntl WAL-index DMS lock
+    // via a temporary open()+close() on `roche.db` or `roche.db-shm`).
+    let db = Db::connect(&db_path).await.unwrap();
+    let shm_path = temp_dir.join("roche.db-shm");
+    assert!(shm_path.exists(), "expected live -shm file after WAL connect");
+    let shm_ino_before = std::fs::metadata(&shm_path).unwrap().ino();
+
+    // Process 2 opens the same SQLite DB, executes a read, and closes cleanly.
+    // If Process 1 lost its POSIX DMS lock on `roche.db-shm`, Process 2 acquires the EXCLUSIVE
+    // lock on close and UNLINKS `roche.db-shm` right out from under Process 1 (causing SIGBUS).
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('SELECT count(*) FROM entries').fetchall(); c.close()")
+        .arg(&db_path)
+        .status();
+    if let Ok(exit) = status {
+        assert!(exit.success(), "child sqlite3 reader failed: {exit}");
+        assert!(
+            shm_path.exists(),
+            "roche.db-shm was unlinked by another process — Db::connect dropped POSIX WAL locks!"
+        );
+        let shm_ino_after = std::fs::metadata(&shm_path).unwrap().ino();
+        assert_eq!(
+            shm_ino_after, shm_ino_before,
+            "roche.db-shm inode changed while Db remained open — POSIX WAL lock was lost!"
+        );
+    }
+
+    db.pool().close().await;
+    drop(db);
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}
+
+#[tokio::test]
+async fn test_scrub_board_submitter_creators_on_promote_and_startup_maintenance() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
+        roche_core::boards::HackerNewsSection::Top,
+    );
+    let board = db.boards().create(&spec, None, None, 30).await.unwrap();
+
+    let url = "https://www.anthropic.com/news/joint-statement-cryptography";
+    let item = crate::db::BoardPollCandidate {
+        external_id: "50775641".to_owned(),
+        rank: 1,
+        title: "Joint statement from Anthropic and OpenAI".to_owned(),
+        url: url.to_owned(),
+        discussion_url: Some("https://news.ycombinator.com/item?id=50775641".to_owned()),
+        author: Some("aghuang".to_owned()),
+        domain: Some("anthropic.com".to_owned()),
+        published_at: Some(chrono::Utc::now()),
+        score: Some(100),
+        comment_count: Some(50),
+        summary: None,
+        self_text_html: None,
+        metadata_json: "{}".to_owned(),
+    };
+    db.boards()
+        .record_poll_batch(&board.id, &crate::db::BoardPollBatch { items: vec![item] })
+        .await
+        .unwrap();
+    let stored_item = db.boards().get_item(&board.id, "50775641").await.unwrap().unwrap();
+
+    let promoted = db
+        .boards()
+        .promote_item_to_entry(
+            &board,
+            &stored_item,
+            &crate::db::BoardPromoteContent::default(),
+            &crate::db::BoardPromoteAction::Queue,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET creators_json = '[\"aghuang\"]' WHERE id = ?")
+        .bind(&promoted.entry_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Finishing/re-promoting scrubs legacy submitter username cleanly.
+    db.boards()
+        .promote_item_to_entry(
+            &board,
+            &stored_item,
+            &crate::db::BoardPromoteContent::default(),
+            &crate::db::BoardPromoteAction::Finish { notes: None },
+        )
+        .await
+        .unwrap();
+    let after_finish = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
+    assert!(after_finish.creators.is_empty(), "finish must scrub legacy submitter username");
+
+    // 2. Startup maintenance scrubs legacy polluted entries automatically (and skips user-edited).
+    sqlx::query("UPDATE entries SET creators_json = '[\"aghuang\"]' WHERE id = ?")
+        .bind(&promoted.entry_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    db.scrub_board_submitter_creators().await.unwrap();
+    let after_maint = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
+    assert!(after_maint.creators.is_empty(), "maintenance must scrub legacy submitter username");
+
+    // User-edited entry with matching creator name must NOT be overwritten.
+    sqlx::query(
+        "UPDATE entries SET creators_json = '[\"aghuang\"]', metadata_json = '{\"edited_hlc\":\"2026-12-05T00:00:00Z-0001-srv\"}' WHERE id = ?",
+    )
+    .bind(&promoted.entry_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.scrub_board_submitter_creators().await.unwrap();
+    let after_user_edit = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
+    assert_eq!(after_user_edit.creators, vec!["aghuang".to_owned()]);
 }
 
 #[tokio::test]

@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
 use super::{
-    ContentType, Db, EntryKind, FeedType, WriteLock, WriteTx, begin_write, entries_core, feeds,
-    sync,
+    ActivityAction, ActivityEntityType, ContentType, Db, EntryKind, FeedType, SyncRepo, WriteLock,
+    WriteTx, begin_write, boards, entries_core, feeds, sync,
 };
 
 impl Db {
@@ -15,6 +15,7 @@ impl Db {
         const REPAIR_IMPLICIT_PODCASTS_TASK: &str = "repair_implicit_podcast_misclassifications_v1";
         const DECOUPLE_RSS_AUDIO_ENTRIES_TASK: &str = "decouple_rss_audio_entries_v1";
         const BACKFILL_URL_MATCH_KEYS_TASK: &str = "backfill_url_match_keys_v1";
+        const SCRUB_BOARD_SUBMITTER_CREATORS_TASK: &str = "scrub_board_submitter_creators_v1";
 
         self.run_maintenance_task_once(CANONICALIZE_URL_IDENTIFIERS_TASK, async {
             self.canonicalize_entry_url_identifiers().await
@@ -32,6 +33,64 @@ impl Db {
             self.backfill_url_match_keys().await
         })
         .await;
+        self.run_maintenance_task_once(SCRUB_BOARD_SUBMITTER_CREATORS_TASK, async {
+            self.scrub_board_submitter_creators().await
+        })
+        .await;
+    }
+
+    /// Clears legacy board-submitter usernames (e.g. HN `by`) that older versions copied into
+    /// `entries.creators_json` on external board articles, bumping HLC so peers replicate the fix.
+    pub(super) async fn scrub_board_submitter_creators(&self) -> Result<()> {
+        let mut tx = begin_write(&self.pool, &self.write_lock).await?;
+        let now = crate::util::clock::now_utc();
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT DISTINCT e.id, e.creators_json, e.metadata_json, b.author
+             FROM entries e
+             JOIN board_items b
+               ON (e.url = b.url OR (e.url_match_key IS NOT NULL AND e.url_match_key = b.url_match_key))
+             WHERE e.merged_into_id IS NULL
+               AND e.creators_json != '[]'
+               AND b.author IS NOT NULL
+               AND TRIM(b.author) != ''
+               AND (b.discussion_url IS NULL OR b.discussion_url != b.url)",
+        )
+        .fetch_all(tx.conn())
+        .await?;
+
+        let mut scrubbed_ids: HashSet<String> = HashSet::new();
+        for (entry_id, creators_json, metadata_json, submitter) in rows {
+            if scrubbed_ids.contains(&entry_id)
+                || roche_core::crdt::is_entry_user_edited(&metadata_json)
+                || !boards::creators_json_matches_submitter(&creators_json, &submitter)
+            {
+                continue;
+            }
+            let hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "UPDATE entries
+                 SET creators_json = '[]',
+                     updated_at = ?,
+                     hlc = ?
+                 WHERE id = ?",
+            )
+            .bind(now)
+            .bind(&hlc)
+            .bind(&entry_id)
+            .execute(tx.conn())
+            .await?;
+            SyncRepo::record_activity(
+                tx.conn(),
+                ActivityEntityType::Entry,
+                &entry_id,
+                ActivityAction::Update,
+                now,
+            )
+            .await?;
+            scrubbed_ids.insert(entry_id);
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub(super) async fn decouple_rss_audio_entries(&self) -> Result<()> {
