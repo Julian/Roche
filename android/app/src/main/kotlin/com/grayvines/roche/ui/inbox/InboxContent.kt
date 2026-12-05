@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -671,8 +673,14 @@ private fun InboxEntryRowSurface(
     onDownloadOffline: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val verticalPadding = if (ultraDense) 8.dp else 10.dp
-    val startPadding = if (layout.showLeadingStarButton) 4.dp else 14.dp
+    val hasThumb = entry.hasThumbnailSource()
+    val textVerticalPadding = if (ultraDense) 6.dp else 8.dp
+    val startPadding =
+        when {
+            layout.showLeadingStarButton -> 4.dp
+            hasThumb -> 0.dp
+            else -> 14.dp
+        }
     val endPadding = if (layout.showTrailingArchiveButton) 4.dp else 12.dp
     val (rowBackground, leftAccentColor) =
         resolveInboxRowHighlight(colors, isPlayingAudio, isQueuedNextAudio)
@@ -681,6 +689,8 @@ private fun InboxEntryRowSurface(
     Row(
         modifier =
             Modifier.fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .heightIn(min = 48.dp)
                 .background(rowBackground)
                 .drawLeftAccentBar(leftAccentColor)
                 .combinedClickable(
@@ -693,15 +703,10 @@ private fun InboxEntryRowSurface(
                         stateDescription = rowStateLabel
                     }
                 }
-                .padding(
-                    start = startPadding,
-                    end = endPadding,
-                    top = verticalPadding,
-                    bottom = verticalPadding,
-                )
+                .padding(start = startPadding, end = endPadding)
                 .testTag("entry_row_${entry.id}"),
-        verticalAlignment = if (ultraDense) Alignment.CenterVertically else Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         InboxEntryLeadingVisuals(
             entry = entry,
@@ -713,7 +718,7 @@ private fun InboxEntryRowSurface(
             entry = entry,
             ultraDense = ultraDense,
             showCompactStarDot = layout.showCompactStarDot,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).padding(vertical = textVerticalPadding),
         )
         EntryTrailingActionButtons(
             entry = entry,
@@ -744,9 +749,8 @@ private fun InboxEntryLeadingVisuals(
     if (entry.hasThumbnailSource()) {
         EntryLandscapeThumbnail(
             entry = entry,
-            width = if (ultraDense) 46.dp else 62.dp,
-            height = if (ultraDense) 34.dp else 44.dp,
-            modifier = Modifier.padding(top = if (ultraDense) 0.dp else 2.dp),
+            width = if (ultraDense) 68.dp else 96.dp,
+            minHeight = if (ultraDense) 48.dp else 64.dp,
         )
     }
 }

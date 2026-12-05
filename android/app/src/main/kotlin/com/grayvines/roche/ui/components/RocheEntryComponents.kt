@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -262,7 +265,7 @@ internal fun PodcastArtworkBox(
                 bitmap = bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
         } else {
             Canvas(modifier = Modifier.matchParentSize()) { drawPodcastArtworkCanvas(colors) }
@@ -272,34 +275,44 @@ internal fun PodcastArtworkBox(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun EntryLandscapeThumbnail(
     entry: InboxEntry,
     width: Dp,
-    height: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 5.dp,
+    height: Dp? = null,
+    minHeight: Dp = 48.dp,
+    cornerRadius: Dp = 0.dp,
+    showBorder: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
     val bitmap =
         rememberEntryThumbnailBitmap(
             primaryKey = entry.thumbnailMediaId,
             fallbackKey = entry.effectiveThumbnailUrl,
         )
+    val sizeModifier =
+        if (height != null) {
+            Modifier.size(width = width, height = height)
+        } else {
+            Modifier.width(width).fillMaxHeight().heightIn(min = minHeight)
+        }
+    val borderModifier = if (showBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
     Box(
         modifier =
             modifier
-                .size(width = width, height = height)
+                .then(sizeModifier)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
+                .then(borderModifier)
     ) {
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
         }
     }
