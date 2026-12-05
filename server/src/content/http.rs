@@ -168,13 +168,25 @@ enum Utf16Endian {
 
 impl SafeHttpClient {
     pub fn new(timeout: Duration) -> Result<Self, HttpFetchError> {
+        Self::build_client(
+            timeout,
+            "Mozilla/5.0 (compatible; Roche/0.1)",
+            "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8",
+        )
+    }
+
+    pub fn new_json_api(timeout: Duration, user_agent: &str) -> Result<Self, HttpFetchError> {
+        Self::build_client(timeout, user_agent, "application/json")
+    }
+
+    fn build_client(
+        timeout: Duration,
+        user_agent: &str,
+        accept: &'static str,
+    ) -> Result<Self, HttpFetchError> {
         let mut default_headers = reqwest::header::HeaderMap::new();
-        default_headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static(
-                "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8",
-            ),
-        );
+        default_headers
+            .insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static(accept));
         default_headers.insert(
             reqwest::header::ACCEPT_LANGUAGE,
             reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
@@ -186,7 +198,7 @@ impl SafeHttpClient {
             .dns_resolver(Arc::new(SafeDnsResolver))
             .redirect(Self::redirect_policy())
             .default_headers(default_headers)
-            .user_agent("Mozilla/5.0 (compatible; Roche/0.1)")
+            .user_agent(user_agent)
             .build()?;
         Ok(Self { client })
     }

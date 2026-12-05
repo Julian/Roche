@@ -315,3 +315,30 @@ async fn test_cli_catalog_apply_ndjson_routes_through_service_and_supports_dry_r
 
     let _ = tokio::fs::remove_file(&tmp_path).await;
 }
+
+#[test]
+fn test_cli_parses_catalog_deduplicate_songs_command() {
+    let dedup_cmd = Cli::try_parse_from([
+        "roche",
+        "catalog",
+        "deduplicate-songs",
+        "--dry-run",
+        "--offline",
+        "--limit",
+        "25",
+        "--json",
+    ])
+    .unwrap();
+    assert!(!dedup_cmd.is_server_daemon());
+    assert_eq!(
+        dedup_cmd.command,
+        Some(Command::Catalog {
+            action: CatalogCommand::DeduplicateSongs {
+                dry_run: true,
+                offline: true,
+                limit: Some(25),
+                json: true,
+            },
+        })
+    );
+}

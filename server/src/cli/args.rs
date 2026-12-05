@@ -212,6 +212,21 @@ pub enum CatalogCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Deduplicate canonical song recordings using MusicBrainz/ListenBrainz and ISRC identifiers
+    DeduplicateSongs {
+        /// Preview canonical merge groups without modifying the database
+        #[arg(long)]
+        dry_run: bool,
+        /// Only merge songs that already share stored `MusicBrainz` or ISRC identifiers (no network calls)
+        #[arg(long)]
+        offline: bool,
+        /// Maximum number of candidate duplicate groups to inspect in one run
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        /// Emit machine-readable JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]

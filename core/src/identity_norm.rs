@@ -92,6 +92,16 @@ pub fn normalize_identifier_value(kind: EntryKind, scheme: &str, raw_value: &str
         "arxiv" => extract_arxiv_id(trimmed).unwrap_or_else(|| trimmed.to_owned()),
         "doi" => normalize_doi(trimmed).unwrap_or_else(|| trimmed.to_owned()),
         "isbn" => normalize_isbn(trimmed).unwrap_or_else(|| trimmed.to_owned()),
+        "isrc" => normalize_isrc(trimmed).unwrap_or_else(|| trimmed.to_owned()),
+        "musicbrainz_recording" => {
+            normalize_musicbrainz_id(trimmed, "recording").unwrap_or_else(|| trimmed.to_owned())
+        }
+        "musicbrainz_release" => {
+            normalize_musicbrainz_id(trimmed, "release").unwrap_or_else(|| trimmed.to_owned())
+        }
+        "musicbrainz_artist" => {
+            normalize_musicbrainz_id(trimmed, "artist").unwrap_or_else(|| trimmed.to_owned())
+        }
         "hacker_news" => extract_hn_item_id(trimmed).unwrap_or_else(|| trimmed.to_owned()),
         _ => trimmed.to_owned(),
     }
@@ -143,6 +153,71 @@ fn normalize_imdb_identifier(raw: &str) -> String {
         }
     }
     raw.to_owned()
+}
+
+#[must_use]
+pub fn normalize_isrc(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_prefix = if trimmed.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("urn:isrc:")) {
+        &trimmed[9..]
+    } else if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("isrc:")) {
+        &trimmed[5..]
+    } else {
+        trimmed
+    };
+    let mut cleaned = String::with_capacity(12);
+    for ch in without_prefix.chars() {
+        if matches!(ch, '-' | ' ' | '\t') {
+            continue;
+        }
+        if !ch.is_ascii_alphanumeric() {
+            return None;
+        }
+        cleaned.push(ch.to_ascii_uppercase());
+    }
+    let bytes = cleaned.as_bytes();
+    if bytes.len() != 12 {
+        return None;
+    }
+    let valid = bytes[0..2].iter().all(u8::is_ascii_alphabetic)
+        && bytes[2..5].iter().all(u8::is_ascii_alphanumeric)
+        && bytes[5..12].iter().all(u8::is_ascii_digit);
+    valid.then_some(cleaned)
+}
+
+#[must_use]
+pub fn is_valid_musicbrainz_uuid(candidate: &str) -> bool {
+    let bytes = candidate.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(idx, b)| match idx {
+        8 | 13 | 18 | 23 => *b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
+#[must_use]
+pub fn normalize_musicbrainz_id(raw: &str, entity_segment: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if is_valid_musicbrainz_uuid(trimmed) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_end_matches('.');
+    if !host.eq_ignore_ascii_case("musicbrainz.org")
+        && !host.eq_ignore_ascii_case("www.musicbrainz.org")
+    {
+        return None;
+    }
+    let mut segments = parsed.path_segments()?.filter(|s| !s.is_empty());
+    let seg = segments.next()?;
+    let id = segments.next()?;
+    (seg.eq_ignore_ascii_case(entity_segment) && is_valid_musicbrainz_uuid(id))
+        .then(|| id.to_ascii_lowercase())
 }
 
 #[must_use]
@@ -259,6 +334,48 @@ mod tests {
         assert_eq!(
             normalize_wikipedia_identifier("https://en.wikipedia.org/wiki/Stalker_(1979_film)"),
             "Stalker_(1979_film)"
+        );
+    }
+
+    #[test]
+    fn test_normalize_isrc_and_musicbrainz_ids() {
+        assert_eq!(normalize_isrc("us-rc1-76-07839").as_deref(), Some("USRC17607839"));
+        assert_eq!(normalize_isrc("urn:isrc:GB-AYE-06-01690").as_deref(), Some("GBAYE0601690"));
+        assert_eq!(normalize_isrc("isrc:usre10400888").as_deref(), Some("USRE10400888"));
+        assert_eq!(normalize_isrc("123456789012"), None);
+        assert_eq!(normalize_isrc("USRC1760783"), None);
+        // Non-ASCII multi-byte UTF-8 inputs straddling byte offsets 5 and 9 must never panic
+        assert_eq!(normalize_isrc("äääää"), None);
+        assert_eq!(normalize_isrc("🔥USRC17607839"), None);
+
+        let mbid = "b635a685-b01c-41f1-b683-2a89c7f5d8e1";
+        assert_eq!(
+            normalize_musicbrainz_id("B635A685-B01C-41F1-B683-2A89C7F5D8E1", "recording")
+                .as_deref(),
+            Some(mbid)
+        );
+        assert_eq!(
+            normalize_musicbrainz_id(
+                "https://musicbrainz.org/recording/B635A685-B01C-41F1-B683-2A89C7F5D8E1/?foo=1",
+                "recording"
+            )
+            .as_deref(),
+            Some(mbid)
+        );
+        // Wrong entity segment or spoofed host must not match
+        assert_eq!(
+            normalize_musicbrainz_id(
+                "https://musicbrainz.org/release/B635A685-B01C-41F1-B683-2A89C7F5D8E1",
+                "recording"
+            ),
+            None
+        );
+        assert_eq!(
+            normalize_musicbrainz_id(
+                "https://evilmusicbrainz.org/recording/B635A685-B01C-41F1-B683-2A89C7F5D8E1",
+                "recording"
+            ),
+            None
         );
     }
 }

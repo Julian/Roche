@@ -11,6 +11,7 @@ mod generators;
 mod merge;
 mod models;
 mod rankings;
+mod song_dedup;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::float_cmp, clippy::too_many_lines)]
 mod tests;
@@ -36,6 +37,10 @@ pub use roche_core::{
         PREFERRED_IDENTIFIER_SCHEMES, choose_deterministic_entry_id, normalize_identifier_scheme,
         normalize_identifier_value, strip_album_edition_suffix,
     },
+};
+pub use song_dedup::{
+    SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
+    SongDedupSnapshot,
 };
 
 #[derive(Clone, Copy)]

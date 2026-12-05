@@ -10,7 +10,9 @@ use crate::{
     config::Config,
     db::{CatalogBatchInput, Db, DiaryKindFilter},
     domain::ConsumptionStatus,
-    service::CatalogService,
+    service::{
+        CatalogService, SongDedupMemberSummary, SongDeduplicationOptions, SongDeduplicationReport,
+    },
     util::terminal::sanitize_terminal_text,
 };
 
@@ -51,6 +53,12 @@ pub(super) async fn run_catalog_cmd(cfg: &Config, action: CatalogCommand) -> any
             };
             let report = crate::RocheServer::import_local_documents(cfg, &manifest, &opts).await?;
             print_import_docs_report(&report, enrich, json)
+        }
+        CatalogCommand::DeduplicateSongs { dry_run, offline, limit, json } => {
+            let db = crate::RocheServer::connect_db(cfg).await?;
+            let opts = SongDeduplicationOptions { dry_run, offline, limit };
+            let report = CatalogService::new(&db).deduplicate_songs(&opts).await?;
+            print_song_dedup_report(&report, json)
         }
     }
 }
@@ -175,6 +183,94 @@ fn print_import_docs_report(
             report.dois_detected, report.arxiv_ids_detected
         );
         println!("  Added to Want to Read: {}", report.added_to_want_to_read);
+    }
+    Ok(())
+}
+
+fn format_song_dedup_member(member: &SongDedupMemberSummary) -> String {
+    let artists = if member.artists.is_empty() {
+        String::new()
+    } else {
+        format!("{} — ", sanitize_terminal_text(&member.artists.join(", ")))
+    };
+    let year = member.release_year.map_or_else(String::new, |y| format!(" ({y})"));
+    let duration = member.duration_ms.map_or_else(String::new, |ms| {
+        let total_secs = ms / 1000;
+        format!(" [{}:{:02}]", total_secs / 60, total_secs % 60)
+    });
+    let spotify = if member.spotify_uris.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", sanitize_terminal_text(&member.spotify_uris.join(", ")))
+    };
+    format!("{artists}{}{year}{duration}{spotify}", sanitize_terminal_text(&member.title))
+}
+
+fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+    let suffix = match (report.dry_run, report.offline) {
+        (true, true) => " (dry run, offline — no changes written)",
+        (true, false) => " (dry run — no changes written)",
+        (false, true) => " (offline)",
+        (false, false) => "",
+    };
+    let id_label = if report.dry_run {
+        "Canonical IDs to persist:   "
+    } else {
+        "Canonical IDs persisted:    "
+    };
+    println!("Deduplicated catalog songs{suffix}:");
+    println!("  Songs scanned:              {}", report.songs_scanned);
+    println!(
+        "  Candidate groups processed: {} / {}",
+        report.candidate_groups_processed, report.candidate_groups_found
+    );
+    println!("  Canonical groups merged:    {}", report.groups_merged);
+    println!("  Duplicate songs folded:     {}", report.duplicates_folded);
+    println!("  {id_label}{}", report.identifiers_persisted);
+    println!("  Unresolved candidate groups: {}", report.unresolved_candidate_groups);
+    if report.lookup_errors > 0 {
+        println!(
+            "  Warning: {} upstream MusicBrainz/ListenBrainz lookup(s) failed after retries; re-run later to retry affected groups.",
+            report.lookup_errors
+        );
+    }
+
+    if !report.merged_groups.is_empty() {
+        println!();
+        for group in &report.merged_groups {
+            let proof = match (&group.canonical_mbid, group.shared_isrcs.first()) {
+                (Some(mbid), _) => format!("{} mbid={mbid}", group.match_reason.as_str()),
+                (None, Some(isrc)) => format!("{} isrc={isrc}", group.match_reason.as_str()),
+                (None, None) => group.match_reason.as_str().to_owned(),
+            };
+            println!("[{}]", sanitize_terminal_text(&proof));
+            println!("  Keep:  {}", format_song_dedup_member(&group.survivor));
+            for dup in &group.duplicates {
+                println!("  Merge: {}", format_song_dedup_member(dup));
+            }
+        }
+    }
+
+    if !report.unresolved_groups.is_empty() {
+        println!();
+        println!(
+            "Skipped {} candidate group(s) without canonical MusicBrainz/ISRC confirmation:",
+            report.unresolved_groups.len()
+        );
+        for group in report.unresolved_groups.iter().take(20) {
+            let names: Vec<String> = group.members.iter().map(format_song_dedup_member).collect();
+            println!("  - {}", names.join(" | "));
+        }
+        if report.unresolved_groups.len() > 20 {
+            println!(
+                "  ... and {} more (use --json to inspect all)",
+                report.unresolved_groups.len() - 20
+            );
+        }
     }
     Ok(())
 }

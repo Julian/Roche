@@ -347,6 +347,48 @@
       "raw_value": "0-262-03384-x",
       "expected_scheme": "isbn",
       "expected_value": "026203384X"
+    },
+    {
+      "kind": "song",
+      "scheme": "ISRC",
+      "raw_value": "us-rc1-76-07839",
+      "expected_scheme": "isrc",
+      "expected_value": "USRC17607839"
+    },
+    {
+      "kind": "song",
+      "scheme": "isrc",
+      "raw_value": "urn:isrc:GB-AYE-06-01690",
+      "expected_scheme": "isrc",
+      "expected_value": "GBAYE0601690"
+    },
+    {
+      "kind": "song",
+      "scheme": "isrc",
+      "raw_value": "🔥USRC17607839",
+      "expected_scheme": "isrc",
+      "expected_value": "🔥USRC17607839"
+    },
+    {
+      "kind": "song",
+      "scheme": "musicbrainz-recording",
+      "raw_value": "https://musicbrainz.org/recording/B635A685-B01C-41F1-B683-2A89C7F5D8E1/",
+      "expected_scheme": "musicbrainz_recording",
+      "expected_value": "b635a685-b01c-41f1-b683-2a89c7f5d8e1"
+    },
+    {
+      "kind": "song",
+      "scheme": "musicbrainz_recording",
+      "raw_value": "B635A685-B01C-41F1-B683-2A89C7F5D8E1",
+      "expected_scheme": "musicbrainz_recording",
+      "expected_value": "b635a685-b01c-41f1-b683-2a89c7f5d8e1"
+    },
+    {
+      "kind": "album",
+      "scheme": "musicbrainz_release",
+      "raw_value": "https://www.musicbrainz.org/release/11111111-2222-3333-4444-555555555555",
+      "expected_scheme": "musicbrainz_release",
+      "expected_value": "11111111-2222-3333-4444-555555555555"
     }
   ],
   "album_edition_stripping": [
