@@ -40,7 +40,7 @@ pub use roche_core::{
 };
 pub use song_dedup::{
     SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
-    SongDedupSnapshot,
+    SongDedupMetadataOp, SongDedupSnapshot,
 };
 
 #[derive(Clone, Copy)]

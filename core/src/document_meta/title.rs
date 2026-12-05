@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use url::Url;
 
 use super::identifiers::{looks_like_arxiv_token, strip_prefix_ignore_ascii_case};
-use crate::url_guard::decode_percent_utf8;
+use crate::{identity_norm::fold_latin_diacritics_lowercase, url_guard::decode_percent_utf8};
 
 /// Returns `true` when `title` is a URL, raw `.pdf` filename, or generated placeholder title
 /// rather than a real human-readable work title (so auto-discovery and CRDT sync may upgrade it).
@@ -104,56 +104,13 @@ pub(super) fn is_spurious_auxiliary_title(expected_title: &str, candidate_title:
     is_auxiliary_document_title(candidate_title) && !is_auxiliary_document_title(expected_title)
 }
 
-const fn is_combining_mark(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
-}
-
-const fn fold_latin_char(ch: char) -> &'static str {
-    match ch {
-        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
-        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
-        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
-        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ý' | 'ÿ' | 'ŷ' => "y",
-        'ś' | 'ŝ' | 'ş' | 'š' => "s",
-        'ź' | 'ż' | 'ž' => "z",
-        'ł' | 'ĺ' | 'ļ' | 'ľ' => "l",
-        'ř' | 'ŕ' | 'ŗ' => "r",
-        'ď' | 'đ' | 'ð' => "d",
-        'ť' | 'ţ' | 'ŧ' => "t",
-        'ğ' | 'ĝ' | 'ġ' | 'ģ' => "g",
-        'ß' => "ss",
-        'æ' => "ae",
-        'œ' => "oe",
-        _ => "",
-    }
-}
-
 pub(super) fn normalize_title_tokens(raw: &str) -> Vec<String> {
+    let folded = fold_latin_diacritics_lowercase(raw);
     let mut tokens = Vec::new();
     let mut cur = String::new();
-    for ch in raw.chars() {
-        if is_combining_mark(ch) {
-            // Strip NFD combining diacritics without splitting tokens (`Bo\u{0308}hme` -> `bohme`)
-        } else if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                let folded = fold_latin_char(lc);
-                if folded.is_empty() {
-                    cur.push(lc);
-                } else {
-                    cur.push_str(folded);
-                }
-            }
+    for ch in folded.chars() {
+        if ch.is_alphanumeric() {
+            cur.push(ch);
         } else if matches!(ch, '\'' | '\u{2019}' | '\u{2018}') {
             // Join contractions (`don't` -> `dont`, `developer's` -> `developers`)
         } else if !cur.is_empty() {

@@ -6,25 +6,31 @@ use std::{
     time::Duration,
 };
 
-use roche_core::identity_norm::{normalize_isrc, normalize_musicbrainz_id};
+use roche_core::identity_norm::{
+    normalize_identifier_scheme, normalize_isrc, normalize_musicbrainz_id,
+};
 use serde::Serialize;
 
 use super::CatalogService;
 use crate::{
     content::SafeHttpClient,
-    db::{SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp, SongDedupSnapshot},
+    db::{
+        EntryIdentifier, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
+        SongDedupMetadataOp, SongDedupSnapshot,
+    },
     service::{
         AppError,
         enrich::musicbrainz::{
             CanonicalFetchError, CanonicalJsonFetcher, CanonicalSongResolver,
             MUSICBRAINZ_USER_AGENT, SongLookupQuery, durations_compatible,
-            has_song_remaster_suffix, normalize_exact_song_key, normalize_song_candidate_key,
-            song_version_markers,
+            has_benign_edition_suffix, has_song_remaster_suffix, normalize_exact_song_key,
+            normalize_song_candidate_key, song_version_markers,
         },
     },
 };
 
 const DEDUP_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MERGE_CHAIN_HOPS: usize = 64;
 
 /// Options controlling [`CatalogService::deduplicate_songs`].
 #[derive(Debug, Clone, Default)]
@@ -39,13 +45,30 @@ pub struct SongDeduplicationOptions {
     pub offset: usize,
 }
 
+/// Outcome of processing one candidate duplicate song group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SongDedupGroupOutcome {
+    Merged {
+        reasons: Vec<SongMatchReason>,
+        groups_merged: usize,
+        duplicates_folded: usize,
+        unresolved_remaining: usize,
+    },
+    DistinctVersions,
+    AlreadyMerged,
+    Unresolved,
+}
+
 /// Progress update emitted while scanning and resolving candidate duplicate song groups.
 #[derive(Debug, Clone)]
 pub struct SongDedupProgress {
     pub songs_scanned: usize,
+    pub groups_found: usize,
+    pub offset: usize,
     pub groups_total: usize,
     pub groups_done: usize,
     pub current_label: Option<String>,
+    pub outcome: Option<SongDedupGroupOutcome>,
 }
 
 /// Canonical proof explaining why a group of songs was unified.
@@ -112,6 +135,7 @@ pub struct SongDeduplicationReport {
     pub groups_merged: usize,
     pub duplicates_folded: usize,
     pub identifiers_persisted: usize,
+    pub metadata_updated: usize,
     pub lookup_errors: usize,
     pub unresolved_candidate_groups: usize,
     pub merged_groups: Vec<SongMergedGroupReport>,
@@ -120,10 +144,22 @@ pub struct SongDeduplicationReport {
 
 struct PreparedSong {
     snapshot: SongDedupSnapshot,
+    persisted_duration_ms: Option<u64>,
+    persisted_release_year: Option<i32>,
     stored_mbids: BTreeSet<String>,
     stored_isrcs: BTreeSet<String>,
     spotify_uris: Vec<String>,
     version_markers: BTreeSet<&'static str>,
+}
+
+impl PreparedSong {
+    fn primary_spotify_uri(&self) -> Option<&str> {
+        self.snapshot
+            .preferred_spotify_uri
+            .as_deref()
+            .filter(|pref| self.spotify_uris.iter().any(|u| u == pref))
+            .or_else(|| self.spotify_uris.first().map(String::as_str))
+    }
 }
 
 struct ResolvedSongState {
@@ -131,6 +167,24 @@ struct ResolvedSongState {
     all_mbids: BTreeSet<String>,
     all_isrcs: BTreeSet<String>,
     used_remaster_hop: bool,
+}
+
+struct SpotifyBackfillDelta {
+    idx: usize,
+    duration_ms: Option<u64>,
+    release_year: Option<i32>,
+}
+
+#[derive(Default)]
+struct DedupRunState {
+    merged_idx_to_survivor: HashMap<usize, usize>,
+    merged_id_to_survivor: HashMap<String, String>,
+    groups_merged: usize,
+    duplicates_folded: usize,
+    identifiers_persisted: usize,
+    metadata_updated: usize,
+    merged_groups: Vec<SongMergedGroupReport>,
+    unresolved_group_indices: Vec<Vec<usize>>,
 }
 
 struct ConfirmedMergesOutput {
@@ -206,6 +260,8 @@ impl CatalogService<'_> {
         let snapshots = self.repo.load_live_songs_for_dedup().await?;
         let songs_scanned = snapshots.len();
         let mut prepared: Vec<PreparedSong> = snapshots.into_iter().map(prepare_song).collect();
+        let id_to_idx: HashMap<String, usize> =
+            prepared.iter().enumerate().map(|(i, s)| (s.snapshot.id.clone(), i)).collect();
 
         let candidate_groups = build_candidate_groups(&prepared);
         let candidate_groups_found = candidate_groups.len();
@@ -218,66 +274,49 @@ impl CatalogService<'_> {
 
         on_progress(SongDedupProgress {
             songs_scanned,
+            groups_found: candidate_groups_found,
+            offset: options.offset,
             groups_total: candidate_groups_processed,
             groups_done: 0,
             current_label: None,
+            outcome: None,
         });
 
-        let mut candidate_indices: Vec<usize> =
-            selected_groups.iter().flat_map(|g| g.iter().copied()).collect();
-        candidate_indices.sort_unstable();
-        candidate_indices.dedup();
+        let mut state = DedupRunState::default();
+        for (group_num, raw_group) in selected_groups.iter().enumerate() {
+            let live_group = resolve_live_group(raw_group, &state.merged_idx_to_survivor);
+            let outcome = self
+                .process_candidate_group(
+                    &mut prepared,
+                    &id_to_idx,
+                    &live_group,
+                    options,
+                    resolver.as_deref_mut(),
+                    &mut state,
+                )
+                .await?;
 
-        // Resolve candidate groups one by one (Spotify duration backfill when missing, Deezer fast
-        // pass first, MusicBrainz only when needed).
-        let (mut resolved_map, raw_new_idents) = resolve_candidate_groups(
-            &mut prepared,
-            &selected_groups,
-            songs_scanned,
-            options.offline,
-            resolver.as_deref_mut(),
-            on_progress,
-        )
-        .await;
+            let post_group = resolve_live_group(raw_group, &state.merged_idx_to_survivor);
+            let label = best_group_label(&prepared, &post_group);
+
+            on_progress(SongDedupProgress {
+                songs_scanned,
+                groups_found: candidate_groups_found,
+                offset: options.offset,
+                groups_total: candidate_groups_processed,
+                groups_done: group_num + 1,
+                current_label: label,
+                outcome: Some(outcome),
+            });
+        }
+
         let lookup_errors = resolver.as_ref().map_or(0, |r| r.lookup_errors());
-
-        // Also pull in any live song outside `candidate_indices` that already owns a resolved
-        // MBID or ISRC so cross-group/limit matches merge cleanly instead of silently colliding.
-        let confirmation_indices =
-            expand_with_existing_canonical_owners(&prepared, &candidate_indices, &mut resolved_map);
-
-        // Confirm merges across resolved candidate songs via canonical MBID/ISRC first, then
-        // (when online) fall back to exact artist + exact title + exact millisecond duration when
-        // upstream APIs neither confirmed nor contradicted the pair.
-        let confirmed = build_confirmed_merges(
+        sort_merged_groups(&mut state.merged_groups);
+        let unresolved_groups = build_final_unresolved_groups(
             &prepared,
-            &confirmation_indices,
-            &candidate_indices,
-            &resolved_map,
-            !options.offline,
+            &state.unresolved_group_indices,
+            &state.merged_idx_to_survivor,
         );
-
-        let canonical_identifiers = canonicalize_new_identifiers(
-            &prepared,
-            raw_new_idents,
-            &confirmed.merged_id_to_survivor,
-        );
-
-        let unresolved_groups = build_unresolved_groups(
-            &prepared,
-            &selected_groups,
-            &confirmed.merged_idx_to_survivor,
-            &resolved_map,
-        );
-
-        let plan = SongDedupApplyPlan { merges: confirmed.merge_ops, canonical_identifiers };
-        let (groups_merged, duplicates_folded, identifiers_persisted) = if options.dry_run {
-            let dups: usize = plan.merges.iter().map(|m| m.duplicate_ids.len()).sum();
-            (plan.merges.len(), dups, plan.canonical_identifiers.len())
-        } else {
-            let applied = self.repo.apply_song_dedup_plan(&plan).await?;
-            (applied.groups_merged, applied.duplicates_folded, applied.identifiers_persisted)
-        };
 
         Ok(SongDeduplicationReport {
             dry_run: options.dry_run,
@@ -286,14 +325,138 @@ impl CatalogService<'_> {
             offset: options.offset,
             candidate_groups_found,
             candidate_groups_processed,
-            groups_merged,
-            duplicates_folded,
-            identifiers_persisted,
+            groups_merged: state.groups_merged,
+            duplicates_folded: state.duplicates_folded,
+            identifiers_persisted: state.identifiers_persisted,
+            metadata_updated: state.metadata_updated,
             lookup_errors,
             unresolved_candidate_groups: unresolved_groups.len(),
-            merged_groups: confirmed.merged_groups,
+            merged_groups: state.merged_groups,
             unresolved_groups,
         })
+    }
+
+    async fn process_candidate_group<F: CanonicalJsonFetcher>(
+        &self,
+        prepared: &mut [PreparedSong],
+        id_to_idx: &HashMap<String, usize>,
+        live_group: &[usize],
+        options: &SongDeduplicationOptions,
+        mut resolver: Option<&mut CanonicalSongResolver<F>>,
+        state: &mut DedupRunState,
+    ) -> Result<SongDedupGroupOutcome, AppError> {
+        if live_group.len() < 2 {
+            return Ok(SongDedupGroupOutcome::AlreadyMerged);
+        }
+
+        let mut resolved_map = init_resolved_map(prepared, live_group);
+        let mut raw_new_idents: Vec<SongDedupIdentifierOp> = Vec::new();
+        let backfill_deltas = if !options.offline
+            && let Some(res) = resolver.as_deref_mut()
+        {
+            backfill_group_spotify_meta(prepared, live_group, res).await
+        } else {
+            Vec::new()
+        };
+
+        if !group_has_compatible_pair(prepared, live_group) {
+            let metadata_updates =
+                build_group_metadata_updates(prepared, &backfill_deltas, &HashMap::new());
+            let group_plan = SongDedupApplyPlan {
+                merges: Vec::new(),
+                canonical_identifiers: Vec::new(),
+                metadata_updates,
+            };
+            self.apply_or_count_group_plan(&group_plan, options.dry_run, state).await?;
+            apply_group_commit_to_memory(prepared, id_to_idx, state, &group_plan);
+            return Ok(SongDedupGroupOutcome::DistinctVersions);
+        }
+
+        if !options.offline
+            && let Some(res) = resolver
+        {
+            resolve_group_canonical_ids_online(
+                prepared,
+                live_group,
+                res,
+                &mut resolved_map,
+                &mut raw_new_idents,
+            )
+            .await;
+        }
+
+        let confirmation_indices = expand_with_existing_canonical_owners(
+            prepared,
+            live_group,
+            &state.merged_idx_to_survivor,
+            &mut resolved_map,
+        );
+        let confirmed = build_confirmed_merges(
+            prepared,
+            &confirmation_indices,
+            live_group,
+            &resolved_map,
+            !options.offline,
+        );
+        let canonical_identifiers = canonicalize_new_identifiers(
+            prepared,
+            &state.merged_idx_to_survivor,
+            raw_new_idents,
+            &confirmed.merged_id_to_survivor,
+        );
+        let metadata_updates = build_group_metadata_updates(
+            prepared,
+            &backfill_deltas,
+            &confirmed.merged_idx_to_survivor,
+        );
+
+        let group_plan = SongDedupApplyPlan {
+            merges: confirmed.merge_ops,
+            canonical_identifiers,
+            metadata_updates,
+        };
+        self.apply_or_count_group_plan(&group_plan, options.dry_run, state).await?;
+        apply_group_commit_to_memory(prepared, id_to_idx, state, &group_plan);
+
+        let remaining_live = resolve_live_group(live_group, &state.merged_idx_to_survivor);
+        let unresolved_remaining =
+            if remaining_live.len() >= 2 && group_has_compatible_pair(prepared, &remaining_live) {
+                let count = remaining_live.len();
+                state.unresolved_group_indices.push(remaining_live);
+                count
+            } else {
+                0
+            };
+
+        if let Some(outcome) = build_merged_outcome(&confirmed.merged_groups, unresolved_remaining)
+        {
+            state.merged_groups.extend(confirmed.merged_groups);
+            Ok(outcome)
+        } else {
+            Ok(SongDedupGroupOutcome::Unresolved)
+        }
+    }
+
+    async fn apply_or_count_group_plan(
+        &self,
+        plan: &SongDedupApplyPlan,
+        dry_run: bool,
+        state: &mut DedupRunState,
+    ) -> Result<(), AppError> {
+        if dry_run {
+            let dups: usize = plan.merges.iter().map(|m| m.duplicate_ids.len()).sum();
+            state.groups_merged += plan.merges.len();
+            state.duplicates_folded += dups;
+            state.identifiers_persisted += plan.canonical_identifiers.len();
+            state.metadata_updated += plan.metadata_updates.len();
+        } else {
+            let applied = self.repo.apply_song_dedup_plan(plan).await?;
+            state.groups_merged += applied.groups_merged;
+            state.duplicates_folded += applied.duplicates_folded;
+            state.identifiers_persisted += applied.identifiers_persisted;
+            state.metadata_updated += applied.metadata_updated;
+        }
+        Ok(())
     }
 }
 
@@ -309,95 +472,195 @@ impl CanonicalJsonFetcher for NoopFetcher {
     }
 }
 
-async fn resolve_candidate_groups<F: CanonicalJsonFetcher, P: FnMut(SongDedupProgress)>(
-    prepared: &mut [PreparedSong],
-    selected_groups: &[Vec<usize>],
-    songs_scanned: usize,
-    offline: bool,
-    mut resolver: Option<&mut CanonicalSongResolver<F>>,
-    on_progress: &mut P,
-) -> (HashMap<usize, ResolvedSongState>, Vec<SongDedupIdentifierOp>) {
-    let mut resolved_map: HashMap<usize, ResolvedSongState> = HashMap::new();
-    let mut new_ident_ops: Vec<SongDedupIdentifierOp> = Vec::new();
-    let groups_total = selected_groups.len();
+fn follow_idx(merged_idx_to_survivor: &HashMap<usize, usize>, mut idx: usize) -> usize {
+    for _ in 0..MAX_MERGE_CHAIN_HOPS {
+        let Some(&next) = merged_idx_to_survivor.get(&idx) else {
+            break;
+        };
+        if next == idx {
+            break;
+        }
+        idx = next;
+    }
+    idx
+}
 
-    for (group_num, group) in selected_groups.iter().enumerate() {
-        for &idx in group {
-            resolved_map.entry(idx).or_insert_with(|| {
-                let song = &prepared[idx];
+fn follow_id<'a>(merged_id_to_survivor: &'a HashMap<String, String>, mut id: &'a str) -> &'a str {
+    for _ in 0..MAX_MERGE_CHAIN_HOPS {
+        let Some(next) = merged_id_to_survivor.get(id) else {
+            break;
+        };
+        if next == id {
+            break;
+        }
+        id = next.as_str();
+    }
+    id
+}
+
+fn resolve_live_group(
+    group: &[usize],
+    merged_idx_to_survivor: &HashMap<usize, usize>,
+) -> Vec<usize> {
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut live: Vec<usize> = Vec::new();
+    for &idx in group {
+        let rep = follow_idx(merged_idx_to_survivor, idx);
+        if seen.insert(rep) {
+            live.push(rep);
+        }
+    }
+    live
+}
+
+fn format_group_label(song: &PreparedSong) -> String {
+    let s = &song.snapshot;
+    s.creators
+        .first()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .map_or_else(|| s.title.clone(), |artist| format!("{artist} — {}", s.title))
+}
+
+fn best_group_label(prepared: &[PreparedSong], indices: &[usize]) -> Option<String> {
+    indices
+        .iter()
+        .copied()
+        .min_by(|&a, &b| survivor_sort_key(&prepared[a]).cmp(&survivor_sort_key(&prepared[b])))
+        .map(|idx| format_group_label(&prepared[idx]))
+}
+
+fn build_merged_outcome(
+    merged_groups: &[SongMergedGroupReport],
+    unresolved_remaining: usize,
+) -> Option<SongDedupGroupOutcome> {
+    if merged_groups.is_empty() {
+        return None;
+    }
+    let mut reasons: Vec<SongMatchReason> = Vec::new();
+    let mut duplicates_folded = 0usize;
+    for group in merged_groups {
+        if !reasons.contains(&group.match_reason) {
+            reasons.push(group.match_reason);
+        }
+        duplicates_folded += group.duplicates.len();
+    }
+    Some(SongDedupGroupOutcome::Merged {
+        reasons,
+        groups_merged: merged_groups.len(),
+        duplicates_folded,
+        unresolved_remaining,
+    })
+}
+
+fn build_final_unresolved_groups(
+    prepared: &[PreparedSong],
+    unresolved_group_indices: &[Vec<usize>],
+    merged_idx_to_survivor: &HashMap<usize, usize>,
+) -> Vec<SongUnresolvedGroupReport> {
+    let mut seen_groups: HashSet<Vec<usize>> = HashSet::new();
+    let mut reports: Vec<SongUnresolvedGroupReport> = Vec::new();
+    for group in unresolved_group_indices {
+        let live = resolve_live_group(group, merged_idx_to_survivor);
+        if live.len() < 2 || !group_has_compatible_pair(prepared, &live) {
+            continue;
+        }
+        let mut dedup_key = live.clone();
+        dedup_key.sort_unstable();
+        if !seen_groups.insert(dedup_key) {
+            continue;
+        }
+        reports.push(SongUnresolvedGroupReport {
+            members: live.into_iter().map(|idx| summarize_member(&prepared[idx], None)).collect(),
+        });
+    }
+    reports
+}
+
+fn init_resolved_map(
+    prepared: &[PreparedSong],
+    live_group: &[usize],
+) -> HashMap<usize, ResolvedSongState> {
+    live_group
+        .iter()
+        .map(|&idx| {
+            let song = &prepared[idx];
+            (
+                idx,
                 ResolvedSongState {
                     canonical_mbid: song.stored_mbids.iter().next().cloned(),
                     all_mbids: song.stored_mbids.clone(),
                     all_isrcs: song.stored_isrcs.clone(),
                     used_remaster_hop: false,
-                }
-            });
-        }
+                },
+            )
+        })
+        .collect()
+}
 
-        if !offline && let Some(res) = resolver.as_deref_mut() {
-            resolve_one_group_online(prepared, group, res, &mut resolved_map, &mut new_ident_ops)
-                .await;
-        }
-
-        let label = group.first().map(|&idx| {
-            let s = &prepared[idx].snapshot;
-            match s.creators.first() {
-                Some(artist) if !artist.is_empty() => format!("{artist} — {}", s.title),
-                _ => s.title.clone(),
-            }
-        });
-        on_progress(SongDedupProgress {
-            songs_scanned,
-            groups_total,
-            groups_done: group_num + 1,
-            current_label: label,
-        });
-    }
-
-    (resolved_map, new_ident_ops)
+fn sort_merged_groups(merged_groups: &mut [SongMergedGroupReport]) {
+    merged_groups.sort_by(|a, b| {
+        let ka = (
+            a.survivor.artists.first().map_or_default(|s| s.to_lowercase()),
+            a.survivor.title.to_lowercase(),
+            a.survivor.id.as_str(),
+        );
+        let kb = (
+            b.survivor.artists.first().map_or_default(|s| s.to_lowercase()),
+            b.survivor.title.to_lowercase(),
+            b.survivor.id.as_str(),
+        );
+        ka.cmp(&kb)
+    });
 }
 
 async fn backfill_group_spotify_meta<F: CanonicalJsonFetcher>(
     prepared: &mut [PreparedSong],
     group: &[usize],
     resolver: &mut CanonicalSongResolver<F>,
-) {
+) -> Vec<SpotifyBackfillDelta> {
+    let mut deltas = Vec::new();
     for &idx in group {
         let needs_meta = prepared[idx].snapshot.duration_ms.is_none()
             || prepared[idx].snapshot.release_year.is_none();
-        let chosen_uri = prepared[idx]
-            .snapshot
-            .preferred_spotify_uri
-            .as_deref()
-            .filter(|pref| prepared[idx].spotify_uris.iter().any(|u| u == pref))
-            .or_else(|| prepared[idx].spotify_uris.first().map(String::as_str))
-            .map(ToOwned::to_owned);
+        let chosen_uri = prepared[idx].primary_spotify_uri().map(ToOwned::to_owned);
         if needs_meta
             && let Some(uri) = chosen_uri
             && let Some(meta) = resolver.fetch_spotify_track_meta(&uri).await
         {
-            if prepared[idx].snapshot.duration_ms.is_none() {
-                prepared[idx].snapshot.duration_ms = meta.duration_ms;
+            let mut newly_filled_duration_ms = None;
+            let mut newly_filled_release_year = None;
+            if prepared[idx].snapshot.duration_ms.is_none()
+                && let Some(ms) = meta.duration_ms.filter(|&ms| ms > 0)
+            {
+                prepared[idx].snapshot.duration_ms = Some(ms);
+                newly_filled_duration_ms = Some(ms);
             }
-            if prepared[idx].snapshot.release_year.is_none() {
-                prepared[idx].snapshot.release_year = meta.release_year;
+            if prepared[idx].snapshot.release_year.is_none()
+                && let Some(yr) = meta.release_year.filter(|yr| (1900..=2100).contains(yr))
+            {
+                prepared[idx].snapshot.release_year = Some(yr);
+                newly_filled_release_year = Some(yr);
+            }
+            if newly_filled_duration_ms.is_some() || newly_filled_release_year.is_some() {
+                deltas.push(SpotifyBackfillDelta {
+                    idx,
+                    duration_ms: newly_filled_duration_ms,
+                    release_year: newly_filled_release_year,
+                });
             }
         }
     }
+    deltas
 }
 
-async fn resolve_one_group_online<F: CanonicalJsonFetcher>(
-    prepared: &mut [PreparedSong],
+async fn resolve_group_canonical_ids_online<F: CanonicalJsonFetcher>(
+    prepared: &[PreparedSong],
     group: &[usize],
     resolver: &mut CanonicalSongResolver<F>,
     resolved_map: &mut HashMap<usize, ResolvedSongState>,
     new_ident_ops: &mut Vec<SongDedupIdentifierOp>,
 ) {
-    backfill_group_spotify_meta(prepared, group, resolver).await;
-    if !group_has_compatible_pair(prepared, group) {
-        return;
-    }
-
     // Fast pass: check if all members already share a stored canonical MBID or ISRC.
     if group_already_unified_by_canonical_id(group, resolved_map) {
         return;
@@ -520,11 +783,15 @@ fn group_already_unified_by_canonical_id(
 fn expand_with_existing_canonical_owners(
     prepared: &[PreparedSong],
     candidate_indices: &[usize],
+    merged_idx_to_survivor: &HashMap<usize, usize>,
     resolved_map: &mut HashMap<usize, ResolvedSongState>,
 ) -> Vec<usize> {
     let mut mbid_owners: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut isrc_owners: HashMap<&str, Vec<usize>> = HashMap::new();
     for (idx, song) in prepared.iter().enumerate() {
+        if merged_idx_to_survivor.contains_key(&idx) {
+            continue;
+        }
         for mbid in &song.stored_mbids {
             mbid_owners.entry(mbid.as_str()).or_default().push(idx);
         }
@@ -577,32 +844,29 @@ fn expand_with_existing_canonical_owners(
 
 fn canonicalize_new_identifiers(
     prepared: &[PreparedSong],
+    prior_merged_idx_to_survivor: &HashMap<usize, usize>,
     raw_ops: Vec<SongDedupIdentifierOp>,
-    merged_id_to_survivor: &HashMap<String, String>,
+    group_merged_id_to_survivor: &HashMap<String, String>,
 ) -> Vec<SongDedupIdentifierOp> {
-    let mut existing_owners: HashMap<(String, String), String> = HashMap::new();
-    for song in prepared {
-        let live_owner =
-            merged_id_to_survivor.get(&song.snapshot.id).unwrap_or(&song.snapshot.id).clone();
+    let mut existing_owners: HashSet<(String, String)> = HashSet::new();
+    for (idx, song) in prepared.iter().enumerate() {
+        if prior_merged_idx_to_survivor.contains_key(&idx) {
+            continue;
+        }
         for ident in &song.snapshot.identifiers {
-            existing_owners
-                .entry((ident.scheme.clone(), ident.value.clone()))
-                .or_insert_with(|| live_owner.clone());
+            existing_owners.insert((ident.scheme.clone(), ident.value.clone()));
         }
     }
 
-    let mut planned_claims: HashMap<(String, String), String> = HashMap::new();
+    let mut planned_claims: HashSet<(String, String)> = HashSet::new();
     let mut deduped: Vec<SongDedupIdentifierOp> = Vec::new();
     for op in raw_ops {
-        let target_id = merged_id_to_survivor.get(&op.entry_id).unwrap_or(&op.entry_id).clone();
+        let target_id =
+            group_merged_id_to_survivor.get(&op.entry_id).unwrap_or(&op.entry_id).clone();
         let key = (op.scheme.clone(), op.value.clone());
-        if existing_owners.contains_key(&key) {
+        if existing_owners.contains(&key) || !planned_claims.insert(key) {
             continue;
         }
-        if planned_claims.contains_key(&key) {
-            continue;
-        }
-        planned_claims.insert(key, target_id.clone());
         deduped.push(SongDedupIdentifierOp {
             entry_id: target_id,
             scheme: op.scheme,
@@ -612,32 +876,203 @@ fn canonicalize_new_identifiers(
     deduped
 }
 
-fn build_unresolved_groups(
+fn build_group_metadata_updates(
     prepared: &[PreparedSong],
-    selected_groups: &[Vec<usize>],
+    deltas: &[SpotifyBackfillDelta],
     merged_idx_to_survivor: &HashMap<usize, usize>,
-    resolved_map: &HashMap<usize, ResolvedSongState>,
-) -> Vec<SongUnresolvedGroupReport> {
-    let mut unresolved_groups: Vec<SongUnresolvedGroupReport> = Vec::new();
-    for group in selected_groups {
-        let mut seen_reps: HashSet<usize> = HashSet::new();
-        let mut live_reps: Vec<usize> = Vec::new();
-        for &idx in group {
-            let rep = merged_idx_to_survivor.get(&idx).copied().unwrap_or(idx);
-            if seen_reps.insert(rep) {
-                live_reps.push(rep);
-            }
+) -> Vec<SongDedupMetadataOp> {
+    let mut order: Vec<usize> = Vec::new();
+    let mut by_idx: HashMap<usize, (Option<u64>, Option<i32>)> = HashMap::new();
+
+    for delta in deltas {
+        if merged_idx_to_survivor.contains_key(&delta.idx) {
+            continue;
         }
-        if live_reps.len() >= 2 && group_has_compatible_pair(prepared, &live_reps) {
-            unresolved_groups.push(SongUnresolvedGroupReport {
-                members: live_reps
-                    .into_iter()
-                    .map(|idx| summarize_member(&prepared[idx], resolved_map.get(&idx)))
-                    .collect(),
-            });
+        let song = &prepared[delta.idx];
+        let duration_ms =
+            delta.duration_ms.filter(|&ms| ms > 0 && song.persisted_duration_ms.is_none());
+        let release_year = delta
+            .release_year
+            .filter(|yr| (1900..=2100).contains(yr) && song.persisted_release_year.is_none());
+        if duration_ms.is_none() && release_year.is_none() {
+            continue;
+        }
+        let entry = by_idx.entry(delta.idx).or_insert_with(|| {
+            order.push(delta.idx);
+            (None, None)
+        });
+        if entry.0.is_none() {
+            entry.0 = duration_ms;
+        }
+        if entry.1.is_none() {
+            entry.1 = release_year;
         }
     }
-    unresolved_groups
+
+    for delta in deltas {
+        let Some(&survivor_idx) = merged_idx_to_survivor.get(&delta.idx) else {
+            continue;
+        };
+        let Some(dup_duration_ms) = delta.duration_ms.filter(|&ms| ms > 0) else {
+            continue;
+        };
+        if prepared[survivor_idx].persisted_duration_ms.is_some() {
+            continue;
+        }
+        let entry = by_idx.entry(survivor_idx).or_insert_with(|| {
+            order.push(survivor_idx);
+            (None, None)
+        });
+        if entry.0.is_none() {
+            entry.0 = Some(dup_duration_ms);
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|idx| {
+            let (duration_ms, release_year) = by_idx.remove(&idx)?;
+            (duration_ms.is_some() || release_year.is_some()).then(|| SongDedupMetadataOp {
+                entry_id: prepared[idx].snapshot.id.clone(),
+                duration_ms,
+                release_year,
+            })
+        })
+        .collect()
+}
+
+fn apply_group_commit_to_memory(
+    prepared: &mut [PreparedSong],
+    id_to_idx: &HashMap<String, usize>,
+    state: &mut DedupRunState,
+    plan: &SongDedupApplyPlan,
+) {
+    for meta in &plan.metadata_updates {
+        let target_id = follow_id(&state.merged_id_to_survivor, &meta.entry_id);
+        let Some(&target_idx) = id_to_idx.get(target_id) else {
+            continue;
+        };
+        let target = &mut prepared[target_idx];
+        if target.persisted_duration_ms.is_none()
+            && let Some(ms) = meta.duration_ms.filter(|&ms| ms > 0)
+        {
+            target.persisted_duration_ms = Some(ms);
+            if target.snapshot.duration_ms.is_none() {
+                target.snapshot.duration_ms = Some(ms);
+            }
+        }
+        if target.persisted_release_year.is_none()
+            && let Some(yr) = meta.release_year.filter(|yr| (1900..=2100).contains(yr))
+        {
+            target.persisted_release_year = Some(yr);
+            if target.snapshot.release_year.is_none() {
+                target.snapshot.release_year = Some(yr);
+            }
+        }
+    }
+
+    for op in &plan.merges {
+        let Some(&survivor_idx) = id_to_idx.get(&op.canonical_id) else {
+            continue;
+        };
+        for dup_id in &op.duplicate_ids {
+            let Some(&dup_idx) = id_to_idx.get(dup_id) else {
+                continue;
+            };
+            if dup_idx == survivor_idx {
+                continue;
+            }
+            state.merged_idx_to_survivor.insert(dup_idx, survivor_idx);
+            state.merged_id_to_survivor.insert(dup_id.clone(), op.canonical_id.clone());
+            fold_prepared_duplicate_in_memory(prepared, dup_idx, survivor_idx);
+        }
+        if let Some(ref pref) = op.preferred_spotify_uri {
+            prepared[survivor_idx].snapshot.preferred_spotify_uri = Some(pref.clone());
+        }
+    }
+
+    for ident in &plan.canonical_identifiers {
+        let target_id = follow_id(&state.merged_id_to_survivor, &ident.entry_id);
+        let Some(&target_idx) = id_to_idx.get(target_id) else {
+            continue;
+        };
+        let target = &mut prepared[target_idx];
+        if !target
+            .snapshot
+            .identifiers
+            .iter()
+            .any(|e| e.scheme == ident.scheme && e.value == ident.value)
+        {
+            target
+                .snapshot
+                .identifiers
+                .push(EntryIdentifier { scheme: ident.scheme.clone(), value: ident.value.clone() });
+        }
+        match ident.scheme.as_str() {
+            "musicbrainz_recording" => {
+                if let Some(norm) = normalize_musicbrainz_id(&ident.value, "recording") {
+                    target.stored_mbids.insert(norm);
+                }
+            }
+            "isrc" => {
+                if let Some(norm) = normalize_isrc(&ident.value) {
+                    target.stored_isrcs.insert(norm);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn fold_prepared_duplicate_in_memory(
+    prepared: &mut [PreparedSong],
+    dup_idx: usize,
+    survivor_idx: usize,
+) {
+    let dup_mbids = prepared[dup_idx].stored_mbids.clone();
+    let dup_isrcs = prepared[dup_idx].stored_isrcs.clone();
+    let dup_spotify_uris = prepared[dup_idx].spotify_uris.clone();
+    let dup_album_titles = prepared[dup_idx].snapshot.album_titles.clone();
+    let dup_identifiers = prepared[dup_idx].snapshot.identifiers.clone();
+    let dup_play_count = prepared[dup_idx].snapshot.play_count;
+    let dup_activity_count = prepared[dup_idx].snapshot.activity_count;
+    let dup_persisted_duration_ms = prepared[dup_idx].persisted_duration_ms;
+    let dup_persisted_release_year = prepared[dup_idx].persisted_release_year;
+
+    let survivor = &mut prepared[survivor_idx];
+    survivor.stored_mbids.extend(dup_mbids);
+    survivor.stored_isrcs.extend(dup_isrcs);
+    survivor.spotify_uris.extend(dup_spotify_uris);
+    survivor.spotify_uris.sort();
+    survivor.spotify_uris.dedup();
+    survivor.snapshot.album_titles.extend(dup_album_titles);
+    survivor.snapshot.album_titles.sort();
+    survivor.snapshot.album_titles.dedup();
+    for ident in dup_identifiers {
+        if !survivor
+            .snapshot
+            .identifiers
+            .iter()
+            .any(|e| e.scheme == ident.scheme && e.value == ident.value)
+        {
+            survivor.snapshot.identifiers.push(ident);
+        }
+    }
+    survivor.snapshot.play_count = survivor.snapshot.play_count.saturating_add(dup_play_count);
+    survivor.snapshot.activity_count =
+        survivor.snapshot.activity_count.saturating_add(dup_activity_count);
+    if survivor.persisted_duration_ms.is_none() {
+        survivor.persisted_duration_ms = dup_persisted_duration_ms;
+    }
+    if survivor.snapshot.duration_ms.is_none() {
+        survivor.snapshot.duration_ms = dup_persisted_duration_ms;
+    }
+    if survivor.persisted_release_year.is_none() {
+        survivor.persisted_release_year = dup_persisted_release_year;
+    }
+    if survivor.snapshot.release_year.is_none() {
+        survivor.snapshot.release_year = dup_persisted_release_year;
+    }
 }
 
 fn prepare_song(snapshot: SongDedupSnapshot) -> PreparedSong {
@@ -646,7 +1081,7 @@ fn prepare_song(snapshot: SongDedupSnapshot) -> PreparedSong {
     let mut spotify_uris = Vec::new();
 
     for ident in &snapshot.identifiers {
-        let scheme = ident.scheme.trim().to_ascii_lowercase().replace('-', "_");
+        let scheme = normalize_identifier_scheme(&ident.scheme);
         match scheme.as_str() {
             "musicbrainz_recording" => {
                 if let Some(norm) = normalize_musicbrainz_id(&ident.value, "recording") {
@@ -667,8 +1102,18 @@ fn prepare_song(snapshot: SongDedupSnapshot) -> PreparedSong {
     spotify_uris.sort();
     spotify_uris.dedup();
     let version_markers = song_version_markers(&snapshot.title, None);
+    let persisted_duration_ms = snapshot.duration_ms;
+    let persisted_release_year = snapshot.release_year;
 
-    PreparedSong { snapshot, stored_mbids, stored_isrcs, spotify_uris, version_markers }
+    PreparedSong {
+        snapshot,
+        persisted_duration_ms,
+        persisted_release_year,
+        stored_mbids,
+        stored_isrcs,
+        spotify_uris,
+        version_markers,
+    }
 }
 
 fn build_candidate_groups(songs: &[PreparedSong]) -> Vec<Vec<usize>> {
@@ -807,7 +1252,7 @@ fn build_confirmed_merges(
             classify_group_match(&members, songs, resolved_map);
         let preferred_spotify_uri = pick_most_played_spotify_uri(&members, survivor_idx, songs);
 
-        for &idx in &members {
+        for &idx in dup_indices {
             idx_to_survivor.insert(idx, survivor_idx);
             entry_id_to_survivor.insert(songs[idx].snapshot.id.clone(), survivor_id.clone());
         }
@@ -830,20 +1275,6 @@ fn build_confirmed_merges(
                 .collect(),
         });
     }
-
-    merged_groups.sort_by(|a, b| {
-        let ka = (
-            a.survivor.artists.first().map_or_default(|s| s.to_lowercase()),
-            a.survivor.title.to_lowercase(),
-            a.survivor.id.as_str(),
-        );
-        let kb = (
-            b.survivor.artists.first().map_or_default(|s| s.to_lowercase()),
-            b.survivor.title.to_lowercase(),
-            b.survivor.id.as_str(),
-        );
-        ka.cmp(&kb)
-    });
 
     ConfirmedMergesOutput {
         merged_groups,
@@ -1111,12 +1542,7 @@ fn pick_most_played_spotify_uri(
         .iter()
         .filter_map(|&idx| {
             let song = &songs[idx];
-            let uri = song
-                .snapshot
-                .preferred_spotify_uri
-                .as_deref()
-                .filter(|pref| song.spotify_uris.iter().any(|u| u == pref))
-                .or_else(|| song.spotify_uris.first().map(String::as_str))?;
+            let uri = song.primary_spotify_uri()?;
             Some((
                 Reverse(song.snapshot.play_count),
                 Reverse(song.snapshot.activity_count),
@@ -1128,11 +1554,16 @@ fn pick_most_played_spotify_uri(
         .map(|(_, _, _, uri)| uri.to_owned())
 }
 
-fn survivor_sort_key(song: &PreparedSong) -> (bool, i32, Reverse<usize>, &str) {
+fn survivor_sort_key(
+    song: &PreparedSong,
+) -> (bool, i32, bool, bool, Reverse<usize>, Reverse<usize>, &str) {
     (
         has_song_remaster_suffix(&song.snapshot.title),
         song.snapshot.release_year.unwrap_or(i32::MAX),
+        has_benign_edition_suffix(&song.snapshot.title),
+        song.snapshot.album_titles.is_empty(),
         Reverse(song.snapshot.activity_count),
+        Reverse(song.snapshot.play_count),
         song.snapshot.id.as_str(),
     )
 }
@@ -1188,6 +1619,37 @@ mod tests {
                 self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
             Box::pin(async move { res })
         }
+    }
+
+    struct TrackingFetcher {
+        responses: HashMap<String, String>,
+        requested: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl CanonicalJsonFetcher for TrackingFetcher {
+        fn fetch_json_text<'a>(
+            &'a self,
+            url: &'a Url,
+            _max_bytes: usize,
+        ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
+        {
+            self.requested.lock().expect("lock").push(url.as_str().to_owned());
+            let res =
+                self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
+            Box::pin(async move { res })
+        }
+    }
+
+    fn spotify_embed_html(duration_ms: u64, release_iso: &str) -> String {
+        format!(
+            r#"<script id="__NEXT_DATA__">{{"props":{{"pageProps":{{"state":{{"data":{{"entity":{{"duration":{duration_ms},"releaseDate":{{"isoString":"{release_iso}"}}}}}}}}}}}}}}</script>"#
+        )
+    }
+
+    fn deezer_search_url(query: &str) -> String {
+        let mut url = Url::parse("https://api.deezer.com/search").expect("deezer url");
+        url.query_pairs_mut().append_pair("q", query).append_pair("limit", "15");
+        url.into()
     }
 
     async fn insert_song(
@@ -1729,25 +2191,6 @@ mod tests {
 
     #[tokio::test]
     async fn spotify_embed_backfill_disqualifies_unmarked_radio_edit_and_skips_unresolved() {
-        struct TrackingFetcher {
-            responses: HashMap<String, String>,
-            requested: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        }
-
-        impl CanonicalJsonFetcher for TrackingFetcher {
-            fn fetch_json_text<'a>(
-                &'a self,
-                url: &'a Url,
-                _max_bytes: usize,
-            ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
-            {
-                self.requested.lock().expect("lock").push(url.as_str().to_owned());
-                let res =
-                    self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
-                Box::pin(async move { res })
-            }
-        }
-
         let db = Db::connect("sqlite::memory:").await.expect("memory db");
         insert_song(
             &db,
@@ -1999,5 +2442,960 @@ mod tests {
         for id in &ambig_ids {
             assert_eq!(db.catalog().get_entry(id).await.expect("get").expect("exists").id, *id);
         }
+    }
+
+    async fn seed_incremental_commit_catalog(
+        db: &Db,
+    ) -> ((String, String), (String, String), HashMap<String, String>) {
+        let a_orig = insert_song(
+            db,
+            "First Song",
+            "Alpha Band",
+            Some(2005),
+            None,
+            spotify_ident("spotify:track:inca00000001"),
+        )
+        .await;
+        let a_dup = insert_song(
+            db,
+            "First Song - Remastered 2015",
+            "Alpha Band",
+            Some(2015),
+            None,
+            spotify_ident("spotify:track:inca00000002"),
+        )
+        .await;
+        let b_orig = insert_song(
+            db,
+            "Second Song",
+            "Beta Band",
+            Some(2006),
+            Some(210_000),
+            spotify_ident("spotify:track:incb00000001"),
+        )
+        .await;
+        let b_dup = insert_song(
+            db,
+            "Second Song - 2016 Remaster",
+            "Beta Band",
+            Some(2016),
+            Some(210_000),
+            spotify_ident("spotify:track:incb00000002"),
+        )
+        .await;
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://open.spotify.com/embed/track/inca00000001".to_owned(),
+            spotify_embed_html(200_000, "2005-03-01T00:00:00Z"),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/inca00000002".to_owned(),
+            spotify_embed_html(200_000, "2015-03-01T00:00:00Z"),
+        );
+        responses.insert(
+            deezer_search_url("Alpha Band First Song"),
+            r#"{"data":[{"title":"First Song","isrc":"USINC0500001","duration":200,"artist":{"name":"Alpha Band"},"album":{"title":"Alpha"}}]}"#.to_owned(),
+        );
+        responses.insert(
+            deezer_search_url("Beta Band Second Song"),
+            r#"{"data":[{"title":"Second Song","isrc":"USINC0600002","duration":210,"artist":{"name":"Beta Band"},"album":{"title":"Beta"}}]}"#.to_owned(),
+        );
+        ((a_orig, a_dup), (b_orig, b_dup), responses)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn incremental_per_group_commit_persists_before_next_group_and_matches_dry_run() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let ((a_orig, a_dup), (b_orig, b_dup), responses) =
+            seed_incremental_commit_catalog(&db).await;
+
+        let svc = CatalogService::new(&db);
+        let mut dry_resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses: responses.clone() },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let dry_report = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions { dry_run: true, ..Default::default() },
+                Some(&mut dry_resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("dry run");
+        assert_eq!(dry_report.groups_merged, 2);
+        assert_eq!(dry_report.duplicates_folded, 2);
+        assert_eq!(dry_report.identifiers_persisted, 2);
+        assert_eq!(dry_report.metadata_updated, 1);
+        assert_eq!(db.catalog().load_live_songs_for_dedup().await.expect("live").len(), 4);
+
+        let mut live_resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let mut verified_after_group_1 = false;
+        let handle = tokio::runtime::Handle::current();
+        let live_report = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut live_resolver),
+                &mut |progress| {
+                    if progress.groups_done == 1 {
+                        let (a_resolved, b_resolved, live_cnt) =
+                            tokio::task::block_in_place(|| {
+                                handle.block_on(async {
+                                    let a_res = db
+                                        .catalog()
+                                        .get_entry(&a_dup)
+                                        .await
+                                        .expect("get a")
+                                        .expect("a")
+                                        .id;
+                                    let b_res = db
+                                        .catalog()
+                                        .get_entry(&b_dup)
+                                        .await
+                                        .expect("get b")
+                                        .expect("b")
+                                        .id;
+                                    let cnt = db
+                                        .catalog()
+                                        .load_live_songs_for_dedup()
+                                        .await
+                                        .expect("live")
+                                        .len();
+                                    (a_res, b_res, cnt)
+                                })
+                            });
+                        // Group 1 must ALREADY be committed in SQLite before Group 2 runs!
+                        assert_eq!(a_resolved, a_orig);
+                        assert_eq!(b_resolved, b_dup);
+                        assert_eq!(live_cnt, 3);
+                        verified_after_group_1 = true;
+                    }
+                },
+            )
+            .await
+            .expect("live run");
+
+        assert!(verified_after_group_1);
+        assert_eq!(live_report.groups_merged, dry_report.groups_merged);
+        assert_eq!(live_report.duplicates_folded, dry_report.duplicates_folded);
+        assert_eq!(live_report.identifiers_persisted, dry_report.identifiers_persisted);
+        assert_eq!(live_report.metadata_updated, dry_report.metadata_updated);
+        assert_eq!(db.catalog().get_entry(&b_dup).await.expect("get b").expect("b").id, b_orig);
+    }
+
+    async fn seed_spotify_metadata_persistence_catalog(
+        db: &Db,
+    ) -> ([String; 4], HashMap<String, String>) {
+        let merged_a = insert_song(
+            db,
+            "Golden Hour",
+            "Alpha Duo",
+            None,
+            None,
+            spotify_ident("spotify:track:metamergea01"),
+        )
+        .await;
+        let merged_b = insert_song(
+            db,
+            "Golden Hour - 2020 Remaster",
+            "Alpha Duo",
+            None,
+            None,
+            spotify_ident("spotify:track:metamergeb02"),
+        )
+        .await;
+        let album_cut = insert_song(
+            db,
+            "Midnight City",
+            "M83",
+            None,
+            None,
+            spotify_ident("spotify:track:metaalbumc01"),
+        )
+        .await;
+        let radio_edit = insert_song(
+            db,
+            "Midnight City",
+            "M83",
+            None,
+            None,
+            spotify_ident("spotify:track:metaradioe02"),
+        )
+        .await;
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://open.spotify.com/embed/track/metamergea01".to_owned(),
+            spotify_embed_html(240_000, "2015-06-01T00:00:00Z"),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/metamergeb02".to_owned(),
+            spotify_embed_html(240_000, "2020-06-01T00:00:00Z"),
+        );
+        responses.insert(
+            deezer_search_url("Alpha Duo Golden Hour"),
+            r#"{"data":[{"title":"Golden Hour","isrc":"USMET1500001","duration":240,"artist":{"name":"Alpha Duo"},"album":{"title":"Sunset"}}]}"#.to_owned(),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/metaalbumc01".to_owned(),
+            spotify_embed_html(243_000, "2011-10-18T00:00:00Z"),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/metaradioe02".to_owned(),
+            spotify_embed_html(155_000, "2011-10-18T00:00:00Z"),
+        );
+        ([merged_a, merged_b, album_cut, radio_edit], responses)
+    }
+
+    #[tokio::test]
+    async fn persisted_spotify_metadata_eliminates_refetches_on_second_pass() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let ([merged_a, merged_b, album_cut, radio_edit], responses) =
+            seed_spotify_metadata_persistence_catalog(&db).await;
+
+        let run1_urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut resolver1 = CanonicalSongResolver::with_timing(
+            TrackingFetcher {
+                responses: responses.clone(),
+                requested: std::sync::Arc::clone(&run1_urls),
+            },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let svc = CatalogService::new(&db);
+        let run1 = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver1),
+                &mut |_| {},
+            )
+            .await
+            .expect("run 1");
+        assert_eq!(run1.groups_merged, 1);
+        assert_eq!(run1.duplicates_folded, 1);
+        assert_eq!(run1.metadata_updated, 3);
+        assert_eq!(run1.unresolved_candidate_groups, 0);
+        assert!(!run1_urls.lock().expect("lock").is_empty());
+
+        let snapshots = db.catalog().load_live_songs_for_dedup().await.expect("live snapshots");
+        let by_id: HashMap<&str, &SongDedupSnapshot> =
+            snapshots.iter().map(|s| (s.id.as_str(), s)).collect();
+        assert_eq!(by_id.len(), 3);
+        assert!(!by_id.contains_key(merged_b.as_str()));
+        assert_eq!(by_id[merged_a.as_str()].duration_ms, Some(240_000));
+        assert_eq!(by_id[merged_a.as_str()].release_year, Some(2015));
+        assert_eq!(by_id[album_cut.as_str()].duration_ms, Some(243_000));
+        assert_eq!(by_id[album_cut.as_str()].release_year, Some(2011));
+        assert_eq!(by_id[radio_edit.as_str()].duration_ms, Some(155_000));
+        assert_eq!(by_id[radio_edit.as_str()].release_year, Some(2011));
+
+        // Second pass must pre-filter the radio edit and make 0 HTTP requests!
+        let run2_urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut resolver2 = CanonicalSongResolver::with_timing(
+            TrackingFetcher { responses, requested: std::sync::Arc::clone(&run2_urls) },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let run2 = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver2),
+                &mut |_| {},
+            )
+            .await
+            .expect("run 2");
+        assert_eq!(run2.candidate_groups_found, 0);
+        assert_eq!(run2.groups_merged, 0);
+        assert_eq!(run2.metadata_updated, 0);
+        assert!(run2_urls.lock().expect("lock").is_empty());
+    }
+
+    async fn seed_inline_progress_catalog(db: &Db) -> HashMap<String, String> {
+        let rows = [
+            ("Merged Track", "Alpha Artist", Some(2010), Some(200_000), "spotify:track:prog_a1"),
+            ("Merged Track", "Alpha Artist", Some(2011), Some(200_200), "spotify:track:prog_a2"),
+            ("Edited Track", "Beta Artist", None, None, "spotify:track:progb0000001"),
+            ("Edited Track", "Beta Artist", None, None, "spotify:track:progb0000002"),
+            (
+                "Mystery Track",
+                "Gamma Artist",
+                Some(2020),
+                Some(190_000),
+                "spotify:track:progc0000001",
+            ),
+            (
+                "Mystery Track",
+                "Gamma Artist",
+                Some(2020),
+                Some(190_500),
+                "spotify:track:progc0000002",
+            ),
+        ];
+        for (title, artist, year, dur, sp) in rows {
+            insert_song(db, title, artist, year, dur, spotify_ident(sp)).await;
+        }
+        let mut responses = HashMap::new();
+        responses.insert(
+            deezer_search_url("Alpha Artist Merged Track"),
+            r#"{"data":[{"title":"Merged Track","isrc":"USPRG1000001","duration":200,"artist":{"name":"Alpha Artist"},"album":{"title":"Alpha"}}]}"#.to_owned(),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/progb0000001".to_owned(),
+            spotify_embed_html(260_000, "2012-01-01T00:00:00Z"),
+        );
+        responses.insert(
+            "https://open.spotify.com/embed/track/progb0000002".to_owned(),
+            spotify_embed_html(170_000, "2012-01-01T00:00:00Z"),
+        );
+        responses
+    }
+
+    #[tokio::test]
+    async fn inline_progress_emits_merged_distinct_versions_and_unresolved_outcomes() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let responses = seed_inline_progress_catalog(&db).await;
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let mut events = Vec::new();
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |p| events.push(p),
+            )
+            .await
+            .expect("dedup");
+
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.unresolved_candidate_groups, 1);
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0].groups_done, 0);
+        assert_eq!(events[0].groups_found, 3);
+        assert_eq!(events[0].offset, 0);
+        assert_eq!(events[0].outcome, None);
+        assert_eq!(
+            events[1].outcome,
+            Some(SongDedupGroupOutcome::Merged {
+                reasons: vec![SongMatchReason::Isrc],
+                groups_merged: 1,
+                duplicates_folded: 1,
+                unresolved_remaining: 0,
+            })
+        );
+        assert_eq!(events[2].outcome, Some(SongDedupGroupOutcome::DistinctVersions));
+        assert_eq!(events[3].outcome, Some(SongDedupGroupOutcome::Unresolved));
+    }
+
+    #[tokio::test]
+    async fn same_year_survivor_tiebreak_prefers_album_linked_and_clean_titles() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let album_id = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Same Year Album".to_owned(),
+                creators: vec!["Tiebreak Artist".to_owned()],
+                release_year: Some(2018),
+                ..Default::default()
+            })
+            .await
+            .expect("insert album")
+            .id;
+
+        // Pair 1: orphan single vs album-linked track of the same year (2018)
+        let orphan_single = insert_song(
+            &db,
+            "Skyline",
+            "Tiebreak Artist",
+            Some(2018),
+            Some(205_000),
+            spotify_ident("spotify:track:0000_orphan"),
+        )
+        .await;
+        let album_track = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Skyline".to_owned(),
+                creators: vec!["Tiebreak Artist".to_owned()],
+                release_year: Some(2018),
+                identifiers: spotify_ident("spotify:track:zzzz_album"),
+                metadata: Some(json!({ "duration_ms": 205_000 })),
+                parent_collection_id: Some(album_id),
+                ..Default::default()
+            })
+            .await
+            .expect("insert album track")
+            .id;
+
+        // Pair 2: clean title vs `(Album Version)` of the same year (2018)
+        let edition_track = insert_song(
+            &db,
+            "Starlight (Album Version)",
+            "Tiebreak Artist",
+            Some(2018),
+            Some(215_000),
+            spotify_ident("spotify:track:0000_edition"),
+        )
+        .await;
+        let clean_track = insert_song(
+            &db,
+            "Starlight",
+            "Tiebreak Artist",
+            Some(2018),
+            Some(215_000),
+            spotify_ident("spotify:track:zzzz_clean"),
+        )
+        .await;
+
+        for (val, eid) in [
+            ("USTIE1800001", &orphan_single),
+            ("us-tie-18-00001", &album_track),
+            ("USTIE1800002", &edition_track),
+            ("us-tie-18-00002", &clean_track),
+        ] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+
+        let report = CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { offline: true, ..Default::default() },
+                &mut |_| {},
+            )
+            .await
+            .expect("offline dedup");
+
+        assert_eq!(report.groups_merged, 2);
+        let survivors: HashMap<&str, &str> = report
+            .merged_groups
+            .iter()
+            .map(|g| (g.survivor.title.as_str(), g.survivor.id.as_str()))
+            .collect();
+        assert_eq!(survivors.get("Skyline"), Some(&album_track.as_str()));
+        assert_eq!(survivors.get("Starlight"), Some(&clean_track.as_str()));
+    }
+
+    #[tokio::test]
+    async fn widened_candidate_grouping_merges_featured_and_diacritic_pairs_via_isrc() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let lucky_clean = insert_song(
+            &db,
+            "Get Lucky",
+            "Daft Punk",
+            Some(2013),
+            Some(369_000),
+            spotify_ident("spotify:track:lucky_clean"),
+        )
+        .await;
+        let lucky_feat = insert_song(
+            &db,
+            "Get Lucky (feat. Pharrell Williams)",
+            "Daft Punk",
+            Some(2013),
+            Some(369_600),
+            spotify_ident("spotify:track:lucky_feat"),
+        )
+        .await;
+        let deja_accent = insert_song(
+            &db,
+            "Déjà Vu",
+            "Beyoncé",
+            Some(2006),
+            Some(240_000),
+            spotify_ident("spotify:track:deja_accent"),
+        )
+        .await;
+        let deja_ascii = insert_song(
+            &db,
+            "Deja Vu",
+            "Beyonce",
+            Some(2006),
+            Some(240_300),
+            spotify_ident("spotify:track:deja_ascii"),
+        )
+        .await;
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            deezer_search_url("Daft Punk Get Lucky"),
+            r#"{"data":[{"title":"Get Lucky (feat. Pharrell Williams)","isrc":"USQX91300108","duration":369,"artist":{"name":"Daft Punk"},"album":{"title":"Random Access Memories"}}]}"#.to_owned(),
+        );
+        let deja_body = r#"{"data":[{"title":"Déjà Vu","isrc":"USSM10602460","duration":240,"artist":{"name":"Beyoncé"},"album":{"title":"B'Day"}}]}"#.to_owned();
+        responses.insert(deezer_search_url("Beyoncé Déjà Vu"), deja_body.clone());
+        responses.insert(deezer_search_url("Beyonce Deja Vu"), deja_body);
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("widened dedup");
+
+        assert_eq!(report.candidate_groups_found, 2);
+        assert_eq!(report.groups_merged, 2);
+        assert_eq!(report.duplicates_folded, 2);
+        assert!(report.merged_groups.iter().all(|g| g.match_reason == SongMatchReason::Isrc));
+        assert_eq!(
+            db.catalog().get_entry(&lucky_clean).await.expect("get").expect("exists").id,
+            db.catalog().get_entry(&lucky_feat).await.expect("get").expect("exists").id
+        );
+        assert_eq!(
+            db.catalog().get_entry(&deja_accent).await.expect("get").expect("exists").id,
+            db.catalog().get_entry(&deja_ascii).await.expect("get").expect("exists").id
+        );
+    }
+
+    async fn seed_cross_group_fold_catalog(db: &Db) -> ([String; 5], HashMap<String, String>) {
+        let alpha_a = insert_song(
+            db,
+            "Crossfold Track",
+            "Alpha Act",
+            Some(2001),
+            Some(200_000),
+            spotify_ident("spotify:track:cross_a1"),
+        )
+        .await;
+        insert_song(
+            db,
+            "Crossfold Track - 2021 Remaster",
+            "Alpha Act",
+            Some(2021),
+            Some(200_200),
+            spotify_ident("spotify:track:cross_a2"),
+        )
+        .await;
+        let beta_a = insert_song(
+            db,
+            "Alternate Title",
+            "Beta Act",
+            Some(2005),
+            Some(200_100),
+            spotify_ident("spotify:track:cross_b1"),
+        )
+        .await;
+        let beta_b = insert_song(
+            db,
+            "Alternate Title - Remaster",
+            "Beta Act",
+            Some(2015),
+            Some(200_300),
+            spotify_ident("spotify:track:cross_b2"),
+        )
+        .await;
+        for (val, eid) in [("USCRS0100001", &beta_a), ("us-crs-01-00001", &beta_b)] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+        let gamma_a = insert_song(
+            db,
+            "Stale Candidate",
+            "Gamma Act",
+            Some(2012),
+            Some(210_000),
+            vec![
+                EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:track:cross_g1".to_owned(),
+                },
+                EntryIdentifier { scheme: "isrc".to_owned(), value: "USGAM1200001".to_owned() },
+            ],
+        )
+        .await;
+        let gamma_b = insert_song(
+            db,
+            "Stale Candidate",
+            "Gamma Act",
+            Some(2013),
+            Some(210_400),
+            spotify_ident("spotify:track:cross_g2"),
+        )
+        .await;
+        let delta_a = insert_song(
+            db,
+            "Original Single",
+            "Delta Act",
+            Some(2008),
+            Some(210_000),
+            spotify_ident("spotify:track:cross_d1"),
+        )
+        .await;
+        insert_song(
+            db,
+            "Original Single - Remaster",
+            "Delta Act",
+            Some(2018),
+            Some(210_100),
+            spotify_ident("spotify:track:cross_d2"),
+        )
+        .await;
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            deezer_search_url("Alpha Act Crossfold Track"),
+            r#"{"data":[{"title":"Crossfold Track","isrc":"USCRS0100001","duration":200,"artist":{"name":"Alpha Act"},"album":{"title":"Alpha"}}]}"#.to_owned(),
+        );
+        responses.insert(
+            deezer_search_url("Delta Act Original Single"),
+            r#"{"data":[{"title":"Original Single","isrc":"USGAM1200001","duration":210,"artist":{"name":"Delta Act"},"album":{"title":"Delta"}}]}"#.to_owned(),
+        );
+        ([alpha_a, beta_a, gamma_a, gamma_b, delta_a], responses)
+    }
+
+    #[tokio::test]
+    async fn already_merged_outcome_and_rebuilt_unresolved_groups_on_cross_group_fold() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let ([alpha_a, beta_a, gamma_a, gamma_b, delta_a], responses) =
+            seed_cross_group_fold_catalog(&db).await;
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let mut events = Vec::new();
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |p| events.push(p),
+            )
+            .await
+            .expect("cross-group dedup");
+
+        assert_eq!(report.groups_merged, 2);
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[2].outcome, Some(SongDedupGroupOutcome::AlreadyMerged));
+        assert_eq!(events[1].current_label.as_deref(), Some("Alpha Act — Crossfold Track"));
+        assert_eq!(
+            db.catalog().get_entry(&beta_a).await.expect("get").expect("exists").id,
+            alpha_a
+        );
+        assert_eq!(
+            db.catalog().get_entry(&gamma_a).await.expect("get").expect("exists").id,
+            delta_a
+        );
+        // Unresolved group 3 must reference live survivor `delta_a` (not merged duplicate `gamma_a`)
+        assert_eq!(report.unresolved_candidate_groups, 1);
+        let unresolved_ids: HashSet<&str> =
+            report.unresolved_groups[0].members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(unresolved_ids, HashSet::from([delta_a.as_str(), gamma_b.as_str()]));
+    }
+
+    #[tokio::test]
+    async fn partial_merge_reports_unresolved_remaining_and_preserves_unresolved_group() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let a = insert_song(
+            &db,
+            "Partial Song",
+            "  Trimmed Artist  ",
+            Some(2010),
+            Some(200_000),
+            spotify_ident("spotify:track:part_a"),
+        )
+        .await;
+        let b = insert_song(
+            &db,
+            "Partial Song - 2020 Remaster",
+            "  Trimmed Artist  ",
+            Some(2020),
+            Some(200_200),
+            spotify_ident("spotify:track:part_b"),
+        )
+        .await;
+        let c = insert_song(
+            &db,
+            "Partial Song",
+            "  Trimmed Artist  ",
+            Some(2015),
+            Some(200_500),
+            spotify_ident("spotify:track:part_c"),
+        )
+        .await;
+        for (val, eid) in [("USPRT1000001", &a), ("us-prt-10-00001", &b)] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+
+        let mut events = Vec::new();
+        let report = CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { offline: true, ..Default::default() },
+                &mut |p| events.push(p),
+            )
+            .await
+            .expect("partial dedup");
+
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.duplicates_folded, 1);
+        assert_eq!(report.unresolved_candidate_groups, 1);
+        assert_eq!(report.unresolved_groups[0].members.len(), 2);
+        let unresolved_ids: HashSet<&str> =
+            report.unresolved_groups[0].members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(unresolved_ids, HashSet::from([a.as_str(), c.as_str()]));
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].current_label.as_deref(), Some("Trimmed Artist — Partial Song"));
+        assert_eq!(
+            events[1].outcome,
+            Some(SongDedupGroupOutcome::Merged {
+                reasons: vec![SongMatchReason::Isrc],
+                groups_merged: 1,
+                duplicates_folded: 1,
+                unresolved_remaining: 2,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_sub_merge_candidate_group_reports_mixed_reasons_and_group_count() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let studio_a = insert_song(
+            &db,
+            "Echoes",
+            "Multi Band",
+            Some(2000),
+            Some(200_000),
+            spotify_ident("spotify:track:multi_s1"),
+        )
+        .await;
+        let studio_b = insert_song(
+            &db,
+            "Echoes - 2020 Remaster",
+            "Multi Band",
+            Some(2020),
+            Some(200_200),
+            spotify_ident("spotify:track:multi_s2"),
+        )
+        .await;
+        for (val, eid) in [("USMLT0000001", &studio_a), ("us-mlt-00-00001", &studio_b)] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+        insert_song(
+            &db,
+            "Echoes",
+            "Multi Band",
+            Some(2002),
+            Some(300_123),
+            spotify_ident("spotify:track:multi_l1"),
+        )
+        .await;
+        insert_song(
+            &db,
+            "Echoes",
+            "Multi Band",
+            Some(2003),
+            Some(300_123),
+            spotify_ident("spotify:track:multi_l2"),
+        )
+        .await;
+
+        let mut resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses: HashMap::new() },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let mut events = Vec::new();
+        let report = CatalogService::new(&db)
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut resolver),
+                &mut |p| events.push(p),
+            )
+            .await
+            .expect("multi sub-merge");
+
+        assert_eq!(report.candidate_groups_found, 1);
+        assert_eq!(report.groups_merged, 2);
+        assert_eq!(report.duplicates_folded, 2);
+        assert_eq!(report.unresolved_candidate_groups, 0);
+        assert_eq!(events.len(), 2);
+        match &events[1].outcome {
+            Some(SongDedupGroupOutcome::Merged {
+                reasons,
+                groups_merged,
+                duplicates_folded,
+                unresolved_remaining,
+            }) => {
+                assert_eq!(*groups_merged, 2);
+                assert_eq!(*duplicates_folded, 2);
+                assert_eq!(*unresolved_remaining, 0);
+                assert_eq!(reasons.len(), 2);
+                assert!(reasons.contains(&SongMatchReason::Isrc));
+                assert!(reasons.contains(&SongMatchReason::ExactTitleDuration));
+            }
+            other => panic!("expected multi-sub-merge Merged outcome, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn earlier_album_version_beats_later_bare_compilation_while_same_year_prefers_clean() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let orig_1975 = insert_song(
+            &db,
+            "Bohemian Rhapsody (Album Version)",
+            "Queen",
+            Some(1975),
+            Some(354_000),
+            spotify_ident("spotify:track:queen_1975"),
+        )
+        .await;
+        let comp_1981 = insert_song(
+            &db,
+            "Bohemian Rhapsody",
+            "Queen",
+            Some(1981),
+            Some(354_200),
+            spotify_ident("spotify:track:queen_1981"),
+        )
+        .await;
+        for (val, eid) in [("GBUM71029604", &orig_1975), ("gb-um7-10-29604", &comp_1981)] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+
+        let report = CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { offline: true, ..Default::default() },
+                &mut |_| {},
+            )
+            .await
+            .expect("dedup");
+        assert_eq!(report.groups_merged, 1);
+        assert_eq!(report.merged_groups[0].survivor.id, orig_1975);
+        assert_eq!(report.merged_groups[0].survivor.release_year, Some(1975));
+        assert_eq!(report.merged_groups[0].duplicates[0].id, comp_1981);
+    }
+
+    #[tokio::test]
+    async fn survivor_spotify_backfill_beats_duplicate_db_year_with_exact_dry_run_parity() {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let orig = insert_song(
+            &db,
+            "Dreams",
+            "Fleetwood Mac",
+            None,
+            Some(257_000),
+            spotify_ident("spotify:track:dreamsorig77"),
+        )
+        .await;
+        let reissue = insert_song(
+            &db,
+            "Dreams",
+            "Fleetwood Mac",
+            Some(2017),
+            Some(257_000),
+            spotify_ident("spotify:track:dreamsre0017"),
+        )
+        .await;
+        for (val, eid) in [("USWB10400046", &orig), ("us-wb1-04-00046", &reissue)] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            "https://open.spotify.com/embed/track/dreamsorig77".to_owned(),
+            spotify_embed_html(257_000, "1977-02-04T00:00:00Z"),
+        );
+
+        let svc = CatalogService::new(&db);
+        let mut dry_resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses: responses.clone() },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let dry_report = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions { dry_run: true, ..Default::default() },
+                Some(&mut dry_resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("dry run");
+        assert_eq!(dry_report.groups_merged, 1);
+        assert_eq!(dry_report.metadata_updated, 1);
+        assert_eq!(dry_report.merged_groups[0].survivor.id, orig);
+        assert_eq!(dry_report.merged_groups[0].survivor.release_year, Some(1977));
+
+        let mut live_resolver = CanonicalSongResolver::with_timing(
+            MockFetcher { responses },
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let live_report = svc
+            .deduplicate_songs_with_resolver(
+                &SongDeduplicationOptions::default(),
+                Some(&mut live_resolver),
+                &mut |_| {},
+            )
+            .await
+            .expect("live run");
+        assert_eq!(live_report.groups_merged, dry_report.groups_merged);
+        assert_eq!(live_report.duplicates_folded, dry_report.duplicates_folded);
+        assert_eq!(live_report.metadata_updated, dry_report.metadata_updated);
+        assert_eq!(live_report.merged_groups[0].survivor.id, orig);
+        let persisted = db.catalog().get_entry(&orig).await.expect("get").expect("exists");
+        assert_eq!(persisted.release_year, Some(1977));
     }
 }

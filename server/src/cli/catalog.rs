@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 use tokio::io::AsyncReadExt as _;
 
@@ -11,8 +14,8 @@ use crate::{
     db::{CatalogBatchInput, Db, DiaryKindFilter},
     domain::ConsumptionStatus,
     service::{
-        CatalogService, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
-        SongDeduplicationReport, SongMatchReason,
+        CatalogService, SongDedupGroupOutcome, SongDedupMemberSummary, SongDedupProgress,
+        SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
     },
     util::terminal::sanitize_terminal_text,
 };
@@ -59,21 +62,10 @@ pub(super) async fn run_catalog_cmd(cfg: &Config, action: CatalogCommand) -> any
             let db = crate::RocheServer::connect_db(cfg).await?;
             let opts = SongDeduplicationOptions { dry_run, offline, limit, offset };
             let mut on_progress = |progress: SongDedupProgress| {
-                if json {
-                    return;
-                }
-                if progress.groups_done == 0 {
-                    eprintln!(
-                        "Scanned {} songs -> {} candidate duplicate group(s)...",
-                        progress.songs_scanned, progress.groups_total
-                    );
-                } else if let Some(label) = progress.current_label {
-                    eprintln!(
-                        "  [{}/{}] {}",
-                        progress.groups_done,
-                        progress.groups_total,
-                        sanitize_terminal_text(&label)
-                    );
+                if !json
+                    && let Some(line) = format_song_dedup_progress_line(&progress, dry_run, offline)
+                {
+                    eprintln!("{line}");
                 }
             };
             let report =
@@ -207,6 +199,82 @@ fn print_import_docs_report(
     Ok(())
 }
 
+fn format_song_dedup_progress_line(
+    progress: &SongDedupProgress,
+    dry_run: bool,
+    offline: bool,
+) -> Option<String> {
+    if progress.groups_done == 0 {
+        let mode_suffix = match (dry_run, offline) {
+            (true, true) => " (dry run, offline)",
+            (true, false) => " (dry run)",
+            (false, true) => " (offline)",
+            (false, false) => "",
+        };
+        let offset_note = if progress.offset > 0 {
+            format!(" (offset {})", progress.offset)
+        } else {
+            String::new()
+        };
+        let ellipsis = if progress.groups_total > 0 { "..." } else { "" };
+        let line = if progress.groups_total < progress.groups_found || progress.offset > 0 {
+            if progress.groups_total > 0 {
+                format!(
+                    "Scanned {} songs -> processing {} of {} candidate duplicate group(s){offset_note}{mode_suffix}{ellipsis}",
+                    progress.songs_scanned, progress.groups_total, progress.groups_found
+                )
+            } else {
+                format!(
+                    "Scanned {} songs -> 0 of {} candidate duplicate group(s){offset_note}{mode_suffix}",
+                    progress.songs_scanned, progress.groups_found
+                )
+            }
+        } else {
+            format!(
+                "Scanned {} songs -> {} candidate duplicate group(s){mode_suffix}{ellipsis}",
+                progress.songs_scanned, progress.groups_total
+            )
+        };
+        return Some(line);
+    }
+
+    let label = progress.current_label.as_deref()?;
+    let outcome_suffix = match &progress.outcome {
+        Some(SongDedupGroupOutcome::Merged {
+            reasons,
+            groups_merged,
+            duplicates_folded,
+            unresolved_remaining,
+        }) => {
+            let verb = if dry_run { "would merge" } else { "merged" };
+            let reason_str = reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(" + ");
+            let action = if *groups_merged > 1 {
+                format!("{verb} {groups_merged} groups")
+            } else {
+                verb.to_owned()
+            };
+            let rem = if *unresolved_remaining > 0 {
+                format!("; {unresolved_remaining} unresolved")
+            } else {
+                String::new()
+            };
+            format!(" -> {action} ({reason_str}, {duplicates_folded} folded{rem})")
+        }
+        Some(SongDedupGroupOutcome::DistinctVersions) => " -> distinct versions".to_owned(),
+        Some(SongDedupGroupOutcome::AlreadyMerged) => {
+            if dry_run { " -> already planned" } else { " -> already merged" }.to_owned()
+        }
+        Some(SongDedupGroupOutcome::Unresolved) => " -> unresolved".to_owned(),
+        None => String::new(),
+    };
+    Some(format!(
+        "  [{}/{}] {}{outcome_suffix}",
+        progress.groups_done,
+        progress.groups_total,
+        sanitize_terminal_text(label)
+    ))
+}
+
 fn format_song_dedup_member(member: &SongDedupMemberSummary) -> String {
     let artists = if member.artists.is_empty() {
         String::new()
@@ -226,81 +294,123 @@ fn format_song_dedup_member(member: &SongDedupMemberSummary) -> String {
     format!("{artists}{}{year}{duration}{spotify}", sanitize_terminal_text(&member.title))
 }
 
-fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyhow::Result<()> {
-    if json {
-        println!("{}", serde_json::to_string_pretty(report)?);
-        return Ok(());
+fn append_merged_groups(out: &mut String, report: &SongDeduplicationReport) {
+    if report.merged_groups.is_empty() {
+        return;
     }
+    let _ = writeln!(out);
+    for group in &report.merged_groups {
+        let proof = match (&group.canonical_mbid, group.shared_isrcs.first()) {
+            (Some(mbid), _) => format!("{} mbid={mbid}", group.match_reason.as_str()),
+            (None, Some(isrc)) => format!("{} isrc={isrc}", group.match_reason.as_str()),
+            (None, None) => match group.survivor.duration_ms {
+                Some(ms) if group.match_reason == SongMatchReason::ExactTitleDuration => {
+                    format!("{} {ms}ms", group.match_reason.as_str())
+                }
+                _ => group.match_reason.as_str().to_owned(),
+            },
+        };
+        let _ = writeln!(out, "[{}]", sanitize_terminal_text(&proof));
+        let _ = writeln!(out, "  Keep:  {}", format_song_dedup_member(&group.survivor));
+        for dup in &group.duplicates {
+            let _ = writeln!(out, "  Merge: {}", format_song_dedup_member(dup));
+        }
+        if let Some(ref sp_uri) = group.preferred_spotify_uri {
+            let most_played =
+                if group.survivor.spotify_uris.first().is_some_and(|first| first != sp_uri) {
+                    " (most played)"
+                } else {
+                    ""
+                };
+            let _ = writeln!(out, "  Play:  {}{most_played}", sanitize_terminal_text(sp_uri));
+        }
+    }
+}
+
+fn append_unresolved_groups(out: &mut String, report: &SongDeduplicationReport) {
+    if report.unresolved_groups.is_empty() {
+        return;
+    }
+    let _ = writeln!(out);
+    let skipped_header = if report.offline {
+        "without stored canonical MusicBrainz/ISRC confirmation"
+    } else {
+        "without canonical MusicBrainz/ISRC or exact title+duration confirmation"
+    };
+    let _ = writeln!(
+        out,
+        "Skipped {} candidate group(s) {skipped_header}:",
+        report.unresolved_groups.len()
+    );
+    for group in report.unresolved_groups.iter().take(20) {
+        let names: Vec<String> = group.members.iter().map(format_song_dedup_member).collect();
+        let _ = writeln!(out, "  - {}", names.join(" | "));
+    }
+    if report.unresolved_groups.len() > 20 {
+        let _ = writeln!(
+            out,
+            "  ... and {} more (use --json to inspect all)",
+            report.unresolved_groups.len() - 20
+        );
+    }
+}
+
+fn format_song_dedup_report(report: &SongDeduplicationReport) -> String {
     let suffix = match (report.dry_run, report.offline) {
         (true, true) => " (dry run, offline — no changes written)",
         (true, false) => " (dry run — no changes written)",
         (false, true) => " (offline)",
         (false, false) => "",
     };
-    let id_label = if report.dry_run {
-        "Canonical IDs to persist:   "
-    } else {
-        "Canonical IDs persisted:    "
-    };
     let offset_note =
         if report.offset > 0 { format!(" (offset {})", report.offset) } else { String::new() };
-    println!("Deduplicated catalog songs{suffix}:");
-    println!("  Songs scanned:              {}", report.songs_scanned);
-    println!(
-        "  Candidate groups processed: {} / {}{offset_note}",
-        report.candidate_groups_processed, report.candidate_groups_found
+    let groups_label = if report.dry_run { "Groups to merge:" } else { "Groups merged:" };
+    let folded_label =
+        if report.dry_run { "Duplicate songs to fold:" } else { "Duplicate songs folded:" };
+    let id_label =
+        if report.dry_run { "Canonical IDs to persist:" } else { "Canonical IDs persisted:" };
+    let meta_label =
+        if report.dry_run { "Song metadata to backfill:" } else { "Song metadata backfilled:" };
+
+    let mut out = String::new();
+    let _ = writeln!(out, "Deduplicated catalog songs{suffix}:");
+    let _ = writeln!(out, "  {:<29}{}", "Songs scanned:", report.songs_scanned);
+    let _ = writeln!(
+        out,
+        "  {:<29}{} / {}{offset_note}",
+        "Candidate groups processed:",
+        report.candidate_groups_processed,
+        report.candidate_groups_found
     );
-    println!("  Canonical groups merged:    {}", report.groups_merged);
-    println!("  Duplicate songs folded:     {}", report.duplicates_folded);
-    println!("  {id_label}{}", report.identifiers_persisted);
-    println!("  Unresolved candidate groups: {}", report.unresolved_candidate_groups);
+    let _ = writeln!(out, "  {groups_label:<29}{}", report.groups_merged);
+    let _ = writeln!(out, "  {folded_label:<29}{}", report.duplicates_folded);
+    let _ = writeln!(out, "  {id_label:<29}{}", report.identifiers_persisted);
+    if report.metadata_updated > 0 {
+        let _ = writeln!(out, "  {meta_label:<29}{}", report.metadata_updated);
+    }
+    let _ = writeln!(
+        out,
+        "  {:<29}{}",
+        "Unresolved candidate groups:", report.unresolved_candidate_groups
+    );
     if report.lookup_errors > 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "  Warning: {} upstream Deezer/MusicBrainz lookup(s) failed after retries; re-run later to retry affected groups.",
             report.lookup_errors
         );
     }
 
-    if !report.merged_groups.is_empty() {
-        println!();
-        for group in &report.merged_groups {
-            let proof = match (&group.canonical_mbid, group.shared_isrcs.first()) {
-                (Some(mbid), _) => format!("{} mbid={mbid}", group.match_reason.as_str()),
-                (None, Some(isrc)) => format!("{} isrc={isrc}", group.match_reason.as_str()),
-                (None, None) => match group.survivor.duration_ms {
-                    Some(ms) if group.match_reason == SongMatchReason::ExactTitleDuration => {
-                        format!("{} {ms}ms", group.match_reason.as_str())
-                    }
-                    _ => group.match_reason.as_str().to_owned(),
-                },
-            };
-            println!("[{}]", sanitize_terminal_text(&proof));
-            println!("  Keep:  {}", format_song_dedup_member(&group.survivor));
-            for dup in &group.duplicates {
-                println!("  Merge: {}", format_song_dedup_member(dup));
-            }
-            if let Some(ref sp_uri) = group.preferred_spotify_uri {
-                println!("  Play:  {}", sanitize_terminal_text(sp_uri));
-            }
-        }
-    }
+    append_merged_groups(&mut out, report);
+    append_unresolved_groups(&mut out, report);
+    out
+}
 
-    if !report.unresolved_groups.is_empty() {
-        println!();
-        println!(
-            "Skipped {} candidate group(s) without canonical MusicBrainz/ISRC or exact title+duration confirmation:",
-            report.unresolved_groups.len()
-        );
-        for group in report.unresolved_groups.iter().take(20) {
-            let names: Vec<String> = group.members.iter().map(format_song_dedup_member).collect();
-            println!("  - {}", names.join(" | "));
-        }
-        if report.unresolved_groups.len() > 20 {
-            println!(
-                "  ... and {} more (use --json to inspect all)",
-                report.unresolved_groups.len() - 20
-            );
-        }
+fn print_song_dedup_report(report: &SongDeduplicationReport, json: bool) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+    } else {
+        print!("{}", format_song_dedup_report(report));
     }
     Ok(())
 }
@@ -447,4 +557,346 @@ pub(super) async fn run_log_entry_cmd(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        db::{EntryIdentifier, UpsertEntryInput},
+        domain::EntryKind,
+    };
+
+    async fn seed_report_fixture() -> SongDeduplicationReport {
+        let db = Db::connect("sqlite::memory:").await.expect("memory db");
+        let insert = |title: &str, year: i32, duration_ms: u64, sp: &str| {
+            let title = title.to_owned();
+            let sp = sp.to_owned();
+            let db = &db;
+            async move {
+                db.catalog()
+                    .upsert_entry(&UpsertEntryInput {
+                        kind: Some(EntryKind::Song),
+                        title,
+                        creators: vec!["Fleetwood Mac".to_owned()],
+                        release_year: Some(year),
+                        identifiers: vec![EntryIdentifier {
+                            scheme: "spotify".to_owned(),
+                            value: sp,
+                        }],
+                        metadata: Some(json!({ "duration_ms": duration_ms })),
+                        ..Default::default()
+                    })
+                    .await
+                    .expect("insert song")
+                    .id
+            }
+        };
+
+        // Group 1: duplicate has more plays -> Play line gets "(most played)"
+        let s1 = insert("Dreams", 1977, 257_000, "spotify:track:orig").await;
+        let s2 = insert("Dreams - Remaster", 2004, 257_200, "spotify:track:dup_hot").await;
+        for sec in 1..=2 {
+            let ts = chrono::DateTime::from_timestamp(1_700_000_000 + sec, 0);
+            db.catalog()
+                .log_consumption(&s2, ConsumptionStatus::Consumed, None, ts)
+                .await
+                .expect("log play");
+        }
+        // Group 2: survivor's own URI is preferred -> no "(most played)"
+        let s3 = insert("Landslide", 1975, 199_000, "spotify:track:same").await;
+        let s4 = insert("Landslide - Remaster", 2004, 199_200, "spotify:track:other").await;
+        // Group 3: unresolved pair
+        insert("Gold Dust Woman", 1977, 291_000, "spotify:track:u1").await;
+        insert("Gold Dust Woman", 1977, 291_500, "spotify:track:u2").await;
+
+        for (val, eid) in [
+            ("USWB10400046", &s1),
+            ("us-wb1-04-00046", &s2),
+            ("USWB10400047", &s3),
+            ("us-wb1-04-00047", &s4),
+        ] {
+            sqlx::query(
+                "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('isrc', ?, ?)",
+            )
+            .bind(val)
+            .bind(eid)
+            .execute(db.pool())
+            .await
+            .expect("insert isrc");
+        }
+
+        CatalogService::new(&db)
+            .deduplicate_songs(
+                &SongDeduplicationOptions { dry_run: true, offline: true, ..Default::default() },
+                &mut |_| {},
+            )
+            .await
+            .expect("dedup fixture")
+    }
+
+    #[test]
+    fn progress_line_formats_initial_banners_for_normal_zero_batched_and_modes() {
+        let normal = SongDedupProgress {
+            songs_scanned: 24,
+            groups_found: 12,
+            offset: 0,
+            groups_total: 12,
+            groups_done: 0,
+            current_label: None,
+            outcome: None,
+        };
+        assert_eq!(
+            format_song_dedup_progress_line(&normal, false, false).as_deref(),
+            Some("Scanned 24 songs -> 12 candidate duplicate group(s)...")
+        );
+        assert_eq!(
+            format_song_dedup_progress_line(&normal, true, true).as_deref(),
+            Some("Scanned 24 songs -> 12 candidate duplicate group(s) (dry run, offline)...")
+        );
+
+        let zero = SongDedupProgress {
+            songs_scanned: 24,
+            groups_found: 0,
+            offset: 0,
+            groups_total: 0,
+            groups_done: 0,
+            current_label: None,
+            outcome: None,
+        };
+        assert_eq!(
+            format_song_dedup_progress_line(&zero, false, false).as_deref(),
+            Some("Scanned 24 songs -> 0 candidate duplicate group(s)")
+        );
+
+        let batched = SongDedupProgress {
+            songs_scanned: 5000,
+            groups_found: 500,
+            offset: 50,
+            groups_total: 25,
+            groups_done: 0,
+            current_label: None,
+            outcome: None,
+        };
+        assert_eq!(
+            format_song_dedup_progress_line(&batched, true, false).as_deref(),
+            Some(
+                "Scanned 5000 songs -> processing 25 of 500 candidate duplicate group(s) (offset 50) (dry run)..."
+            )
+        );
+
+        let past_end = SongDedupProgress {
+            songs_scanned: 500,
+            groups_found: 500,
+            offset: 500,
+            groups_total: 0,
+            groups_done: 0,
+            current_label: None,
+            outcome: None,
+        };
+        assert_eq!(
+            format_song_dedup_progress_line(&past_end, false, false).as_deref(),
+            Some("Scanned 500 songs -> 0 of 500 candidate duplicate group(s) (offset 500)")
+        );
+        assert_eq!(
+            format_song_dedup_progress_line(&past_end, false, true).as_deref(),
+            Some(
+                "Scanned 500 songs -> 0 of 500 candidate duplicate group(s) (offset 500) (offline)"
+            )
+        );
+    }
+
+    fn mk_progress(
+        done: usize,
+        label: Option<&str>,
+        outcome: Option<SongDedupGroupOutcome>,
+    ) -> SongDedupProgress {
+        SongDedupProgress {
+            songs_scanned: 100,
+            groups_found: 12,
+            offset: 0,
+            groups_total: 12,
+            groups_done: done,
+            current_label: label.map(ToOwned::to_owned),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn progress_line_formats_single_partial_and_multi_sub_merge_outcomes() {
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(
+                    1,
+                    Some("18YOMAN — Eye Catcher"),
+                    Some(SongDedupGroupOutcome::Merged {
+                        reasons: vec![SongMatchReason::Isrc],
+                        groups_merged: 1,
+                        duplicates_folded: 1,
+                        unresolved_remaining: 0,
+                    }),
+                ),
+                false,
+                false,
+            )
+            .as_deref(),
+            Some("  [1/12] 18YOMAN — Eye Catcher -> merged (isrc, 1 folded)")
+        );
+
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(
+                    2,
+                    Some("Foo — Bar"),
+                    Some(SongDedupGroupOutcome::Merged {
+                        reasons: vec![SongMatchReason::Isrc],
+                        groups_merged: 1,
+                        duplicates_folded: 1,
+                        unresolved_remaining: 2,
+                    }),
+                ),
+                true,
+                false,
+            )
+            .as_deref(),
+            Some("  [2/12] Foo — Bar -> would merge (isrc, 1 folded; 2 unresolved)")
+        );
+
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(
+                    3,
+                    Some("Baz — Qux"),
+                    Some(SongDedupGroupOutcome::Merged {
+                        reasons: vec![
+                            SongMatchReason::MusicbrainzRecording,
+                            SongMatchReason::ExactTitleDuration,
+                        ],
+                        groups_merged: 2,
+                        duplicates_folded: 2,
+                        unresolved_remaining: 0,
+                    }),
+                ),
+                false,
+                false,
+            )
+            .as_deref(),
+            Some(
+                "  [3/12] Baz — Qux -> merged 2 groups (musicbrainz_recording + exact_title_duration, 2 folded)"
+            )
+        );
+    }
+
+    #[test]
+    fn progress_line_formats_non_merge_outcomes_and_sanitizes_control_chars() {
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(
+                    4,
+                    Some("M83 — Midnight City"),
+                    Some(SongDedupGroupOutcome::DistinctVersions),
+                ),
+                false,
+                false,
+            )
+            .as_deref(),
+            Some("  [4/12] M83 — Midnight City -> distinct versions")
+        );
+
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(5, Some("Cross — Fold"), Some(SongDedupGroupOutcome::AlreadyMerged)),
+                true,
+                false,
+            )
+            .as_deref(),
+            Some("  [5/12] Cross — Fold -> already planned")
+        );
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(5, Some("Cross — Fold"), Some(SongDedupGroupOutcome::AlreadyMerged)),
+                false,
+                false,
+            )
+            .as_deref(),
+            Some("  [5/12] Cross — Fold -> already merged")
+        );
+
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(6, Some("Mystery — Track"), Some(SongDedupGroupOutcome::Unresolved)),
+                false,
+                false,
+            )
+            .as_deref(),
+            Some("  [6/12] Mystery — Track -> unresolved")
+        );
+
+        let dirty = format_song_dedup_progress_line(
+            &mk_progress(
+                7,
+                Some("Bad\x1b[31m — Title\nInjected"),
+                Some(SongDedupGroupOutcome::Unresolved),
+            ),
+            false,
+            false,
+        )
+        .expect("formatted");
+        assert!(!dirty.contains('\x1b'));
+        assert!(!dirty.contains('\n'));
+        assert_eq!(
+            format_song_dedup_progress_line(
+                &mk_progress(8, None, Some(SongDedupGroupOutcome::Unresolved)),
+                false,
+                false,
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn report_formatting_aligns_counters_switches_tense_and_annotates_most_played() {
+        let mut dry = seed_report_fixture().await;
+        dry.dry_run = true;
+        dry.offline = false;
+        dry.identifiers_persisted = 4;
+        dry.metadata_updated = 5;
+        let dry_text = format_song_dedup_report(&dry);
+        let dry_lines: Vec<&str> = dry_text.lines().collect();
+        assert_eq!(dry_lines[0], "Deduplicated catalog songs (dry run — no changes written):");
+        assert_eq!(dry_lines[1], "  Songs scanned:               6");
+        assert_eq!(dry_lines[2], "  Candidate groups processed:  3 / 3");
+        assert_eq!(dry_lines[3], "  Groups to merge:             2");
+        assert_eq!(dry_lines[4], "  Duplicate songs to fold:     2");
+        assert_eq!(dry_lines[5], "  Canonical IDs to persist:    4");
+        assert_eq!(dry_lines[6], "  Song metadata to backfill:   5");
+        assert_eq!(dry_lines[7], "  Unresolved candidate groups: 1");
+        // Verify every counter value starts at column 31
+        for line in &dry_lines[1..=7] {
+            assert!(line.as_bytes()[31].is_ascii_digit(), "misaligned line: {line:?}");
+            assert_eq!(line.as_bytes()[30], b' ', "missing space separator: {line:?}");
+        }
+        assert!(dry_text.contains("  Play:  spotify:track:dup_hot (most played)\n"));
+        assert!(dry_text.contains("  Play:  spotify:track:same\n"));
+        assert!(!dry_text.contains("spotify:track:same (most played)"));
+        assert!(dry_text.contains(
+            "Skipped 1 candidate group(s) without canonical MusicBrainz/ISRC or exact title+duration confirmation:"
+        ));
+
+        let mut live_offline = dry;
+        live_offline.dry_run = false;
+        live_offline.offline = true;
+        live_offline.metadata_updated = 0;
+        let live_text = format_song_dedup_report(&live_offline);
+        assert!(live_text.contains("Deduplicated catalog songs (offline):\n"));
+        assert!(live_text.contains("  Groups merged:               2\n"));
+        assert!(live_text.contains("  Duplicate songs folded:      2\n"));
+        assert!(live_text.contains("  Canonical IDs persisted:     4\n"));
+        assert!(!live_text.contains("Song metadata"));
+        assert!(live_text.contains(
+            "Skipped 1 candidate group(s) without stored canonical MusicBrainz/ISRC confirmation:"
+        ));
+    }
 }
