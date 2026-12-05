@@ -338,6 +338,39 @@ class BoardAndQueueEdgeCasesTest {
         }
     }
 
+    @Test
+    fun `finishing legacy entry polluted with board submitter scrubs submitter username`() =
+        runTest {
+            ManagedTestDatabase().use { managed ->
+                val dao = managed.database.dao()
+                val board = seedHnBoard(dao)
+                val legacyUrl = "https://www.anthropic.com/news/joint-statement-cryptography"
+                val hnItem =
+                    sampleExternalItem(board.id, "50775641", legacyUrl, "Joint statement")
+                        .copy(author = "aghuang")
+                val initialCommit =
+                    dao.promoteBoardItemInTx(
+                        BoardPromoteParams(
+                            board = board,
+                            item = hnItem,
+                            action = BoardPromoteAction.QUEUE,
+                        )
+                    )
+                val legacy = dao.getEntryById(initialCommit.result.entryId)!!
+                dao.upsertEntry(legacy.copy(creatorsJson = encodeCreatorsJson(listOf("aghuang"))))
+
+                dao.promoteBoardItemInTx(
+                    BoardPromoteParams(
+                        board = board,
+                        item = hnItem,
+                        action = BoardPromoteAction.FINISH,
+                    )
+                )
+                val cleaned = dao.getEntryById(initialCommit.result.entryId)!!
+                assertTrue(decodeCreatorsJson(cleaned.creatorsJson).isEmpty())
+            }
+        }
+
     private fun sampleVideoWatchHtml(): String =
         listOf(
                 "<html><head>",

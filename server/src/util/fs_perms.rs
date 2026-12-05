@@ -49,54 +49,90 @@ pub async fn ensure_private_dir(dir: &Path) -> Result<()> {
 }
 
 /// Creates `file` if missing with `0600` permissions on Unix and tightens existing file mode
-/// to `0600` via file-descriptor `fchmod` (refusing to follow symlinks).
+/// to `0600` via path-based `chmod` (refusing symlinks).
+///
+/// Crucially, this NEVER calls `open()`/`close()` on an already-existing file: on POSIX systems,
+/// closing *any* file descriptor for an inode cancels all `fcntl` advisory locks held by the
+/// current process on that inode (including SQLite's WAL-index DMS lock), which causes concurrent
+/// processes to unlink/truncate `-shm` and crash with `SIGBUS` (SQLite corruption guide §2.2.1).
 pub async fn precreate_or_tighten_private_file(file: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = tokio::fs::symlink_metadata(file).await
-            && meta.file_type().is_symlink()
-        {
-            anyhow::bail!("Refusing to open or chmod symlinked private file: {}", file.display());
+        match tokio::fs::symlink_metadata(file).await {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    anyhow::bail!(
+                        "Refusing to open or chmod symlinked private file: {}",
+                        file.display()
+                    );
+                }
+                if meta.is_file() && (meta.permissions().mode() & 0o777) != 0o600 {
+                    let _ =
+                        tokio::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                            .await;
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
         }
+
         let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(false).mode(0o600);
-        let handle = opts.open(file).await?;
-        let meta = handle.metadata().await?;
-        if meta.is_file() {
-            let _ = handle.set_permissions(std::fs::Permissions::from_mode(0o600)).await;
+        opts.write(true).create_new(true).mode(0o600);
+        match opts.open(file).await {
+            Ok(_handle) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = tokio::fs::symlink_metadata(file).await?;
+                if meta.file_type().is_symlink() {
+                    anyhow::bail!(
+                        "Refusing to open or chmod symlinked private file: {}",
+                        file.display()
+                    );
+                }
+                if meta.is_file() && (meta.permissions().mode() & 0o777) != 0o600 {
+                    let _ =
+                        tokio::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                            .await;
+                }
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
         }
     }
     #[cfg(not(unix))]
     {
-        let handle = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(file)
-            .await?;
-        drop(handle);
+        if tokio::fs::try_exists(file).await.unwrap_or(false) {
+            return Ok(());
+        }
+        let handle = tokio::fs::OpenOptions::new().write(true).create_new(true).open(file).await;
+        match handle {
+            Ok(_) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
-    Ok(())
 }
 
-/// Tightens `file` permissions to `0600` on Unix if the file exists (using `fchmod` on the opened
-/// file descriptor and refusing symlinks).
+/// Tightens `file` permissions to `0600` on Unix if the file exists (refusing symlinks).
+///
+/// Uses path-based `chmod(2)` (`set_permissions`) rather than opening and closing a file
+/// descriptor, so calling this on live SQLite database or `-wal`/`-shm` sidecar files never
+/// cancels POSIX `fcntl` advisory locks held by the current process.
 pub async fn tighten_private_file_if_exists(file: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let is_regular = tokio::fs::symlink_metadata(file)
-            .await
-            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
-        if !is_regular {
+        let Ok(meta) = tokio::fs::symlink_metadata(file).await else {
+            return;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
             return;
         }
-        if let Ok(handle) = tokio::fs::OpenOptions::new().read(true).open(file).await
-            && handle.metadata().await.is_ok_and(|m| m.is_file())
-        {
-            let _ = handle.set_permissions(std::fs::Permissions::from_mode(0o600)).await;
+        if (meta.permissions().mode() & 0o777) == 0o600 {
+            return;
         }
+        let _ = tokio::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).await;
     }
     #[cfg(not(unix))]
     {

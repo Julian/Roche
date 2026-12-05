@@ -17,6 +17,7 @@ import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
+import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deterministicBoardId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.encodeCreatorsJson
@@ -27,6 +28,7 @@ import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.inferContentTypeWireValue
 import com.grayvines.roche.core.isArxivPaperUrl
+import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.mergeDiscussionIntoMetadata
@@ -581,16 +583,7 @@ private fun mergePromotedEntryMetadata(
         } else {
             existing.metadataJson
         }
-    val cleanAuthors = normalizeExtractedAuthors(params.extractedAuthors)
-    val nextCreators =
-        if (
-            (existing.creatorsJson == EMPTY_CREATORS_JSON || existing.creatorsJson.isBlank()) &&
-                cleanAuthors.isNotEmpty()
-        ) {
-            encodeCreatorsJson(cleanAuthors)
-        } else {
-            existing.creatorsJson
-        }
+    val nextCreators = resolvePromotedCreatorsJson(existing, params)
     val extractedPub = params.extractedPublishedAt?.trim()?.takeIf { it.isNotEmpty() }
     val nextPublishedAt =
         existing.publishedAt?.takeIf { it.isNotBlank() }
@@ -617,8 +610,32 @@ private fun mergePromotedEntryMetadata(
     )
 }
 
+private fun resolvePromotedCreatorsJson(existing: EntryEntity, params: BoardPromoteParams): String {
+    val cleanAuthors = normalizeExtractedAuthors(params.extractedAuthors)
+    val scrubPolluted =
+        !params.item.isSelfPost &&
+            !isEntryUserEdited(existing.metadataJson) &&
+            isSubmitterPollutedCreators(existing.creatorsJson, params.item.author)
+    val isMissingCreators =
+        existing.creatorsJson == EMPTY_CREATORS_JSON || existing.creatorsJson.isBlank()
+    return when {
+        scrubPolluted -> encodeCreatorsJson(cleanAuthors)
+        isMissingCreators && cleanAuthors.isNotEmpty() -> encodeCreatorsJson(cleanAuthors)
+        else -> existing.creatorsJson
+    }
+}
+
 private fun normalizeExtractedAuthors(rawAuthors: List<String>): List<String> =
     rawAuthors.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
+
+private fun isSubmitterPollutedCreators(creatorsJson: String, submitter: String?): Boolean {
+    val target = submitter?.trim().orEmpty()
+    if (target.isEmpty() || creatorsJson.isBlank() || creatorsJson == EMPTY_CREATORS_JSON) {
+        return false
+    }
+    val existing = decodeCreatorsJson(creatorsJson)
+    return existing.size == 1 && existing.first().trim().equals(target, ignoreCase = true)
+}
 
 @Suppress("LongParameterList")
 private suspend fun RocheDao.createNewPromotedEntryInTx(

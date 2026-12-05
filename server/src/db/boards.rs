@@ -471,8 +471,22 @@ struct RawLiveDiscussionRow {
 
 #[derive(sqlx::FromRow)]
 struct ExistingPromoteEntry {
+    creators_json: String,
     metadata_json: String,
     existing_html: Option<String>,
+}
+
+/// Returns `true` when `creators_json` is a single-element JSON string array matching `submitter`
+/// (case-insensitively), indicating legacy board-submitter attribution.
+pub fn creators_json_matches_submitter(creators_json: &str, submitter: &str) -> bool {
+    let target = submitter.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = serde_json::from_str::<Vec<String>>(creators_json) else {
+        return false;
+    };
+    parsed.len() == 1 && parsed[0].trim().eq_ignore_ascii_case(target)
 }
 
 pub struct BoardRepo<'a> {
@@ -2088,12 +2102,18 @@ impl<'a> BoardRepo<'a> {
         let existing_dedup =
             entries_core::pick_best_dedup_entry_id_in_tx(tx.conn(), &promote_candidates).await?;
 
+        let board_submitter = (!is_self_post)
+            .then_some(item.author.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let (entry_id, created_new, has_html_after) = if let Some(existing_id) = existing_dedup {
             let has_html = Self::enrich_existing_promoted_entry_in_tx(
                 &mut tx,
                 &existing_id,
                 extracted_title,
                 &creators_vec,
+                board_submitter,
                 effective_published_at,
                 effective_release_year,
                 effective_summary,
@@ -2215,6 +2235,7 @@ impl<'a> BoardRepo<'a> {
         existing_id: &str,
         title: Option<&str>,
         creators: &[String],
+        board_submitter: Option<&str>,
         published_at: Option<DateTime<Utc>>,
         release_year: Option<i32>,
         summary: Option<&str>,
@@ -2225,7 +2246,8 @@ impl<'a> BoardRepo<'a> {
         now: DateTime<Utc>,
     ) -> std::result::Result<bool, sqlx::Error> {
         let cur: ExistingPromoteEntry = sqlx::query_as(
-            "SELECT e.metadata_json,
+            "SELECT e.creators_json,
+                    e.metadata_json,
                     (SELECT ec.content_html FROM entry_content ec WHERE ec.entry_id = e.id) AS existing_html
              FROM entries e
              WHERE e.id = ?",
@@ -2236,21 +2258,43 @@ impl<'a> BoardRepo<'a> {
 
         let merged_meta =
             merge_discussions_into_metadata_json(&cur.metadata_json, discussion_links);
-        if merged_meta != cur.metadata_json {
+        let scrub_submitter = board_submitter.is_some_and(|sub| {
+            !roche_core::crdt::is_entry_user_edited(&cur.metadata_json)
+                && creators_json_matches_submitter(&cur.creators_json, sub)
+        });
+        let replacement_creators = if scrub_submitter {
+            Some(serialize_creators_json(creators).unwrap_or_else(|| "[]".to_owned()))
+        } else {
+            None
+        };
+        if merged_meta != cur.metadata_json || replacement_creators.is_some() {
             let entry_hlc = tx.next_hlc().await?;
+            let next_creators = replacement_creators.as_deref().unwrap_or(&cur.creators_json);
             sqlx::query(
                 "UPDATE entries
-                 SET metadata_json = ?,
+                 SET creators_json = ?,
+                     metadata_json = ?,
                      updated_at = ?,
                      hlc = ?
                  WHERE id = ?",
             )
+            .bind(next_creators)
             .bind(&merged_meta)
             .bind(now)
             .bind(&entry_hlc)
             .bind(existing_id)
             .execute(tx.conn())
             .await?;
+            if replacement_creators.is_some() {
+                SyncRepo::record_activity(
+                    tx.conn(),
+                    ActivityEntityType::Entry,
+                    existing_id,
+                    ActivityAction::Update,
+                    now,
+                )
+                .await?;
+            }
         }
 
         let backfill = entries_core::EntryMetadataBackfill {
