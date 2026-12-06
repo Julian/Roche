@@ -24,7 +24,8 @@ const YOUTUBE_HOSTS = new Set([
 ]);
 
 const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
-const YOUTUBE_VIDEO_PATH_RE = /^\/(?:shorts|live|embed|v)\/[^/]+/i;
+const YOUTUBE_VIDEO_PATH_RE = /^\/(?:shorts|live|embed|v)\/([^/?#]+)/i;
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 export interface VideoLikeItem {
   content_type?: ContentType | null;
@@ -70,6 +71,51 @@ export function isYouTubeVideoUrl(rawUrl: string | null | undefined): boolean {
   }
   const lowerPath = pathname.toLowerCase();
   return lowerPath === '/watch' || YOUTUBE_VIDEO_PATH_RE.test(pathname);
+}
+
+export function extractYouTubeVideoId(rawUrl: string | null | undefined): string | null {
+  const parsed = parseYouTubeUrl(rawUrl);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (YOUTUBE_SHORT_HOSTS.has(host)) {
+    const first = parsed.pathname.split('/').filter(Boolean)[0]?.trim() ?? '';
+    return YOUTUBE_VIDEO_ID_RE.test(first) ? first : null;
+  }
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (lowerPath === '/watch') {
+    const v = parsed.searchParams.get('v')?.trim() ?? '';
+    return YOUTUBE_VIDEO_ID_RE.test(v) ? v : null;
+  }
+  const match = parsed.pathname.match(YOUTUBE_VIDEO_PATH_RE);
+  const candidate = match?.[1]?.trim() ?? '';
+  return YOUTUBE_VIDEO_ID_RE.test(candidate) ? candidate : null;
+}
+
+/** Returns integer resume seconds when watch progress is between 2% and 98% of a known duration. */
+export function computeVideoResumeSeconds(
+  readProgress: number | null | undefined,
+  durationSeconds: number | null | undefined,
+): number | undefined {
+  if (
+    typeof readProgress !== 'number' ||
+    typeof durationSeconds !== 'number' ||
+    !Number.isFinite(readProgress) ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0 ||
+    readProgress <= 0.02 ||
+    readProgress >= 0.98
+  ) {
+    return undefined;
+  }
+  const sec = Math.floor(readProgress * durationSeconds);
+  return sec > 0 ? sec : undefined;
+}
+
+/** Returns true for an unmodified primary (left) mouse click. */
+export function isUnmodifiedPrimaryClick(
+  e: Pick<MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'button'>,
+): boolean {
+  return !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
 }
 
 export function isYouTubeChannelInput(raw: string | null | undefined): boolean {

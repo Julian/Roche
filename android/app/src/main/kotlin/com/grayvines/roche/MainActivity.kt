@@ -42,6 +42,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ShellUiState
+import com.grayvines.roche.ui.shell.VideoLaunchEffect
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -58,6 +59,8 @@ class MainActivity : ComponentActivity() {
             settings = graph.settings,
             sharedPlayerController = graph.playerController,
             sharedPlaybackOrchestrator = graph.playbackOrchestrator,
+            sharedCastSessionManager = graph.castSessionManager,
+            sharedSmartTubeController = graph.smartTubeController,
         )
     }
 
@@ -90,7 +93,6 @@ class MainActivity : ComponentActivity() {
         val articleBlockCache = appGraph.articleBlockCache
 
         setContent {
-            val lifecycleOwner = LocalLifecycleOwner.current
             val initialRootConfig =
                 remember(viewModel) { viewModel.shellState.value.toRootShellConfig() }
             val rootConfigFlow =
@@ -99,19 +101,18 @@ class MainActivity : ComponentActivity() {
                 }
             val rootConfig by
                 rootConfigFlow.collectAsStateWithLifecycle(initialValue = initialRootConfig)
-            LaunchedEffect(viewModel, lifecycleOwner) {
-                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    viewModel.musicLaunchEffects.collectLatest(::handleMusicLaunchEffect)
-                }
-            }
-            LaunchedEffect(rootConfig.isInitialLoading, rootConfig.serverUrl) {
-                if (!rootConfig.isInitialLoading) {
+            MainActivityLaunchEffects(
+                viewModel = viewModel,
+                rootConfig = rootConfig,
+                onHandleMusicLaunch = ::handleMusicLaunchEffect,
+                onOpenExternalUrl = ::openUrlInBrowser,
+                onScheduleSync = { serverUrl ->
                     PeerSyncScheduler.schedulePeriodicSync(
                         context = this@MainActivity,
-                        serverUrl = rootConfig.serverUrl,
+                        serverUrl = serverUrl,
                     )
-                }
-            }
+                },
+            )
             CompositionLocalProvider(
                 LocalThumbnailLoader provides thumbnailLoader,
                 LocalOfflineCacheDir provides offlineCacheDir,
@@ -136,9 +137,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as RocheApp).graph.smartTubeController.setAppForeground(true)
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
+            (application as RocheApp).graph.smartTubeController.setAppForeground(false)
             viewModel.cancelPendingMusicLaunch()
         }
     }
@@ -149,7 +156,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingShareIntent(intent)
     }
 
-    private suspend fun handleMusicLaunchEffect(effect: MusicLaunchEffect) {
+    internal suspend fun handleMusicLaunchEffect(effect: MusicLaunchEffect) {
         when (effect) {
             is MusicLaunchEffect.ProbeOrLaunchMusicAlbum -> probeOrLaunchMusicAlbum(effect.draw)
             is MusicLaunchEffect.LaunchEnrichedMusicAlbum -> launchResolvedAlbumDraw(effect.draw)
@@ -312,6 +319,36 @@ internal fun ShellUiState.toRootShellConfig(): RootShellConfig =
     )
 
 @Composable
+internal fun MainActivityLaunchEffects(
+    viewModel: MainViewModel,
+    rootConfig: RootShellConfig,
+    onHandleMusicLaunch: suspend (MusicLaunchEffect) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onScheduleSync: (String) -> Unit,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.musicLaunchEffects.collectLatest(onHandleMusicLaunch)
+        }
+    }
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.videoLaunchEffects.collectLatest { effect ->
+                when (effect) {
+                    is VideoLaunchEffect.OpenExternalUrl -> onOpenExternalUrl(effect.url)
+                }
+            }
+        }
+    }
+    LaunchedEffect(rootConfig.isInitialLoading, rootConfig.serverUrl) {
+        if (!rootConfig.isInitialLoading) {
+            onScheduleSync(rootConfig.serverUrl)
+        }
+    }
+}
+
+@Composable
 internal fun MainScreenContentHost(
     viewModel: MainViewModel,
     onShareEntry: (InboxEntry) -> Unit,
@@ -325,6 +362,8 @@ internal fun MainScreenContentHost(
         state = state,
         navBackStack = state.navBackStack,
         playerStateFlow = viewModel.playerState,
+        castStateFlow = viewModel.castState,
+        smartTubeStateFlow = viewModel.smartTubeState,
         onAction = viewModel::dispatch,
         onShareEntry = onShareEntry,
         onShareLink = onShareLink,

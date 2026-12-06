@@ -3336,3 +3336,403 @@ async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+type MockLoungeQueue = std::sync::Arc<
+    tokio::sync::Mutex<std::collections::VecDeque<Result<(u16, String), crate::service::AppError>>>,
+>;
+
+#[derive(Clone)]
+struct MockApiLoungeTransport {
+    responses: MockLoungeQueue,
+}
+
+impl MockApiLoungeTransport {
+    fn new(responses: Vec<(u16, String)>) -> Self {
+        Self {
+            responses: std::sync::Arc::new(tokio::sync::Mutex::new(
+                responses.into_iter().map(Ok).collect(),
+            )),
+        }
+    }
+}
+
+impl crate::service::smarttube::LoungeTransport for MockApiLoungeTransport {
+    fn post_form<'a>(
+        &'a self,
+        _url: &'a str,
+        _form: &'a [(&'a str, &'a str)],
+        _extra_headers: &'a [(&'a str, &'a str)],
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(u16, String), crate::service::AppError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let next = self.responses.lock().await.pop_front();
+            next.unwrap_or_else(|| {
+                Err(crate::service::AppError::bad_gateway("unexpected extra mock lounge request"))
+            })
+        })
+    }
+}
+
+fn frame_lounge_chunk(json: &str) -> String {
+    format!("{}\n{json}\n", json.len())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let bearer =
+        format!("Bearer {}", TokenManager::new(db.auth()).create("tv-client", 32).await.unwrap());
+
+    let bind_chunk = frame_lounge_chunk(r#"[[0,["c","SID-API","",8]],[1,["S","GSID-API"]]]"#);
+    let now_playing_chunk = frame_lounge_chunk(
+        r#"[[2,["nowPlaying",{"videoId":"dQw4w9WgXcQ","currentTime":"15","duration":"213","state":"1"}]]]"#,
+    );
+    let paused_chunk = frame_lounge_chunk(
+        r#"[[3,["onStateChange",{"videoId":"dQw4w9WgXcQ","currentTime":"20","duration":"213","state":"2"}]]]"#,
+    );
+
+    let mock_transport = MockApiLoungeTransport::new(vec![
+        // pair
+        (
+            200,
+            r#"{"screen":{"screenId":"scr-api-1","loungeToken":"super-secret-lounge-tok","name":"SmartTube","expiration":9999999999999}}"#
+                .to_owned(),
+        ),
+        // status -> availability + bind + getNowPlaying
+        (200, r#"{"screens":[{"status":"online"}]}"#.to_owned()),
+        (200, bind_chunk),
+        (200, now_playing_chunk.clone()),
+        // play (reuses cached session)
+        (200, now_playing_chunk),
+        // queue (reuses cached session)
+        (200, String::new()),
+        // control (reuses cached session)
+        (200, paused_chunk),
+    ]);
+
+    let service = RocheService::new(db.clone(), FakeFeedFetcher, crate::config::Config::default())
+        .with_lounge_transport(mock_transport);
+    let app = ApiRoutes::router_with_service(service);
+
+    // 1. Unauthenticated access rejected with 401
+    let unauth = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/v1/tv/devices").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Browser cookie login + CSRF enforcement on POST and DELETE
+    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(serde_json::json!({ "pairing_code": code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let set_cookie = login_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("roche_session="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let login_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(login_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let csrf = login_json["csrf_token"].as_str().unwrap().to_owned();
+
+    // Missing CSRF on POST /pair -> 403
+    let missing_csrf_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/tv/devices/pair")
+                .header(header::COOKIE, &set_cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(r#"{"pairing_code":"123-456-789-012"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_csrf_post.status(), StatusCode::FORBIDDEN);
+
+    // Cross-site Fetch Metadata on DELETE -> 403 even with CSRF header
+    let cross_site_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/tv/devices/some-id")
+                .header(header::COOKIE, &set_cookie)
+                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_site_del.status(), StatusCode::FORBIDDEN);
+
+    // Missing CSRF on DELETE -> 403
+    let missing_csrf_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/tv/devices/some-id")
+                .header(header::COOKIE, &set_cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_csrf_del.status(), StatusCode::FORBIDDEN);
+
+    // 3. Pair via browser session + CSRF -> 201 Created, never leaks lounge_token
+    let pair_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/tv/devices/pair")
+                .header(header::COOKIE, &set_cookie)
+                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "pairing_code": "123-456-789-012",
+                        "name": "Den TV",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::CREATED);
+    let pair_raw =
+        String::from_utf8(to_bytes(pair_resp.into_body(), usize::MAX).await.unwrap().to_vec())
+            .unwrap();
+    assert!(!pair_raw.contains("super-secret-lounge-tok"));
+    assert!(!pair_raw.contains("lounge_token"));
+    let pair_json: serde_json::Value = serde_json::from_str(&pair_raw).unwrap();
+    let device_id = pair_json["device"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(pair_json["device"]["name"], "Den TV");
+    assert_eq!(pair_json["device"]["screen_id"], "scr-api-1");
+
+    // 4. List devices via Bearer auth
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/tv/devices")
+                .header(header::AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(list_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(list_json["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list_json["devices"][0]["id"], device_id);
+    assert!(list_json["devices"][0].get("lounge_token").is_none());
+
+    // 5. Status
+    let status_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/tv/devices/{device_id}/status"))
+                .header(header::AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(status_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(status_json["device_id"], device_id);
+    assert_eq!(status_json["online"], true);
+    assert_eq!(status_json["playback"]["state"], "playing");
+    assert_eq!(status_json["playback"]["video_id"], "dQw4w9WgXcQ");
+
+    // 6. Play
+    let play_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/tv/devices/{device_id}/play"))
+                .header(header::AUTHORIZATION, &bearer)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"video_id":"dQw4w9WgXcQ","start_seconds":15}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(play_resp.status(), StatusCode::OK);
+    let play_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(play_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(play_json["ok"], true);
+    assert_eq!(play_json["video_id"], "dQw4w9WgXcQ");
+    assert_eq!(play_json["playback"]["state"], "playing");
+
+    // 7. Queue
+    let queue_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/tv/devices/{device_id}/queue"))
+                .header(header::AUTHORIZATION, &bearer)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"video_id":"abc12345678"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue_resp.status(), StatusCode::OK);
+    let queue_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(queue_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(queue_json["ok"], true);
+    assert_eq!(queue_json["video_id"], "abc12345678");
+
+    // 8. Control
+    let ctrl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/tv/devices/{device_id}/control"))
+                .header(header::AUTHORIZATION, &bearer)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"action":"pause"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ctrl_resp.status(), StatusCode::OK);
+    let ctrl_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(ctrl_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(ctrl_json["ok"], true);
+    assert_eq!(ctrl_json["playback"]["state"], "paused");
+
+    // 9. Delete via browser session + CSRF -> 204 No Content, then 404 on repeat
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/tv/devices/{device_id}"))
+                .header(header::COOKIE, &set_cookie)
+                .header(crate::web::auth::CSRF_HEADER_NAME, &csrf)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+    let del_again = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/tv/devices/{device_id}"))
+                .header(header::AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_again.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_tv_devices_api_offline_mode_behavior() {
+    let (app, auth) = setup_app().await;
+
+    // Local device listing works in offline mode
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/tv/devices")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(list_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(list_json["devices"].as_array().unwrap().len(), 0);
+
+    // Invalid pairing code is rejected with 400 before transport
+    let bad_code = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/tv/devices/pair")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"pairing_code":"short"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_code.status(), StatusCode::BAD_REQUEST);
+
+    // Valid pairing code hits OfflineLoungeTransport -> 502 Bad Gateway
+    let offline_pair = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/tv/devices/pair")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"pairing_code":"123-456-789-012"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(offline_pair.status(), StatusCode::BAD_GATEWAY);
+    let problem: serde_json::Value =
+        serde_json::from_slice(&to_bytes(offline_pair.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(problem["detail"].as_str().unwrap().contains("offline mode"));
+}

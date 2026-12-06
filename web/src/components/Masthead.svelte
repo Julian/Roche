@@ -1,8 +1,10 @@
 <script lang="ts">
   import { router, type NavSection } from '../lib/router.svelte';
+  import { chromecast } from '../lib/cast/chromecast.svelte';
   import { theme } from '../lib/stores/theme.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import Icons from './Icons.svelte';
 
   const NAV_ITEMS: Array<{ section: Exclude<NavSection, null>; href: string; label: string }> = [
@@ -25,6 +27,15 @@
       router.route.name === 'queue' ||
       router.route.name === 'rank',
   );
+  let castActive = $derived(smartTube.isConnected || chromecast.isConnected);
+  let castLabel = $derived.by(() => {
+    const tvName = smartTube.activeDevice?.name ?? null;
+    const ccName = chromecast.isConnected ? (chromecast.deviceName ?? 'Chromecast') : null;
+    if (tvName && ccName) return `Cast & TV connected: ${tvName}, ${ccName}`;
+    if (tvName) return `SmartTube TV connected: ${tvName}`;
+    if (ccName) return `Chromecast connected: ${ccName}`;
+    return 'Cast & TV settings';
+  });
 
   $effect(() => {
     const r = router.route;
@@ -122,6 +133,22 @@
 
       <button
         type="button"
+        id="roche-cast-btn"
+        class="util-btn cast-util-btn"
+        class:is-cast-active={castActive}
+        title={castLabel}
+        aria-label={castLabel}
+        aria-haspopup="dialog"
+        onclick={() => modals.openCastModal()}
+      >
+        <Icons name="cast" />
+        {#if castActive}
+          <span class="cast-active-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
         id="roche-theme-toggle"
         class="util-btn"
         title={theme.mode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -184,6 +211,7 @@
   .masthead-utils {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.35rem;
   }
 
@@ -272,10 +300,28 @@
     color: var(--ink);
   }
 
+  .cast-util-btn {
+    position: relative;
+  }
+
+  .cast-util-btn.is-cast-active {
+    color: var(--accent);
+  }
+
+  .cast-active-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
   @media (pointer: coarse) {
     .util-btn {
-      min-width: 40px;
-      min-height: 40px;
+      min-width: 44px;
+      min-height: 44px;
     }
   }
 

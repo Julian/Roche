@@ -177,7 +177,7 @@ export const api = {
 export function sendProgressBeacon(
   itemId: string,
   progress: number,
-  source: 'reader' | 'audio' | null = null,
+  source: 'reader' | 'audio' | 'video' | null = null,
   keepalive = false,
 ): void {
   if (!itemId || !Number.isFinite(progress)) return;

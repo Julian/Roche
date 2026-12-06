@@ -78,6 +78,7 @@ class PodcastPlaybackOrchestrator(
             entry.feedId?.let { repository.loadFeedPlaybackTarget(it)?.customPlaybackSpeed }
         val effectiveSpeed = feedSpeed ?: latestSettings.defaultPlaybackSpeed
         val source = repository.resolveAudioPlaybackSource(entry)
+        val remoteAudioUrl = repository.resolveRemoteAudioUrl(entry)
         var updatedQueue: List<String> = latestSettings.queueItemIds
         settingsRepository.update { current ->
             val nextQueue =
@@ -99,6 +100,7 @@ class PodcastPlaybackOrchestrator(
             skipSilenceEnabled = currentSettings.skipSilenceEnabled,
             hasNextQueuedAudio = hasNextAudio,
             smartRewindEnabled = currentSettings.smartRewindEnabled,
+            remoteAudioUrl = remoteAudioUrl,
         )
         repository.recordEpisodePlaybackStarted(entryId)
         return true

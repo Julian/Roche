@@ -49,7 +49,7 @@
   }
 
   :global(body.has-player-bar) .roche-toast-region {
-    bottom: 6.25rem;
+    bottom: calc(var(--bottom-dock-height, 5.5rem) + 1rem);
   }
 
   .roche-toast {

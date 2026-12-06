@@ -1,0 +1,157 @@
+package com.grayvines.roche.ui.shell
+
+import com.grayvines.roche.playback.cast.CastSessionManager
+import com.grayvines.roche.playback.smarttube.SmartTubeController
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.VideoTapDestination
+import com.grayvines.roche.playback.smarttube.resolveVideoTapDestination
+import com.grayvines.roche.playback.smarttube.sanitizeSmartTubeError
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+
+sealed interface VideoLaunchEffect {
+    data class OpenExternalUrl(val url: String) : VideoLaunchEffect
+}
+
+@Suppress("TooManyFunctions")
+internal class MainCastDelegate(
+    private val castSessionManager: CastSessionManager?,
+    private val smartTubeController: SmartTubeController?,
+    private val showStatusMessage: (String) -> Unit,
+    private val onCloseContextSheet: () -> Unit,
+) {
+    private val externalEffects = Channel<VideoLaunchEffect>(Channel.BUFFERED)
+    val videoLaunchEffects: Flow<VideoLaunchEffect> = externalEffects.receiveAsFlow()
+
+    suspend fun execute(action: MainAction.CastMutation) {
+        when (action) {
+            is MainAction.StartCastDiscovery -> castSessionManager?.startDiscovery()
+            is MainAction.StopCastDiscovery -> castSessionManager?.stopDiscovery()
+            is MainAction.SelectCastRoute -> castSessionManager?.selectRoute(action.routeId)
+            is MainAction.DisconnectCast -> performDisconnectCast()
+            is MainAction.SetCastVolume -> castSessionManager?.setVolume(action.volume)
+            is MainAction.PairSmartTube -> performPairSmartTube(action.code, action.name)
+            is MainAction.ConnectSmartTube -> performConnectSmartTube(action.deviceId)
+            is MainAction.DisconnectSmartTube -> performDisconnectSmartTube()
+            is MainAction.RemoveSmartTubeDevice -> performRemoveSmartTube(action.deviceId)
+            is MainAction.RefreshSmartTubeAvailability -> smartTubeController?.refreshAvailability()
+            is MainAction.OpenVideo -> performOpenVideo(action)
+            is MainAction.QueueVideoOnSmartTube -> performQueueVideo(action.url, action.title)
+            else -> executeSmartTubeControl(action)
+        }
+    }
+
+    private fun performDisconnectCast() {
+        castSessionManager?.disconnect()
+        showStatusMessage("Disconnected from Chromecast")
+    }
+
+    private suspend fun executeSmartTubeControl(action: MainAction.CastMutation) {
+        val controller = smartTubeController ?: return
+        val result =
+            when (action) {
+                MainAction.SmartTubeTogglePlayPause -> controller.togglePlayPause()
+                is MainAction.SmartTubeSeekTo -> controller.seekTo(action.seconds)
+                is MainAction.SmartTubeSeekBy -> controller.seekBy(action.deltaSeconds)
+                MainAction.SmartTubeStop -> controller.stop()
+                is MainAction.SmartTubeSetVolume -> controller.setVolume(action.volume)
+                else -> Result.success(Unit)
+            }
+        result.onFailure { err ->
+            showStatusMessage(sanitizeSmartTubeError(err, "SmartTube command failed"))
+        }
+    }
+
+    private suspend fun performPairSmartTube(code: String, name: String?) {
+        val controller = smartTubeController ?: return
+        controller
+            .pair(code = code, customName = name)
+            .onSuccess { device -> showStatusMessage("Paired with ${device.name}") }
+            .onFailure { err ->
+                showStatusMessage(sanitizeSmartTubeError(err, "SmartTube pairing failed"))
+            }
+    }
+
+    private suspend fun performConnectSmartTube(deviceId: String) {
+        val controller = smartTubeController ?: return
+        controller
+            .connect(deviceId)
+            .onSuccess { device -> showStatusMessage("Connected to ${device.name}") }
+            .onFailure { err ->
+                showStatusMessage(sanitizeSmartTubeError(err, "Could not connect to SmartTube"))
+            }
+    }
+
+    private suspend fun performDisconnectSmartTube() {
+        val controller = smartTubeController ?: return
+        val prevName = controller.state.value.connectedDevice?.name
+        controller.disconnect()
+        showStatusMessage(
+            prevName?.let { "Disconnected from $it" } ?: "Disconnected from SmartTube"
+        )
+    }
+
+    private suspend fun performRemoveSmartTube(deviceId: String) {
+        val controller = smartTubeController ?: return
+        val removedName =
+            controller.state.value.devices.firstOrNull { it.id == deviceId }?.name
+                ?: DEFAULT_TV_LABEL
+        controller.removeDevice(deviceId)
+        showStatusMessage("Removed $removedName")
+    }
+
+    private suspend fun performOpenVideo(action: MainAction.OpenVideo) {
+        val request =
+            SmartTubeVideoRequest(
+                entryId = action.entryId,
+                url = action.url,
+                title = action.title,
+                channel = action.channel,
+                readProgress = action.readProgress,
+                durationSeconds = action.durationSeconds,
+            )
+        val controller = smartTubeController
+        when (resolveVideoTapDestination(controller?.isConnected == true, request)) {
+            is VideoTapDestination.CastToSmartTube -> {
+                val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
+                controller
+                    ?.castVideo(request)
+                    ?.onSuccess { showStatusMessage("Casting to $tvName") }
+                    ?.onFailure { err ->
+                        showStatusMessage(
+                            sanitizeSmartTubeError(err, "Could not cast video to SmartTube")
+                        )
+                    }
+            }
+            is VideoTapDestination.OpenExternal -> {
+                externalEffects.trySend(VideoLaunchEffect.OpenExternalUrl(action.url))
+            }
+        }
+    }
+
+    private suspend fun performQueueVideo(url: String, title: String) {
+        onCloseContextSheet()
+        val controller = smartTubeController
+        if (controller == null || !controller.isConnected) {
+            showStatusMessage("Connect a $DEFAULT_TV_LABEL first")
+            return
+        }
+        val tvName = controller.state.value.connectedDevice?.name ?: DEFAULT_TV_LABEL
+        controller
+            .queueVideo(url = url, title = title)
+            .onSuccess {
+                val label = title.take(SNACKBAR_TITLE_LIMIT).takeIf { it.isNotBlank() }
+                val suffix = label?.let { " · $it" }.orEmpty()
+                showStatusMessage("Queued on $tvName$suffix")
+            }
+            .onFailure { err ->
+                showStatusMessage(sanitizeSmartTubeError(err, "Could not queue video on SmartTube"))
+            }
+    }
+
+    private companion object {
+        const val SNACKBAR_TITLE_LIMIT = 36
+        const val DEFAULT_TV_LABEL = "SmartTube TV"
+    }
+}

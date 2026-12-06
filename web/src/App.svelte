@@ -6,15 +6,18 @@
   import { player } from './lib/stores/player.svelte';
   import { refresh } from './lib/stores/refresh.svelte';
   import { modals } from './lib/stores/modals.svelte';
+  import { smartTube } from './lib/stores/smarttube.svelte';
   import { safeLocalReturnTo } from './lib/utils/format';
 
   import Masthead from './components/Masthead.svelte';
   import RefreshBanner from './components/RefreshBanner.svelte';
   import Colophon from './components/Colophon.svelte';
   import AudioPlayerBar from './components/AudioPlayerBar.svelte';
+  import SmartTubeBar from './components/SmartTubeBar.svelte';
   import ToastRegion from './components/ToastRegion.svelte';
   import QuickLogModal from './components/QuickLogModal.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
+  import CastModal from './components/CastModal.svelte';
 
   import LoginPage from './routes/LoginPage.svelte';
   import HomePage from './routes/HomePage.svelte';
@@ -31,10 +34,49 @@
   import RankPage from './routes/RankPage.svelte';
 
   let pageReloadKey = $state(0);
+  let bottomDockEl = $state<HTMLDivElement | null>(null);
 
   function bumpPageReload(): void {
     pageReloadKey += 1;
   }
+
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    const hasAudioBar = player.hasActiveTrack;
+    const hasTvBar = auth.authenticated && smartTube.hasActivePlayback;
+    const active = hasAudioBar || hasTvBar;
+    const dual = hasAudioBar && hasTvBar;
+    document.body.classList.toggle('has-player-bar', active);
+    document.documentElement.classList.toggle('has-player-bar', active);
+    document.body.classList.toggle('has-dual-bars', dual);
+    document.documentElement.classList.toggle('has-dual-bars', dual);
+
+    if (!active || !bottomDockEl) {
+      document.documentElement.style.setProperty('--bottom-dock-height', '0px');
+      return;
+    }
+
+    const syncDockHeight = () => {
+      if (!bottomDockEl) return;
+      const height = Math.ceil(bottomDockEl.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--bottom-dock-height', `${height}px`);
+    };
+
+    syncDockHeight();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        document.documentElement.style.setProperty('--bottom-dock-height', '0px');
+      };
+    }
+
+    const observer = new ResizeObserver(syncDockHeight);
+    observer.observe(bottomDockEl);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.setProperty('--bottom-dock-height', '0px');
+    };
+  });
 
   onMount(() => {
     theme.init();
@@ -48,6 +90,7 @@
       );
       if (status.authenticated) {
         player.restore();
+        void smartTube.loadDevices();
       }
       if (!status.authenticated && router.route.name !== 'login') {
         const ret = encodeURIComponent(router.fullPath);
@@ -65,7 +108,7 @@
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
 
       if (e.key === '?') {
-        if (!modals.quickLogOpen) {
+        if (!modals.quickLogOpen && !modals.castModalOpen) {
           e.preventDefault();
           modals.toggleShortcuts();
         }
@@ -167,10 +210,29 @@
   <Colophon />
   <QuickLogModal onSaved={bumpPageReload} />
   <ShortcutsModal />
+  <CastModal />
 {/if}
 
 <ToastRegion />
 
-{#if auth.authenticated || player.hasActiveTrack}
-  <AudioPlayerBar />
-{/if}
+<div class="roche-bottom-dock" bind:this={bottomDockEl}>
+  {#if auth.authenticated && smartTube.hasActivePlayback}
+    <SmartTubeBar />
+  {/if}
+  {#if auth.authenticated || player.hasActiveTrack}
+    <AudioPlayerBar />
+  {/if}
+</div>
+
+<style>
+  .roche-bottom-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+  }
+</style>

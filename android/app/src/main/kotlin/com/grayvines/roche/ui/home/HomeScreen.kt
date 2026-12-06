@@ -39,11 +39,13 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.HomeCollectionDrawWidget
 import com.grayvines.roche.ui.components.BottomTabIcon
@@ -60,6 +62,7 @@ import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -163,6 +166,7 @@ internal fun HomeScrollableGrid(
                 activeAudioEntryId = activeAudioEntryId,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
+                entryById = state.entryById,
             )
         }
         HomeInboxWidget(
@@ -255,6 +259,7 @@ internal fun HomeContinueWidget(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    entryById: Map<String, InboxEntry> = emptyMap(),
 ) {
     val colors = LocalRocheColors.current
     Column(
@@ -281,6 +286,7 @@ internal fun HomeContinueWidget(
                     onAction = onAction,
                     onOpenExternalUrl = onOpenExternalUrl,
                     testTagPrefix = "home_continue_item",
+                    entryById = entryById,
                 )
             }
         }
@@ -332,6 +338,7 @@ internal fun HomeInboxWidget(
             onActionClick = openInbox,
         )
         RocheSurfaceCard {
+            val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
             when {
                 allNewInContinue ->
                     HomeActionNoteCardBody(
@@ -346,7 +353,7 @@ internal fun HomeInboxWidget(
                         previewEntries = previewEntries,
                         activeAudioEntryId = activeAudioEntryId,
                         onOpenEntry = { entry ->
-                            openHomeInboxEntry(entry, onAction, onOpenExternalUrl)
+                            openHomeInboxEntry(entry, onAction, onOpenExternalUrl, onOpenVideo)
                         },
                         onLongPressEntry = { onAction(MainAction.OpenContextSheet(it)) },
                     )
@@ -366,11 +373,13 @@ private fun openHomeInboxEntry(
     entry: InboxEntry,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
 ) {
     resolveInboxEntryOpenAction(
         entry = entry,
         onOpenReader = { onAction(MainAction.OpenReader(it)) },
         onOpenExternalUrl = onOpenExternalUrl,
+        onOpenVideo = onOpenVideo,
     )()
 }
 
@@ -706,6 +715,7 @@ private fun HomeWantQueuePreviewList(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     items.forEachIndexed { index, item ->
         if (index > 0) {
             HorizontalDivider(color = colors.border, thickness = 1.dp)
@@ -714,7 +724,8 @@ private fun HomeWantQueuePreviewList(
             item = item,
             videoDuration = state.entryById[item.entry.id]?.takeIf { it.isVideo }?.duration,
             isCompactColumn = isCompactColumn,
-            onClick = resolveHomeWantItemClick(item, state, onAction, onOpenExternalUrl),
+            onClick =
+                resolveHomeWantItemClick(item, state, onAction, onOpenExternalUrl, onOpenVideo),
             onLongClick = {
                 if (item.entry.id in state.readableEntryIds) {
                     onAction(MainAction.OpenContextSheet(item.entry.id))
@@ -735,8 +746,10 @@ private fun resolveHomeWantItemClick(
     state: MainUiState,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-): () -> Unit =
-    resolveCatalogEntryOpenAction(
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+): () -> Unit {
+    val inboxMatch = state.entryById[want.entry.id]
+    return resolveCatalogEntryOpenAction(
         entryId = want.entry.id,
         externalUrl = want.entry.url,
         readableIds = state.readableEntryIds,
@@ -744,7 +757,13 @@ private fun resolveHomeWantItemClick(
         onOpenExternalUrl = onOpenExternalUrl,
         entryKind = want.entry.kind,
         onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+        title = want.entry.title,
+        channel = inboxMatch?.feedTitle ?: want.entry.creators.firstOrNull(),
+        readProgress = inboxMatch?.readProgress ?: 0.0,
+        durationSeconds = parseDurationToSecondsLong(inboxMatch?.duration),
+        onOpenVideo = onOpenVideo,
     ) ?: { onAction(MainAction.OpenWantQueue()) }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

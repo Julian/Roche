@@ -63,6 +63,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
+import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.ChevronDownIcon
 import com.grayvines.roche.ui.components.FastForwardIcon
 import com.grayvines.roche.ui.components.MoonSleepIcon
@@ -96,6 +97,7 @@ fun DockedMiniPlayer(
     playerState: PodcastPlayerState,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
+    castDeviceName: String? = null,
 ) {
     val colors = LocalRocheColors.current
     val currentOnAction by rememberUpdatedState(onAction)
@@ -175,14 +177,15 @@ fun DockedMiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val miniSubtitle = resolveMiniPlayerSubtitle(entry, playerState, castDeviceName)
                     Text(
-                        text =
-                            if (playerState.isBuffering) {
-                                "${entry.feedTitle} · Buffering…"
+                        text = miniSubtitle,
+                        color =
+                            if (castDeviceName.isNullOrBlank()) {
+                                colors.textMuted
                             } else {
-                                "${entry.feedTitle} · ${playerState.formattedMiniRemaining}"
+                                colors.accentBlue
                             },
-                        color = colors.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,
@@ -273,6 +276,17 @@ fun DockedMiniPlayer(
     }
 }
 
+private fun resolveMiniPlayerSubtitle(
+    entry: InboxEntry,
+    playerState: PodcastPlayerState,
+    castDeviceName: String?,
+): String {
+    val prefix =
+        if (!castDeviceName.isNullOrBlank()) "Casting to $castDeviceName" else entry.feedTitle
+    val suffix = if (playerState.isBuffering) "Buffering…" else playerState.formattedMiniRemaining
+    return "$prefix · $suffix"
+}
+
 /** Fullscreen AntennaPod-style podcast player screen. */
 @Composable
 fun FullscreenPodcastPlayer(
@@ -287,6 +301,7 @@ fun FullscreenPodcastPlayer(
     isEntryDownloading: Boolean = false,
     isSpeedSheetOpen: Boolean = false,
     activeDrawerTab: PlayerDrawerTab? = null,
+    castDeviceName: String? = null,
 ) {
     val colors = LocalRocheColors.current
     var pendingDownloadConfirm by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
@@ -305,12 +320,19 @@ fun FullscreenPodcastPlayer(
             playerState = playerState,
             upNextCount = upNextAudioEntries.size,
             isEntryDownloading = isEntryDownloading,
+            castDeviceName = castDeviceName,
             onAction = onAction,
             onRequestDeleteDownload = { pendingDownloadConfirm = CONFIRM_DELETE_DOWNLOAD },
             onRequestArchiveDeleteDownload = { pendingDownloadConfirm = CONFIRM_ARCHIVE_DOWNLOAD },
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
         )
+        if (!castDeviceName.isNullOrBlank()) {
+            FullscreenCastBanner(
+                deviceName = castDeviceName,
+                onClick = { onAction(MainAction.OpenCastPicker) },
+            )
+        }
 
         Column(
             modifier =
@@ -431,6 +453,7 @@ private fun FullscreenPlayerTopBar(
     playerState: PodcastPlayerState,
     upNextCount: Int,
     isEntryDownloading: Boolean,
+    castDeviceName: String?,
     onAction: (MainAction) -> Unit,
     onRequestDeleteDownload: () -> Unit,
     onRequestArchiveDeleteDownload: () -> Unit,
@@ -439,6 +462,7 @@ private fun FullscreenPlayerTopBar(
 ) {
     val colors = LocalRocheColors.current
     val starTint = if (entry.isFavorite) colors.accentEcru else colors.textSecondary
+    val isCasting = !castDeviceName.isNullOrBlank()
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -458,6 +482,20 @@ private fun FullscreenPlayerTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            RocheIconActionButton(
+                contentDescription =
+                    if (isCasting) "Casting to $castDeviceName" else "Cast to speaker or TV",
+                outlined = false,
+                onClick = { onAction(MainAction.OpenCastPicker) },
+                modifier = Modifier.testTag("player_cast_btn"),
+            ) {
+                CastIcon(
+                    tint = if (isCasting) colors.accentBlue else colors.textSecondary,
+                    isConnected = isCasting,
+                    size = 18.dp,
+                )
+            }
+
             RocheIconActionButton(
                 contentDescription = if (entry.isFavorite) "Remove Star" else "Star Episode",
                 outlined = false,
@@ -482,6 +520,43 @@ private fun FullscreenPlayerTopBar(
                 onRequestArchiveDeleteDownload = onRequestArchiveDeleteDownload,
                 onShareEntry = onShareEntry,
                 onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullscreenCastBanner(
+    deviceName: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RocheShapes.Pill)
+                .clickable(onClick = onClick)
+                .semantics { role = Role.Button }
+                .testTag("player_casting_banner"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier =
+                Modifier.clip(RocheShapes.Pill)
+                    .background(colors.accentBlue.copy(alpha = 0.14f))
+                    .border(1.dp, colors.accentBlue.copy(alpha = 0.45f), RocheShapes.Pill)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+        ) {
+            CastIcon(tint = colors.accentBlue, isConnected = true, size = 14.dp)
+            Text(
+                text = "Casting to $deviceName",
+                color = colors.accentBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

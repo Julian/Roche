@@ -9,6 +9,7 @@
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     formatClockDuration,
@@ -21,6 +22,7 @@
   import { highlightCodeBlocks } from '../lib/utils/highlight';
   import {
     addItemToQueue,
+    extractYouTubeVideoId,
     isVideoItem,
     isYouTubeUrl,
     removeItemFromQueue,
@@ -77,6 +79,8 @@
   let isDismissed = $derived(data?.triage_state === 'dismissed');
   let isVideo = $derived(isVideoItem(data?.detail));
   let isYouTubeVideo = $derived(isYouTubeUrl(data?.detail.url));
+  let youtubeVideoId = $derived(extractYouTubeVideoId(data?.detail.url));
+  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
   let durationDisplay = $derived(
     isVideo ? formatClockDuration(data?.detail.duration) : formatDuration(data?.detail.duration),
   );
@@ -541,6 +545,30 @@
     window.scrollTo({ top: Math.round(maxScroll * data.detail.read_progress), behavior: 'smooth' });
   }
 
+  function castCurrentVideo(): void {
+    if (!data) return;
+    smartTube.tryPlayUrl({
+      url: data.detail.url,
+      itemId: data.detail.id,
+      title: data.detail.title,
+      channel: videoChannelName,
+      readProgress: data.detail.read_progress,
+      duration: data.detail.duration,
+    });
+  }
+
+  function handleVideoLinkClick(e: MouseEvent): void {
+    if (!data) return;
+    smartTube.handleYouTubeLinkClick(e, {
+      url: data.detail.url,
+      itemId: data.detail.id,
+      title: data.detail.title,
+      channel: videoChannelName,
+      readProgress: data.detail.read_progress,
+      duration: data.detail.duration,
+    });
+  }
+
   let lastVideoPost = 0;
   function handleVideoTimeUpdate(): void {
     if (!videoEl || !data || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
@@ -617,10 +645,11 @@
               <a
                 class="reader-title-link"
                 href={itemHref}
-                target="_blank"
+                target={isVideo && canCastYouTube ? undefined : '_blank'}
                 rel="noopener noreferrer"
+                onclick={isVideo ? handleVideoLinkClick : undefined}
               >
-                <MathTitle html={data.title_html} text={data.detail.title} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+                <MathTitle html={data.title_html} text={data.detail.title} />{#if isVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
               </a>
             {:else}
               <MathTitle html={data.title_html} text={data.detail.title} />
@@ -671,6 +700,8 @@
                     itemId: data.detail.id,
                     title: data.detail.title,
                     feed: data.feed?.title ?? data.detail.feed_title,
+                    audioUrl: data.detail.audio_url,
+                    artworkUrl: data.detail.thumbnail_url ?? data.feed?.thumbnail_url ?? null,
                     progress: data.detail.read_progress,
                     durationSeconds: data.detail.duration,
                     triggerEl: e.currentTarget as HTMLElement,
@@ -808,10 +839,11 @@
               <a
                 class="video-hero-thumb-link"
                 href={itemHref}
-                target="_blank"
+                target={canCastYouTube ? undefined : '_blank'}
                 rel="noopener noreferrer"
                 tabindex="-1"
                 aria-hidden="true"
+                onclick={handleVideoLinkClick}
               >
                 <img
                   class="video-hero-thumb"
@@ -847,17 +879,46 @@
                 {/if}
               </div>
             {/if}
-            {#if itemHref}
+            {#if itemHref || canCastYouTube}
               <div class="video-hero-actions">
-                <a
-                  class="btn btn-primary"
-                  href={itemHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
-                  <span class="sr-only"> (opens in new tab)</span>
-                </a>
+                {#if canCastYouTube && youtubeVideoId}
+                  <button
+                    type="button"
+                    class="btn btn-primary"
+                    onclick={castCurrentVideo}
+                  >
+                    <Icons name="tv" />
+                    <span>Cast to {smartTube.activeDevice?.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onclick={() => {
+                      if (!data || !youtubeVideoId) return;
+                      void smartTube.queueVideo({
+                        videoId: youtubeVideoId,
+                        itemId: data.detail.id,
+                        title: data.detail.title,
+                        channel: videoChannelName,
+                      });
+                    }}
+                  >
+                    + TV Queue
+                  </button>
+                {/if}
+                {#if itemHref}
+                  <a
+                    class="btn"
+                    class:btn-primary={!canCastYouTube}
+                    class:btn-ghost={canCastYouTube}
+                    href={itemHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
+                    <span class="sr-only"> (opens in new tab)</span>
+                  </a>
+                {/if}
               </div>
             {/if}
           </div>

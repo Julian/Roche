@@ -10,6 +10,7 @@ mod sync;
 mod tags;
 #[cfg(test)]
 mod tests;
+mod tv;
 mod views;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -273,6 +274,14 @@ impl ApiRoutes {
             // Sync
             .route("/api/v1/sync/status", get(sync::sync_status))
             .route("/api/v1/sync/changes", get(sync::sync_changes))
+            // SmartTube / TV casting
+            .route("/api/v1/tv/devices", get(tv::tv_devices_list))
+            .route("/api/v1/tv/devices/pair", post(tv::tv_devices_pair))
+            .route("/api/v1/tv/devices/{id}", delete(tv::tv_devices_delete))
+            .route("/api/v1/tv/devices/{id}/status", get(tv::tv_devices_status))
+            .route("/api/v1/tv/devices/{id}/play", post(tv::tv_devices_play))
+            .route("/api/v1/tv/devices/{id}/queue", post(tv::tv_devices_queue))
+            .route("/api/v1/tv/devices/{id}/control", post(tv::tv_devices_control))
             .merge(Self::board_routes())
             .merge(Self::catalog_routes())
     }

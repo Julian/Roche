@@ -225,6 +225,9 @@ async fn test_spa_assets_etag_immutable_cache_and_login_csrf_logout() {
     assert_eq!(login_resp.status(), StatusCode::OK);
     let csp = login_resp.headers().get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
     assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains(
+        "script-src 'self' https://www.gstatic.com/cv/js/sender/v1/ https://www.gstatic.com/cast/sdk/libs/sender/ https://www.gstatic.com/eureka/clank/"
+    ));
     assert!(csp.contains("style-src 'self'"));
     assert!(!csp.contains("'unsafe-inline'"));
     let login_html = read_body_text(login_resp).await;

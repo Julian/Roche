@@ -59,6 +59,10 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.cast.ChromecastUiState
+import com.grayvines.roche.playback.smarttube.SmartTubeUiState
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.boards.AddBoardBottomSheet
 import com.grayvines.roche.ui.boards.BoardReaderScreen
 import com.grayvines.roche.ui.boards.BoardReaderUiState
@@ -73,6 +77,9 @@ import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
 import com.grayvines.roche.ui.catalog.MediaCompanionScreen
 import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
 import com.grayvines.roche.ui.catalog.isEditableManualUserList
+import com.grayvines.roche.ui.components.CastHeaderController
+import com.grayvines.roche.ui.components.LocalCastHeaderController
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.components.PlusIcon
 import com.grayvines.roche.ui.components.RocheBottomBar
 import com.grayvines.roche.ui.components.SearchIcon
@@ -86,8 +93,11 @@ import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
 import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
 import com.grayvines.roche.ui.inbox.InboxTabContent
 import com.grayvines.roche.ui.inbox.LocalIsAudioActuallyPlaying
+import com.grayvines.roche.ui.player.CastPickerBottomSheet
 import com.grayvines.roche.ui.player.DockedMiniPlayer
+import com.grayvines.roche.ui.player.DockedSmartTubeMiniBar
 import com.grayvines.roche.ui.player.FullscreenPodcastPlayer
+import com.grayvines.roche.ui.player.SmartTubeRemoteBottomSheet
 import com.grayvines.roche.ui.queue.QueueTabContent
 import com.grayvines.roche.ui.queue.StarredTabContent
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
@@ -110,6 +120,11 @@ import kotlinx.serialization.Serializable
 private val IdlePlayerStateFlow: StateFlow<PodcastPlayerState> =
     MutableStateFlow(PodcastPlayerState())
 
+private val IdleCastStateFlow: StateFlow<ChromecastUiState> = MutableStateFlow(ChromecastUiState())
+
+private val IdleSmartTubeStateFlow: StateFlow<SmartTubeUiState> =
+    MutableStateFlow(SmartTubeUiState())
+
 private fun observeActiveAudioEntryId(
     playerStateFlow: StateFlow<PodcastPlayerState>
 ): Flow<String?> = playerStateFlow.map { it.currentEntryId }.distinctUntilChanged()
@@ -123,6 +138,8 @@ fun MainScreen(
     modifier: Modifier = Modifier,
     navBackStack: List<RocheNavKey>? = null,
     playerStateFlow: StateFlow<PodcastPlayerState> = IdlePlayerStateFlow,
+    castStateFlow: StateFlow<ChromecastUiState> = IdleCastStateFlow,
+    smartTubeStateFlow: StateFlow<SmartTubeUiState> = IdleSmartTubeStateFlow,
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
@@ -140,6 +157,8 @@ fun MainScreen(
         remember(playerStateFlow) { playerStateFlow.map { it.isPlaying }.distinctUntilChanged() }
     val isAudioActuallyPlaying by
         isAudioPlayingFlow.collectAsStateWithLifecycle(initialValue = false)
+    val castState by castStateFlow.collectAsStateWithLifecycle()
+    val smartTubeState by smartTubeStateFlow.collectAsStateWithLifecycle()
     val activePlayerEntry = state.resolveActivePlayerEntry(activeAudioEntryId)
     val activeReaderEntry = state.activeReaderEntry
     var localSettingsSubpage by remember(state.activeTab) { mutableStateOf<SettingsNavKey?>(null) }
@@ -166,6 +185,44 @@ fun MainScreen(
     val currentOnShareEntry by rememberUpdatedState(onShareEntry)
     val currentOnShareLink by rememberUpdatedState(onShareLink)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
+    val currentCastState by rememberUpdatedState(castState)
+    val currentSmartTubeState by rememberUpdatedState(smartTubeState)
+    val onOpenVideo: (SmartTubeVideoRequest) -> Unit = remember {
+        { req ->
+            if (shouldCastVideoToSmartTube(currentSmartTubeState.isConnected, req.url)) {
+                currentOnAction(
+                    MainAction.OpenVideo(
+                        entryId = req.entryId,
+                        url = req.url,
+                        title = req.title,
+                        channel = req.channel,
+                        readProgress = req.readProgress,
+                        durationSeconds = req.durationSeconds,
+                    )
+                )
+            } else {
+                currentOnOpenExternalUrl(req.url)
+            }
+        }
+    }
+    val castHeaderController =
+        remember(
+            castState.isConnected,
+            castState.connectedDeviceName,
+            smartTubeState.isConnected,
+            smartTubeState.connectedDevice?.name,
+        ) {
+            val connectedNames =
+                listOfNotNull(
+                    castState.connectedDeviceName.takeIf { castState.isConnected },
+                    smartTubeState.connectedDevice?.name.takeIf { smartTubeState.isConnected },
+                )
+            CastHeaderController(
+                isConnected = connectedNames.isNotEmpty(),
+                connectedSummary = connectedNames.joinToString(" & ").ifBlank { null },
+                onOpenCastPicker = { currentOnAction(MainAction.OpenCastPicker) },
+            )
+        }
     val currentOnImportOpml by rememberUpdatedState(onImportOpml)
     val currentOnExportOpml by rememberUpdatedState(onExportOpml)
     val currentOnOpenCollectionDraw by rememberUpdatedState(onOpenCollectionDraw)
@@ -206,7 +263,11 @@ fun MainScreen(
             0.dp
         }
 
-    CompositionLocalProvider(LocalIsAudioActuallyPlaying provides isAudioActuallyPlaying) {
+    CompositionLocalProvider(
+        LocalIsAudioActuallyPlaying provides isAudioActuallyPlaying,
+        LocalCastHeaderController provides castHeaderController,
+        LocalOnOpenVideo provides onOpenVideo,
+    ) {
         Box(
             modifier =
                 modifier.fillMaxSize().background(colors.background).semantics {
@@ -217,6 +278,8 @@ fun MainScreen(
                 state = state,
                 activePlayerEntry = activePlayerEntry,
                 playerStateFlow = playerStateFlow,
+                castState = castState,
+                smartTubeState = smartTubeState,
                 showBottomBar = chromeFlags.showChrome,
                 showSearchFab = chromeFlags.showSearchFab,
                 showAddFab = chromeFlags.showAddFab,
@@ -267,6 +330,8 @@ fun MainScreen(
                                     onImportOpml = currentOnImportOpml,
                                     onExportOpml = currentOnExportOpml,
                                     onRevealSavedBearerToken = currentOnRevealSavedBearerToken,
+                                    castState = currentCastState,
+                                    smartTubeState = currentSmartTubeState,
                                 )
                             }
 
@@ -304,6 +369,8 @@ fun MainScreen(
                                     state = currentState,
                                     activeReaderEntry = currentReaderEntry,
                                     playerStateFlow = currentPlayerStateFlow,
+                                    isSmartTubeConnected = currentSmartTubeState.isConnected,
+                                    onOpenVideo = onOpenVideo,
                                     onAction = currentOnAction,
                                     onShareEntry = currentOnShareEntry,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
@@ -326,6 +393,10 @@ fun MainScreen(
                                     state = currentState,
                                     activePlayerEntry = currentPlayerEntry,
                                     playerStateFlow = currentPlayerStateFlow,
+                                    castDeviceName =
+                                        currentCastState.connectedDeviceName.takeIf {
+                                            currentCastState.isConnected
+                                        },
                                     onAction = currentOnAction,
                                     onShareEntry = currentOnShareEntry,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
@@ -352,16 +423,18 @@ fun MainScreen(
                         .imePadding(),
             )
         }
-    }
 
-    MainOverlaySheets(
-        state = state,
-        onAction = onAction,
-        onShareEntry = onShareEntry,
-        onShareLink = onShareLink,
-        onOpenExternalUrl = onOpenExternalUrl,
-        onOpenCollectionDraw = onOpenCollectionDraw,
-    )
+        MainOverlaySheets(
+            state = state,
+            castState = castState,
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+            onShareEntry = onShareEntry,
+            onShareLink = onShareLink,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onOpenCollectionDraw = onOpenCollectionDraw,
+        )
+    }
 }
 
 @Suppress("LongParameterList")
@@ -431,6 +504,8 @@ internal fun MainDestinationScaffold(
     state: MainUiState,
     activePlayerEntry: InboxEntry?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
+    castState: ChromecastUiState,
+    smartTubeState: SmartTubeUiState,
     showBottomBar: Boolean,
     showSearchFab: Boolean,
     showAddFab: Boolean,
@@ -469,6 +544,8 @@ internal fun MainDestinationScaffold(
                     activeTab = activeTabForBar,
                     activePlayerEntry = activePlayerEntry,
                     playerStateFlow = playerStateFlow,
+                    castDeviceName = castState.connectedDeviceName.takeIf { castState.isConnected },
+                    smartTubeState = smartTubeState,
                     onSelectTab = onSelectTab,
                     onAction = onAction,
                     modifier = Modifier.onSizeChanged { onChromeBottomHeightChange(it.height) },
@@ -510,12 +587,21 @@ internal fun MainBottomBarChrome(
     onSelectTab: (AppTab) -> Unit,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
+    castDeviceName: String? = null,
+    smartTubeState: SmartTubeUiState = SmartTubeUiState(),
 ) {
     Column(modifier = modifier) {
+        if (smartTubeState.isCastingVideo) {
+            DockedSmartTubeMiniBar(
+                smartTubeState = smartTubeState,
+                onAction = onAction,
+            )
+        }
         if (activePlayerEntry != null) {
             DockedMiniPlayerSlot(
                 entry = activePlayerEntry,
                 playerStateFlow = playerStateFlow,
+                castDeviceName = castDeviceName,
                 onAction = onAction,
             )
         }
@@ -536,12 +622,14 @@ internal fun MainBottomBarChrome(
 private fun DockedMiniPlayerSlot(
     entry: InboxEntry,
     playerStateFlow: StateFlow<PodcastPlayerState>,
+    castDeviceName: String?,
     onAction: (MainAction) -> Unit,
 ) {
     val playerState by playerStateFlow.collectAsStateWithLifecycle()
     DockedMiniPlayer(
         entry = entry,
         playerState = playerState,
+        castDeviceName = castDeviceName,
         onAction = onAction,
     )
 }
@@ -664,6 +752,8 @@ internal fun MainOverlaySheets(
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    castState: ChromecastUiState = ChromecastUiState(),
+    smartTubeState: SmartTubeUiState = SmartTubeUiState(),
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
@@ -675,9 +765,27 @@ internal fun MainOverlaySheets(
             isInQueue = state.isEntryInQueue(contextEntry.id),
             isInAudioUpNext = state.isEntryInAudioUpNext(contextEntry.id),
             isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
+            isSmartTubeConnected = smartTubeState.isConnected,
             onAction = onAction,
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+
+    if (state.activeModal.isCastPickerOpen) {
+        CastPickerBottomSheet(
+            castState = castState,
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseCastPicker) },
+        )
+    }
+
+    if (state.activeModal.isSmartTubeRemoteOpen) {
+        SmartTubeRemoteBottomSheet(
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseSmartTubeRemote) },
         )
     }
 
@@ -898,6 +1006,8 @@ private fun MainReaderDestination(
     state: MainUiState,
     activeReaderEntry: InboxEntry?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -913,6 +1023,8 @@ private fun MainReaderDestination(
             isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
             catalogReleaseYear = targetEntry.releaseYear,
             playerStateFlow = playerStateFlow,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
             onAction = onAction,
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -961,6 +1073,7 @@ private fun MainPlayerDestination(
     state: MainUiState,
     activePlayerEntry: InboxEntry?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
+    castDeviceName: String?,
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -993,6 +1106,7 @@ private fun MainPlayerDestination(
             onOpenExternalUrl = onOpenExternalUrl,
             isSpeedSheetOpen = state.isPlayerSpeedSheetOpen,
             activeDrawerTab = state.activePlayerDrawerTab,
+            castDeviceName = castDeviceName,
         )
     }
 }

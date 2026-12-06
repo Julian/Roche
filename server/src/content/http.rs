@@ -51,6 +51,9 @@ pub enum HttpFetchError {
 
     #[error("Outbound HTTP request to {url} blocked in offline mode")]
     OfflineModeBlocked { url: String },
+
+    #[error("Invalid outbound HTTP header '{name}'")]
+    InvalidHeader { name: String },
 }
 
 impl HttpFetchError {
@@ -91,7 +94,8 @@ impl HttpFetchError {
             | Self::BodyLimitExceeded { .. }
             | Self::InvalidPdfMagic { .. }
             | Self::BinaryHtmlResponse { .. }
-            | Self::OfflineModeBlocked { .. } => false,
+            | Self::OfflineModeBlocked { .. }
+            | Self::InvalidHeader { .. } => false,
         }
     }
 
@@ -158,6 +162,7 @@ impl Resolve for SafeDnsResolver {
 #[derive(Debug, Clone)]
 pub struct SafeHttpClient {
     client: reqwest::Client,
+    no_redirect_client: reqwest::Client,
 }
 
 /// Result of a conditional HTTP GET (`If-None-Match` / `If-Modified-Since`).
@@ -211,10 +216,18 @@ impl SafeHttpClient {
             .timeout(timeout)
             .dns_resolver(Arc::new(SafeDnsResolver))
             .redirect(Self::redirect_policy())
+            .default_headers(default_headers.clone())
+            .user_agent(user_agent)
+            .build()?;
+        let no_redirect_client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(timeout)
+            .dns_resolver(Arc::new(SafeDnsResolver))
+            .redirect(reqwest::redirect::Policy::none())
             .default_headers(default_headers)
             .user_agent(user_agent)
             .build()?;
-        Ok(Self { client })
+        Ok(Self { client, no_redirect_client })
     }
 
     #[cfg(test)]
@@ -389,6 +402,62 @@ impl SafeHttpClient {
             Self::read_validated_response_bytes(url, response, max_bytes, FetchValidation::Raw)
                 .await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub async fn post_form_text_with_status(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(u16, String), HttpFetchError> {
+        const MAX_FORM_RESPONSE_BYTES: usize = 1024 * 1024;
+
+        let parsed = Url::parse(url.trim()).map_err(|err| {
+            HttpFetchError::BlockedUrl(SsrfBlockedError(format!("Invalid URL: {err}")))
+        })?;
+        validate_public_url(&parsed)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(&parsed)?;
+
+        let encoded_body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form.iter().copied())
+            .finish();
+
+        let mut req = self.no_redirect_client.post(parsed).header(
+            reqwest::header::CONTENT_TYPE,
+            reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        for &(name, value) in extra_headers {
+            let header_name = name
+                .parse::<reqwest::header::HeaderName>()
+                .map_err(|_| HttpFetchError::InvalidHeader { name: name.to_owned() })?;
+            let header_value = reqwest::header::HeaderValue::from_str(value)
+                .map_err(|_| HttpFetchError::InvalidHeader { name: name.to_owned() })?;
+            req = req.header(header_name, header_value);
+        }
+
+        let mut response = req.body(encoded_body).send().await?;
+        let status = response.status().as_u16();
+        if let Some(len) = response.content_length()
+            && usize::try_from(len).unwrap_or(usize::MAX) > MAX_FORM_RESPONSE_BYTES
+        {
+            return Err(HttpFetchError::ContentLengthExceeded {
+                actual: len,
+                max_bytes: MAX_FORM_RESPONSE_BYTES,
+            });
+        }
+
+        let mut buffer = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if buffer.len().saturating_add(chunk.len()) > MAX_FORM_RESPONSE_BYTES {
+                return Err(HttpFetchError::BodyLimitExceeded {
+                    max_bytes: MAX_FORM_RESPONSE_BYTES,
+                });
+            }
+            buffer.extend_from_slice(&chunk);
+        }
+
+        Ok((status, String::from_utf8_lossy(&buffer).into_owned()))
     }
 
     async fn fetch_bytes_with_validation(
@@ -718,5 +787,48 @@ mod tests {
         let dns_err = client.post_json_text(&yt_browse, "{}", 1024).await.unwrap_err();
         assert!(!dns_err.is_retryable());
         assert!(format!("{:?}", anyhow::Error::from(dns_err)).contains("Refused live DNS"));
+    }
+
+    #[tokio::test]
+    async fn test_post_form_text_with_status_enforces_ssrf_and_test_guards() {
+        let client = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+
+        let invalid_err = client
+            .post_form_text_with_status("not a valid url", &[("a", "b")], &[])
+            .await
+            .unwrap_err();
+        assert!(matches!(invalid_err, HttpFetchError::BlockedUrl(_)));
+
+        let loopback_err = client
+            .post_form_text_with_status(
+                "http://127.0.0.1/api/lounge/pairing/get_screen",
+                &[("pairing_code", "123456789012")],
+                &[("Origin", "https://www.youtube.com")],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(loopback_err, HttpFetchError::BlockedUrl(_)));
+
+        let invalid_hdr_err = client
+            .post_form_text_with_status(
+                "https://www.youtube.com/api/lounge/pairing/get_screen",
+                &[("pairing_code", "123456789012")],
+                &[("X-YouTube-LoungeId-Token", "secret-tok\r\nX-Injected: bad")],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(invalid_hdr_err, HttpFetchError::InvalidHeader { .. }));
+        assert!(!invalid_hdr_err.to_string().contains("secret-tok"));
+
+        let yt_lounge_err = client
+            .post_form_text_with_status(
+                "https://www.youtube.com/api/lounge/pairing/get_screen",
+                &[("pairing_code", "123456789012")],
+                &[("Origin", "https://www.youtube.com"), ("X-YouTube-LoungeId-Token", "tok-123")],
+            )
+            .await
+            .unwrap_err();
+        assert!(!yt_lounge_err.is_retryable());
+        assert!(format!("{:?}", anyhow::Error::from(yt_lounge_err)).contains("Refused live DNS"));
     }
 }

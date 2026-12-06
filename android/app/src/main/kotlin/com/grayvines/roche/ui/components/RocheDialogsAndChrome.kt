@@ -4,6 +4,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -11,6 +12,8 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -61,6 +64,15 @@ internal fun EntryKind.prefersCatalogDetailSheet(): Boolean =
         else -> false
     }
 
+internal val LocalOnOpenVideo =
+    staticCompositionLocalOf<((SmartTubeVideoRequest) -> Unit)?> { null }
+
+@Composable
+internal fun resolveVideoOpenCallback(
+    onOpenExternalUrl: (String) -> Unit
+): (SmartTubeVideoRequest) -> Unit =
+    LocalOnOpenVideo.current ?: { req -> onOpenExternalUrl(req.url) }
+
 internal fun InboxEntry.shouldLaunchExternally(): Boolean = isVideo && isHttpOrHttpsUrl(url)
 
 internal fun shouldLaunchVideoExternally(entryKind: EntryKind?, externalUrl: String?): Boolean =
@@ -70,9 +82,14 @@ internal fun resolveInboxEntryOpenAction(
     entry: InboxEntry,
     onOpenReader: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
 ): () -> Unit =
     if (entry.shouldLaunchExternally()) {
-        { onOpenExternalUrl(entry.url) }
+        if (onOpenVideo != null) {
+            { onOpenVideo(entry.toSmartTubeVideoRequest()) }
+        } else {
+            { onOpenExternalUrl(entry.url) }
+        }
     } else {
         { onOpenReader(entry.id) }
     }
@@ -87,12 +104,26 @@ internal fun resolveCatalogEntryOpenAction(
     onFallback: (() -> Unit)? = null,
     entryKind: EntryKind? = null,
     onOpenCatalogDetail: ((String) -> Unit)? = null,
+    title: String = "",
+    channel: String? = null,
+    readProgress: Double = 0.0,
+    durationSeconds: Long? = null,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
 ): (() -> Unit)? {
     val cleanUrl = externalUrl?.takeIf { it.isNotBlank() }
+    if (shouldLaunchVideoExternally(entryKind, cleanUrl)) {
+        return buildCatalogVideoOpenCallback(
+            entryId = entryId,
+            targetUrl = requireNotNull(cleanUrl),
+            title = title,
+            channel = channel,
+            readProgress = readProgress,
+            durationSeconds = durationSeconds,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onOpenVideo = onOpenVideo,
+        )
+    }
     return when {
-        shouldLaunchVideoExternally(entryKind, cleanUrl) -> {
-            { onOpenExternalUrl(requireNotNull(cleanUrl)) }
-        }
         entryId in readableIds -> {
             { onOpenReader(entryId) }
         }
@@ -108,3 +139,31 @@ internal fun resolveCatalogEntryOpenAction(
         else -> onFallback
     }
 }
+
+@Suppress("LongParameterList")
+private fun buildCatalogVideoOpenCallback(
+    entryId: String,
+    targetUrl: String,
+    title: String,
+    channel: String?,
+    readProgress: Double,
+    durationSeconds: Long?,
+    onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
+): () -> Unit =
+    if (onOpenVideo != null) {
+        {
+            onOpenVideo(
+                SmartTubeVideoRequest(
+                    entryId = entryId,
+                    url = targetUrl,
+                    title = title,
+                    channel = channel,
+                    readProgress = readProgress,
+                    durationSeconds = durationSeconds,
+                )
+            )
+        }
+    } else {
+        { onOpenExternalUrl(targetUrl) }
+    }

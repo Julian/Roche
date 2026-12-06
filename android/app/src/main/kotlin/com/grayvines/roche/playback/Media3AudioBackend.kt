@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -22,6 +23,9 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.EXTRA_CAST_PUBLIC_ARTWORK_URL
+import com.grayvines.roche.playback.cast.EXTRA_CAST_REMOTE_AUDIO_URL
 import java.io.File
 import java.net.URI
 import java.util.concurrent.Executor
@@ -46,20 +50,12 @@ internal fun isSafeAudioPlaybackSource(
     val trimmed = source.trim()
     return when {
         trimmed.isEmpty() -> false
-        isHttpOrHttpsUrl(trimmed) -> isValidHttpPlaybackUri(trimmed)
+        isHttpOrHttpsUrl(trimmed) -> CastAudioSourceResolver.isValidPublicCastUrl(trimmed)
         trimmed.startsWith(FILE_URI_PREFIX, ignoreCase = true) || trimmed.startsWith("/") ->
             isCanonicalFileAllowed(trimmed, allowedLocalDirs)
         else -> false
     }
 }
-
-private fun isValidHttpPlaybackUri(trimmed: String): Boolean = runCatching {
-    PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
-    val parsed = URI.create(trimmed.replace(" ", "%20"))
-    val scheme = parsed.scheme?.lowercase()
-    (scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()
-}
-    .getOrDefault(false)
 
 private fun isCanonicalFileAllowed(
     trimmed: String,
@@ -131,6 +127,8 @@ internal data class PendingLoadRequest(
     val hasNextQueuedAudio: Boolean,
     val metadata: AudioPlaybackMetadata?,
     val playWhenReady: Boolean,
+    val remoteAudioUrl: String? = null,
+    val publicArtworkUrl: String? = null,
 )
 
 internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
@@ -208,6 +206,7 @@ internal constructor(
     internal var clientFuture: ListenableFuture<Media3SessionClient>? = null
     internal var connectedClient: Media3SessionClient? = null
     internal var activeLoadId: Long = 0L
+    internal var activeEntryId: String? = null
     internal var notifiedReadyLoadId: Long = -1L
     internal var latestMetadata: AudioPlaybackMetadata? = null
     internal var latestMedia3Metadata: MediaMetadata = MediaMetadata.EMPTY
@@ -230,6 +229,7 @@ internal constructor(
         object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val player = connectedClient?.player ?: return
+                if (isStaleMediaItemCallback(player, activeEntryId)) return
                 if (playbackState == Player.STATE_ENDED) {
                     handlePlayerEnded()
                     return
@@ -243,12 +243,14 @@ internal constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 val player = connectedClient?.player ?: return
+                if (isStaleMediaItemCallback(player, activeEntryId)) return
                 syncVolatileStateFromPlayer(player)
                 emitPlayState(player)
             }
 
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 val player = connectedClient?.player ?: return
+                if (isStaleMediaItemCallback(player, activeEntryId)) return
                 syncVolatileStateFromPlayer(player)
                 emitPlayState(player)
             }
@@ -259,6 +261,7 @@ internal constructor(
                 reason: Int,
             ) {
                 val player = connectedClient?.player ?: return
+                if (isStaleMediaItemCallback(player, activeEntryId)) return
                 syncVolatileStateFromPlayer(player)
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && activeLoadId != 0L) {
                     listener?.onPositionSeeked(cachedPositionMs)
@@ -266,6 +269,8 @@ internal constructor(
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                val player = connectedClient?.player
+                if (player != null && isStaleMediaItemCallback(player, activeEntryId)) return
                 if (activeLoadId != 0L && playbackParameters.speed > 0f) {
                     listener?.onSpeedChanged(playbackParameters.speed)
                 }
@@ -351,6 +356,15 @@ internal constructor(
                 hasNextQueuedAudio = request.hasNextQueuedAudio,
                 metadata = request.metadata,
                 playWhenReady = request.playWhenReady,
+                remoteAudioUrl =
+                    CastAudioSourceResolver.resolvePublicAudioUrl(
+                        remoteAudioUrl = request.remoteAudioUrl,
+                        fallbackSource = request.source,
+                    ),
+                publicArtworkUrl =
+                    CastAudioSourceResolver.resolvePublicArtworkUrl(
+                        request.publicArtworkUrl ?: request.metadata?.artworkUrl
+                    ),
             )
         val loadId: Long
         val targetScope: CoroutineScope
@@ -406,21 +420,31 @@ internal constructor(
     ) {
         val effective = lastLoadRequest ?: pending
         activeLoadId = 0L
+        activeEntryId = effective.metadata?.entryId?.takeIf { it.isNotBlank() }
         notifiedReadyLoadId = -1L
         cachedDurationMs = effective.fallbackDurationMs
         cachedPositionMs = effective.initialPositionMs
         val uri = uriResolver(effective.source)
+        val castExtras =
+            buildCastExtrasOrNull(
+                remoteAudioUrl = effective.remoteAudioUrl,
+                publicArtworkUrl = effective.publicArtworkUrl,
+            )
+        val effectiveMetadata = withCastExtras(latestMedia3Metadata, castExtras)
         val mediaItem =
             MediaItem.Builder()
                 .apply {
+                    activeEntryId?.let(::setMediaId)
                     if (uri != null) {
                         setUri(uri)
-                        setRequestMetadata(
-                            MediaItem.RequestMetadata.Builder().setMediaUri(uri).build()
-                        )
+                        val reqBuilder = MediaItem.RequestMetadata.Builder().setMediaUri(uri)
+                        if (castExtras != null) {
+                            reqBuilder.setExtras(castExtras)
+                        }
+                        setRequestMetadata(reqBuilder.build())
                     }
                 }
-                .setMediaMetadata(latestMedia3Metadata)
+                .setMediaMetadata(effectiveMetadata)
                 .build()
         client.sendSkipSilence(lastSkipSilenceEnabled)
         client.sendHasNextQueued(lastHasNextQueuedAudio)
@@ -574,6 +598,7 @@ internal constructor(
         cachedIsPlaying = false
         desiredPlayWhenReady = false
         activeLoadId = 0L
+        activeEntryId = null
         notifiedReadyLoadId = -1L
         lastLoadRequest = null
         latestMetadata = null
@@ -699,12 +724,21 @@ internal constructor(
 
     private fun applyMediaMetadataOnPlayer() {
         val player = connectedClient?.player ?: return
+        // Avoid replacing the MediaItem on RemoteCastPlayer just to attach local notification
+        // artwork bytes — Chromecast uses WebImage(publicArtworkUrl) and replaceMediaItem stutters.
+        if (isRemoteCastPlayer(player)) return
         if (player.mediaItemCount > 0) {
             val current = player.getMediaItemAt(0)
-            if (current.mediaMetadata != latestMedia3Metadata) {
+            val castExtras =
+                buildCastExtrasOrNull(
+                    remoteAudioUrl = lastLoadRequest?.remoteAudioUrl,
+                    publicArtworkUrl = lastLoadRequest?.publicArtworkUrl,
+                )
+            val targetMetadata = withCastExtras(latestMedia3Metadata, castExtras)
+            if (current.mediaMetadata != targetMetadata) {
                 player.replaceMediaItem(
                     0,
-                    current.buildUpon().setMediaMetadata(latestMedia3Metadata).build(),
+                    current.buildUpon().setMediaMetadata(targetMetadata).build(),
                 )
             }
         }
@@ -755,6 +789,7 @@ internal constructor(
     }
 
     internal fun syncVolatileStateFromPlayer(player: Player) {
+        if (isStaleMediaItemCallback(player, activeEntryId)) return
         if (player.playbackState != Player.STATE_IDLE && player.mediaItemCount > 0) {
             val pos = player.currentPosition
             if (pos >= 0L && pos != C.TIME_UNSET) {
@@ -851,6 +886,41 @@ internal fun defaultPlaybackUri(source: String): Uri =
         Uri.fromFile(File(source))
     } else {
         PublicUrlValidator.upgradePublicHttp(source).toUri()
+    }
+
+internal fun isStaleMediaItemCallback(player: Player, expectedEntryId: String?): Boolean {
+    if (expectedEntryId.isNullOrBlank()) return false
+    val currentMediaId =
+        runCatching { player.currentMediaItem?.mediaId }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return false
+    return currentMediaId != expectedEntryId
+}
+
+internal fun isRemoteCastPlayer(player: Player): Boolean = runCatching {
+    player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+}
+    .getOrDefault(false)
+
+internal fun buildCastExtrasOrNull(remoteAudioUrl: String?, publicArtworkUrl: String?): Bundle? {
+    if (remoteAudioUrl == null && publicArtworkUrl == null) return null
+    return runCatching {
+        Bundle().apply {
+            if (remoteAudioUrl != null) {
+                putString(EXTRA_CAST_REMOTE_AUDIO_URL, remoteAudioUrl)
+            }
+            if (publicArtworkUrl != null) {
+                putString(EXTRA_CAST_PUBLIC_ARTWORK_URL, publicArtworkUrl)
+            }
+        }
+    }
+        .getOrNull()
+}
+
+internal fun withCastExtras(metadata: MediaMetadata, extras: Bundle?): MediaMetadata =
+    if (extras == null) {
+        metadata
+    } else {
+        metadata.buildUpon().setExtras(extras).build()
     }
 
 private const val FILE_URI_PREFIX = "file:"

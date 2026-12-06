@@ -31,8 +31,12 @@ import com.grayvines.roche.media.ThumbnailLoader
 import com.grayvines.roche.playback.Media3AudioBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
+import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.createAudioDataSourceFactory
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.playback.smarttube.SmartTubeController
+import com.grayvines.roche.playback.smarttube.SmartTubeDevicesStore
+import com.grayvines.roche.playback.smarttube.SmartTubeLoungeClient
 import com.grayvines.roche.reader.ArticleBlockCache
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -226,6 +230,29 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
+    private val castSessionManagerDelegate = lazy { CastSessionManager(appContext) }
+
+    val castSessionManager: CastSessionManager by castSessionManagerDelegate
+
+    private val smartTubeDevicesStore: SmartTubeDevicesStore by lazy {
+        SmartTubeDevicesStore.create(appContext)
+    }
+
+    val smartTubeController: SmartTubeController by lazy {
+        SmartTubeController(
+            scope = appScope,
+            store = smartTubeDevicesStore,
+            client = SmartTubeLoungeClient(transport = PinnedPublicHttpTransport(maxRedirects = 0)),
+            onSaveVideoProgress = { entryId, progress ->
+                repository.updateReadProgress(
+                    itemId = entryId,
+                    progress = progress,
+                    fromAudioPlayback = false,
+                )
+            },
+        )
+    }
+
     @OptIn(UnstableApi::class)
     fun createAudioDataSourceFactory(): DataSource.Factory =
         createAudioDataSourceFactory(appContext)
@@ -241,6 +268,9 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        if (castSessionManagerDelegate.isInitialized()) {
+            runCatching { castSessionManagerDelegate.value.close() }
+        }
         if (audioPlayerBackendDelegate.isInitialized()) {
             runCatching { audioPlayerBackend.shutdownBackend() }
         }

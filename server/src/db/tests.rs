@@ -670,7 +670,7 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     pre_pool.close().await;
     drop(pre_pool);
 
-    // 2. Connect via Db::connect and verify (a) all 22 regular tables end with STRICT,
+    // 2. Connect via Db::connect and verify (a) all 23 regular tables end with STRICT,
     //    (b) wrong storage class is rejected, and (c) FK check + FTS + sequence work end-to-end.
     let db = Db::connect(&db_path).await.unwrap();
 
@@ -685,7 +685,7 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 22, "Expected all 22 regular tables in schema");
+    assert_eq!(regular_tables.len(), 23, "Expected all 23 regular tables in schema");
     for tbl in &regular_tables {
         let trimmed_ddl = tbl.sql.trim().trim_end_matches(';').trim_end();
         assert!(

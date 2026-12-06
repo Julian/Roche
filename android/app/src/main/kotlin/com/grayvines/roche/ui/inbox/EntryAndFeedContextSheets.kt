@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractYoutubePlaylistId
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
@@ -88,6 +89,7 @@ fun EntryContextBottomSheet(
     isInQueue: Boolean = false,
     isInAudioUpNext: Boolean = false,
     isDownloadingOffline: Boolean = false,
+    isSmartTubeConnected: Boolean = false,
 ) {
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
 
@@ -111,6 +113,7 @@ fun EntryContextBottomSheet(
                 isInQueue = isInQueue,
                 isInAudioUpNext = isInAudioUpNext,
                 isDownloadingOffline = isDownloadingOffline,
+                isSmartTubeConnected = isSmartTubeConnected,
                 onAction = onAction,
                 onShare = {
                     onAction(MainAction.CloseContextSheet)
@@ -198,6 +201,7 @@ private fun ContextSheetActionsList(
     isInQueue: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
+    isSmartTubeConnected: Boolean,
     onAction: (MainAction) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -216,6 +220,7 @@ private fun ContextSheetActionsList(
             isInQueue = isInQueue,
             isInAudioUpNext = isInAudioUpNext,
             isDownloadingOffline = isDownloadingOffline,
+            isSmartTubeConnected = isSmartTubeConnected,
             accentBlue = colors.accentBlue,
             accentVerdigris = colors.accentVerdigris,
             onAction = onAction,
@@ -323,12 +328,21 @@ private fun buildEntryPrimaryActions(
     isInQueue: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
+    isSmartTubeConnected: Boolean,
     accentBlue: Color,
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val isVideo = entry.isVideo
-    addEntryPlaybackActions(entry, isPlayableAudio, isAudioOnly, isVideo, accentBlue, onAction)
+    addEntryPlaybackActions(
+        entry = entry,
+        isPlayableAudio = isPlayableAudio,
+        isAudioOnly = isAudioOnly,
+        isVideo = isVideo,
+        isSmartTubeConnected = isSmartTubeConnected,
+        accentBlue = accentBlue,
+        onAction = onAction,
+    )
     addEntryTriageActions(entry, accentVerdigris, onAction)
     add(
         RocheSheetActionSpec(
@@ -377,10 +391,25 @@ private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
     isPlayableAudio: Boolean,
     isAudioOnly: Boolean,
     isVideo: Boolean,
+    isSmartTubeConnected: Boolean,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
 ) {
     if (isVideo) {
+        if (isSmartTubeConnected && extractYoutubeVideoId(entry.url) != null) {
+            add(
+                RocheSheetActionSpec(
+                    label = "Queue on SmartTube",
+                    textColor = accentBlue,
+                    onClick = {
+                        onAction(
+                            MainAction.QueueVideoOnSmartTube(url = entry.url, title = entry.title)
+                        )
+                    },
+                    modifier = Modifier.testTag("context_queue_smarttube_btn"),
+                )
+            )
+        }
         add(
             RocheSheetActionSpec(
                 label = "Details & Description",

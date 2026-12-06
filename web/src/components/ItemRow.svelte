@@ -2,6 +2,7 @@
   import { api, ApiError } from '../lib/api/client';
   import type { Item } from '../lib/api/types';
   import { player } from '../lib/stores/player.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     clampExcerpt,
@@ -13,6 +14,7 @@
   } from '../lib/utils/format';
   import {
     addItemToQueue,
+    extractYouTubeVideoId,
     isVideoItem,
     removeItemFromQueue,
     videoExternalHref,
@@ -67,6 +69,8 @@
   );
   let isVideo = $derived(isVideoItem(item));
   let externalVideoHref = $derived(videoExternalHref(item));
+  let youtubeVideoId = $derived(extractYouTubeVideoId(item.url));
+  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
   let opensExternally = $derived(Boolean(externalVideoHref));
   let primaryHref = $derived(externalVideoHref ?? readerHref);
   let hasAudio = $derived(
@@ -262,9 +266,22 @@
       itemId: item.id,
       title: item.title,
       feed: item.feed_title,
+      audioUrl: item.audio_url,
+      artworkUrl: item.thumbnail_url ?? feedThumbnailUrl,
       progress: item.read_progress,
       durationSeconds: item.duration,
       triggerEl: e.currentTarget as HTMLElement,
+    });
+  }
+
+  function handleVideoPrimaryClick(e: MouseEvent): void {
+    smartTube.handleYouTubeLinkClick(e, {
+      url: item.url,
+      itemId: item.id,
+      title: item.title,
+      channel: item.feed_title ?? item.author,
+      readProgress: item.read_progress,
+      duration: item.duration,
     });
   }
 </script>
@@ -288,10 +305,11 @@
     <a
       href={primaryHref}
       class="inbox-thumb-link"
-      target={opensExternally ? '_blank' : undefined}
+      target={opensExternally && !canCastYouTube ? '_blank' : undefined}
       rel={opensExternally ? 'noopener noreferrer' : undefined}
       tabindex="-1"
       aria-hidden="true"
+      onclick={handleVideoPrimaryClick}
     >
       <img
         class="inbox-thumb"
@@ -309,15 +327,18 @@
       <a
         href={primaryHref}
         class="inbox-title js-kbd-open"
-        target={opensExternally ? '_blank' : undefined}
+        target={opensExternally && !canCastYouTube ? '_blank' : undefined}
         rel={opensExternally ? 'noopener noreferrer' : undefined}
+        onclick={handleVideoPrimaryClick}
       >
         {#if titleHtml}
           {@html titleHtml}
         {:else}
           {item.title}
         {/if}
-        {#if opensExternally}
+        {#if canCastYouTube}
+          <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
+        {:else if opensExternally}
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}
       </a>
@@ -403,6 +424,23 @@
         onclick={handlePlay}
       >
         {isPlayingThis ? '❚❚ Pause' : '▶ Play'}
+      </button>
+    {/if}
+
+    {#if !compact && canCastYouTube && youtubeVideoId}
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
+        onclick={() =>
+          void smartTube.queueVideo({
+            videoId: youtubeVideoId,
+            itemId: item.id,
+            title: item.title,
+            channel: item.feed_title ?? item.author,
+          })}
+      >
+        + TV Queue
       </button>
     {/if}
 

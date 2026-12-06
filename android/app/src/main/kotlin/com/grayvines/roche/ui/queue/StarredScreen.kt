@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
@@ -46,6 +47,7 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -300,6 +302,7 @@ private fun StarredEntriesList(
                 when (row) {
                     is StarredDisplayRow.ReaderRow -> {
                         val entry = row.entry
+                        val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
                         InboxEntryRowItem(
                             entry = entry,
                             ultraDense = state.settings.ultraDenseRows,
@@ -313,6 +316,7 @@ private fun StarredEntriesList(
                                     entry = entry,
                                     onOpenReader = { onAction(MainAction.OpenReader(it)) },
                                     onOpenExternalUrl = onOpenExternalUrl,
+                                    onOpenVideo = onOpenVideo,
                                 ),
                             onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
                             onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
@@ -329,6 +333,8 @@ private fun StarredEntriesList(
                     }
                     is StarredDisplayRow.CatalogRow -> {
                         val catItem = row.item
+                        val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+                        val inboxMatch = state.entryById[catItem.entry.id]
                         val onOpen =
                             resolveCatalogEntryOpenAction(
                                 entryId = catItem.entry.id,
@@ -342,6 +348,12 @@ private fun StarredEntriesList(
                                 onOpenCatalogDetail = { entryId ->
                                     onAction(MainAction.OpenCatalogDetailSheet(entryId))
                                 },
+                                title = catItem.entry.title,
+                                channel =
+                                    inboxMatch?.feedTitle ?: catItem.entry.creators.firstOrNull(),
+                                readProgress = inboxMatch?.readProgress ?: 0.0,
+                                durationSeconds = parseDurationToSecondsLong(inboxMatch?.duration),
+                                onOpenVideo = onOpenVideo,
                             )
                         StarredCatalogEntryRow(
                             item = catItem,

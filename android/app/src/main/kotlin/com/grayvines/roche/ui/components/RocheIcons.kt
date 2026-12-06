@@ -1074,6 +1074,79 @@ fun WikipediaIcon(
     }
 }
 
+/** Cast / TV screen icon with broadcast arcs; fills screen area when [isConnected] is true. */
+@Composable
+fun CastIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    isConnected: Boolean = false,
+    size: Dp = 18.dp,
+) {
+    val framePath = remember { Path() }
+    val fillPath = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeWidth = this.size.minDimension * STROKE_FRACTION
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // Outer TV frame leaving bottom-left corner open for broadcast waves.
+        framePath.rewind()
+        framePath.moveTo(w * 0.10f, h * 0.34f)
+        framePath.lineTo(w * 0.10f, h * 0.22f)
+        framePath.quadraticTo(w * 0.10f, h * 0.16f, w * 0.16f, h * 0.16f)
+        framePath.lineTo(w * 0.84f, h * 0.16f)
+        framePath.quadraticTo(w * 0.90f, h * 0.16f, w * 0.90f, h * 0.22f)
+        framePath.lineTo(w * 0.90f, h * 0.78f)
+        framePath.quadraticTo(w * 0.90f, h * 0.84f, w * 0.84f, h * 0.84f)
+        framePath.lineTo(w * 0.56f, h * 0.84f)
+        drawPath(path = framePath, color = tint, style = stroke)
+        if (isConnected) {
+            fillPath.rewind()
+            fillPath.moveTo(w * 0.18f, h * 0.38f)
+            fillPath.lineTo(w * 0.18f, h * 0.24f)
+            fillPath.lineTo(w * 0.82f, h * 0.24f)
+            fillPath.lineTo(w * 0.82f, h * 0.76f)
+            fillPath.lineTo(w * 0.56f, h * 0.76f)
+            fillPath.quadraticTo(w * 0.52f, h * 0.44f, w * 0.18f, h * 0.38f)
+            fillPath.close()
+            drawPath(path = fillPath, color = tint.copy(alpha = 0.28f), style = Fill)
+        }
+        // Broadcast dot & two concentric arcs from bottom-left origin.
+        drawCircle(
+            color = tint,
+            radius = w * 0.055f,
+            center = Offset(w * 0.15f, h * 0.81f),
+        )
+        drawArc(
+            color = tint,
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * -0.05f, h * 0.61f),
+            size = Size(w * 0.42f, h * 0.42f),
+            style = stroke,
+        )
+        drawArc(
+            color = tint,
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * -0.22f, h * 0.44f),
+            size = Size(w * 0.74f, h * 0.74f),
+            style = stroke,
+        )
+    }
+}
+
+@Composable
+fun CastConnectedIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    CastIcon(tint = tint, modifier = modifier, isConnected = true, size = size)
+}
+
 private const val STROKE_FRACTION = 0.085f
 private const val CABINET_LEFT = 0.16f
 private const val CABINET_RIGHT = 0.84f

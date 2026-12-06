@@ -57,6 +57,10 @@ sealed interface ActiveModalSheet {
     data object PlayerSpeed : ActiveModalSheet
 
     data class PlayerDrawer(val tab: PlayerDrawerTab) : ActiveModalSheet
+
+    data object CastPicker : ActiveModalSheet
+
+    data object SmartTubeRemote : ActiveModalSheet
 }
 
 internal val ActiveModalSheet?.entryContextId: String?
@@ -108,6 +112,12 @@ internal val ActiveModalSheet?.isPlayerSpeedOpen: Boolean
 
 internal val ActiveModalSheet?.playerDrawerTab: PlayerDrawerTab?
     get() = (this as? ActiveModalSheet.PlayerDrawer)?.tab
+
+internal val ActiveModalSheet?.isCastPickerOpen: Boolean
+    get() = this is ActiveModalSheet.CastPicker
+
+internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
+    get() = this is ActiveModalSheet.SmartTubeRemote
 
 internal fun ActiveModalSheet?.openCatalogDetail(entryId: String): ActiveModalSheet? {
     val nextStack = pushCatalogDetailEntry(catalogDetailStack, entryId)
@@ -227,6 +237,12 @@ internal fun ActiveModalSheet?.clearQuickLog(): ActiveModalSheet? =
 
 internal fun ActiveModalSheet?.clearDrawNote(): ActiveModalSheet? =
     if (this is ActiveModalSheet.DrawNote) null else this
+
+internal fun ActiveModalSheet?.clearCastPicker(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.CastPicker) null else this
+
+internal fun ActiveModalSheet?.clearSmartTubeRemote(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.SmartTubeRemote) null else this
 
 internal fun ActiveModalSheet?.clearIfPlayerSheet(): ActiveModalSheet? =
     if (this is ActiveModalSheet.PlayerSpeed || this is ActiveModalSheet.PlayerDrawer) {

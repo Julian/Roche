@@ -4,6 +4,7 @@
   import type { EntryKind, ItemDetail, QueuesPayload, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     LOGGABLE_KINDS,
@@ -14,7 +15,7 @@
     normalizeUrlInput,
     parseCsvList,
   } from '../lib/utils/format';
-  import { videoExternalHref } from '../lib/utils/video';
+  import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
   import {
     QUEUE_SORT_OPTIONS,
     type QueueSortOption,
@@ -24,6 +25,7 @@
     sortQueueRows,
   } from '../lib/utils/queueFilter';
   import CreatorLinks from '../components/CreatorLinks.svelte';
+  import Icons from '../components/Icons.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -62,6 +64,15 @@
         map[row.item.id] = `${Math.round(row.item.read_progress * 100)}%`;
       } else {
         map[row.entry.id] = 'Started';
+      }
+    }
+    return map;
+  });
+  let inProgressFractionById = $derived.by(() => {
+    const map: Record<string, number> = {};
+    for (const row of data?.in_progress ?? []) {
+      if (row.source === 'item') {
+        map[row.item.id] = row.item.read_progress;
       }
     }
     return map;
@@ -556,6 +567,8 @@
                   ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=%2Fqueue`
                   : `/entries/${encodeURIComponent(row.entry.id)}`}
                 {@const extVideoHref = videoExternalHref(row.entry)}
+                {@const ytVideoId = extractYouTubeVideoId(row.entry.url)}
+                {@const canCastTv = Boolean(smartTube.activeDevice && ytVideoId)}
                 {@const opensExternally = Boolean(extVideoHref)}
                 {@const titleHref = extVideoHref ?? detailsHref}
                 {@const durationSeconds =
@@ -565,6 +578,15 @@
                     : typeof row.entry.metadata?.duration_seconds === 'number'
                       ? row.entry.metadata.duration_seconds
                       : null)}
+                {@const progressFrac = inProgressFractionById[row.entry.id] ?? 0}
+                {@const tvCastTarget = {
+                  url: row.entry.url,
+                  itemId: isReader ? row.entry.id : null,
+                  title: row.entry.title,
+                  channel: row.entry.creators[0] ?? null,
+                  readProgress: progressFrac,
+                  duration: durationSeconds,
+                }}
                 {@const videoDuration = opensExternally ? formatClockDuration(durationSeconds) : null}
                 {@const host = extractDisplayHost(row.entry.url)}
                 {@const queuedTime = formatQueuedRelativeTime(row.added_at ?? row.entry.created_at)}
@@ -579,11 +601,12 @@
                     {#if opensExternally && row.entry.thumbnail_url}
                       <a
                         href={titleHref}
-                        target="_blank"
+                        target={canCastTv ? undefined : '_blank'}
                         rel="noopener noreferrer"
                         class="queue-thumb-link"
                         tabindex="-1"
                         aria-hidden="true"
+                        onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
                       >
                         <img
                           class="queue-thumb"
@@ -598,10 +621,11 @@
                       <div class="queue-item-title">
                         <a
                           href={titleHref}
-                          target={opensExternally ? '_blank' : undefined}
+                          target={opensExternally && !canCastTv ? '_blank' : undefined}
                           rel={opensExternally ? 'noopener noreferrer' : undefined}
+                          onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
                         >
-                          <MathTitle html={data.title_html[row.entry.id]} text={row.entry.title} />{#if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+                          <MathTitle html={data.title_html[row.entry.id]} text={row.entry.title} />{#if canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                         </a>
                       </div>
                       <div class="queue-item-meta">
@@ -633,7 +657,38 @@
                   </div>
 
                   <div class="inbox-controls">
-                    {#if opensExternally && extVideoHref}
+                    {#if canCastTv && ytVideoId}
+                      <button
+                        type="button"
+                        class="btn btn-small btn-ghost"
+                        title={`Cast to ${smartTube.activeDevice?.name ?? 'TV'}`}
+                        onclick={() => smartTube.tryPlayUrl(tvCastTarget)}
+                      >
+                        <Icons name="tv" />
+                        <span>Cast</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-small btn-ghost"
+                        title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
+                        onclick={() =>
+                          void smartTube.queueVideo({
+                            videoId: ytVideoId,
+                            itemId: isReader ? row.entry.id : null,
+                            title: row.entry.title,
+                            channel: row.entry.creators[0] ?? null,
+                          })}
+                      >
+                        + TV Queue
+                      </button>
+                      <a
+                        class="btn btn-small btn-ghost btn-quiet"
+                        href={detailsHref}
+                        aria-label={`Details for ${row.entry.title}`}
+                      >
+                        Details
+                      </a>
+                    {:else if opensExternally && extVideoHref}
                       <a
                         class="btn btn-small btn-ghost"
                         href={extVideoHref}

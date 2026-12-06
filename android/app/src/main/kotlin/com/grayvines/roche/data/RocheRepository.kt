@@ -307,6 +307,8 @@ internal constructor(
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
         inbox.resolveAudioPlaybackSource(entry)
 
+    fun resolveRemoteAudioUrl(entry: InboxEntry): String? = inbox.resolveRemoteAudioUrl(entry)
+
     internal suspend fun importOpml(opmlXml: String): Result<Int> = feeds.importOpml(opmlXml)
 
     internal suspend fun exportOpml(): Result<String> = feeds.exportOpml()

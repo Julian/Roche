@@ -36,6 +36,7 @@ import com.grayvines.roche.media.resolveCachedAudioFile
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -355,6 +356,12 @@ internal constructor(
         resolveCachedAudioFile(cacheDir = cacheDir, itemId = entry.id)?.absolutePath
             ?: entry.audioUrl?.takeIf { it.isNotBlank() }
             ?: entry.url
+
+    internal fun resolveRemoteAudioUrl(entry: InboxEntry): String? =
+        CastAudioSourceResolver.resolvePublicAudioUrl(
+            remoteAudioUrl = entry.audioUrl,
+            fallbackSource = entry.url,
+        )
 
     internal suspend fun updateReadProgress(
         itemId: String,

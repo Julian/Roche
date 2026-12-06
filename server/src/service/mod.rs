@@ -7,6 +7,7 @@ mod feeds;
 mod items;
 mod media;
 mod refresh;
+pub mod smarttube;
 mod sync;
 mod tags;
 
@@ -44,6 +45,10 @@ pub use self::{
     },
     items::ItemDetail,
     media::unlink_and_delete_media_rows,
+    smarttube::{
+        DynLoungeTransport, SmartTubeService, TvControlAction, TvControlResult, TvDeviceStatus,
+        TvPlayResult, TvQueueResult,
+    },
     sync::{SyncChanges, SyncStatus},
 };
 // Re-exported for Web UI board reader fallback card rendering and rank session types.
@@ -237,6 +242,7 @@ pub struct ServiceRuntimeParts {
     pub fetcher: DynFeedFetcher,
     pub video_downloader: DynVideoDownloader,
     pub artist_enricher: ArtistEnricher,
+    pub lounge_transport: DynLoungeTransport,
 }
 
 /// Application service layer coordinating repositories, domain validation, and external fetchers.
@@ -258,6 +264,8 @@ pub struct RocheService {
     tailscale_web_sessions: SyncBoundedLruCache<String, String>,
     web_session_last_touch: SyncBoundedLruCache<String, ()>,
     artist_enricher: Arc<ArtistEnricher>,
+    lounge_transport: DynLoungeTransport,
+    lounge_sessions: smarttube::LoungeSessionStore,
     node_identity: Option<crate::tailscale::NodeIdentity>,
 }
 
@@ -286,6 +294,8 @@ impl RocheService {
                 WEB_SESSION_TOUCH_INTERVAL,
             ),
             artist_enricher: Arc::new(parts.artist_enricher),
+            lounge_transport: parts.lounge_transport,
+            lounge_sessions: smarttube::LoungeSessionStore::new(),
             node_identity: None,
         }
     }
@@ -303,8 +313,16 @@ impl RocheService {
             fetcher: DynFeedFetcher::new(fetcher),
             video_downloader,
             artist_enricher: ArtistEnricher::default_for_runtime(),
+            lounge_transport: DynLoungeTransport::new(smarttube::OfflineLoungeTransport),
         };
         Self::with_parts(db, config, parts)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_lounge_transport(mut self, transport: impl smarttube::LoungeTransport) -> Self {
+        self.lounge_transport = DynLoungeTransport::new(transport);
+        self
     }
 
     /// Spawns a tracked background task tied to this service's shutdown lifecycle.
@@ -410,6 +428,11 @@ impl RocheService {
     #[must_use]
     pub const fn sync(&self) -> SyncService<'_> {
         SyncService { service: self }
+    }
+
+    #[must_use]
+    pub const fn smarttube(&self) -> SmartTubeService<'_> {
+        SmartTubeService { service: self }
     }
 
     #[must_use]
