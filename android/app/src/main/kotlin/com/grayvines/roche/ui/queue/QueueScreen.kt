@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WantQueueSort
@@ -67,6 +68,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -527,6 +529,7 @@ private fun UnifiedQueueLazyList(
             inProgressQueueItems(
                 inProgress = inProgress,
                 readableIds = state.readableEntryIds,
+                entryById = state.entryById,
                 activeAudioEntryId = activeAudioEntryId,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
@@ -570,6 +573,7 @@ private fun UnifiedQueueLazyList(
 private fun LazyListScope.inProgressQueueItems(
     inProgress: List<InProgressItem>,
     readableIds: Set<String>,
+    entryById: Map<String, InboxEntry>,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -599,6 +603,7 @@ private fun LazyListScope.inProgressQueueItems(
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 testTagPrefix = "queue_in_progress",
+                entryById = entryById,
             )
         }
     }
@@ -700,7 +705,8 @@ private fun LazyListScope.activeWantQueueBody(
                 items = visibleEntries,
                 key = { _, item -> "${activeQueue.collectionId}_${item.entry.id}" },
             ) { idx, item ->
-                val videoDuration = entryById[item.entry.id]?.takeIf { it.isVideo }?.duration
+                val matchedEntry = entryById[item.entry.id]
+                val videoDuration = matchedEntry?.takeIf { it.isVideo }?.duration
                 WantQueueLazyRowItem(
                     item = item,
                     displayRank =
@@ -709,6 +715,7 @@ private fun LazyListScope.activeWantQueueBody(
                     readableIds = readableIds,
                     inProgressBadge = inProgressBadges[item.entry.id],
                     duration = videoDuration,
+                    readProgress = matchedEntry?.readProgress ?: 0.0,
                     isFirst = idx == 0,
                     isLast = idx == visibleEntries.lastIndex,
                     onAction = onAction,
@@ -880,12 +887,14 @@ private fun WantQueueLazyRowItem(
     readableIds: Set<String>,
     inProgressBadge: String?,
     duration: String?,
+    readProgress: Double,
     isFirst: Boolean,
     isLast: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
 ) {
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
             entryId = item.entry.id,
@@ -895,6 +904,11 @@ private fun WantQueueLazyRowItem(
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = item.entry.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            title = item.entry.title,
+            channel = item.entry.creators.firstOrNull(),
+            durationSeconds = parseDurationToSecondsLong(duration),
+            readProgress = readProgress,
+            onOpenVideo = onOpenVideo,
         )
     Column(
         modifier =

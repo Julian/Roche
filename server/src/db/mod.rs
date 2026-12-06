@@ -19,6 +19,7 @@ mod sync;
 mod tags;
 #[cfg(test)]
 mod tests;
+mod tv_devices;
 pub(crate) mod tx;
 mod types;
 
@@ -74,6 +75,7 @@ pub use sync::{
     target_poll_interval_secs, update_throughput_ewma,
 };
 pub use tags::{ItemTag, Tag, TagRepo};
+pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};
 pub(crate) use tx::{DbExportSnapshot, ReadTx, WriteLock, WriteTx};
 pub use types::{
     ActivityAction, ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus,
@@ -263,6 +265,11 @@ impl Db {
     #[must_use]
     pub const fn sync(&self) -> SyncRepo<'_> {
         SyncRepo::new(&self.pool, &self.write_lock)
+    }
+
+    #[must_use]
+    pub const fn tv_devices(&self) -> TvDeviceRepo<'_> {
+        TvDeviceRepo::new(&self.pool, &self.write_lock)
     }
 }
 

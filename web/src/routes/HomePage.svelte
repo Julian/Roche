@@ -5,6 +5,7 @@
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
   import {
@@ -421,6 +422,18 @@
         }
         e.preventDefault();
         const item = visibleStreamItems[selectedIdx]!;
+        if (
+          smartTube.tryPlayUrl({
+            url: item.url,
+            itemId: item.id,
+            title: item.title,
+            channel: item.feed_title ?? item.author,
+            readProgress: item.read_progress,
+            duration: item.duration,
+          })
+        ) {
+          return;
+        }
         const extHref = videoExternalHref(item);
         if (extHref) {
           window.open(extHref, '_blank', 'noopener,noreferrer');

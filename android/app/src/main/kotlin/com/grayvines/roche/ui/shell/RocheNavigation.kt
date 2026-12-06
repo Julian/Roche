@@ -37,6 +37,8 @@ sealed interface SettingsNavKey {
 
     @Serializable data object Navigation : SettingsNavKey
 
+    @Serializable data object Cast : SettingsNavKey
+
     @Serializable data object Data : SettingsNavKey
 }
 

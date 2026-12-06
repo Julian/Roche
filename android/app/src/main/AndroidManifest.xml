@@ -119,6 +119,10 @@
             </intent-filter>
         </activity-alias>
 
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.grayvines.roche.playback.cast.RocheCastOptionsProvider" />
+
         <service
             android:name=".data.sync.PeerSyncJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"

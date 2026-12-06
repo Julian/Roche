@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.TransformOrigin
@@ -27,6 +28,14 @@ import kotlinx.coroutines.CancellationException
 internal val SINGLE_FAB_LIST_BOTTOM_PADDING = 88.dp
 internal val STACKED_FAB_LIST_BOTTOM_PADDING = 148.dp
 
+internal data class CastHeaderController(
+    val isConnected: Boolean,
+    val connectedSummary: String?,
+    val onOpenCastPicker: () -> Unit,
+)
+
+internal val LocalCastHeaderController = staticCompositionLocalOf<CastHeaderController?> { null }
+
 @Composable
 internal fun RocheTabTopHeader(
     title: String,
@@ -37,16 +46,46 @@ internal fun RocheTabTopHeader(
     titleTrailingAction: (@Composable () -> Unit)? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val castHeader = LocalCastHeaderController.current
     val resolvedNavAction =
         navigationAction ?: onBackToHome?.let { back -> { UnpinnedTabBackButton(onBack = back) } }
+    val combinedContent: (@Composable RowScope.() -> Unit)? =
+        if (castHeader == null && content == null) {
+            null
+        } else {
+            {
+                castHeader?.let { TopHeaderCastActionButton(it) }
+                content?.invoke(this)
+            }
+        }
     RocheTopHeader(
         title = title,
         modifier = modifier,
         badgeText = badgeText,
         navigationAction = resolvedNavAction,
         titleTrailingAction = titleTrailingAction,
-        content = content,
+        content = combinedContent,
     )
+}
+
+@Composable
+private fun TopHeaderCastActionButton(castHeader: CastHeaderController) {
+    val colors = LocalRocheColors.current
+    val desc =
+        if (castHeader.isConnected && !castHeader.connectedSummary.isNullOrBlank()) {
+            "Casting to ${castHeader.connectedSummary}"
+        } else {
+            "Cast & TVs"
+        }
+    val tint = if (castHeader.isConnected) colors.accentBlue else colors.textSecondary
+    RocheIconActionButton(
+        contentDescription = desc,
+        outlined = false,
+        onClick = castHeader.onOpenCastPicker,
+        modifier = Modifier.testTag("top_header_cast_btn"),
+    ) {
+        CastIcon(tint = tint, isConnected = castHeader.isConnected, size = 18.dp)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

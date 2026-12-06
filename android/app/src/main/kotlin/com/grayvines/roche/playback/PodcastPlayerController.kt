@@ -6,6 +6,7 @@ import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -45,6 +46,8 @@ data class AudioLoadRequest(
     val hasNextQueuedAudio: Boolean = false,
     val metadata: AudioPlaybackMetadata? = null,
     val playWhenReady: Boolean = true,
+    val remoteAudioUrl: String? = null,
+    val publicArtworkUrl: String? = null,
 )
 
 interface AudioBackendListener {
@@ -183,6 +186,8 @@ class PodcastPlayerController(
     @Volatile private var pausedAtEpochMs: Long? = null
     @Volatile private var pendingResumeProgress: Double? = null
     @Volatile private var activeSourceUriOrPath: String = ""
+    @Volatile private var activeRemoteAudioUrl: String? = null
+    @Volatile private var activePublicArtworkUrl: String? = null
     @Volatile private var backendFailed: Boolean = false
     @Volatile private var skipSilenceSyncedOnce: Boolean = false
     @Volatile private var lastPersistedEntryId: String? = null
@@ -304,11 +309,22 @@ class PodcastPlayerController(
     internal fun handleBackendSpeedChanged(speed: Float) {
         if (!_state.value.hasActiveEpisode) return
         val clamped = clampPlaybackSpeed(speed)
-        if (abs(clamped - _state.value.playbackSpeed) <= SPEED_CHANGE_EPSILON) return
+        val currentSpeed = _state.value.playbackSpeed
+        if (abs(clamped - currentSpeed) <= SPEED_CHANGE_EPSILON) return
+        // Do not let Chromecast's 2.0x hardware ceiling overwrite a user's saved >2.0x speed.
+        if (isCastClampedSpeedEcho(requestedSpeed = currentSpeed, reportedSpeed = clamped)) return
         _state.update { it.copy(playbackSpeed = clamped) }
         onSpeedChangedFromSession(this, clamped)
     }
 
+    internal fun handleCastPlaybackRejected(message: String) {
+        backendFailed = true
+        tickerJob?.cancel()
+        _state.update { it.copy(isBuffering = false, isPlaying = false) }
+        emitUiMessage(message)
+    }
+
+    @Suppress("LongParameterList")
     fun playEntry(
         entry: InboxEntry,
         sourceUriOrPath: String,
@@ -316,6 +332,8 @@ class PodcastPlayerController(
         skipSilenceEnabled: Boolean,
         hasNextQueuedAudio: Boolean = _state.value.hasNextQueuedAudio,
         smartRewindEnabled: Boolean = _state.value.smartRewindEnabled,
+        remoteAudioUrl: String? =
+            CastAudioSourceResolver.resolvePublicAudioUrl(entry.audioUrl, entry.url),
     ) {
         tickerJob?.cancel()
         val clampedSpeed = clampPlaybackSpeed(speed)
@@ -323,8 +341,11 @@ class PodcastPlayerController(
         pendingResumeProgress = bounds.pendingResume
         val parsedChapters = extractBestChaptersFromEntry(entry)
         val resolvedArtworkUrl = resolveArtworkUrl(entry)
+        val publicArtworkUrl = resolvePublicArtworkUrl(entry)
         pausedAtEpochMs = null
         activeSourceUriOrPath = sourceUriOrPath
+        activeRemoteAudioUrl = remoteAudioUrl
+        activePublicArtworkUrl = publicArtworkUrl
         backendFailed = false
         lastPersistedEntryId = entry.id
         lastPersistedProgress = entry.readProgress.coerceIn(0.0, 1.0)
@@ -363,6 +384,8 @@ class PodcastPlayerController(
                 hasNextQueuedAudio = hasNextQueuedAudio,
                 metadata = metadata,
                 playWhenReady = true,
+                remoteAudioUrl = remoteAudioUrl,
+                publicArtworkUrl = publicArtworkUrl,
             )
         )
     }
@@ -391,6 +414,10 @@ class PodcastPlayerController(
         entry.thumbnailUrl?.takeIf { it.isNotBlank() }
             ?: entry.effectiveThumbnailUrl
             ?: entry.thumbnailMediaId?.takeIf { it.isNotBlank() }
+
+    private fun resolvePublicArtworkUrl(entry: InboxEntry): String? =
+        CastAudioSourceResolver.resolvePublicArtworkUrl(entry.thumbnailUrl)
+            ?: CastAudioSourceResolver.resolvePublicArtworkUrl(entry.effectiveThumbnailUrl)
 
     internal fun handleBackendError(entryId: String) {
         if (_state.value.currentEntryId != entryId) return
@@ -545,6 +572,8 @@ class PodcastPlayerController(
                 hasNextQueuedAudio = refreshed.hasNextQueuedAudio,
                 metadata = metadata,
                 playWhenReady = true,
+                remoteAudioUrl = activeRemoteAudioUrl,
+                publicArtworkUrl = activePublicArtworkUrl,
             )
         )
     }
@@ -645,6 +674,8 @@ class PodcastPlayerController(
         pausedAtEpochMs = null
         pendingResumeProgress = null
         activeSourceUriOrPath = ""
+        activeRemoteAudioUrl = null
+        activePublicArtworkUrl = null
         backendFailed = false
         lastPersistedEntryId = null
         lastPersistedProgress = -1.0
@@ -784,10 +815,15 @@ class PodcastPlayerController(
         private const val MIN_PERIODIC_PROGRESS_DELTA = 0.005
         private const val EXTERNAL_SEEK_DELTA_MS = 1_000L
         private const val SPEED_CHANGE_EPSILON = 0.001f
+        private const val MAX_CAST_SPEED = 2.0f
         private const val SMART_REWIND_SHORT_PAUSE_MS = 60_000L
         private const val SMART_REWIND_LONG_PAUSE_MS = 600_000L
         private const val SMART_REWIND_SHORT_MS = 3_000L
         private const val SMART_REWIND_LONG_MS = 10_000L
+
+        internal fun isCastClampedSpeedEcho(requestedSpeed: Float, reportedSpeed: Float): Boolean =
+            requestedSpeed > MAX_CAST_SPEED + SPEED_CHANGE_EPSILON &&
+                abs(reportedSpeed - MAX_CAST_SPEED) <= SPEED_CHANGE_EPSILON
     }
 }
 

@@ -69,6 +69,11 @@ private fun reduceOverlayUiAction(
                     )
             )
         MainAction.CloseAddSheet -> state.copy(activeModal = state.activeModal.clearAddSheet())
+        MainAction.OpenCastPicker -> state.copy(activeModal = ActiveModalSheet.CastPicker)
+        MainAction.CloseCastPicker -> state.copy(activeModal = state.activeModal.clearCastPicker())
+        MainAction.OpenSmartTubeRemote -> state.copy(activeModal = ActiveModalSheet.SmartTubeRemote)
+        MainAction.CloseSmartTubeRemote ->
+            state.copy(activeModal = state.activeModal.clearSmartTubeRemote())
         MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
     }
 

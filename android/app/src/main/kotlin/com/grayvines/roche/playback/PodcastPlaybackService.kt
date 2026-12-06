@@ -13,6 +13,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -26,6 +27,8 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.CastPlaybackBridge
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
@@ -183,6 +186,8 @@ internal class RocheSessionForwardingPlayer(
     private val consumeSmartRewindTargetMs: () -> Long?,
     private val onSkipToNextRequested: () -> Unit,
     private val onStopRequested: () -> Unit,
+    private val clampCastSpeed: Boolean = false,
+    private val onRequestedSpeedChanged: (Float) -> Unit = {},
 ) : ForwardingPlayer(player) {
     private val registeredListeners = CopyOnWriteArraySet<Player.Listener>()
 
@@ -249,6 +254,16 @@ internal class RocheSessionForwardingPlayer(
         seekToNext()
     }
 
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+        onRequestedSpeedChanged(playbackParameters.speed)
+        if (clampCastSpeed) {
+            val clamped = CastPlaybackBridge.clampCastPlaybackSpeed(playbackParameters.speed)
+            super.setPlaybackParameters(playbackParameters.withSpeed(clamped))
+        } else {
+            super.setPlaybackParameters(playbackParameters)
+        }
+    }
+
     override fun stop() {
         onStopRequested()
     }
@@ -273,6 +288,7 @@ internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Comma
 class PodcastPlaybackService : MediaSessionService() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var exoPlayer: ExoPlayer? = null
+    private var castBridge: CastPlaybackBridge? = null
     private var forwardingPlayer: RocheSessionForwardingPlayer? = null
     private var mediaSession: MediaSession? = null
     private var hasNextQueuedAudio: Boolean = false
@@ -293,28 +309,59 @@ class PodcastPlaybackService : MediaSessionService() {
         val player = buildExoPlayer(host)
         exoPlayer = player
         hasNextQueuedAudio = host.playbackController.state.value.hasNextQueuedAudio
-        val forwarding =
-            RocheSessionForwardingPlayer(
+        val onStop = {
+            host.playbackController.flushCurrentProgressIfNeeded()
+            host.playbackController.clearStateAfterExternalStop()
+            scheduleStopAndRelease()
+        }
+        val onSpeedChanged: (Float) -> Unit = { speed -> castBridge?.recordRequestedSpeed(speed) }
+        val exoForwarding =
+            createForwardingPlayer(
                 player = player,
+                host = host,
                 hasNextProvider = { hasNextQueuedAudio },
-                consumeSmartRewindTargetMs = {
-                    host.playbackController.consumeSmartRewindTargetMs()
-                },
-                onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
-                onStopRequested = {
-                    host.playbackController.flushCurrentProgressIfNeeded()
-                    host.playbackController.clearStateAfterExternalStop()
-                    scheduleStopAndRelease()
-                },
+                onStopRequested = onStop,
+                clampCastSpeed = false,
+                onRequestedSpeedChanged = onSpeedChanged,
             )
-        forwardingPlayer = forwarding
-        return MediaSession.Builder(this, forwarding)
+        val bridge =
+            CastPlaybackBridge(
+                context = this,
+                exoPlayer = player,
+                exoForwardingPlayer = exoForwarding,
+                createCastForwardingPlayer = { castPlayer ->
+                    createForwardingPlayer(
+                        player = castPlayer,
+                        host = host,
+                        hasNextProvider = { hasNextQueuedAudio },
+                        onStopRequested = onStop,
+                        clampCastSpeed = true,
+                        onRequestedSpeedChanged = onSpeedChanged,
+                    )
+                },
+                onActiveForwardingPlayerChanged = { activeForwarding ->
+                    forwardingPlayer = activeForwarding
+                    activeForwarding.notifyAvailableCommandsChanged()
+                },
+                controllerPositionProvider = { host.playbackController.state.value.positionMs },
+                onFlushProgressBeforeHandoff = {
+                    host.playbackController.flushCurrentProgressIfNeeded()
+                },
+                onCastError = { message -> host.playbackController.emitUiMessage(message) },
+            )
+        castBridge = bridge
+        val initialForwarding = bridge.initialForwardingPlayer()
+        forwardingPlayer = initialForwarding
+        return MediaSession.Builder(this, initialForwarding)
             .setId("${SESSION_ID}_${sessionSequence.incrementAndGet()}")
             .setCallback(buildSessionCallback(host))
             .setSessionActivity(host.createOpenPlayerPendingIntent())
             .setMediaButtonPreferences(buildTransportButtons(hasNextQueuedAudio))
             .build()
-            .also { mediaSession = it }
+            .also { session ->
+                mediaSession = session
+                bridge.attachMediaSession(session)
+            }
     }
 
     @OptIn(UnstableApi::class)
@@ -371,6 +418,19 @@ class PodcastPlaybackService : MediaSessionService() {
                         mediaItems = mediaItems,
                         allowedLocalDirs = host.allowedLocalAudioDirs,
                     )
+                val first = resolved.firstOrNull()
+                if (first != null) {
+                    if (
+                        castBridge?.isCastingActive == true &&
+                            CastAudioSourceResolver.resolveMediaItemCastUrl(first) == null
+                    ) {
+                        host.playbackController.handleCastPlaybackRejected(
+                            CastPlaybackBridge.NO_PUBLIC_CAST_URL_MESSAGE
+                        )
+                        return Futures.immediateFuture(mutableListOf())
+                    }
+                    castBridge?.recordRequestedMediaItem(first)
+                }
                 return Futures.immediateFuture(resolved.toMutableList())
             }
 
@@ -416,10 +476,11 @@ class PodcastPlaybackService : MediaSessionService() {
 
     private fun scheduleStopAndRelease() {
         val targetSession = mediaSession
-        exoPlayer?.let { player ->
-            player.stop()
-            player.clearMediaItems()
-        }
+        castBridge?.stopAllPlayers()
+            ?: exoPlayer?.let { player ->
+                player.stop()
+                player.clearMediaItems()
+            }
         mainHandler.post {
             if (mediaSession === targetSession) {
                 stopAndReleaseService()
@@ -436,6 +497,8 @@ class PodcastPlaybackService : MediaSessionService() {
         }
         mediaSession = null
         forwardingPlayer = null
+        castBridge?.release()
+        castBridge = null
         exoPlayer?.let { player ->
             player.stop()
             player.clearMediaItems()
@@ -453,7 +516,7 @@ class PodcastPlaybackService : MediaSessionService() {
         ensureSessionCreated()
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = exoPlayer
+        val player = castBridge?.activePlayer() ?: exoPlayer
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopAndReleaseService()
         }
@@ -489,3 +552,22 @@ class PodcastPlaybackService : MediaSessionService() {
 
 private const val MAX_NOTIFICATION_ARTWORK_PX = 512
 private const val ARTWORK_JPEG_QUALITY = 85
+
+@OptIn(UnstableApi::class)
+internal fun createForwardingPlayer(
+    player: Player,
+    host: PodcastPlaybackHost,
+    hasNextProvider: () -> Boolean,
+    onStopRequested: () -> Unit,
+    clampCastSpeed: Boolean,
+    onRequestedSpeedChanged: (Float) -> Unit,
+): RocheSessionForwardingPlayer =
+    RocheSessionForwardingPlayer(
+        player = player,
+        hasNextProvider = hasNextProvider,
+        consumeSmartRewindTargetMs = { host.playbackController.consumeSmartRewindTargetMs() },
+        onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
+        onStopRequested = onStopRequested,
+        clampCastSpeed = clampCastSpeed,
+        onRequestedSpeedChanged = onRequestedSpeedChanged,
+    )

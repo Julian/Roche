@@ -63,6 +63,7 @@ import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -451,6 +452,7 @@ private fun RankedLazyCardRowItem(
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
 ) {
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
             entryId = item.entry.id,
@@ -460,6 +462,9 @@ private fun RankedLazyCardRowItem(
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = item.entry.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            title = item.entry.title,
+            channel = item.entry.creators.firstOrNull(),
+            onOpenVideo = onOpenVideo,
         )
     val canModifySourceList = isManualMutableUserList(activeList)
     val removeAction =

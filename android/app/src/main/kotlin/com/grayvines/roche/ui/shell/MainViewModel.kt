@@ -19,7 +19,11 @@ import com.grayvines.roche.playback.NoOpAudioPlayerBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.cast.CastSessionManager
+import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.playback.smarttube.SmartTubeController
+import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
@@ -57,6 +61,8 @@ class MainViewModel(
     private val savedStateHandle: SavedStateHandle? = null,
     sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
     private val sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
+    sharedCastSessionManager: CastSessionManager? = null,
+    sharedSmartTubeController: SmartTubeController? = null,
 ) : ViewModel() {
 
     private val ownsPlayerController: Boolean = sharedPlayerController == null
@@ -95,6 +101,12 @@ class MainViewModel(
             )
 
     val playerState: StateFlow<PodcastPlayerState> = playerController.state
+
+    val castState: StateFlow<ChromecastUiState> =
+        sharedCastSessionManager?.state ?: MutableStateFlow(ChromecastUiState())
+
+    val smartTubeState: StateFlow<SmartTubeUiState> =
+        sharedSmartTubeController?.state ?: MutableStateFlow(SmartTubeUiState())
 
     private val sharedSnapshotFlow =
         repository.snapshot.shareIn(
@@ -182,7 +194,17 @@ class MainViewModel(
             onRefreshOfflineSizes = ::refreshOfflineSizes,
         )
 
+    private val castDelegate =
+        MainCastDelegate(
+            castSessionManager = sharedCastSessionManager,
+            smartTubeController = sharedSmartTubeController,
+            showStatusMessage = ::showStatusMessage,
+            onCloseContextSheet = { updateActiveModal { it.clearEntryContext() } },
+        )
+
     val musicLaunchEffects: Flow<MusicLaunchEffect> = drawLauncherFeature.musicLaunchEffects
+
+    val videoLaunchEffects: Flow<VideoLaunchEffect> = castDelegate.videoLaunchEffects
 
     private val sliceStore =
         MainUiSliceStore(
@@ -564,6 +586,7 @@ class MainViewModel(
             is MainAction.SyncFeedMutation -> syncFeedDelegate.execute(action)
             is MainAction.CatalogMutation -> catalogActionsDelegate.execute(action)
             is MainAction.BoardMutation -> boardsFeature.execute(action)
+            is MainAction.CastMutation -> castDelegate.execute(action)
         }
     }
 
@@ -659,6 +682,8 @@ class MainViewModel(
         private val settings: SettingsRepository,
         private val sharedPlayerController: PodcastPlayerController? = null,
         private val sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
+        private val sharedCastSessionManager: CastSessionManager? = null,
+        private val sharedSmartTubeController: SmartTubeController? = null,
     ) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
             create(modelClass, CreationExtras.Empty)
@@ -675,6 +700,8 @@ class MainViewModel(
                 sharedPlayerController = sharedPlayerController,
                 savedStateHandle = savedStateHandle,
                 sharedPlaybackOrchestrator = sharedPlaybackOrchestrator,
+                sharedCastSessionManager = sharedCastSessionManager,
+                sharedSmartTubeController = sharedSmartTubeController,
             )
                 as T
         }

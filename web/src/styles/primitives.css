@@ -645,6 +645,15 @@ ul.inbox-list {
   color: var(--ink-faint);
 }
 
+.tv-cast-mark {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.1em;
+  margin-left: 0.3em;
+  color: var(--accent);
+  font-size: 0.85em;
+}
+
 /* Native <dialog> Modals */
 .roche-modal {
   width: min(32rem, calc(100vw - 2rem));

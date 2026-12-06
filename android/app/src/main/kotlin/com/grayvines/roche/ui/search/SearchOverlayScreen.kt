@@ -81,6 +81,7 @@ import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
@@ -837,11 +838,13 @@ private fun SearchInboxMatchRow(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val openEntry =
         resolveInboxEntryOpenAction(
             entry = entry,
             onOpenReader = { onAction(MainAction.OpenReader(it)) },
             onOpenExternalUrl = onOpenExternalUrl,
+            onOpenVideo = onOpenVideo,
         )
     InboxEntryRowItem(
         entry = entry,

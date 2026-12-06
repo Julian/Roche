@@ -24,7 +24,9 @@
     | 'discussion'
     | 'clock'
     | 'compact_view'
-    | 'previews_view';
+    | 'previews_view'
+    | 'cast'
+    | 'tv';
 
   interface Props {
     name: IconName;
@@ -156,6 +158,19 @@
     <rect x="9" y="2.5" width="5" height="5" rx="0.8" />
     <rect x="2" y="9" width="5" height="4.5" rx="0.8" />
     <rect x="9" y="9" width="5" height="4.5" rx="0.8" />
+  </svg>
+{:else if name === 'cast'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M1.75 5.25V4a1.25 1.25 0 0 1 1.25-1.25h10A1.25 1.25 0 0 1 14.25 4v8a1.25 1.25 0 0 1-1.25 1.25H9.25" />
+    <path d="M1.75 13.25h.01" stroke-width="2" />
+    <path d="M1.75 10.75a2.5 2.5 0 0 1 2.5 2.5" />
+    <path d="M1.75 8.25a5 5 0 0 1 5 5" />
+  </svg>
+{:else if name === 'tv'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.2" />
+    <path d="M5.5 13.5h5" />
+    <path d="M8 11.25v2.25" />
   </svg>
 {:else}
   <svg class={className} width={size ?? 14} height={size ?? 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

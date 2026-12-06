@@ -1484,4 +1484,54 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
     await expect(page.locator('.js-font-inc')).toHaveCount(0);
     await assertAccessible(page, '/boards/{id}/read/40002 (PDF fallback card)');
   });
+
+  test('Cast & TV modal passes axe WCAG AA, overflow, and offline network checks in light & dark modes', async ({
+    page,
+  }) => {
+    await page.context().addCookies(sessionCookies);
+    await gotoAndAssertOk(page, baseUrl, '/', '/');
+
+    const castBtn = page.locator('#roche-cast-btn');
+    const castDialog = page.locator('#roche-cast-dialog');
+
+    await expect(castBtn).toBeVisible();
+    await expect(castBtn).toHaveAttribute('aria-haspopup', 'dialog');
+
+    const assertNoOverflow = async (label: string) => {
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(
+        scrollWidth,
+        `${label}: horizontal overflow (${scrollWidth} > ${clientWidth})`
+      ).toBeLessThanOrEqual(clientWidth);
+    };
+
+    // Light mode
+    await castBtn.click();
+    await expect(castDialog).toBeVisible();
+    await expect(castDialog.locator('#cast-pairing-code')).toBeVisible();
+    await expect(castDialog.locator('#cast-chromecast-heading')).toBeVisible();
+    await assertNoOverflow('Cast & TV modal (light)');
+    await assertAccessible(page, 'Cast & TV modal (light)');
+    await castDialog.locator('.js-modal-close').click();
+    await expect(castDialog).not.toBeVisible();
+
+    // Dark mode
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await castBtn.click();
+    await expect(castDialog).toBeVisible();
+    await assertNoOverflow('Cast & TV modal (dark)');
+    await assertAccessible(page, 'Cast & TV modal (dark)');
+    await castDialog.locator('.js-modal-close').click();
+    await expect(castDialog).not.toBeVisible();
+
+    // Restore light mode
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+  });
 });

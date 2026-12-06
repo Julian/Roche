@@ -8,8 +8,11 @@ import {
 import {
   addItemToQueue,
   backfillYouTubeFeed,
+  computeVideoResumeSeconds,
   defaultQueueCollectionIdForItem,
+  extractYouTubeVideoId,
   formatBackfillToast,
+  isUnmodifiedPrimaryClick,
   isVideoItem,
   isYouTubeChannelId,
   isYouTubeChannelInput,
@@ -418,6 +421,107 @@ describe('video and YouTube utilities', () => {
           loadedOnce: true,
           consecutiveZeroInserts: 1,
         },
+      }),
+    ).toBe(false);
+  });
+
+  it('extracts and validates 11-character YouTube video IDs across supported URL shapes', () => {
+    // Standard watch URLs across hosts and query parameters
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=aircAruvnKk')).toBe(
+      'aircAruvnKk',
+    );
+    expect(extractYouTubeVideoId('https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s&list=PL123')).toBe(
+      'dQw4w9WgXcQ',
+    );
+    expect(extractYouTubeVideoId('https://m.youtube.com/watch?feature=share&v=A1b2C3_d4-E')).toBe(
+      'A1b2C3_d4-E',
+    );
+    expect(extractYouTubeVideoId('https://music.youtube.com/watch?v=9bZkp7q19f0')).toBe(
+      '9bZkp7q19f0',
+    );
+    expect(extractYouTubeVideoId('youtube.com/watch?v=aircAruvnKk')).toBe('aircAruvnKk');
+
+    // Short youtu.be URLs
+    expect(extractYouTubeVideoId('https://youtu.be/aircAruvnKk')).toBe('aircAruvnKk');
+    expect(extractYouTubeVideoId('https://www.youtu.be/A1b2C3_d4-E?t=90')).toBe('A1b2C3_d4-E');
+    expect(extractYouTubeVideoId('youtu.be/aircAruvnKk/')).toBe('aircAruvnKk');
+
+    // Path-based video URLs: shorts, live, embed, v (case-insensitive prefix)
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/aircAruvnKk')).toBe(
+      'aircAruvnKk',
+    );
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/aircAruvnKk?feature=share')).toBe(
+      'aircAruvnKk',
+    );
+    expect(extractYouTubeVideoId('https://www.youtube.com/live/A1b2C3_d4-E')).toBe('A1b2C3_d4-E');
+    expect(
+      extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/aircAruvnKk?rel=0'),
+    ).toBe('aircAruvnKk');
+    expect(extractYouTubeVideoId('https://www.youtube.com/v/aircAruvnKk')).toBe('aircAruvnKk');
+    expect(extractYouTubeVideoId('https://www.youtube.com/EMBED/aircAruvnKk')).toBe('aircAruvnKk');
+
+    // Invalid IDs (wrong length or disallowed characters)
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=short')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=tooLongVideoId123')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=bad!chars!!')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/watch')).toBeNull();
+    expect(extractYouTubeVideoId('https://youtu.be/')).toBeNull();
+    expect(extractYouTubeVideoId('https://youtu.be/short')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/abc123')).toBeNull();
+    expect(extractYouTubeVideoId('https://www.youtube.com/embed/abc$1234567')).toBeNull();
+
+    // Non-video YouTube URLs and non-YouTube URLs
+    expect(extractYouTubeVideoId('https://www.youtube.com/@3Blue1Brown')).toBeNull();
+    expect(
+      extractYouTubeVideoId('https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw'),
+    ).toBeNull();
+    expect(
+      extractYouTubeVideoId(
+        'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      ),
+    ).toBeNull();
+    expect(extractYouTubeVideoId('https://vimeo.com/12345678901')).toBeNull();
+    expect(extractYouTubeVideoId('https://notyoutube.com/watch?v=aircAruvnKk')).toBeNull();
+    expect(extractYouTubeVideoId('javascript:alert(1)')).toBeNull();
+    expect(extractYouTubeVideoId('')).toBeNull();
+    expect(extractYouTubeVideoId('   ')).toBeNull();
+    expect(extractYouTubeVideoId(null)).toBeNull();
+    expect(extractYouTubeVideoId(undefined)).toBeNull();
+  });
+
+  it('computes video resume seconds and detects unmodified primary clicks', () => {
+    expect(computeVideoResumeSeconds(0.5, 600)).toBe(300);
+    expect(computeVideoResumeSeconds(0.02, 600)).toBeUndefined();
+    expect(computeVideoResumeSeconds(0.98, 600)).toBeUndefined();
+    expect(computeVideoResumeSeconds(0.5, 0)).toBeUndefined();
+    expect(computeVideoResumeSeconds(null, 600)).toBeUndefined();
+    expect(computeVideoResumeSeconds(0.5, null)).toBeUndefined();
+
+    expect(
+      isUnmodifiedPrimaryClick({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        button: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isUnmodifiedPrimaryClick({
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        button: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isUnmodifiedPrimaryClick({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        button: 1,
       }),
     ).toBe(false);
   });

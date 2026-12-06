@@ -59,6 +59,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -482,6 +483,7 @@ private fun DiaryFlatLogRow(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
             entryId = diary.entryId,
@@ -491,6 +493,9 @@ private fun DiaryFlatLogRow(
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = diary.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            title = diary.title,
+            channel = diary.creators.firstOrNull(),
+            onOpenVideo = onOpenVideo,
         )
     Column(modifier = Modifier.fillMaxWidth()) {
         DiaryLogRow(diary = diary, onOpen = onOpen, onEdit = { onEditLog(diary) })

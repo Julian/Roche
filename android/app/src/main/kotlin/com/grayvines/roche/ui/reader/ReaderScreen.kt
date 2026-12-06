@@ -55,6 +55,8 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.mapBlockHeadingIndices
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
@@ -135,6 +137,9 @@ private data class ReaderArticleCallbacks(
     val onShare: () -> Unit,
     val onEditDetails: () -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
+    val onWatchVideo: (String) -> Unit,
+    val isSmartTubeConnected: Boolean,
+    val onQueueOnSmartTube: () -> Unit,
     val onJumpToAnchor: (String) -> Unit,
     val onZoomPdfPage: (Int) -> Unit,
     val onZoomInlineImage: (ImageBitmap, ArticleBlock.ImageBlock) -> Unit,
@@ -202,6 +207,8 @@ fun ReaderView(
     isDownloadingOffline: Boolean = false,
     catalogReleaseYear: Int? = null,
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
 ) {
     var showTypographyDrawer by rememberSaveable(entry.id) { mutableStateOf(false) }
     var activeLightboxTarget by remember(entry.id) { mutableStateOf<ReaderLightboxTarget?>(null) }
@@ -228,6 +235,8 @@ fun ReaderView(
             onAction = onAction,
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
             onOpenLightbox = { activeLightboxTarget = it },
         )
 
@@ -298,6 +307,8 @@ private fun buildReaderArticleCallbacks(
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     onOpenLightbox: (ReaderLightboxTarget) -> Unit,
 ): ReaderArticleCallbacks =
     ReaderArticleCallbacks(
@@ -318,6 +329,11 @@ private fun buildReaderArticleCallbacks(
         onShare = { onShareEntry(entry) },
         onEditDetails = { onAction(MainAction.OpenEditEntrySheet(entry.id)) },
         onOpenExternalUrl = onOpenExternalUrl,
+        onWatchVideo = { onOpenVideo(entry.toSmartTubeVideoRequest()) },
+        isSmartTubeConnected = isSmartTubeConnected,
+        onQueueOnSmartTube = {
+            onAction(MainAction.QueueVideoOnSmartTube(url = entry.url, title = entry.title))
+        },
         onJumpToAnchor = { anchorId ->
             jumpToReaderAnchor(
                 anchorId = anchorId,
@@ -579,10 +595,12 @@ private fun LazyListScope.readerPreBodyItems(
         item(key = "reader_video_hero") {
             ReaderVideoHeroCard(
                 entry = entry,
-                onWatchExternal = callbacks.onOpenExternalUrl,
+                onWatchExternal = callbacks.onWatchVideo,
                 onMarkFinished = callbacks.onMarkFinished,
                 onUnfinish = callbacks.onUnfinish,
                 onToggleDismiss = callbacks.onToggleArchive,
+                isSmartTubeConnected = callbacks.isSmartTubeConnected,
+                onQueueOnSmartTube = callbacks.onQueueOnSmartTube,
                 modifier = proseModifier,
             )
         }

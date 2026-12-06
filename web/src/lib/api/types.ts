@@ -649,3 +649,61 @@ export interface RankSubmitResponse {
 export const WANT_TO_READ_COLLECTION_ID = '2ef71101-a716-5331-9515-cb7b5ce8b3c3';
 export const WANT_TO_READ_SLUG = 'want:read';
 export const WANT_TO_WATCH_VIDEOS_SLUG = 'want:videos';
+
+// SmartTube / YouTube Lounge TV casting API types (`/api/v1/tv/*`).
+
+export type TvPlaybackStatus = 'playing' | 'paused' | 'buffering' | 'idle';
+
+export interface TvDevice {
+  id: string;
+  name: string;
+  screen_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TvPlaybackState {
+  state: TvPlaybackStatus;
+  video_id: string | null;
+  current_time: number;
+  duration: number;
+}
+
+export interface TvDevicesResponse {
+  devices: TvDevice[];
+}
+
+export interface TvPairResponse {
+  device: TvDevice;
+}
+
+export interface TvStatusResponse {
+  device_id: string;
+  online: boolean;
+  playback: TvPlaybackState | null;
+}
+
+export interface TvPlayResponse {
+  ok: boolean;
+  video_id: string;
+  playback: TvPlaybackState | null;
+}
+
+export interface TvQueueResponse {
+  ok: boolean;
+  video_id: string;
+}
+
+export type TvControlAction =
+  | 'play'
+  | 'pause'
+  | 'seek'
+  | 'stop'
+  | 'next'
+  | 'previous'
+  | 'volume';
+
+export interface TvControlResponse {
+  ok: boolean;
+  playback: TvPlaybackState | null;
+}

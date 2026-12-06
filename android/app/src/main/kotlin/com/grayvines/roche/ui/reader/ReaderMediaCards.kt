@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -56,8 +57,6 @@ import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.components.rememberHighResImageBitmap
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
-import java.net.URI
-import java.util.Locale
 
 internal fun isPdfLikeEntry(entry: InboxEntry): Boolean {
     if (entry.contentType == ContentType.PDF) return true
@@ -72,37 +71,9 @@ internal fun resolveVideoHeroThumbnailUrl(entry: InboxEntry): String? =
     entry.effectiveThumbnailUrl ?: youtubeFallbackThumbnailUrl(entry.url)
 
 internal fun youtubeFallbackThumbnailUrl(url: String): String? =
-    extractYoutubeVideoIdFromUrl(url)?.let { videoId ->
-        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-    }
-
-internal fun extractYoutubeVideoIdFromUrl(url: String): String? {
-    val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
-    val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return null
-    val rawCandidate =
-        when (host) {
-            "youtu.be" -> uri.path?.trim('/')?.substringBefore('/')
-            "youtube.com",
-            "m.youtube.com",
-            "music.youtube.com" -> extractYoutubeUriVideoId(uri)
-            else -> null
-        }
-    return rawCandidate?.takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
-}
-
-private fun extractYoutubeUriVideoId(uri: URI): String? {
-    val pathSegments = uri.path.orEmpty().split('/').filter { it.isNotBlank() }
-    val firstSegment = pathSegments.firstOrNull()?.lowercase(Locale.US)
-    if (firstSegment in YOUTUBE_EMBED_PATH_PREFIXES && pathSegments.size >= 2) {
-        return pathSegments[1]
-    }
-    return uri.rawQuery
-        .orEmpty()
-        .split('&')
-        .firstOrNull { it.startsWith("v=", ignoreCase = true) }
-        ?.substringAfter('=')
-        ?.substringBefore('#')
-}
+    extractYoutubeVideoId(url)
+        ?.takeIf { it.length == YOUTUBE_STANDARD_VIDEO_ID_LENGTH }
+        ?.let { videoId -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
 
 @Composable
 @Suppress("LongParameterList")
@@ -113,8 +84,12 @@ internal fun ReaderVideoHeroCard(
     modifier: Modifier = Modifier,
     onUnfinish: () -> Unit = {},
     onToggleDismiss: () -> Unit = {},
+    isSmartTubeConnected: Boolean = false,
+    onQueueOnSmartTube: (() -> Unit)? = null,
 ) {
     val externalUrl = entry.url.takeIf { it.isNotBlank() }
+    val canCastYoutube =
+        isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
     Column(
         modifier = modifier.fillMaxWidth().testTag("reader_video_hero_card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -122,12 +97,15 @@ internal fun ReaderVideoHeroCard(
         VideoHeroThumbnailSurface(
             entry = entry,
             externalUrl = externalUrl,
+            canCastYoutube = canCastYoutube,
             onWatchExternal = onWatchExternal,
         )
         VideoHeroActionRow(
             entry = entry,
             externalUrl = externalUrl,
+            canCastYoutube = canCastYoutube,
             onWatchExternal = onWatchExternal,
+            onQueueOnSmartTube = onQueueOnSmartTube,
             onMarkFinished = onMarkFinished,
             onUnfinish = onUnfinish,
             onToggleDismiss = onToggleDismiss,
@@ -139,6 +117,7 @@ internal fun ReaderVideoHeroCard(
 private fun VideoHeroThumbnailSurface(
     entry: InboxEntry,
     externalUrl: String?,
+    canCastYoutube: Boolean,
     onWatchExternal: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -152,10 +131,16 @@ private fun VideoHeroThumbnailSurface(
     val shape = RocheShapes.Artwork
     val clickModifier =
         if (externalUrl != null) {
+            val desc =
+                if (canCastYoutube) {
+                    "Cast video to SmartTube: ${entry.title}"
+                } else {
+                    "Watch video: ${entry.title}"
+                }
             Modifier.clickable { onWatchExternal(externalUrl) }
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Watch video: ${entry.title}"
+                    contentDescription = desc
                 }
         } else {
             Modifier
@@ -249,7 +234,9 @@ private fun VideoHeroPlaceholderBackdrop() {
 private fun VideoHeroActionRow(
     entry: InboxEntry,
     externalUrl: String?,
+    canCastYoutube: Boolean,
     onWatchExternal: (String) -> Unit,
+    onQueueOnSmartTube: (() -> Unit)?,
     onMarkFinished: () -> Unit,
     onUnfinish: () -> Unit,
     onToggleDismiss: () -> Unit,
@@ -258,41 +245,76 @@ private fun VideoHeroActionRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (externalUrl != null) {
-            HeaderActionButton(
-                label = "Watch Video ↗",
-                style = RocheButtonStyle.PRIMARY,
-                onClick = { onWatchExternal(externalUrl) },
-                modifier = Modifier.testTag("reader_watch_video_btn"),
-            )
-        }
-        if (entry.isFinished) {
-            HeaderActionButton(
-                label = "Undo Finished",
-                style = RocheButtonStyle.SECONDARY,
-                onClick = onUnfinish,
-                modifier = Modifier.testTag("reader_video_unfinish_btn"),
-            )
-        } else {
-            HeaderActionButton(
-                label = "✓ Finished",
-                style =
-                    if (externalUrl == null) {
-                        RocheButtonStyle.PRIMARY
-                    } else {
-                        RocheButtonStyle.SECONDARY
-                    },
-                onClick = onMarkFinished,
-                modifier = Modifier.testTag("reader_video_finished_btn"),
-            )
-        }
-        HeaderActionButton(
-            label = if (entry.isDismissed) "Mark New" else "Dismiss",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onToggleDismiss,
-            modifier = Modifier.testTag("reader_video_dismiss_btn"),
+        VideoHeroWatchButtons(
+            externalUrl = externalUrl,
+            canCastYoutube = canCastYoutube,
+            onWatchExternal = onWatchExternal,
+            onQueueOnSmartTube = onQueueOnSmartTube,
+        )
+        VideoHeroStatusButtons(
+            entry = entry,
+            hasExternalUrl = externalUrl != null,
+            onMarkFinished = onMarkFinished,
+            onUnfinish = onUnfinish,
+            onToggleDismiss = onToggleDismiss,
         )
     }
+}
+
+@Composable
+private fun VideoHeroWatchButtons(
+    externalUrl: String?,
+    canCastYoutube: Boolean,
+    onWatchExternal: (String) -> Unit,
+    onQueueOnSmartTube: (() -> Unit)?,
+) {
+    if (externalUrl == null) return
+    HeaderActionButton(
+        label = if (canCastYoutube) "Cast to SmartTube" else "Watch Video ↗",
+        style = RocheButtonStyle.PRIMARY,
+        onClick = { onWatchExternal(externalUrl) },
+        modifier = Modifier.testTag("reader_watch_video_btn"),
+    )
+    if (canCastYoutube && onQueueOnSmartTube != null) {
+        HeaderActionButton(
+            label = "Queue on SmartTube",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onQueueOnSmartTube,
+            modifier = Modifier.testTag("reader_queue_smarttube_btn"),
+        )
+    }
+}
+
+@Composable
+private fun VideoHeroStatusButtons(
+    entry: InboxEntry,
+    hasExternalUrl: Boolean,
+    onMarkFinished: () -> Unit,
+    onUnfinish: () -> Unit,
+    onToggleDismiss: () -> Unit,
+) {
+    if (entry.isFinished) {
+        HeaderActionButton(
+            label = "Undo Finished",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onUnfinish,
+            modifier = Modifier.testTag("reader_video_unfinish_btn"),
+        )
+    } else {
+        val style = if (hasExternalUrl) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY
+        HeaderActionButton(
+            label = "✓ Finished",
+            style = style,
+            onClick = onMarkFinished,
+            modifier = Modifier.testTag("reader_video_finished_btn"),
+        )
+    }
+    HeaderActionButton(
+        label = if (entry.isDismissed) "Mark New" else "Dismiss",
+        style = RocheButtonStyle.SECONDARY,
+        onClick = onToggleDismiss,
+        modifier = Modifier.testTag("reader_video_dismiss_btn"),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -464,11 +486,10 @@ private fun ReaderAudioPlayButton(isPlaying: Boolean, onClick: () -> Unit) {
     }
 }
 
+private const val YOUTUBE_STANDARD_VIDEO_ID_LENGTH = 11
 private const val VIDEO_HERO_ASPECT_RATIO = 16f / 9f
 private val VIDEO_HERO_BG = Color(0xFF1A2226)
 private val VIDEO_PLAY_SCRIM = Color(0xCC141413)
 private val VIDEO_PLAY_RING = Color(0xFFD6CEC6)
 private val VIDEO_BADGE_SCRIM = Color(0xCC10100F)
 private val VIDEO_LIGHT_INK = Color(0xFFE4DFDA)
-private val YOUTUBE_EMBED_PATH_PREFIXES = setOf("shorts", "embed", "live")
-private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")

@@ -861,8 +861,14 @@ private const val HEADER_CONTENT_TYPE = "Content-Type"
 private const val HEADER_CONTENT_LENGTH = "Content-Length"
 internal const val HEADER_RETRY_AFTER = "Retry-After"
 private const val CONTENT_TYPE_JSON = "application/json"
+private const val HEADER_YOUTUBE_LOUNGE_TOKEN = "X-YouTube-LoungeId-Token"
 private val CROSS_ORIGIN_SENSITIVE_HEADERS =
-    listOf(HEADER_AUTHORIZATION, HEADER_COOKIE, HEADER_PROXY_AUTHORIZATION)
+    listOf(
+        HEADER_AUTHORIZATION,
+        HEADER_COOKIE,
+        HEADER_PROXY_AUTHORIZATION,
+        HEADER_YOUTUBE_LOUNGE_TOKEN,
+    )
 private val PAYLOAD_HEADERS = listOf(HEADER_CONTENT_TYPE, HEADER_CONTENT_LENGTH)
 internal const val HTTP_OK_START = 200
 internal const val HTTP_OK_END = 299

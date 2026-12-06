@@ -92,6 +92,7 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -301,6 +302,7 @@ private fun InboxEntryListItemBlock(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     Column(modifier = Modifier.fillMaxWidth()) {
         if (dayBucket != null) {
             InboxDayDivider(label = dayBucket)
@@ -318,6 +320,7 @@ private fun InboxEntryListItemBlock(
                     entry = entry,
                     onOpenReader = { onAction(MainAction.OpenReader(it)) },
                     onOpenExternalUrl = onOpenExternalUrl,
+                    onOpenVideo = onOpenVideo,
                 ),
             onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
             onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },

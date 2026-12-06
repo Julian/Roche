@@ -36,6 +36,8 @@ trait NetworkRuntime: Send + Sync {
 
     fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher;
 
+    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport>;
+
     fn spawn_poll_scheduler(
         &self,
         db: &db::Db,
@@ -88,6 +90,10 @@ impl NetworkRuntime for OnlineNetworkRuntime {
 
     fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher {
         service::enrich::ArtistEnricher::default_for_runtime()
+    }
+
+    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport> {
+        Ok(service::DynLoungeTransport::new(service::smarttube::OnlineLoungeTransport::new()?))
     }
 
     fn spawn_poll_scheduler(
@@ -187,6 +193,10 @@ impl NetworkRuntime for OfflineNetworkRuntime {
 
     fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher {
         service::enrich::ArtistEnricher::disabled()
+    }
+
+    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport> {
+        Ok(service::DynLoungeTransport::new(service::smarttube::OfflineLoungeTransport))
     }
 
     fn spawn_poll_scheduler(
@@ -346,11 +356,13 @@ impl RocheServer {
         let media_store = media::MediaStore::new(&cfg.storage.media_dir);
         let video_downloader = runtime.build_video_downloader(cfg, media_store.clone());
         let artist_enricher = runtime.build_artist_enricher();
+        let lounge_transport = runtime.build_lounge_transport()?;
         let parts = service::ServiceRuntimeParts {
             media_store,
             fetcher,
             video_downloader,
             artist_enricher,
+            lounge_transport,
         };
         Ok(service::RocheService::with_parts(db, cfg.clone(), parts)
             .with_node_identity(ts_identity))

@@ -47,10 +47,14 @@ import com.grayvines.roche.data.settings.stepReaderFontScale
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
+import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.components.BottomTabIcon
+import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalCastHeaderController
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
@@ -58,6 +62,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.ServerRackIcon
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.player.CastDevicesPanel
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.SettingsNavKey
@@ -88,6 +93,8 @@ internal fun SettingsSubpageContent(
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
     onRevealSavedBearerToken: suspend () -> String = { "" },
+    castState: ChromecastUiState = ChromecastUiState(),
+    smartTubeState: SmartTubeUiState = SmartTubeUiState(),
 ) {
     when (page) {
         SettingsNavKey.Server ->
@@ -101,6 +108,13 @@ internal fun SettingsSubpageContent(
             SettingsAppearancePage(state = state, onAction = onAction, onBack = onBack)
         SettingsNavKey.Navigation ->
             SettingsNavigationBarPage(state = state, onAction = onAction, onBack = onBack)
+        SettingsNavKey.Cast ->
+            SettingsCastPage(
+                castState = castState,
+                smartTubeState = smartTubeState,
+                onAction = onAction,
+                onBack = onBack,
+            )
         SettingsNavKey.Data ->
             SettingsDataPage(
                 feedCount = state.feeds.size,
@@ -200,6 +214,8 @@ private fun SettingsPreferencesIndexCard(
                 BottomTabIcon(tab = AppTab.HOME, tint = colors.accentBlue, size = 17.dp)
             }
             HorizontalDivider(color = colors.border, thickness = 1.dp)
+            SettingsCastHubRow(onClick = { onOpenSubpage(SettingsNavKey.Cast) })
+            HorizontalDivider(color = colors.border, thickness = 1.dp)
             SettingsDrilldownRow(
                 title = "Subscriptions & Data",
                 subtitle = dataSummary,
@@ -209,6 +225,33 @@ private fun SettingsPreferencesIndexCard(
                 DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsCastHubRow(onClick: () -> Unit) {
+    val colors = LocalRocheColors.current
+    val castHeader = LocalCastHeaderController.current
+    val connectedSummary =
+        castHeader?.connectedSummary?.takeIf { castHeader.isConnected && it.isNotBlank() }
+    val castSummary =
+        if (connectedSummary != null) {
+            "Connected · $connectedSummary"
+        } else {
+            "Chromecast speakers & SmartTube TVs"
+        }
+    val isConnected = castHeader?.isConnected == true
+    SettingsDrilldownRow(
+        title = "Casting & TVs",
+        subtitle = castSummary,
+        onClick = onClick,
+        modifier = Modifier.testTag("settings_cast_row"),
+    ) {
+        CastIcon(
+            tint = if (isConnected) colors.accentBlue else colors.textSecondary,
+            isConnected = isConnected,
+            size = 17.dp,
+        )
     }
 }
 
@@ -299,6 +342,32 @@ private fun SettingsMoreViewsCard(
                     BottomTabIcon(tab = tab, tint = colors.accentEcru, size = 17.dp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsCastPage(
+    castState: ChromecastUiState,
+    smartTubeState: SmartTubeUiState,
+    onAction: (MainAction) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().testTag("settings_cast_page")) {
+        SettingsSubPageHeader(title = "Casting & TVs", onBack = onBack)
+        Column(
+            modifier =
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            CastDevicesPanel(
+                castState = castState,
+                smartTubeState = smartTubeState,
+                onAction = onAction,
+            )
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

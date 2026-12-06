@@ -479,6 +479,8 @@ sealed interface MainAction {
 
     sealed interface BoardMutation : Mutation
 
+    sealed interface CastMutation : Mutation
+
     data class SelectTab(val tab: AppTab) : NavigationUi
 
     data class OpenSettingsSubpage(val page: SettingsNavKey) : NavigationUi
@@ -523,6 +525,14 @@ sealed interface MainAction {
     ) : OverlayUi
 
     data object CloseAddSheet : OverlayUi
+
+    data object OpenCastPicker : OverlayUi
+
+    data object CloseCastPicker : OverlayUi
+
+    data object OpenSmartTubeRemote : OverlayUi
+
+    data object CloseSmartTubeRemote : OverlayUi
 
     data object DismissMessages : OverlayUi
 
@@ -1017,6 +1027,50 @@ sealed interface MainAction {
         val externalId: String,
         val item: BoardItemView? = null,
     ) : BoardMutation
+
+    data object StartCastDiscovery : CastMutation
+
+    data object StopCastDiscovery : CastMutation
+
+    data class SelectCastRoute(val routeId: String) : CastMutation
+
+    data object DisconnectCast : CastMutation
+
+    data class SetCastVolume(val volume: Float) : CastMutation
+
+    data class PairSmartTube(val code: String, val name: String? = null) : CastMutation
+
+    data class ConnectSmartTube(val deviceId: String) : CastMutation
+
+    data object DisconnectSmartTube : CastMutation
+
+    data class RemoveSmartTubeDevice(val deviceId: String) : CastMutation
+
+    data object RefreshSmartTubeAvailability : CastMutation
+
+    data class OpenVideo(
+        val entryId: String? = null,
+        val url: String,
+        val title: String = "",
+        val channel: String? = null,
+        val readProgress: Double = 0.0,
+        val durationSeconds: Long? = null,
+    ) : CastMutation
+
+    data class QueueVideoOnSmartTube(
+        val url: String,
+        val title: String = "",
+    ) : CastMutation
+
+    data object SmartTubeTogglePlayPause : CastMutation
+
+    data class SmartTubeSeekTo(val seconds: Double) : CastMutation
+
+    data class SmartTubeSeekBy(val deltaSeconds: Double) : CastMutation
+
+    data object SmartTubeStop : CastMutation
+
+    data class SmartTubeSetVolume(val volume: Int) : CastMutation
 }
 
 internal data class TransientUiState(

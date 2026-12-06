@@ -7,3 +7,9 @@
 
 # Preserve Roche enum class & constant names serialized into SavedState / rememberSaveable Bundles
 -keepnames enum com.grayvines.roche.** { *; }
+
+# Keep Google Cast OptionsProvider instantiated via reflection from AndroidManifest meta-data
+-keep class com.grayvines.roche.playback.cast.RocheCastOptionsProvider {
+    public <init>();
+    public *;
+}

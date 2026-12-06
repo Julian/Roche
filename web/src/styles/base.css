@@ -23,11 +23,11 @@ body {
 
 html.has-player-bar,
 html:has(body.has-player-bar) {
-  scroll-padding-bottom: 10rem;
+  scroll-padding-bottom: calc(var(--bottom-dock-height, 8rem) + 2rem);
 }
 
 body.has-player-bar {
-  padding-bottom: 10rem;
+  padding-bottom: calc(var(--bottom-dock-height, 8rem) + 2rem);
 }
 
 .sr-only {
@@ -185,7 +185,8 @@ a:hover {
   }
   .rail-icon-btn,
   .inbox-star-btn,
-  .rank-controls .btn-small {
+  .rank-controls .btn-small,
+  .player-icon-btn {
     min-width: 44px;
     min-height: 44px;
   }
@@ -197,13 +198,13 @@ a:hover {
   }
   html.has-player-bar,
   html:has(body.has-player-bar) {
-    scroll-padding-bottom: 12.5rem;
+    scroll-padding-bottom: calc(var(--bottom-dock-height, 10.5rem) + 2rem);
   }
   body {
     padding: 1.35rem 1rem 6rem;
   }
   body.has-player-bar {
-    padding-bottom: 12.5rem;
+    padding-bottom: calc(var(--bottom-dock-height, 10.5rem) + 2rem);
   }
 }
 

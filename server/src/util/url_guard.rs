@@ -19,6 +19,11 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
         }
     }
     for cause in err.chain() {
+        if let Some(crate::content::HttpFetchError::OfflineModeBlocked { .. }) =
+            cause.downcast_ref::<crate::content::HttpFetchError>()
+        {
+            return "Outbound HTTP request blocked in offline mode".to_owned();
+        }
         if let Some(ssrf) = cause.downcast_ref::<SsrfBlockedError>() {
             return ssrf.0.clone();
         }
@@ -59,5 +64,18 @@ mod tests {
         let safe = sanitize_upstream_error(&err);
         assert!(!safe.contains("100.64.0.42"));
         assert!(safe.contains("disallowed network address"));
+    }
+
+    #[test]
+    fn test_sanitize_upstream_error_scrubs_offline_blocked_url_query_secrets() {
+        let offline_err = crate::content::HttpFetchError::OfflineModeBlocked {
+            url: "https://www.youtube.com/api/lounge/bc/bind?loungeIdToken=TOPSECRET&SID=S123&gsessionid=G456"
+                .to_owned(),
+        };
+        let safe = sanitize_upstream_error(&anyhow::Error::from(offline_err));
+        assert_eq!(safe, "Outbound HTTP request blocked in offline mode");
+        assert!(!safe.contains("TOPSECRET"));
+        assert!(!safe.contains("S123"));
+        assert!(!safe.contains("G456"));
     }
 }

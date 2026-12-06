@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -52,6 +53,7 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.LocalIsAudioActuallyPlaying
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -69,6 +71,7 @@ internal fun InProgressRowDispatcher(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     testTagPrefix: String,
+    entryById: Map<String, InboxEntry> = emptyMap(),
 ) {
     when (item) {
         is InProgressItem.ReaderItem ->
@@ -83,6 +86,7 @@ internal fun InProgressRowDispatcher(
             InProgressStartedRowForItem(
                 item = item.item,
                 readableIds = readableIds,
+                matchedEntry = entryById[item.item.entryId],
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 testTagPrefix = testTagPrefix,
@@ -104,6 +108,7 @@ private fun InProgressReaderRowForItem(
         } else {
             null
         }
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     InProgressReaderRow(
         entry = entry,
         isPlayingAudio = entry.id == activeAudioEntryId,
@@ -112,6 +117,7 @@ private fun InProgressReaderRowForItem(
                 entry = entry,
                 onOpenReader = { onAction(MainAction.OpenReader(it)) },
                 onOpenExternalUrl = onOpenExternalUrl,
+                onOpenVideo = onOpenVideo,
             ),
         onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
         onPlayAudio = onPlayAudio,
@@ -127,13 +133,16 @@ private fun InProgressReaderRowForItem(
 }
 
 @Composable
+@Suppress("LongParameterList")
 private fun InProgressStartedRowForItem(
     item: DiaryEntryItem,
     readableIds: Set<String>,
+    matchedEntry: InboxEntry?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     testTagPrefix: String,
 ) {
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
             entryId = item.entryId,
@@ -143,6 +152,11 @@ private fun InProgressStartedRowForItem(
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = item.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            title = item.title,
+            channel = item.creators.firstOrNull(),
+            durationSeconds = parseDurationToSecondsLong(matchedEntry?.duration),
+            readProgress = matchedEntry?.readProgress ?: 0.0,
+            onOpenVideo = onOpenVideo,
         ) ?: { onAction(MainAction.OpenCatalogDetailSheet(item.entryId)) }
     InProgressStartedCatalogRow(
         item = item,
