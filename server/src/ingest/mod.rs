@@ -250,9 +250,32 @@ impl FeedFetcher for OfflineFeedFetcher {
     }
 }
 
+const FEED_FETCH_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+
+impl HttpFeedFetcher {
+    async fn fetch_with_retry<T, Fut, F>(&self, mut op: F) -> std::result::Result<T, HttpFetchError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = std::result::Result<T, HttpFetchError>>,
+    {
+        let mut attempt = 0usize;
+        loop {
+            match op().await {
+                Ok(val) => return Ok(val),
+                Err(err) if err.is_retryable() && attempt < FEED_FETCH_RETRY_DELAYS_MS.len() => {
+                    let delay = Duration::from_millis(FEED_FETCH_RETRY_DELAYS_MS[attempt]);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
 impl FeedFetcher for HttpFeedFetcher {
     async fn fetch_feed(&self, url: &Url) -> Result<String> {
-        Ok(self.client.fetch_text(url, MAX_FEED_BYTES).await?)
+        Ok(self.fetch_with_retry(|| self.client.fetch_text(url, MAX_FEED_BYTES)).await?)
     }
 
     async fn fetch_feed_conditional(
@@ -260,11 +283,17 @@ impl FeedFetcher for HttpFeedFetcher {
         url: &Url,
         validators: FeedFetchValidators<'_>,
     ) -> Result<ConditionalFeedFetch> {
-        match self
-            .client
-            .fetch_text_conditional(url, MAX_FEED_BYTES, validators.etag, validators.last_modified)
-            .await?
-        {
+        let resp = self
+            .fetch_with_retry(|| {
+                self.client.fetch_text_conditional(
+                    url,
+                    MAX_FEED_BYTES,
+                    validators.etag,
+                    validators.last_modified,
+                )
+            })
+            .await?;
+        match resp {
             ConditionalTextResponse::NotModified => Ok(ConditionalFeedFetch::NotModified),
             ConditionalTextResponse::Modified { text, etag, last_modified } => {
                 Ok(ConditionalFeedFetch::Modified { body: text, etag, last_modified })

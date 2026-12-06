@@ -216,8 +216,46 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
     None
 }
 
+#[must_use]
+pub fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
+    (2..=128).contains(&candidate.len())
+        && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[must_use]
+pub fn extract_youtube_playlist_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let parsed = Url::parse(trimmed).ok()?;
+    if !is_youtube_web_host(parsed.host_str()) {
+        return None;
+    }
+
+    if parsed.path() == "/feeds/videos.xml" {
+        for (key, value) in parsed.query_pairs() {
+            if key == "playlist_id" && is_valid_youtube_playlist_id(&value) {
+                return Some(value.into_owned());
+            }
+        }
+        return None;
+    }
+
+    if parsed.path().trim_end_matches('/') == "/playlist" {
+        for (key, value) in parsed.query_pairs() {
+            if key == "list" && is_valid_youtube_playlist_id(&value) {
+                return Some(value.into_owned());
+            }
+        }
+    }
+
+    None
+}
+
 pub fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"))
+}
+
+pub fn youtube_feed_url_for_playlist_id(playlist_id: &str) -> Result<Url> {
+    parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"))
 }
 
 #[must_use]

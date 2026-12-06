@@ -16,8 +16,9 @@ pub use youtube::{YouTubeFeed, YouTubeParser, YouTubeVideo};
 use crate::{
     domain::FeedType,
     media_urls::{
-        extract_youtube_channel_id, is_arxiv_host, is_direct_pdf_url, is_valid_youtube_handle,
-        is_youtube_feed_url, is_youtube_host, youtube_feed_url_for_channel_id,
+        extract_youtube_channel_id, extract_youtube_playlist_id, is_arxiv_host, is_direct_pdf_url,
+        is_valid_youtube_handle, is_youtube_feed_url, is_youtube_host,
+        youtube_feed_url_for_channel_id, youtube_feed_url_for_playlist_id,
     },
     url_guard::parse_public_url,
 };
@@ -94,6 +95,14 @@ impl FeedSource {
                                 youtube_feed_url_for_channel_id(&channel_id)?,
                             ));
                         }
+                        if !is_yt_feed
+                            && let Some(playlist_id) = extract_youtube_playlist_id(url.as_str())
+                        {
+                            return Ok((
+                                FeedType::Youtube,
+                                youtube_feed_url_for_playlist_id(&playlist_id)?,
+                            ));
+                        }
                         if !is_youtube_host(url.host_str()) {
                             anyhow::bail!("YouTube feed URL must point to youtube.com or youtu.be");
                         }
@@ -113,6 +122,14 @@ impl FeedSource {
                             return Ok((
                                 FeedType::Youtube,
                                 youtube_feed_url_for_channel_id(&channel_id)?,
+                            ));
+                        }
+                        if !is_yt_feed
+                            && let Some(playlist_id) = extract_youtube_playlist_id(url.as_str())
+                        {
+                            return Ok((
+                                FeedType::Youtube,
+                                youtube_feed_url_for_playlist_id(&playlist_id)?,
                             ));
                         }
                         if is_yt_feed {
@@ -231,6 +248,29 @@ mod tests {
         let (stype, surl) = short_link.clone().into_feed_url(FeedType::Youtube).unwrap();
         assert_eq!(stype, FeedType::Youtube);
         assert_eq!(surl.as_str(), "https://youtu.be/dQw4w9WgXcQ");
+
+        // YouTube /playlist?list=... converts directly to playlist_id Atom feed
+        let playlist = FeedSource::parse(
+            "https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab",
+        )
+        .unwrap();
+        let (ptype, purl) = playlist.into_feed_url(FeedType::Rss).unwrap();
+        assert_eq!(ptype, FeedType::Youtube);
+        assert_eq!(
+            purl.as_str(),
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab"
+        );
+
+        // /watch?v=...&list=... must stay a watch URL (for channel discovery), NOT a playlist feed
+        let watch_in_list = FeedSource::parse(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab",
+        )
+        .unwrap();
+        let (_, wurl) = watch_in_list.into_feed_url(FeedType::Youtube).unwrap();
+        assert_eq!(
+            wurl.as_str(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab"
+        );
         let (stype_rss, _) = short_link.into_feed_url(FeedType::Rss).unwrap();
         assert_eq!(stype_rss, FeedType::Youtube);
     }
