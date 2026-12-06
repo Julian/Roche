@@ -38,7 +38,10 @@ pub use self::{
         WantQueueSort,
     },
     error::AppError,
-    feeds::{FeedBackfillOptions, FeedBackfillResult, FeedService},
+    feeds::{
+        FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions, FeedBackfillResult,
+        FeedService,
+    },
     items::ItemDetail,
     media::unlink_and_delete_media_rows,
     sync::{SyncChanges, SyncStatus},

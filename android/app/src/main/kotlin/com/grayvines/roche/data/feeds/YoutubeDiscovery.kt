@@ -2,8 +2,10 @@ package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.extractYoutubeFeedChannelId
+import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatDurationSecondsLabel
+import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeChannelId
 import com.grayvines.roche.core.isYoutubeUrl
@@ -108,12 +110,25 @@ private fun extractRssLinkChannelId(doc: Document): String? =
         }
     }
 
+private fun isYoutubeChannelPageUrl(pageUrl: String): Boolean =
+    isYoutubeUrl(pageUrl) &&
+        extractYoutubeVideoId(pageUrl) == null &&
+        extractYoutubePlaylistId(pageUrl) == null
+
 internal fun extractYoutubeChannelAvatar(doc: Document, pageUrl: String): String? {
-    if (!isYoutubeUrl(pageUrl) || extractYoutubeVideoId(pageUrl) != null) return null
-    return doc.selectFirst("meta[property=og:image]")
-        ?.absUrl(ATTR_CONTENT)
-        ?.trim()
-        ?.takeIf(::isSyncablePublicUrl)
+    if (!isYoutubeChannelPageUrl(pageUrl)) {
+        return null
+    }
+    return doc.selectFirst("meta[property=og:image]")?.absUrl(ATTR_CONTENT)?.trim()?.takeIf {
+        isHttpsUrl(it) && isSyncablePublicUrl(it)
+    }
+}
+
+internal fun extractYoutubeChannelAvatar(rawHtml: String, pageUrl: String): String? {
+    if (!isYoutubeChannelPageUrl(pageUrl) || !rawHtml.contains("og:image", ignoreCase = true)) {
+        return null
+    }
+    return extractYoutubeChannelAvatar(Jsoup.parse(rawHtml, pageUrl), pageUrl)
 }
 
 internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = ""): String? =

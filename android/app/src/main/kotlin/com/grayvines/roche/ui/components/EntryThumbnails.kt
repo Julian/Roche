@@ -587,8 +587,9 @@ private fun rememberCachedOrLoadedBitmap(
     val cleanFallback = fallbackKey?.trim()?.takeIf { it.isNotBlank() && it != cleanPrimary }
     val effectivePrimary = cleanPrimary ?: cleanFallback ?: return null
     val loader = LocalThumbnailLoader.current ?: return null
-    val initialCached =
-        loader.getCached(effectivePrimary) ?: cleanFallback?.let { loader.getCached(it) }
+    val primaryCached = loader.getCached(effectivePrimary)
+    val fallbackCached = cleanFallback?.let { loader.getCached(it) }
+    val initialCached = primaryCached ?: fallbackCached
     val bitmap by
         produceState<Bitmap?>(
             initialValue = initialCached,
@@ -597,15 +598,15 @@ private fun rememberCachedOrLoadedBitmap(
             key3 = loader,
         ) {
             value = initialCached
-            if (value == null) {
+            if (primaryCached == null) {
                 val loadedPrimary = loader.loadRemote(effectivePrimary)
-                value =
-                    loadedPrimary
-                        ?: if (cleanFallback != null && cleanFallback != effectivePrimary) {
-                            loader.loadRemote(cleanFallback)
-                        } else {
-                            null
-                        }
+                if (loadedPrimary != null) {
+                    value = loadedPrimary
+                } else if (
+                    value == null && cleanFallback != null && cleanFallback != effectivePrimary
+                ) {
+                    value = loader.loadRemote(cleanFallback)
+                }
             }
         }
     return remember(bitmap) { bitmap?.asImageBitmap() }

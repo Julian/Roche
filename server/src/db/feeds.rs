@@ -1170,6 +1170,58 @@ impl<'a> FeedRepo<'a> {
         Ok(true)
     }
 
+    /// Persists a validated public `thumbnail_url` on a feed's `entries` row without churning
+    /// `hlc` or `sync_seq` when the thumbnail is already set (unless `overwrite_existing` is
+    /// `true`) or unchanged.
+    pub async fn set_thumbnail_url(
+        &self,
+        feed_id: &str,
+        thumbnail_url: &str,
+        overwrite_existing: bool,
+    ) -> Result<bool> {
+        let clean_thumb = thumbnail_url.trim();
+        if clean_thumb.is_empty() {
+            return Err(DbError::InvalidInput("Thumbnail URL cannot be empty".to_owned()));
+        }
+        let parsed_thumb = crate::util::url_guard::parse_public_url(clean_thumb)
+            .map_err(|e| DbError::InvalidInput(format!("Invalid thumbnail URL: {e}")))?;
+        if parsed_thumb.scheme() != "https" {
+            return Err(DbError::InvalidInput("Thumbnail URL must use https".to_owned()));
+        }
+
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let existing: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT e.thumbnail_url
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?
+               AND e.merged_into_id IS NULL",
+        )
+        .bind(feed_id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some((current_thumb,)) = existing else {
+            return Ok(false);
+        };
+
+        let current_clean = current_thumb.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if (!overwrite_existing && current_clean.is_some()) || current_clean == Some(clean_thumb) {
+            return Ok(false);
+        }
+
+        let now = now_utc();
+        let entry_hlc = tx.next_hlc().await?;
+        sqlx::query("UPDATE entries SET thumbnail_url = ?, updated_at = ?, hlc = ? WHERE id = ?")
+            .bind(clean_thumb)
+            .bind(now)
+            .bind(&entry_hlc)
+            .bind(feed_id)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn reclassify_feed_items_for_type_change_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
@@ -3229,5 +3281,101 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(match_key, None);
+    }
+
+    #[tokio::test]
+    async fn test_set_thumbnail_url_bumps_hlc_and_sync_seq_and_respects_overwrite_flag() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let chan_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCSETTHUMBNAILTEST000001",
+        )
+        .unwrap();
+        let feed = db
+            .feeds()
+            .create(FeedType::Youtube, &chan_url, Some("Avatar Channel"), None)
+            .await
+            .unwrap();
+        assert_eq!(feed.thumbnail_url, None);
+
+        let (hlc_0, seq_0): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+
+        // 1. Reject empty and private/non-HTTP URLs without modifying DB
+        assert!(matches!(
+            db.feeds().set_thumbnail_url(&feed.id, "   ", false).await,
+            Err(crate::db::DbError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.feeds().set_thumbnail_url(&feed.id, "http://127.0.0.1/avatar.jpg", false).await,
+            Err(crate::db::DbError::InvalidInput(_))
+        ));
+
+        // 2. Setting missing thumbnail persists it and bumps both hlc and sync_seq
+        let avatar_1 = "https://yt3.googleusercontent.com/ytc/avatar-1=s900";
+        assert!(
+            db.feeds()
+                .set_thumbnail_url(&feed.id, &format!("  {avatar_1}  "), false)
+                .await
+                .unwrap()
+        );
+        let fetched_1 = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(fetched_1.thumbnail_url.as_deref(), Some(avatar_1));
+        let (hlc_1, seq_1): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(hlc_1 > hlc_0, "expected hlc to advance ({hlc_1} > {hlc_0})");
+        assert!(seq_1 > seq_0, "expected sync_seq to advance ({seq_1} > {seq_0})");
+
+        // 3. No-op when overwrite_existing == false and thumbnail is already set (no hlc/sync_seq churn)
+        let avatar_2 = "https://yt3.googleusercontent.com/ytc/avatar-2=s900";
+        assert!(!db.feeds().set_thumbnail_url(&feed.id, avatar_2, false).await.unwrap());
+        let (hlc_2, seq_2): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(hlc_2, hlc_1);
+        assert_eq!(seq_2, seq_1);
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some(avatar_1)
+        );
+
+        // 4. No-op when overwrite_existing == true but URL is unchanged (no hlc/sync_seq churn)
+        assert!(!db.feeds().set_thumbnail_url(&feed.id, avatar_1, true).await.unwrap());
+        let (hlc_3, seq_3): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(hlc_3, hlc_1);
+        assert_eq!(seq_3, seq_1);
+
+        // 5. Overwrites when overwrite_existing == true and URL changed, bumping hlc and sync_seq
+        assert!(db.feeds().set_thumbnail_url(&feed.id, avatar_2, true).await.unwrap());
+        let (hlc_4, seq_4): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(hlc_4 > hlc_1, "expected hlc to advance on overwrite ({hlc_4} > {hlc_1})");
+        assert!(seq_4 > seq_1, "expected sync_seq to advance on overwrite ({seq_4} > {seq_1})");
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some(avatar_2)
+        );
+
+        // 6. Unknown feed returns Ok(false)
+        assert!(!db.feeds().set_thumbnail_url("missing-feed-id", avatar_2, true).await.unwrap());
     }
 }

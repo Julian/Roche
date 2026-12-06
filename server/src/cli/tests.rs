@@ -844,3 +844,181 @@ async fn test_cli_feeds_backfill_full_archive_all_and_offline_guard() {
     assert_eq!(items.items.len(), 2);
     assert!(items.items.iter().all(|i| i.inbox_state == InboxState::Dismissed));
 }
+
+#[test]
+fn test_cli_parses_feeds_refresh_avatars_command() {
+    let all_default = Cli::try_parse_from(["roche", "feeds", "refresh-avatars"]).unwrap();
+    assert_eq!(
+        all_default.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::RefreshAvatars { target: None, force: false, json: false }),
+        })
+    );
+
+    let targeted = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "refresh-avatars",
+        "3Blue1Brown",
+        "--force",
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(
+        targeted.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::RefreshAvatars {
+                target: Some("3Blue1Brown".to_owned()),
+                force: true,
+                json: true,
+            }),
+        })
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_cli_feeds_refresh_avatars_end_to_end_and_offline_guard() {
+    use std::collections::HashMap;
+
+    use crate::{
+        config::NetworkMode, domain::FeedType, ingest::FeedFetcher, service::RocheService,
+    };
+
+    struct AvatarMockFetcher(HashMap<String, String>);
+
+    impl FeedFetcher for AvatarMockFetcher {
+        fn fetch_feed(&self, url: &url::Url) -> impl Future<Output = anyhow::Result<String>> {
+            std::future::ready(
+                self.0
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unexpected {url}")),
+            )
+        }
+    }
+
+    let cid_1 = "UCYO_jab_esuFRV4b17AJtAw";
+    let cid_2 = "UCTerminatedChanTest0002";
+    let cid_3 = "UCFailingChanTest0000003";
+    let avatar_1 = "https://yt3.googleusercontent.com/ytc/cli-3b1b=s900";
+    let avatar_1_new = "https://yt3.googleusercontent.com/ytc/cli-3b1b-v2=s900";
+
+    let fetcher = AvatarMockFetcher(HashMap::from([
+        (
+            format!("https://www.youtube.com/channel/{cid_1}"),
+            format!(
+                r#"<!DOCTYPE html><html><head><meta property="og:image" content="{avatar_1}"></head><body></body></html>"#
+            ),
+        ),
+        (
+            format!("https://www.youtube.com/channel/{cid_2}"),
+            "<!DOCTYPE html><html><head><title>Deleted</title></head><body></body></html>"
+                .to_owned(),
+        ),
+    ]));
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(db.clone(), fetcher, Config::default());
+
+    let feed_1 = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &url::Url::parse(&format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={cid_1}"
+            ))
+            .unwrap(),
+            Some("3Blue1Brown"),
+            None,
+        )
+        .await
+        .unwrap();
+    let _feed_2 = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &url::Url::parse(&format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={cid_2}"
+            ))
+            .unwrap(),
+            Some("Terminated Channel"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Offline mode must reject refresh-avatars
+    let offline_err = feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::RefreshAvatars { target: None, force: false, json: false },
+    )
+    .await
+    .unwrap_err();
+    assert!(offline_err.to_string().contains("offline"));
+
+    // 2. Online bulk run updates feed_1 and succeeds (exit Ok) even though feed_2 is not_found
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::RefreshAvatars { target: None, force: false, json: true },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.feeds().get(&feed_1.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+        Some(avatar_1)
+    );
+
+    // 3. Targeted `--force` updates existing avatar with fresh mock response
+    let force_fetcher = AvatarMockFetcher(HashMap::from([(
+        format!("https://www.youtube.com/channel/{cid_1}"),
+        format!(
+            r#"<!DOCTYPE html><html><head><meta property="og:image" content="{avatar_1_new}"></head><body></body></html>"#
+        ),
+    )]));
+    let force_service = RocheService::new(db.clone(), force_fetcher, Config::default());
+    feeds::run_feeds_action_with_service(
+        &force_service,
+        NetworkMode::Online,
+        FeedCommand::RefreshAvatars {
+            target: Some("3Blue1Brown".to_owned()),
+            force: true,
+            json: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.feeds().get(&feed_1.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+        Some(avatar_1_new)
+    );
+
+    // 4. Upstream fetch failure causes non-zero exit (Err)
+    let _feed_3 = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &url::Url::parse(&format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={cid_3}"
+            ))
+            .unwrap(),
+            Some("Failing Channel"),
+            None,
+        )
+        .await
+        .unwrap();
+    let fail_err = feeds::run_feeds_action_with_service(
+        &force_service,
+        NetworkMode::Online,
+        FeedCommand::RefreshAvatars {
+            target: Some("Failing Channel".to_owned()),
+            force: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(fail_err.to_string().contains("failed"));
+}

@@ -1,6 +1,7 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use tokio::{sync::Semaphore, task::JoinSet};
 use url::Url;
 
 use super::{
@@ -29,6 +30,8 @@ pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
 const MAX_YOUTUBE_CONTINUATION_BYTES: usize = 4096;
 const DEFAULT_INNERTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
 const YOUTUBE_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const YOUTUBE_AVATAR_REFRESH_CONCURRENCY: usize = 4;
+const YOUTUBE_AVATAR_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(not(test))]
 const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::from_millis(200);
 #[cfg(test)]
@@ -77,6 +80,27 @@ pub struct FeedBackfillResult {
     pub has_more: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedAvatarRefreshOutcome {
+    pub feed_id: String,
+    pub title: String,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FeedAvatarRefreshReport {
+    pub updated: usize,
+    pub already_set: usize,
+    pub skipped_non_channel: usize,
+    pub not_found: usize,
+    pub failed: usize,
+    pub results: Vec<FeedAvatarRefreshOutcome>,
+}
+
 fn is_valid_innertube_api_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 256
@@ -89,6 +113,14 @@ fn clean_optional_client_version(raw: Option<String>) -> Option<String> {
             && s.len() <= 64
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     })
+}
+
+#[derive(Debug, Clone)]
+struct AvatarFetchTarget {
+    idx: usize,
+    feed_id: String,
+    title: String,
+    channel_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -689,12 +721,38 @@ impl FeedService<'_> {
                 })?
             } else {
                 let html = self.fetch_youtube_browse_html(&target_url).await?;
-                tokio::task::spawn_blocking(move || parse_youtube_browse_html(&html, now))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("YouTube HTML parse task failed: {e}"))?
-                    .map_err(|e| {
-                        AppError::bad_gateway(format!("Failed to parse YouTube browse page: {e}"))
-                    })?
+                let should_extract_avatar = is_channel
+                    && feed.thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty);
+                let avatar_base_url = target_url.clone();
+                let (parsed_page, discovered_avatar) = tokio::task::spawn_blocking(move || {
+                    let avatar = should_extract_avatar
+                        .then(|| {
+                            HtmlSanitizer::discover_feed_metadata(&html, &avatar_base_url)
+                                .youtube_channel_avatar_url
+                        })
+                        .flatten();
+                    (parse_youtube_browse_html(&html, now), avatar)
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("YouTube HTML parse task failed: {e}"))?;
+                let parsed = parsed_page.map_err(|e| {
+                    AppError::bad_gateway(format!("Failed to parse YouTube browse page: {e}"))
+                })?;
+                if let Some(avatar_url) = discovered_avatar
+                    && let Err(err) = self
+                        .service
+                        .db
+                        .feeds()
+                        .set_thumbnail_url(&feed.id, &avatar_url, false)
+                        .await
+                {
+                    tracing::warn!(
+                        feed_id = %feed.id,
+                        error = %err,
+                        "Failed to persist YouTube channel avatar during backfill"
+                    );
+                }
+                parsed
             };
 
             if let Some(parsed_key) = page.api_key.filter(|k| is_valid_innertube_api_key(k)) {
@@ -881,6 +939,327 @@ impl FeedService<'_> {
             Ok(Err(err)) => Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
             Err(_) => Err(AppError::bad_gateway("Timed out fetching YouTube continuation page")),
         }
+    }
+
+    /// Fetches and stores `YouTube` channel avatars (`og:image`) for one or all subscribed
+    /// `YouTube` channel feeds, invoking `on_progress(completed, total, &outcome)` as each
+    /// network fetch finishes.
+    pub async fn refresh_youtube_avatars<F>(
+        &self,
+        feed_id: Option<&str>,
+        force: bool,
+        mut on_progress: F,
+    ) -> Result<FeedAvatarRefreshReport, AppError>
+    where
+        F: FnMut(usize, usize, &FeedAvatarRefreshOutcome),
+    {
+        let feeds = match feed_id {
+            Some(id) => {
+                let feed = self.get(id).await?;
+                if feed.feed_type != FeedType::Youtube {
+                    return Err(AppError::bad_request(
+                        "Avatar refresh is only supported for YouTube feeds",
+                    ));
+                }
+                vec![feed]
+            }
+            None => self
+                .list()
+                .await?
+                .into_iter()
+                .filter(|f| f.feed_type == FeedType::Youtube)
+                .collect(),
+        };
+
+        let mut report = FeedAvatarRefreshReport::default();
+        let (mut indexed_results, to_fetch) =
+            Self::partition_avatar_refresh_targets(feeds, force, &mut report);
+
+        let total_fetches = to_fetch.len();
+        let semaphore = Arc::new(Semaphore::new(YOUTUBE_AVATAR_REFRESH_CONCURRENCY));
+        let mut join_set = JoinSet::new();
+
+        for target in to_fetch {
+            let sem = Arc::clone(&semaphore);
+            let svc = self.service.clone();
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (
+                        target.idx,
+                        FeedAvatarRefreshOutcome {
+                            feed_id: target.feed_id,
+                            title: target.title,
+                            status: "failed",
+                            thumbnail_url: None,
+                            error: Some("Avatar refresh semaphore closed".to_owned()),
+                        },
+                    );
+                };
+                let outcome = svc
+                    .feeds()
+                    .refresh_single_youtube_channel_avatar(
+                        target.feed_id,
+                        target.title,
+                        &target.channel_id,
+                        force,
+                    )
+                    .await;
+                (target.idx, outcome)
+            });
+        }
+
+        let mut completed = 0usize;
+        while let Some(joined) = join_set.join_next().await {
+            completed += 1;
+            let (idx, outcome) = match joined {
+                Ok(res) => res,
+                Err(err) => (
+                    usize::MAX,
+                    FeedAvatarRefreshOutcome {
+                        feed_id: String::new(),
+                        title: String::from("(task panicked)"),
+                        status: "failed",
+                        thumbnail_url: None,
+                        error: Some(format!("Avatar refresh task failed: {err}")),
+                    },
+                ),
+            };
+            match outcome.status {
+                "updated" => report.updated += 1,
+                "already_set" => report.already_set += 1,
+                "not_found" => report.not_found += 1,
+                _ => report.failed += 1,
+            }
+            on_progress(completed, total_fetches, &outcome);
+            indexed_results.push((idx, outcome));
+        }
+
+        indexed_results.sort_by_key(|(idx, _)| *idx);
+        report.results = indexed_results.into_iter().map(|(_, outcome)| outcome).collect();
+        Ok(report)
+    }
+
+    fn partition_avatar_refresh_targets(
+        feeds: Vec<Feed>,
+        force: bool,
+        report: &mut FeedAvatarRefreshReport,
+    ) -> (Vec<(usize, FeedAvatarRefreshOutcome)>, Vec<AvatarFetchTarget>) {
+        let mut indexed_results = Vec::with_capacity(feeds.len());
+        let mut to_fetch = Vec::new();
+        for (idx, feed) in feeds.into_iter().enumerate() {
+            let title = feed.title.clone().unwrap_or_else(|| feed.url.to_string());
+            let Some(channel_id) = extract_youtube_channel_id(feed.url.as_str()) else {
+                report.skipped_non_channel += 1;
+                indexed_results.push((
+                    idx,
+                    FeedAvatarRefreshOutcome {
+                        feed_id: feed.id,
+                        title,
+                        status: "skipped_non_channel",
+                        thumbnail_url: feed.thumbnail_url,
+                        error: None,
+                    },
+                ));
+                continue;
+            };
+            let existing_thumb = feed
+                .thumbnail_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if !force && existing_thumb.is_some() {
+                report.already_set += 1;
+                indexed_results.push((
+                    idx,
+                    FeedAvatarRefreshOutcome {
+                        feed_id: feed.id,
+                        title,
+                        status: "already_set",
+                        thumbnail_url: existing_thumb,
+                        error: None,
+                    },
+                ));
+                continue;
+            }
+            to_fetch.push(AvatarFetchTarget { idx, feed_id: feed.id, title, channel_id });
+        }
+        (indexed_results, to_fetch)
+    }
+
+    async fn refresh_single_youtube_channel_avatar(
+        &self,
+        feed_id: String,
+        title: String,
+        channel_id: &str,
+        force: bool,
+    ) -> FeedAvatarRefreshOutcome {
+        let channel_url = match Url::parse(&format!("https://www.youtube.com/channel/{channel_id}"))
+        {
+            Ok(url) => url,
+            Err(err) => {
+                return FeedAvatarRefreshOutcome {
+                    feed_id,
+                    title,
+                    status: "failed",
+                    thumbnail_url: None,
+                    error: Some(format!("Invalid channel URL: {err}")),
+                };
+            }
+        };
+
+        let raw_html = match self.fetch_youtube_channel_avatar_html(&channel_url).await {
+            Ok(Some(html)) => html,
+            Ok(None) => {
+                return FeedAvatarRefreshOutcome {
+                    feed_id,
+                    title,
+                    status: "not_found",
+                    thumbnail_url: None,
+                    error: None,
+                };
+            }
+            Err(err_msg) => {
+                return FeedAvatarRefreshOutcome {
+                    feed_id,
+                    title,
+                    status: "failed",
+                    thumbnail_url: None,
+                    error: Some(err_msg),
+                };
+            }
+        };
+
+        let base_url = channel_url.clone();
+        let discovered = match tokio::task::spawn_blocking(move || {
+            HtmlSanitizer::discover_feed_metadata(&raw_html, &base_url)
+        })
+        .await
+        {
+            Ok(meta) => meta,
+            Err(err) => {
+                return FeedAvatarRefreshOutcome {
+                    feed_id,
+                    title,
+                    status: "failed",
+                    thumbnail_url: None,
+                    error: Some(format!("Avatar HTML parse task failed: {err}")),
+                };
+            }
+        };
+
+        let Some(avatar_url) = discovered.youtube_channel_avatar_url else {
+            return FeedAvatarRefreshOutcome {
+                feed_id,
+                title,
+                status: "not_found",
+                thumbnail_url: None,
+                error: None,
+            };
+        };
+
+        if let Err(err) = Url::parse(&avatar_url)
+            .map_err(|e| format!("Invalid avatar URL: {e}"))
+            .and_then(|u| validate_public_url(&u).map_err(|e| e.to_string()))
+        {
+            return FeedAvatarRefreshOutcome {
+                feed_id,
+                title,
+                status: "failed",
+                thumbnail_url: None,
+                error: Some(err),
+            };
+        }
+
+        match self.service.db.feeds().set_thumbnail_url(&feed_id, &avatar_url, force).await {
+            Ok(true) => FeedAvatarRefreshOutcome {
+                feed_id,
+                title,
+                status: "updated",
+                thumbnail_url: Some(avatar_url),
+                error: None,
+            },
+            Ok(false) => FeedAvatarRefreshOutcome {
+                feed_id,
+                title,
+                status: "already_set",
+                thumbnail_url: Some(avatar_url),
+                error: None,
+            },
+            Err(err) => FeedAvatarRefreshOutcome {
+                feed_id,
+                title,
+                status: "failed",
+                thumbnail_url: None,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    async fn fetch_youtube_channel_avatar_html(&self, url: &Url) -> Result<Option<String>, String> {
+        let mut attempt = 0usize;
+        loop {
+            let fetch_res = tokio::time::timeout(
+                YOUTUBE_AVATAR_REQUEST_TIMEOUT,
+                self.service.fetcher.fetch_html(url),
+            )
+            .await;
+
+            match fetch_res {
+                Ok(Ok(Some(html))) => return Ok(Some(html)),
+                Ok(Ok(None)) => {
+                    let fallback = tokio::time::timeout(
+                        YOUTUBE_AVATAR_REQUEST_TIMEOUT,
+                        self.service.fetcher.fetch_feed(url),
+                    )
+                    .await;
+                    match fallback {
+                        Ok(Ok(html)) => return Ok(Some(html)),
+                        Ok(Err(err)) => return Self::classify_youtube_avatar_fetch_error(&err),
+                        Err(_) => return Err("Timed out fetching YouTube channel page".to_owned()),
+                    }
+                }
+                Ok(Err(err)) => {
+                    let retryable = err.chain().any(|c| {
+                        c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
+                    });
+                    if retryable && attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
+                        let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
+                        attempt += 1;
+                        #[cfg(not(test))]
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        #[cfg(test)]
+                        let _ = delay_ms;
+                        continue;
+                    }
+                    return Self::classify_youtube_avatar_fetch_error(&err);
+                }
+                Err(_) => {
+                    if attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
+                        let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
+                        attempt += 1;
+                        #[cfg(not(test))]
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        #[cfg(test)]
+                        let _ = delay_ms;
+                        continue;
+                    }
+                    return Err("Timed out fetching YouTube channel page".to_owned());
+                }
+            }
+        }
+    }
+
+    fn classify_youtube_avatar_fetch_error(err: &anyhow::Error) -> Result<Option<String>, String> {
+        for cause in err.chain() {
+            if let Some(HttpFetchError::HttpStatus { status }) =
+                cause.downcast_ref::<HttpFetchError>()
+                && matches!(*status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE)
+            {
+                return Ok(None);
+            }
+        }
+        Err(sanitize_upstream_error(err))
     }
 }
 
@@ -1831,5 +2210,256 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(oversized_err, AppError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn test_youtube_backfill_auto_fills_missing_channel_avatar_from_page_1() {
+        let cid = "UCAutoFillAvatarTest0001";
+        let pl_id = "PLAutoFillAvatarSkip0001";
+        let channel_browse_url = format!("https://www.youtube.com/channel/{cid}/videos");
+        let playlist_browse_url = format!("https://www.youtube.com/playlist?list={pl_id}");
+        let avatar_url = "https://yt3.googleusercontent.com/ytc/backfill-avatar=s900";
+
+        let channel_html = format!(
+            r#"<!DOCTYPE html><html><head>
+                <meta property="og:image" content="{avatar_url}">
+                <script>ytcfg.set({{"INNERTUBE_API_KEY":"AIzaAvatarKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"}});</script>
+            </head><body><script>
+                var ytInitialData = {{
+                  "metadata": {{ "channelMetadataRenderer": {{ "title": "Avatar Chan" }} }},
+                  "contents": {{ "twoColumnBrowseResultsRenderer": {{ "tabs": [{{ "tabRenderer": {{
+                    "selected": true,
+                    "content": {{ "richGridRenderer": {{ "contents": [
+                      {{ "richItemRenderer": {{ "content": {{ "videoRenderer": {{
+                        "videoId": "avatarVid01",
+                        "title": {{ "simpleText": "Avatar Video 1" }}
+                      }} }} }} }}
+                    ] }} }}
+                  }} }}] }} }}
+                }};
+            </script></body></html>"#
+        );
+        let playlist_html = format!(
+            r#"<!DOCTYPE html><html><head>
+                <meta property="og:image" content="{avatar_url}">
+                <script>ytcfg.set({{"INNERTUBE_API_KEY":"AIzaPlaylistKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"}});</script>
+            </head><body><script>
+                var ytInitialData = {{
+                  "metadata": {{ "playlistMetadataRenderer": {{ "title": "Playlist" }} }},
+                  "contents": {{ "twoColumnBrowseResultsRenderer": {{ "tabs": [{{ "tabRenderer": {{
+                    "selected": true,
+                    "content": {{ "sectionListRenderer": {{ "contents": [{{ "itemSectionRenderer": {{
+                      "contents": [{{ "playlistVideoListRenderer": {{ "contents": [
+                        {{ "playlistVideoRenderer": {{
+                          "videoId": "avatarPlVid",
+                          "title": {{ "simpleText": "Playlist Vid" }}
+                        }} }}
+                      ] }} }}]
+                    }} }}] }} }}
+                  }} }}] }} }}
+                }};
+            </script></body></html>"#
+        );
+
+        let fetcher = MapFeedFetcher(HashMap::from([
+            (channel_browse_url, channel_html),
+            (playlist_browse_url, playlist_html),
+        ]));
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        let channel_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}"))
+                    .unwrap(),
+                Some("Avatar Chan"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(channel_feed.thumbnail_url, None);
+
+        let playlist_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?playlist_id={pl_id}"
+                ))
+                .unwrap(),
+                Some("Playlist"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let _ = svc
+            .feeds()
+            .backfill_youtube(&channel_feed.id, FeedBackfillOptions::default())
+            .await
+            .unwrap();
+        let updated_channel = db.feeds().get(&channel_feed.id).await.unwrap().unwrap();
+        assert_eq!(updated_channel.thumbnail_url.as_deref(), Some(avatar_url));
+
+        // Playlists must NOT steal og:image as a channel avatar
+        let _ = svc
+            .feeds()
+            .backfill_youtube(&playlist_feed.id, FeedBackfillOptions::default())
+            .await
+            .unwrap();
+        let updated_playlist = db.feeds().get(&playlist_feed.id).await.unwrap().unwrap();
+        assert_eq!(updated_playlist.thumbnail_url, None);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_refresh_youtube_avatars_skips_existing_and_playlists_and_supports_force() {
+        let cid_missing = "UCMissingAvatarChan00001";
+        let cid_existing = "UCExistingAvatarChan0002";
+        let cid_no_og = "UCTerminatedChan00000003";
+        let pl_id = "PLAvatarSkipPlaylist0004";
+
+        let avatar_new = "https://yt3.googleusercontent.com/ytc/new-avatar=s900";
+        let avatar_old = "https://yt3.googleusercontent.com/ytc/old-avatar=s900";
+        let avatar_forced = "https://yt3.googleusercontent.com/ytc/forced-avatar=s900";
+
+        let fetcher = MapFeedFetcher(HashMap::from([
+            (
+                format!("https://www.youtube.com/channel/{cid_missing}"),
+                format!(
+                    r#"<!DOCTYPE html><html><head><meta property="og:image" content="{avatar_new}"></head><body></body></html>"#
+                ),
+            ),
+            (
+                format!("https://www.youtube.com/channel/{cid_existing}"),
+                format!(
+                    r#"<!DOCTYPE html><html><head><meta property="og:image" content="{avatar_forced}"></head><body></body></html>"#
+                ),
+            ),
+            (
+                format!("https://www.youtube.com/channel/{cid_no_og}"),
+                "<!DOCTYPE html><html><head><title>YouTube</title></head><body>Terminated</body></html>"
+                    .to_owned(),
+            ),
+        ]));
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        let feed_missing = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={cid_missing}"
+                ))
+                .unwrap(),
+                Some("Missing Avatar"),
+                None,
+            )
+            .await
+            .unwrap();
+        let feed_existing = db
+            .feeds()
+            .create_with_options(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={cid_existing}"
+                ))
+                .unwrap(),
+                Some("Existing Avatar"),
+                None,
+                30,
+                false,
+                Some(avatar_old),
+            )
+            .await
+            .unwrap();
+        let feed_no_og = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={cid_no_og}"
+                ))
+                .unwrap(),
+                Some("No OG Channel"),
+                None,
+            )
+            .await
+            .unwrap();
+        let _feed_playlist = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?playlist_id={pl_id}"
+                ))
+                .unwrap(),
+                Some("Some Playlist"),
+                None,
+            )
+            .await
+            .unwrap();
+        let feed_rss = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse("https://example.com/rss.xml").unwrap(),
+                Some("RSS"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 1. Targeting a non-YouTube feed returns BadRequest
+        let non_yt =
+            svc.feeds().refresh_youtube_avatars(Some(&feed_rss.id), false, |_, _, _| {}).await;
+        assert!(matches!(non_yt, Err(AppError::BadRequest(_))));
+
+        // 2. Bulk refresh without --force updates missing, skips already-set & playlist, marks missing og:image as not_found
+        let report = svc.feeds().refresh_youtube_avatars(None, false, |_, _, _| {}).await.unwrap();
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.already_set, 1);
+        assert_eq!(report.skipped_non_channel, 1);
+        assert_eq!(report.not_found, 1);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.results.len(), 4);
+
+        assert_eq!(
+            db.feeds().get(&feed_missing.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some(avatar_new)
+        );
+        assert_eq!(
+            db.feeds().get(&feed_existing.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some(avatar_old)
+        );
+        assert_eq!(db.feeds().get(&feed_no_og.id).await.unwrap().unwrap().thumbnail_url, None);
+
+        // 3. Targeted refresh with force=true overwrites existing avatar
+        let forced = svc
+            .feeds()
+            .refresh_youtube_avatars(Some(&feed_existing.id), true, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(forced.updated, 1);
+        assert_eq!(forced.already_set, 0);
+        assert_eq!(forced.failed, 0);
+        assert_eq!(
+            db.feeds().get(&feed_existing.id).await.unwrap().unwrap().thumbnail_url.as_deref(),
+            Some(avatar_forced)
+        );
+
+        // 4. Re-running with force=true when avatar is unchanged reports already_set (no HLC churn)
+        let unchanged = svc
+            .feeds()
+            .refresh_youtube_avatars(Some(&feed_existing.id), true, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(unchanged.updated, 0);
+        assert_eq!(unchanged.already_set, 1);
+        assert_eq!(unchanged.failed, 0);
     }
 }
