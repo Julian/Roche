@@ -1,6 +1,10 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.normalizeTagName
+import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.feeds.YoutubeBackfillResult
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.RocheProblemTypes
 import com.grayvines.roche.data.remote.formatProblemDetailsMessage
@@ -9,10 +13,19 @@ import com.grayvines.roche.data.settings.extractNormalizedServerHost
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
 
 @Suppress("TooManyFunctions")
 internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
+    private val backfillGenerations = ConcurrentHashMap<String, Long>()
+
+    private fun currentBackfillGen(feedId: String): Long = backfillGenerations[feedId] ?: 0L
+
+    private fun invalidateBackfillFeed(feedId: String) {
+        backfillGenerations.compute(feedId) { _, prev -> (prev ?: 0L) + 1L }
+    }
+
     internal suspend fun execute(action: MainAction.SyncFeedMutation) {
         when (action) {
             is MainAction.FeedSyncAction -> executeFeedSyncAction(action)
@@ -31,6 +44,8 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         when (action) {
             is MainAction.ImportOpml -> performImportOpml(action.opmlXml)
             is MainAction.RefreshFeed -> performRefreshFeed(action.feedId)
+            is MainAction.BackfillYoutubeFeed ->
+                performBackfillYoutubeFeed(action.feedId, silent = action.silent)
             is MainAction.RenameFeed -> performRenameFeed(action.feedId, action.newTitle)
             is MainAction.UpdateFeedUrl -> performUpdateFeedUrl(action.feedId, action.newUrl)
             is MainAction.SetFeedType -> performSetFeedType(action.feedId, action.feedType)
@@ -134,6 +149,49 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         }
     }
 
+    private suspend fun performBackfillYoutubeFeed(feedId: String, silent: Boolean = false) {
+        val current = host.currentTransientState()
+        val existingCursor = current.feedBackfillCursors[feedId]
+        if (!canStartYoutubeBackfill(current.backfillingFeedId, existingCursor, silent)) {
+            if (!silent && existingCursor?.hasMore == false) {
+                host.showStatusMessage("All available videos loaded")
+            }
+            return
+        }
+        val startGeneration = currentBackfillGen(feedId)
+        val isStillValid = { currentBackfillGen(feedId) == startGeneration }
+        val requestCursor = existingCursor?.takeIf {
+            !it.continuation.isNullOrBlank() && !it.apiKey.isNullOrBlank()
+        }
+        host.updateTransient { it.copy(backfillingFeedId = feedId) }
+        try {
+            runSuspendCatching {
+                host.repository.backfillYoutubeFeed(
+                    feedId = feedId,
+                    cursor = requestCursor,
+                    maxPages = DEFAULT_YT_BACKFILL_MAX_PAGES,
+                    skipKnownPages = true,
+                )
+            }
+                .onSuccess { outcome ->
+                    applyBackfillSuccess(host, feedId, outcome, silent, isStillValid)
+                }
+                .onFailure { error ->
+                    applyBackfillFailure(
+                        host,
+                        feedId,
+                        existingCursor,
+                        formatErrorDetail(error, "unreachable"),
+                        isStillValid,
+                    )
+                }
+        } finally {
+            if (host.currentTransientState().backfillingFeedId == feedId) {
+                host.updateTransient { it.copy(backfillingFeedId = null) }
+            }
+        }
+    }
+
     private suspend fun performRenameFeed(feedId: String, newTitle: String) {
         val updatedTitle = host.repository.renameFeed(feedId = feedId, newTitle = newTitle)
         if (updatedTitle != null) {
@@ -145,6 +203,12 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.repository
             .updateFeedUrl(feedId = feedId, rawNewUrl = newUrl)
             .onSuccess { (_, changed) ->
+                if (changed) {
+                    invalidateBackfillFeed(feedId)
+                    host.updateTransient { state ->
+                        state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
+                    }
+                }
                 val message = if (changed) "Updated feed URL" else "Feed URL is unchanged"
                 host.showStatusMessage(message)
             }
@@ -173,6 +237,10 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.repository
             .setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
             .onSuccess { enabled ->
+                invalidateBackfillFeed(feedId)
+                host.updateTransient { state ->
+                    state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
+                }
                 val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
                 host.showStatusMessage(msg)
             }
@@ -247,6 +315,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.repository
             .deleteFeed(feedId)
             .onSuccess { title ->
+                invalidateBackfillFeed(feedId)
                 if (feedEntryIds.isNotEmpty()) {
                     host.cleanupRemovedEntries(feedEntryIds)
                 }
@@ -267,6 +336,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     ): TransientUiState =
         current.copy(
             activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
+            feedBackfillCursors = current.feedBackfillCursors - feedId,
             undoEvent = null,
             statusBanner = "Unsubscribed from \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
             messageSequence = current.messageSequence + 1,
@@ -478,6 +548,100 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
 
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"
+
+internal fun formatYoutubeBackfillBanner(result: YoutubeBackfillResult): String =
+    when {
+        result.inserted > 0 -> formatLoadedOlderVideosBanner(result.inserted)
+        !result.cursor.hasMore -> "All available videos loaded"
+        else -> "No new older videos found · Tap again to look further back"
+    }
+
+private fun formatLoadedOlderVideosBanner(inserted: Int): String {
+    val noun = if (inserted == 1) "older video" else "older videos"
+    return "Loaded $inserted $noun"
+}
+
+internal fun canStartYoutubeBackfill(
+    backfillingFeedId: String?,
+    existingCursor: YoutubeBackfillCursor?,
+    silent: Boolean,
+): Boolean {
+    if (backfillingFeedId != null) return false
+    if (existingCursor?.hasMore == false) return false
+    return !silent || existingCursor?.lastFailed != true && existingCursor?.autoPaused != true
+}
+
+internal fun applyBackfillSuccess(
+    host: SyncFeedHost,
+    feedId: String,
+    outcome: YoutubeBackfillResult,
+    silent: Boolean,
+    isStillValid: () -> Boolean = { true },
+) {
+    val updatedCursor =
+        outcome.cursor.copy(
+            lastFailed = false,
+            autoPaused = outcome.inserted == 0 && outcome.cursor.hasMore,
+        )
+    val banner = if (silent) null else formatYoutubeBackfillBanner(outcome)
+    host.updateTransient { state ->
+        if (isStillValid()) {
+            applyBackfillSuccessState(state, feedId, updatedCursor, banner)
+        } else {
+            clearStaleBackfillingFeed(state, feedId)
+        }
+    }
+}
+
+private fun applyBackfillSuccessState(
+    state: TransientUiState,
+    feedId: String,
+    updatedCursor: YoutubeBackfillCursor,
+    banner: String?,
+): TransientUiState =
+    state.copy(
+        backfillingFeedId = null,
+        feedBackfillCursors = state.feedBackfillCursors + (feedId to updatedCursor),
+        undoEvent = if (banner != null) null else state.undoEvent,
+        statusBanner = banner ?: state.statusBanner,
+        messageSequence = if (banner != null) state.messageSequence + 1 else state.messageSequence,
+    )
+
+private fun clearStaleBackfillingFeed(state: TransientUiState, feedId: String): TransientUiState =
+    state.copy(
+        backfillingFeedId = if (state.backfillingFeedId == feedId) null else state.backfillingFeedId
+    )
+
+internal fun applyBackfillFailure(
+    host: SyncFeedHost,
+    feedId: String,
+    existingCursor: YoutubeBackfillCursor?,
+    detail: String,
+    isStillValid: () -> Boolean = { true },
+) {
+    val failedCursor =
+        existingCursor?.copy(lastFailed = true)
+            ?: YoutubeBackfillCursor(
+                continuation = null,
+                apiKey = null,
+                clientVersion = null,
+                hasMore = true,
+                lastFailed = true,
+            )
+    host.updateTransient { state ->
+        if (isStillValid()) {
+            state.copy(
+                backfillingFeedId = null,
+                feedBackfillCursors = state.feedBackfillCursors + (feedId to failedCursor),
+                undoEvent = null,
+                statusBanner = "Could not load older videos ($detail)",
+                messageSequence = state.messageSequence + 1,
+            )
+        } else {
+            clearStaleBackfillingFeed(state, feedId)
+        }
+    }
+}
 
 internal fun formatLocalSyncSuccessMessage(
     hasServer: Boolean,

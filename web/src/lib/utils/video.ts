@@ -5,6 +5,8 @@ import {
   WANT_TO_WATCH_VIDEOS_SLUG,
   type ContentType,
   type EntryKind,
+  type FeedBackfillRequest,
+  type FeedBackfillResponse,
 } from '../api/types';
 import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './format';
 
@@ -103,6 +105,81 @@ export async function addItemToQueue(
     entry_id: itemId,
   });
   return collectionId;
+}
+
+export interface FeedBackfillCursor {
+  continuation: string | null;
+  apiKey: string | null;
+  clientVersion: string | null;
+  hasMore: boolean;
+  loadedOnce: boolean;
+  failed?: boolean;
+  consecutiveZeroInserts?: number;
+}
+
+export interface AutoBackfillGuardInput {
+  isYouTubeFeed: boolean;
+  hasMoreDbPages: boolean;
+  loading: boolean;
+  isBackfilling: boolean;
+  itemCount: number;
+  hasNarrowingFilters: boolean;
+  status: string;
+  cursor: FeedBackfillCursor | null | undefined;
+}
+
+export function shouldAutoBackfillYouTube(input: AutoBackfillGuardInput): boolean {
+  if (!input.isYouTubeFeed) return false;
+  if (input.hasMoreDbPages || input.loading || input.isBackfilling) return false;
+  if (input.itemCount === 0 || input.hasNarrowingFilters) return false;
+  if (input.status !== 'new' && input.status !== 'all') return false;
+  if (input.cursor?.hasMore === false) return false;
+  if (input.cursor?.failed) return false;
+  if ((input.cursor?.consecutiveZeroInserts ?? 0) >= 1) return false;
+  return true;
+}
+
+export function formatBackfillToast(res: FeedBackfillResponse): string {
+  const addedToFeed = res.inserted + (res.linked ?? 0);
+  if (addedToFeed > 0) {
+    const base = `Loaded ${addedToFeed} older video${addedToFeed === 1 ? '' : 's'}`;
+    return res.has_more ? base : `${base} · reached end of history`;
+  }
+  if (!res.has_more) {
+    return 'All available videos loaded';
+  }
+  return 'No new older videos on that page — click again to keep loading';
+}
+
+export async function backfillYouTubeFeed(
+  feedId: string,
+  cursor?: FeedBackfillCursor | null,
+): Promise<{ response: FeedBackfillResponse; nextCursor: FeedBackfillCursor }> {
+  const payload: FeedBackfillRequest = {
+    continuation: cursor?.continuation ?? null,
+    api_key: cursor?.apiKey ?? null,
+    client_version: cursor?.clientVersion ?? null,
+    max_pages: 3,
+    skip_known_pages: true,
+  };
+  const response = await api.post<FeedBackfillResponse>(
+    `/api/v1/feeds/${encodeURIComponent(feedId)}/backfill`,
+    payload,
+  );
+  const addedToFeed = response.inserted + (response.linked ?? 0);
+  return {
+    response,
+    nextCursor: {
+      continuation: response.continuation ?? null,
+      apiKey: response.api_key ?? null,
+      clientVersion: response.client_version ?? null,
+      hasMore: response.has_more,
+      loadedOnce: true,
+      failed: false,
+      consecutiveZeroInserts:
+        addedToFeed > 0 ? 0 : (cursor?.consecutiveZeroInserts ?? 0) + 1,
+    },
+  };
 }
 
 export async function removeItemFromQueue(

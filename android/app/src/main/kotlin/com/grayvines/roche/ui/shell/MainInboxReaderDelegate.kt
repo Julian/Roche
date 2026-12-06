@@ -487,15 +487,21 @@ internal class MainInboxReaderDelegate(
         explicitMode: AddSheetMode?,
         feedType: FeedType? = null,
     ) {
-        val cleanUrl = normalizeUserSubmittedUrl(url)
-        if (cleanUrl.isBlank()) return
+        val rawTrimmed = url.trim()
+        if (rawTrimmed.isEmpty()) return
         val resolvedMode =
             explicitMode
-                ?: if (isLikelyFeedUrl(cleanUrl)) {
+                ?: if (isLikelyFeedUrl(normalizeUserSubmittedUrl(rawTrimmed))) {
                     AddSheetMode.SUBSCRIBE_FEED
                 } else {
                     AddSheetMode.WANT_TO_READ
                 }
+        val cleanUrl =
+            normalizeUserSubmittedUrl(
+                rawInput = rawTrimmed,
+                rewriteYoutubeFeedUrls = resolvedMode == AddSheetMode.SUBSCRIBE_FEED,
+            )
+        if (cleanUrl.isBlank()) return
         searchFeature.closeSearch()
         host.navController.closeSearch()
         readerFeature.closeReader()

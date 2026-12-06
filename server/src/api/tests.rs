@@ -3139,3 +3139,200 @@ async fn test_catalog_list_api_unclamped_pagination_and_strict_tier_validation()
         .unwrap();
     assert_eq!(bad_diary.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
+    #[derive(Clone)]
+    struct ApiBackfillFetcher;
+
+    impl FeedFetcher for ApiBackfillFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            std::future::ready(Err(anyhow::anyhow!("not used")))
+        }
+
+        fn fetch_html(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send {
+            let body = if url.as_str()
+                == "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos"
+            {
+                Some(
+                    r#"<html><head><script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaApiTestKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script></head><body><script>
+                    var ytInitialData = {
+                      "metadata": { "channelMetadataRenderer": { "title": "3Blue1Brown" } },
+                      "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                        "selected": true,
+                        "content": { "richGridRenderer": { "contents": [
+                          { "richItemRenderer": { "content": {
+                            "lockupViewModel": {
+                              "contentId": "apiVideo0001",
+                              "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                              "metadata": { "lockupMetadataViewModel": {
+                                "title": { "content": "API Video Page 1" },
+                                "metadata": { "contentMetadataViewModel": {
+                                  "metadataRows": [{ "metadataParts": [
+                                    { "text": { "content": "1 week ago" } }
+                                  ] }]
+                                } }
+                              } },
+                              "contentImage": { "thumbnailViewModel": {
+                                "overlays": [{ "thumbnailBottomOverlayViewModel": {
+                                  "badges": [{ "thumbnailBadgeViewModel": { "text": "8:15" } }]
+                                } }]
+                              } }
+                            }
+                          } } },
+                          { "continuationItemRenderer": { "continuationEndpoint": {
+                            "continuationCommand": { "token": "API_CONT_2" }
+                          } } }
+                        ] } }
+                      } }] } }
+                    };</script></body></html>"#
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
+            std::future::ready(Ok(body))
+        }
+
+        fn post_json(
+            &self,
+            _url: &Url,
+            json_body: &str,
+        ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send {
+            let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+            let res = if parsed["continuation"] == "API_CONT_2" {
+                Some(
+                    r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[
+                      {"richItemRenderer":{"content":{"videoRenderer":{
+                        "videoId":"apiVideo0002",
+                        "title":{"simpleText":"API Video Page 2"},
+                        "lengthText":{"simpleText":"14:00"},
+                        "publishedTimeText":{"simpleText":"1 month ago"}
+                      }}}}
+                    ]}}]}"#
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
+            std::future::ready(Ok(res))
+        }
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("api-backfill-test", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, ApiBackfillFetcher);
+
+    let yt_feed = db
+        .feeds()
+        .create(
+            crate::domain::FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            )
+            .unwrap(),
+            Some("3Blue1Brown"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let rss_feed = db
+        .feeds()
+        .create(
+            crate::domain::FeedType::Rss,
+            &Url::parse("https://example.com/feed.xml").unwrap(),
+            Some("Blog"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Empty body uses defaults (skip_known_pages=true, max_pages=3) -> stops after page 1 once new video inserted
+    let res1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/feeds/{}/backfill", yt_feed.id))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    let body1: crate::service::FeedBackfillResult =
+        serde_json::from_slice(&to_bytes(res1.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body1.feed_id, yt_feed.id);
+    assert_eq!(body1.pages_fetched, 1);
+    assert_eq!(body1.inserted, 1);
+    assert_eq!(body1.continuation.as_deref(), Some("API_CONT_2"));
+    assert_eq!(body1.api_key.as_deref(), Some("AIzaApiTestKey"));
+    assert!(body1.has_more);
+
+    // 2. Follow continuation with archive_only = true
+    let cont_payload = serde_json::json!({
+        "continuation": body1.continuation,
+        "api_key": body1.api_key,
+        "client_version": body1.client_version,
+        "archive_only": true,
+    })
+    .to_string();
+    let res2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/feeds/{}/backfill", yt_feed.id))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(cont_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+    let body2: crate::service::FeedBackfillResult =
+        serde_json::from_slice(&to_bytes(res2.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body2.pages_fetched, 1);
+    assert_eq!(body2.inserted, 1);
+    assert!(!body2.has_more);
+
+    // 3. Non-YouTube feed returns 400 Bad Request
+    let bad_rss = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/feeds/{}/backfill", rss_feed.id))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_rss.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Unknown feed returns 404 Not Found
+    let missing = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds/nonexistent-feed-id/backfill")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

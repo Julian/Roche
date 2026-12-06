@@ -122,6 +122,29 @@ export interface UpdateFeedRequest {
   include_shorts?: boolean;
 }
 
+export interface FeedBackfillRequest {
+  continuation?: string | null;
+  api_key?: string | null;
+  client_version?: string | null;
+  max_pages?: number;
+  skip_known_pages?: boolean;
+  archive_only?: boolean;
+}
+
+export interface FeedBackfillResponse {
+  feed_id: string;
+  pages_fetched: number;
+  videos_seen: number;
+  inserted: number;
+  linked?: number;
+  existing: number;
+  skipped_shorts: number;
+  continuation?: string | null;
+  api_key?: string | null;
+  client_version?: string | null;
+  has_more: boolean;
+}
+
 export interface Item {
   id: string;
   entry_kind?: EntryKind | null;

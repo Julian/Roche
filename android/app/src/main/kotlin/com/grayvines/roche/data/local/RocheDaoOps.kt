@@ -22,6 +22,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.buildYoutubeChannelUrl
+import com.grayvines.roche.core.buildYoutubePlaylistUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.compareHlc
@@ -31,6 +32,7 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.extractYoutubeFeedChannelId
+import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.formatArticleMinutes
@@ -313,15 +315,15 @@ internal suspend fun RocheDao.upsertFeed(
         val existingSource = getFeedSourceById(feed.id)
         val effectiveHlc =
             resolveFeedEffectiveHlc(feed, existingSource, nowIso, markDirty, hlcOverride, nodeId)
-        val youtubeChannelId =
-            if (feed.feedType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)) {
-                extractYoutubeFeedChannelId(feed.url)
-            } else {
-                null
-            }
+        val isYoutube = feed.feedType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)
+        val youtubeChannelId = if (isYoutube) extractYoutubeFeedChannelId(feed.url) else null
+        val youtubePlaylistId = if (isYoutube) extractYoutubePlaylistId(feed.url) else null
+        val fallbackSiteUrl =
+            youtubeChannelId?.let(::buildYoutubeChannelUrl)
+                ?: youtubePlaylistId?.let(::buildYoutubePlaylistUrl)
         val resolvedFeed =
-            if (feed.siteUrl.isNullOrBlank() && youtubeChannelId != null) {
-                feed.copy(siteUrl = buildYoutubeChannelUrl(youtubeChannelId))
+            if (feed.siteUrl.isNullOrBlank() && fallbackSiteUrl != null) {
+                feed.copy(siteUrl = fallbackSiteUrl)
             } else {
                 feed
             }
@@ -1351,8 +1353,11 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     val oldYoutubeChannelId =
         if (isYoutubeFeed) extractYoutubeFeedChannelId(source.feedUrl) else null
     val youtubeChannelId = if (isYoutubeFeed) extractYoutubeFeedChannelId(newFeedUrl) else null
+    val youtubePlaylistId = if (isYoutubeFeed) extractYoutubePlaylistId(newFeedUrl) else null
     val youtubeChannelChanged = isYoutubeFeed && youtubeChannelId != oldYoutubeChannelId
-    val nextSiteUrl = youtubeChannelId?.let(::buildYoutubeChannelUrl)
+    val nextSiteUrl =
+        youtubeChannelId?.let(::buildYoutubeChannelUrl)
+            ?: youtubePlaylistId?.let(::buildYoutubePlaylistUrl)
     upsertFeedSource(
         source.copy(
             feedUrl = newFeedUrl,
@@ -1379,11 +1384,21 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
         nextThumbnailUrl = discoveredThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
     )
     replaceEntryIdentifier(feedId, "feed_url", feedNaturalKey(newFeedUrl))
-    if (youtubeChannelId != null) {
-        replaceEntryIdentifier(feedId, SOURCE_TYPE_YOUTUBE, youtubeChannelId)
-    }
+    syncYoutubeFeedIdInTx(feedId, youtubeChannelId, oldYoutubeChannelId)
     copyItemTombstonesForFeedUrl(source.feedUrl, newFeedUrl, markDirty)
     return true
+}
+
+private suspend fun RocheDao.syncYoutubeFeedIdInTx(
+    feedId: String,
+    youtubeChannelId: String?,
+    oldYoutubeChannelId: String?,
+) {
+    if (youtubeChannelId != null) {
+        replaceEntryIdentifier(feedId, SOURCE_TYPE_YOUTUBE, youtubeChannelId)
+    } else if (oldYoutubeChannelId != null) {
+        deleteEntryIdentifiersByScheme(SOURCE_TYPE_YOUTUBE, feedId)
+    }
 }
 
 private suspend fun RocheDao.checkNoFeedUrlConflict(feedId: String, newFeedUrl: String) {

@@ -31,9 +31,13 @@ import com.grayvines.roche.core.parseTagCsv
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
+import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
+import com.grayvines.roche.data.feeds.YoutubeBackfillCoordinator
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.feeds.YoutubeBackfillResult
 import com.grayvines.roche.data.feeds.buildLocalOpmlXml
 import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
@@ -103,6 +107,13 @@ internal constructor(
     private val sharedPdfCacheStore: SharedPdfCacheStore = SharedPdfCacheStore(cacheDir),
 ) {
     private val dao = database.dao()
+    private val youtubeBackfill =
+        YoutubeBackfillCoordinator(
+            database = database,
+            publicWebFetcher = publicWebFetcher,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+            mutationNotifier = mutationNotifier,
+        )
 
     internal val hasBackgroundScope: Boolean
         get() = backgroundScope != null
@@ -375,6 +386,19 @@ internal constructor(
         }
     }
 
+    suspend fun backfillYoutubeFeed(
+        feedId: String,
+        cursor: YoutubeBackfillCursor? = null,
+        maxPages: Int = DEFAULT_YT_BACKFILL_MAX_PAGES,
+        skipKnownPages: Boolean = true,
+    ): YoutubeBackfillResult =
+        youtubeBackfill.backfillYoutubeFeed(
+            feedId = feedId,
+            cursor = cursor,
+            maxPages = maxPages,
+            skipKnownPages = skipKnownPages,
+        )
+
     suspend fun deleteFeed(feedId: String): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
@@ -455,7 +479,7 @@ internal constructor(
         allowOverwriteExistingPdf: Boolean = false,
     ): SaveUrlResult =
         withContext(Dispatchers.Default) {
-            val rawNormalized = normalizeUserSubmittedUrl(inputUrl)
+            val rawNormalized = normalizeUserSubmittedUrl(inputUrl, rewriteYoutubeFeedUrls = false)
             check(rawNormalized.isNotBlank()) { "Enter a valid URL" }
             val ytVideoId = extractYoutubeVideoId(rawNormalized)
             val normalizedUrl = ytVideoId?.let(::canonicalYoutubeWatchUrl) ?: rawNormalized
@@ -520,7 +544,7 @@ internal constructor(
                 val isYtInput = isYoutubeFeedInput(inputUrl)
                 if (feedType == FeedType.YOUTUBE) {
                     require(isYtInput) {
-                        "Enter a YouTube @handle, channel, video, or youtube.com feed URL"
+                        "Enter a YouTube @handle, channel, playlist, video, or youtube.com feed URL"
                     }
                 }
                 val explicitWireType =
@@ -623,43 +647,18 @@ internal constructor(
         }
     }
 
-    private suspend fun enrichEntryOnlineInternal(cleanId: String): Boolean {
-        val currentSettings = settings.settings.first()
-        val localEntry = dao.getEntryById(cleanId)
-        val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
-        val endpoint =
-            if (isLocalOnlyPdf) null else syncManager.resolveAuthorizedServer(currentSettings)
-        var enriched = false
-        if (endpoint != null) {
-            val serverOk = runSuspendCatching {
-                serverApi.enrichCatalogEntry(
-                    serverUrl = endpoint.serverUrl,
-                    token = endpoint.bearerToken,
-                    entryId = cleanId,
-                )
-                syncManager.syncWithServer().getOrThrow()
-            }
-                .isSuccess
-            if (serverOk) {
-                enriched = true
-            }
-        }
-        val deviceEnriched =
-            enrichDocumentEntryOnDevice(
-                dao = dao,
-                publicWebFetcher = publicWebFetcher,
-                entryId = cleanId,
-                cacheDir = cacheDir,
-                forceRefresh = true,
-                nodeId = syncManager.currentLocalPeerId(),
-                writeLock = database.writeLock,
-            )
-        if (deviceEnriched) {
-            enriched = true
-            mutationNotifier.notifyLocalMutation()
-        }
-        return enriched
-    }
+    private suspend fun enrichEntryOnlineInternal(cleanId: String): Boolean =
+        enrichCatalogEntryOnlineCore(
+            dao = dao,
+            settings = settings,
+            syncManager = syncManager,
+            serverApi = serverApi,
+            publicWebFetcher = publicWebFetcher,
+            mutationNotifier = mutationNotifier,
+            writeLock = database.writeLock,
+            cacheDir = cacheDir,
+            cleanId = cleanId,
+        )
 
     @Suppress("LongParameterList")
     private suspend fun subscribeFeedLocal(
@@ -712,6 +711,55 @@ internal constructor(
 }
 
 private const val FEED_LOG_TAG = "FeedRepository"
+
+@Suppress("LongParameterList")
+internal suspend fun enrichCatalogEntryOnlineCore(
+    dao: RocheDao,
+    settings: SettingsRepository,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    publicWebFetcher: PublicWebFetcher,
+    mutationNotifier: LocalMutationNotifier,
+    writeLock: com.grayvines.roche.data.local.DbWriteLock,
+    cacheDir: File?,
+    cleanId: String,
+): Boolean {
+    val currentSettings = settings.settings.first()
+    val localEntry = dao.getEntryById(cleanId)
+    val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
+    val endpoint =
+        if (isLocalOnlyPdf) null else syncManager.resolveAuthorizedServer(currentSettings)
+    var enriched = false
+    if (endpoint != null) {
+        val serverOk = runSuspendCatching {
+            serverApi.enrichCatalogEntry(
+                serverUrl = endpoint.serverUrl,
+                token = endpoint.bearerToken,
+                entryId = cleanId,
+            )
+            syncManager.syncWithServer().getOrThrow()
+        }
+            .isSuccess
+        if (serverOk) {
+            enriched = true
+        }
+    }
+    val deviceEnriched =
+        enrichDocumentEntryOnDevice(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            entryId = cleanId,
+            cacheDir = cacheDir,
+            forceRefresh = true,
+            nodeId = syncManager.currentLocalPeerId(),
+            writeLock = writeLock,
+        )
+    if (deviceEnriched) {
+        enriched = true
+        mutationNotifier.notifyLocalMutation()
+    }
+    return enriched
+}
 
 internal data class EditedFeedUrlTarget(
     val url: String,

@@ -7,7 +7,13 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
-  import { videoExternalHref } from '../lib/utils/video';
+  import {
+    backfillYouTubeFeed,
+    formatBackfillToast,
+    shouldAutoBackfillYouTube,
+    videoExternalHref,
+    type FeedBackfillCursor,
+  } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import ItemRow from '../components/ItemRow.svelte';
 
@@ -34,6 +40,9 @@
   let searchDraft = $state('');
   let selectedIdx = $state(-1);
   let batchBusy = $state(false);
+  let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
+  let backfillBusyIds = $state<Set<string>>(new Set());
+  let backfillSentinelEl = $state<HTMLDivElement | null>(null);
   let loadController: AbortController | null = null;
 
   function feedLabel(feed: Feed): string {
@@ -53,6 +62,8 @@
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
+  let activeBackfillCursor = $derived(activeFeed ? (backfillByFeed[activeFeed.id] ?? null) : null);
+  let activeBackfillBusy = $derived(activeFeed ? backfillBusyIds.has(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
   let feedThumbnailById = $derived.by(() => {
     const map: Record<string, string | null> = {};
@@ -78,6 +89,18 @@
   });
 
   let hasNarrowingFilters = $derived(Boolean(kindParam || tagParam || qParam));
+  let canAutoBackfill = $derived(
+    shouldAutoBackfillYouTube({
+      isYouTubeFeed: activeFeed?.feed_type === 'youtube',
+      hasMoreDbPages: hasMore,
+      loading,
+      isBackfilling: activeBackfillBusy,
+      itemCount: items.length,
+      hasNarrowingFilters,
+      status: statusParam,
+      cursor: activeBackfillCursor,
+    }),
+  );
   let shownNewIds = $derived(
     items.filter((i) => i.status === 'unread' && !i.is_finished).map((i) => i.id),
   );
@@ -214,6 +237,25 @@
     router.setTitle(activeFeed ? feedLabel(activeFeed) : 'Inbox');
   });
 
+  $effect(() => {
+    const el = backfillSentinelEl;
+    const feed = activeFeed;
+    if (!el || !feed || !canAutoBackfill || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          void handleBackfillYouTube(feed, { silent: true });
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   onMount(() => {
     const unsub = refresh.onRefreshComplete(() => {
       void loadInbox();
@@ -327,6 +369,57 @@
       });
     } finally {
       batchBusy = false;
+    }
+  }
+
+  async function handleBackfillYouTube(
+    feed: Feed,
+    options: { silent?: boolean } = {},
+  ): Promise<void> {
+    if (backfillBusyIds.has(feed.id)) return;
+    const silent = Boolean(options.silent);
+    backfillBusyIds = new Set([...backfillBusyIds, feed.id]);
+    try {
+      const { response, nextCursor } = await backfillYouTubeFeed(
+        feed.id,
+        backfillByFeed[feed.id] ?? null,
+      );
+      backfillByFeed = {
+        ...backfillByFeed,
+        [feed.id]: nextCursor,
+      };
+      if (!silent) {
+        toast.show(formatBackfillToast(response));
+      }
+      const addedToFeed = response.inserted + (response.linked ?? 0);
+      if (addedToFeed > 0) {
+        if (feedParam === feed.id) {
+          await loadInbox();
+        } else if (response.inserted > 0) {
+          refresh.adjustUnread(response.inserted);
+        }
+      }
+    } catch (err) {
+      const prev = backfillByFeed[feed.id];
+      backfillByFeed = {
+        ...backfillByFeed,
+        [feed.id]: {
+          continuation: prev?.continuation ?? null,
+          apiKey: prev?.apiKey ?? null,
+          clientVersion: prev?.clientVersion ?? null,
+          hasMore: prev?.hasMore ?? true,
+          loadedOnce: prev?.loadedOnce ?? false,
+          failed: true,
+          consecutiveZeroInserts: prev?.consecutiveZeroInserts ?? 0,
+        },
+      };
+      toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
+        isError: true,
+      });
+    } finally {
+      const next = new Set(backfillBusyIds);
+      next.delete(feed.id);
+      backfillBusyIds = next;
     }
   }
 
@@ -612,6 +705,31 @@
         </nav>
       {/if}
     {/if}
+
+    {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!loading || items.length > 0 || activeBackfillBusy)}
+      {@const youtubeFeed = activeFeed}
+      <div class="inbox-backfill-footer" bind:this={backfillSentinelEl}>
+        {#if activeBackfillCursor?.loadedOnce && !activeBackfillCursor.hasMore}
+          <p class="inbox-backfill-note" role="status">All available videos loaded</p>
+        {:else}
+          <button
+            type="button"
+            class="btn btn-ghost inbox-backfill-btn"
+            disabled={activeBackfillBusy}
+            aria-busy={activeBackfillBusy}
+            onclick={() => void handleBackfillYouTube(youtubeFeed)}
+          >
+            {#if activeBackfillBusy}
+              Loading older videos…
+            {:else if activeBackfillCursor?.failed}
+              Retry loading older videos
+            {:else}
+              Load older videos
+            {/if}
+          </button>
+        {/if}
+      </div>
+    {/if}
   </section>
 </div>
 
@@ -730,6 +848,24 @@
     display: flex;
     gap: 0.5rem;
     margin-top: 1.25rem;
+  }
+
+  .inbox-backfill-footer {
+    display: flex;
+    justify-content: center;
+    margin: 1.35rem 0 0.5rem;
+  }
+
+  .inbox-backfill-note {
+    margin: 0;
+    font-size: 0.84rem;
+    color: var(--ink-faint);
+  }
+
+  @media (pointer: coarse) {
+    .inbox-backfill-btn {
+      min-height: 44px;
+    }
   }
 
   @media (max-width: 880px) {

@@ -11,7 +11,12 @@
     formatRelativeAge,
     normalizeUrlInput,
   } from '../lib/utils/format';
-  import { isYouTubeChannelInput } from '../lib/utils/video';
+  import {
+    backfillYouTubeFeed,
+    formatBackfillToast,
+    isYouTubeChannelInput,
+    type FeedBackfillCursor,
+  } from '../lib/utils/video';
   import FeedFavicon from '../components/FeedFavicon.svelte';
 
   let feeds = $state<Feed[]>([]);
@@ -49,6 +54,8 @@
     >
   >({});
   let busyIds = $state<Set<string>>(new Set());
+  let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
+  let backfillBusyIds = $state<Set<string>>(new Set());
   let loadController: AbortController | null = null;
 
   function feedTitle(feed: Feed): string {
@@ -203,6 +210,14 @@
         `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
         payload,
       );
+      if (
+        feed.url !== updated.url ||
+        Boolean(feed.include_shorts) !== Boolean(updated.include_shorts)
+      ) {
+        const nextBackfill = { ...backfillByFeed };
+        delete nextBackfill[feed.id];
+        backfillByFeed = nextBackfill;
+      }
       const shouldRefresh =
         updated.is_active &&
         (feed.url !== updated.url || (!feed.include_shorts && Boolean(updated.include_shorts)));
@@ -223,6 +238,50 @@
       const next = new Set(busyIds);
       next.delete(feed.id);
       busyIds = next;
+    }
+  }
+
+  async function handleBackfillFeed(feed: Feed): Promise<void> {
+    if (backfillBusyIds.has(feed.id) || busyIds.has(feed.id)) return;
+    backfillBusyIds = new Set([...backfillBusyIds, feed.id]);
+    try {
+      const { response, nextCursor } = await backfillYouTubeFeed(
+        feed.id,
+        backfillByFeed[feed.id] ?? null,
+      );
+      backfillByFeed = {
+        ...backfillByFeed,
+        [feed.id]: nextCursor,
+      };
+      toast.show(formatBackfillToast(response));
+      const addedToFeed = response.inserted + (response.linked ?? 0);
+      if (response.inserted > 0) {
+        refresh.adjustUnread(response.inserted);
+      }
+      if (addedToFeed > 0) {
+        await loadFeeds();
+      }
+    } catch (err) {
+      const prev = backfillByFeed[feed.id];
+      backfillByFeed = {
+        ...backfillByFeed,
+        [feed.id]: {
+          continuation: prev?.continuation ?? null,
+          apiKey: prev?.apiKey ?? null,
+          clientVersion: prev?.clientVersion ?? null,
+          hasMore: prev?.hasMore ?? true,
+          loadedOnce: prev?.loadedOnce ?? false,
+          failed: true,
+          consecutiveZeroInserts: prev?.consecutiveZeroInserts ?? 0,
+        },
+      };
+      toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
+        isError: true,
+      });
+    } finally {
+      const next = new Set(backfillBusyIds);
+      next.delete(feed.id);
+      backfillBusyIds = next;
     }
   }
 
@@ -268,6 +327,11 @@
     try {
       await api.delete(`/api/v1/feeds/${encodeURIComponent(feed.id)}`);
       feeds = feeds.filter((f) => f.id !== feed.id);
+      if (feed.id in backfillByFeed) {
+        const nextBackfill = { ...backfillByFeed };
+        delete nextBackfill[feed.id];
+        backfillByFeed = nextBackfill;
+      }
       toast.show(`Deleted '${label}'`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to delete feed.', {
@@ -391,6 +455,8 @@
         {#each filteredFeeds as feed (feed.id)}
           {@const draft = editDrafts[feed.id]}
           {@const busy = busyIds.has(feed.id)}
+          {@const backfilling = backfillBusyIds.has(feed.id)}
+          {@const backfillCursor = backfillByFeed[feed.id]}
           {@const title = feedTitle(feed)}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
@@ -512,10 +578,31 @@
                       <label for={`feed-shorts-${feed.id}`}>Include YouTube Shorts</label>
                     </div>
                   {/if}
-                  <div class="flex-row">
-                    <button type="submit" class="btn btn-small btn-primary" disabled={busy}>
+                  <div class="flex-row flex-center">
+                    <button type="submit" class="btn btn-small btn-primary" disabled={busy || backfilling}>
                       Save Changes
                     </button>
+                    {#if feed.feed_type === 'youtube'}
+                      {#if backfillCursor?.loadedOnce && !backfillCursor.hasMore}
+                        <span class="feed-backfill-note" role="status">All available videos loaded</span>
+                      {:else}
+                        <button
+                          type="button"
+                          class="btn btn-small btn-ghost"
+                          disabled={busy || backfilling}
+                          aria-busy={backfilling}
+                          onclick={() => void handleBackfillFeed(feed)}
+                        >
+                          {#if backfilling}
+                            Loading older videos…
+                          {:else if backfillCursor?.failed}
+                            Retry loading older videos
+                          {:else}
+                            Load older videos
+                          {/if}
+                        </button>
+                      {/if}
+                    {/if}
                   </div>
                 </form>
               </details>
@@ -531,18 +618,18 @@
       <h3 class="mt-0">Subscribe to Feed</h3>
       <form class="rail-form" onsubmit={handleSubscribe}>
         <div class="field">
-          <label for="sub-url">Feed, Site, or YouTube Channel</label>
+          <label for="sub-url">Feed, Site, or YouTube Channel / Playlist</label>
           <input
             id="sub-url"
             type="text"
             required
-            placeholder="https://blog.example/rss.xml or @handle"
+            placeholder="https://blog.example/rss.xml, @handle, or playlist URL"
             aria-describedby="sub-url-hint"
             bind:value={subUrl}
             oninput={handleSubUrlInput}
           />
           <p id="sub-url-hint" class="field-hint">
-            RSS/Atom URL, podcast feed, or YouTube @handle, channel URL, video link, or UC… ID.
+            RSS/Atom URL, podcast feed, or YouTube @handle, channel URL, playlist URL, video link, or UC… ID.
           </p>
         </div>
         <div class="field">
@@ -796,6 +883,11 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
+  }
+
+  .feed-backfill-note {
+    font-size: 0.8rem;
+    color: var(--ink-faint);
   }
 
   .field-hint {

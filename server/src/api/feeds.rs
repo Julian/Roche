@@ -8,11 +8,13 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery, ProblemString};
+use super::error::{
+    ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString,
+};
 use crate::{
     db::{Feed, ItemFilter, ItemPage},
     domain::FeedType,
-    service::{ExportBundle, FeedService, RocheService},
+    service::{ExportBundle, FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService},
 };
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +40,22 @@ pub(super) struct UpdateFeedRequest {
 #[derive(Debug, Deserialize)]
 struct OpmlImportRequest {
     opml: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct BackfillFeedRequest {
+    #[serde(default)]
+    continuation: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    client_version: Option<String>,
+    #[serde(default)]
+    max_pages: Option<usize>,
+    #[serde(default)]
+    skip_known_pages: Option<bool>,
+    #[serde(default)]
+    archive_only: Option<bool>,
 }
 
 pub(super) async fn feeds_list(
@@ -157,6 +175,25 @@ pub(super) async fn feeds_refresh_all(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let refreshed_count = service.feeds().refresh_all_in_background().await?;
     Ok(Json(serde_json::json!({ "refreshed_count": refreshed_count })))
+}
+
+pub(super) async fn feeds_backfill(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    OptionalProblemJson(req): OptionalProblemJson<BackfillFeedRequest>,
+) -> Result<Json<FeedBackfillResult>, ApiError> {
+    let skip_known_pages = req.skip_known_pages.unwrap_or(true);
+    let default_max_pages = if skip_known_pages { 3 } else { 1 };
+    let opts = FeedBackfillOptions {
+        continuation: req.continuation,
+        api_key: req.api_key,
+        client_version: req.client_version,
+        max_pages: req.max_pages.unwrap_or(default_max_pages),
+        skip_known_pages,
+        archive_only: req.archive_only.unwrap_or(false),
+    };
+    let result = service.feeds().backfill_youtube(&id, opts).await?;
+    Ok(Json(result))
 }
 
 pub(super) async fn feeds_items(

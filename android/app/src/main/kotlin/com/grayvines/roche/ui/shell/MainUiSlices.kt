@@ -11,6 +11,7 @@ import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.Settings
@@ -97,6 +98,8 @@ data class InboxUiState(
     val isSyncing: Boolean = false,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val refreshingFeedIds: Set<String> = emptySet(),
+    val backfillingFeedId: String? = null,
+    val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val settings: Settings = Settings(),
 ) {
     val selectedFeedTitle: String?

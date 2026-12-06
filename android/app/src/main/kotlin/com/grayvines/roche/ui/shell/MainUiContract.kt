@@ -21,6 +21,7 @@ import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.matchesSearchQuery
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
@@ -211,6 +212,8 @@ data class MainUiState(
     val hydratingEntryIds: Set<String> = emptySet(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val refreshingFeedIds: Set<String> = emptySet(),
+    val backfillingFeedId: String? = null,
+    val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val activeModal: ActiveModalSheet? = null,
     val contextSheetEntryId: String? = activeModal.entryContextId,
@@ -624,6 +627,11 @@ sealed interface MainAction {
 
     data class RefreshFeed(val feedId: String) : FeedManagementAction
 
+    data class BackfillYoutubeFeed(
+        val feedId: String,
+        val silent: Boolean = false,
+    ) : FeedManagementAction
+
     data class RenameFeed(val feedId: String, val newTitle: String) : FeedManagementAction
 
     data class UpdateFeedUrl(val feedId: String, val newUrl: String) : FeedManagementAction
@@ -1015,6 +1023,8 @@ internal data class TransientUiState(
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
+    val backfillingFeedId: String? = null,
+    val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
@@ -1264,6 +1274,8 @@ internal fun assembleMainUiState(
         hydratingEntryIds = reader.hydratingEntryIds,
         inFlightOfflineEntryIds = inboxDerived.inFlightOfflineEntryIds,
         refreshingFeedIds = local.refreshingFeedIds,
+        backfillingFeedId = local.backfillingFeedId,
+        feedBackfillCursors = local.feedBackfillCursors,
         enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,
         contextSheetEntryId = modal.entryContextId,
         feedContextSheetId = modal.feedContextId,

@@ -7,7 +7,9 @@ import {
 } from '../api/types';
 import {
   addItemToQueue,
+  backfillYouTubeFeed,
   defaultQueueCollectionIdForItem,
+  formatBackfillToast,
   isVideoItem,
   isYouTubeChannelId,
   isYouTubeChannelInput,
@@ -15,6 +17,7 @@ import {
   isYouTubeUrl,
   isYouTubeVideoUrl,
   removeItemFromQueue,
+  shouldAutoBackfillYouTube,
   videoExternalHref,
 } from './video';
 
@@ -57,6 +60,14 @@ describe('video and YouTube utilities', () => {
     expect(isYouTubeChannelInput('@café')).toBe(true);
     expect(isYouTubeChannelInput('UCYO_jab_esuFRV4b17AJtAw')).toBe(true);
     expect(isYouTubeChannelInput('youtube.com/@3Blue1Brown')).toBe(true);
+    expect(
+      isYouTubeChannelInput(
+        'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      ),
+    ).toBe(true);
+    expect(
+      isYouTubeChannelInput('youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab'),
+    ).toBe(true);
     expect(isYouTubeChannelInput('example.com/rss.xml')).toBe(false);
 
     expect(isYouTubeVideoUrl('https://www.youtube.com/watch?v=aircAruvnKk')).toBe(true);
@@ -70,6 +81,11 @@ describe('video and YouTube utilities', () => {
     expect(isYouTubeVideoUrl('https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw')).toBe(
       false,
     );
+    expect(
+      isYouTubeVideoUrl(
+        'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      ),
+    ).toBe(false);
   });
 
   it('detects video items across content_type, kind, entry_kind, and video-shaped YouTube URLs', () => {
@@ -114,6 +130,17 @@ describe('video and YouTube utilities', () => {
     expect(isVideoItem({ content_type: 'article', url: 'https://www.youtube.com/@café' })).toBe(
       false,
     );
+    expect(
+      isVideoItem({
+        content_type: 'article',
+        url: 'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      }),
+    ).toBe(false);
+    expect(
+      isVideoItem({
+        url: 'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      }),
+    ).toBe(false);
 
     expect(isVideoItem({ content_type: 'article', url: 'https://example.com/essay' })).toBe(false);
     expect(
@@ -179,5 +206,219 @@ describe('video and YouTube utilities', () => {
     // Non-404 errors propagate
     deleteSpy.mockRejectedValueOnce(new ApiError({ status: 500, message: 'Server Error' }));
     await expect(removeItemFromQueue('vid-err', video)).rejects.toThrow('Server Error');
+  });
+
+  it('formats YouTube backfill toasts and passes cursor state to the backfill endpoint', async () => {
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 1,
+        videos_seen: 30,
+        inserted: 1,
+        existing: 29,
+        skipped_shorts: 0,
+        has_more: true,
+      }),
+    ).toBe('Loaded 1 older video');
+
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 2,
+        videos_seen: 45,
+        inserted: 12,
+        existing: 33,
+        skipped_shorts: 2,
+        has_more: false,
+      }),
+    ).toBe('Loaded 12 older videos · reached end of history');
+
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 1,
+        videos_seen: 20,
+        inserted: 0,
+        linked: 12,
+        existing: 8,
+        skipped_shorts: 0,
+        has_more: true,
+      }),
+    ).toBe('Loaded 12 older videos');
+
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 1,
+        videos_seen: 12,
+        inserted: 0,
+        linked: 1,
+        existing: 11,
+        skipped_shorts: 0,
+        has_more: false,
+      }),
+    ).toBe('Loaded 1 older video · reached end of history');
+
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 1,
+        videos_seen: 10,
+        inserted: 0,
+        existing: 10,
+        skipped_shorts: 0,
+        has_more: false,
+      }),
+    ).toBe('All available videos loaded');
+
+    expect(
+      formatBackfillToast({
+        feed_id: 'f1',
+        pages_fetched: 3,
+        videos_seen: 90,
+        inserted: 0,
+        linked: 0,
+        existing: 90,
+        skipped_shorts: 0,
+        has_more: true,
+      }),
+    ).toBe('No new older videos on that page — click again to keep loading');
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      feed_id: 'yt-1',
+      pages_fetched: 2,
+      videos_seen: 60,
+      inserted: 24,
+      existing: 36,
+      skipped_shorts: 3,
+      continuation: 'tok-2',
+      api_key: 'key-1',
+      client_version: '2.20260101',
+      has_more: true,
+    });
+
+    const first = await backfillYouTubeFeed('yt-1');
+    expect(postSpy).toHaveBeenCalledWith('/api/v1/feeds/yt-1/backfill', {
+      continuation: null,
+      api_key: null,
+      client_version: null,
+      max_pages: 3,
+      skip_known_pages: true,
+    });
+    expect(first.nextCursor).toEqual({
+      continuation: 'tok-2',
+      apiKey: 'key-1',
+      clientVersion: '2.20260101',
+      hasMore: true,
+      loadedOnce: true,
+      failed: false,
+      consecutiveZeroInserts: 0,
+    });
+
+    postSpy.mockResolvedValueOnce({
+      feed_id: 'yt-1',
+      pages_fetched: 1,
+      videos_seen: 15,
+      inserted: 0,
+      existing: 15,
+      skipped_shorts: 0,
+      continuation: 'tok-3',
+      api_key: 'key-1',
+      client_version: '2.20260101',
+      has_more: true,
+    });
+
+    const second = await backfillYouTubeFeed('yt-1', first.nextCursor);
+    expect(postSpy).toHaveBeenLastCalledWith('/api/v1/feeds/yt-1/backfill', {
+      continuation: 'tok-2',
+      api_key: 'key-1',
+      client_version: '2.20260101',
+      max_pages: 3,
+      skip_known_pages: true,
+    });
+    expect(second.nextCursor.hasMore).toBe(true);
+    expect(second.nextCursor.loadedOnce).toBe(true);
+    expect(second.nextCursor.consecutiveZeroInserts).toBe(1);
+
+    // Existing videos newly linked into a playlist reset consecutiveZeroInserts
+    postSpy.mockResolvedValueOnce({
+      feed_id: 'yt-1',
+      pages_fetched: 1,
+      videos_seen: 20,
+      inserted: 0,
+      linked: 12,
+      existing: 8,
+      skipped_shorts: 0,
+      continuation: 'tok-4',
+      api_key: 'key-1',
+      client_version: '2.20260101',
+      has_more: true,
+    });
+
+    const third = await backfillYouTubeFeed('yt-1', second.nextCursor);
+    expect(third.nextCursor.consecutiveZeroInserts).toBe(0);
+    expect(third.nextCursor.failed).toBe(false);
+    expect(third.nextCursor.continuation).toBe('tok-4');
+  });
+
+  it('guards auto-scroll YouTube backfill against DB pagination, errors, and zero-insert spin', () => {
+    const base = {
+      isYouTubeFeed: true,
+      hasMoreDbPages: false,
+      loading: false,
+      isBackfilling: false,
+      itemCount: 15,
+      hasNarrowingFilters: false,
+      status: 'new',
+      cursor: null,
+    };
+
+    expect(shouldAutoBackfillYouTube(base)).toBe(true);
+    expect(shouldAutoBackfillYouTube({ ...base, status: 'all' })).toBe(true);
+    expect(shouldAutoBackfillYouTube({ ...base, isYouTubeFeed: false })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, hasMoreDbPages: true })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, loading: true })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, isBackfilling: true })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, itemCount: 0 })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, hasNarrowingFilters: true })).toBe(false);
+    expect(shouldAutoBackfillYouTube({ ...base, status: 'dismissed' })).toBe(false);
+    expect(
+      shouldAutoBackfillYouTube({
+        ...base,
+        cursor: {
+          continuation: null,
+          apiKey: null,
+          clientVersion: null,
+          hasMore: false,
+          loadedOnce: true,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoBackfillYouTube({
+        ...base,
+        cursor: {
+          continuation: 'tok',
+          apiKey: null,
+          clientVersion: null,
+          hasMore: true,
+          loadedOnce: true,
+          failed: true,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoBackfillYouTube({
+        ...base,
+        cursor: {
+          continuation: 'tok',
+          apiKey: null,
+          clientVersion: null,
+          hasMore: true,
+          loadedOnce: true,
+          consecutiveZeroInserts: 1,
+        },
+      }),
+    ).toBe(false);
   });
 });

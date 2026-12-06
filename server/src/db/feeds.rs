@@ -217,6 +217,24 @@ pub struct PollBatch {
     pub items: Vec<PollItemCandidate>,
 }
 
+#[derive(Debug, Clone)]
+pub struct BackfillVideoCandidate {
+    pub title: String,
+    pub watch_url: Url,
+    pub author: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub published_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillBatchCounts {
+    pub inserted: usize,
+    #[serde(default)]
+    pub linked: usize,
+    pub existing: usize,
+}
+
 pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {
     match feed_type {
         FeedType::Rss => EntryKind::Publication,
@@ -1850,6 +1868,215 @@ impl<'a> FeedRepo<'a> {
 
         tx.commit().await?;
         Ok(inserted)
+    }
+
+    /// Persists a page of backfilled `YouTube` videos for `feed_id`.
+    ///
+    /// Existing entries keep their `inbox_state`, `read_at`, and exact `published_at` untouched
+    /// while ensuring collection membership (`collection_entries`) and backfilling missing video
+    /// duration in `entry_media`.
+    #[allow(clippy::too_many_lines)]
+    pub async fn record_youtube_backfill_batch(
+        &self,
+        feed_id: &str,
+        items: &[BackfillVideoCandidate],
+        archive_only: bool,
+    ) -> Result<BackfillBatchCounts> {
+        if items.is_empty() {
+            return Ok(BackfillBatchCounts::default());
+        }
+
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let feed_url: Option<String> =
+            sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id = ?")
+                .bind(feed_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some(feed_url) = feed_url else {
+            return Err(DbError::NotFound("Feed not found".to_owned()));
+        };
+
+        let has_item_tombstones = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM sync_tombstones WHERE entity_type = 'item' LIMIT 1",
+        )
+        .fetch_optional(tx.conn())
+        .await?
+        .is_some();
+
+        let mut counts = BackfillBatchCounts::default();
+
+        for item in items {
+            let item_url_str = item.watch_url.as_str();
+            if has_item_tombstones {
+                let natural_key = item_natural_key(Some(&feed_url), item_url_str);
+                let tombstoned: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM sync_tombstones WHERE entity_type = 'item' AND natural_key = ? LIMIT 1",
+                )
+                .bind(&natural_key)
+                .fetch_optional(tx.conn())
+                .await?;
+                if tombstoned.is_some() {
+                    counts.existing += 1;
+                    continue;
+                }
+            }
+
+            let det_id = deterministic_item_id(Some(&feed_url), item_url_str);
+            let canon_url = canonicalize_sync_url(item_url_str);
+            let url_match_key = roche_core::identity::canonicalize_url_match_key(item_url_str);
+            let clean_duration = item.duration_secs.filter(|&d| d > 0);
+
+            if let Some(existing_id) =
+                resolve_dedup_entry_id(tx.conn(), &det_id, &canon_url, None).await?
+            {
+                let already_linked: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
+                )
+                .bind(feed_id)
+                .bind(&existing_id)
+                .fetch_optional(tx.conn())
+                .await?;
+                let newly_linked = already_linked.is_none();
+                if newly_linked {
+                    let ce_hlc = tx.next_hlc().await?;
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, added_at, hlc)
+                         VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(feed_id)
+                    .bind(&existing_id)
+                    .bind(now)
+                    .bind(&ce_hlc)
+                    .execute(tx.conn())
+                    .await?;
+                }
+
+                if let Some(dur) = clean_duration {
+                    let has_duration: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM entry_media WHERE entry_id = ? AND duration IS NOT NULL LIMIT 1",
+                    )
+                    .bind(&existing_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    if has_duration.is_none() {
+                        MediaRepo::upsert_video_metadata_in_tx(
+                            tx.conn(),
+                            &existing_id,
+                            Some(item_url_str),
+                            dur,
+                            now,
+                        )
+                        .await?;
+                        entries_core::touch_entry_sync_seq_in_tx(tx.conn(), &existing_id, now)
+                            .await?;
+                    }
+                }
+
+                if newly_linked {
+                    counts.linked += 1;
+                } else {
+                    counts.existing += 1;
+                }
+            } else {
+                let creators: Vec<String> = item
+                    .author
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let creators_json = crate::db::serialize_creators_json(&creators)
+                    .unwrap_or_else(|| "[]".to_owned());
+                let title =
+                    if item.title.trim().is_empty() { item_url_str } else { item.title.trim() };
+
+                let inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
+                    &mut tx,
+                    &EntryInsertParams {
+                        creators_json: &creators_json,
+                        url: Some(item_url_str),
+                        published_at: item.published_at,
+                        release_year: item.published_at.map(|dt| dt.year()),
+                        summary: Some(""),
+                        thumbnail_url: item.thumbnail_url.as_deref(),
+                        ..EntryInsertParams::minimal(&det_id, EntryKind::Video, title, now, now)
+                    },
+                )
+                .await?;
+
+                if inserted_entry {
+                    entries_core::insert_entry_content_in_tx(
+                        tx.conn(),
+                        &det_id,
+                        None,
+                        ContentType::Video,
+                    )
+                    .await?;
+
+                    let initial_inbox = if archive_only
+                        || Self::is_dismissed_on_any_board_in_tx(
+                            tx.conn(),
+                            url_match_key.as_deref(),
+                        )
+                        .await?
+                    {
+                        InboxState::Dismissed
+                    } else {
+                        InboxState::Unread
+                    };
+                    entries_core::ensure_entry_state_in_tx(&mut tx, &det_id, initial_inbox, now)
+                        .await?;
+
+                    entries_core::upsert_url_and_arxiv_identifiers_in_tx(
+                        tx.conn(),
+                        &det_id,
+                        &canon_url,
+                        None,
+                    )
+                    .await?;
+
+                    let ce_hlc = tx.next_hlc().await?;
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, added_at, hlc)
+                         VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(feed_id)
+                    .bind(&det_id)
+                    .bind(now)
+                    .bind(&ce_hlc)
+                    .execute(tx.conn())
+                    .await?;
+
+                    if let Some(dur) = clean_duration {
+                        MediaRepo::upsert_video_metadata_in_tx(
+                            tx.conn(),
+                            &det_id,
+                            Some(item_url_str),
+                            dur,
+                            now,
+                        )
+                        .await?;
+                    }
+
+                    SyncRepo::record_activity(
+                        tx.conn(),
+                        ActivityEntityType::Item,
+                        &det_id,
+                        ActivityAction::Create,
+                        now,
+                    )
+                    .await?;
+
+                    counts.inserted += 1;
+                } else {
+                    counts.existing += 1;
+                }
+            }
+        }
+
+        tx.commit().await?;
+        Ok(counts)
     }
 
     async fn is_dismissed_on_any_board_in_tx(

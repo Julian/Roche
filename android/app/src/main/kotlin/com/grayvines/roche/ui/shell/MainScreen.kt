@@ -683,9 +683,13 @@ internal fun MainOverlaySheets(
 
     val contextFeed = state.contextSheetFeed
     if (contextFeed != null) {
+        val hasMoreBackfill = state.feedBackfillCursors[contextFeed.id]?.hasMore != false
         FeedContextBottomSheet(
             feed = contextFeed,
             availableTags = state.tags.map { it.name },
+            isBackfilling = state.backfillingFeedId == contextFeed.id,
+            hasMoreBackfill = hasMoreBackfill,
+            isBackfillEnabled = state.backfillingFeedId == null && hasMoreBackfill,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )

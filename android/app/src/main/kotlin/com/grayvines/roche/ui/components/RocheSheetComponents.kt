@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -83,7 +84,9 @@ internal fun RocheSheetActionRow(
     modifier: Modifier = Modifier,
     textColor: Color = LocalRocheColors.current.textPrimary,
     isLoading: Boolean = false,
+    enabled: Boolean = true,
 ) {
+    val isClickable = enabled && !isLoading
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -91,8 +94,13 @@ internal fun RocheSheetActionRow(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(enabled = !isLoading, onClick = onClick)
-                .semantics { role = Role.Button }
+                .clickable(enabled = isClickable, onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    if (!isClickable) {
+                        disabled()
+                    }
+                }
                 .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         if (isLoading) {
@@ -111,6 +119,7 @@ internal data class RocheSheetActionSpec(
     val onClick: () -> Unit,
     val textColor: Color? = null,
     val isLoading: Boolean = false,
+    val enabled: Boolean = true,
     val modifier: Modifier = Modifier,
 )
 
@@ -127,6 +136,7 @@ internal fun RocheSheetActionCardGroup(actions: List<RocheSheetActionSpec>) {
                 label = spec.label,
                 textColor = spec.textColor ?: colors.textPrimary,
                 isLoading = spec.isLoading,
+                enabled = spec.enabled,
                 onClick = spec.onClick,
                 modifier = spec.modifier,
             )

@@ -5,11 +5,13 @@ package com.grayvines.roche.data.feeds
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
 import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
+import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.decodeHtmlEntities
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeChannelId
+import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.formatUtcMillisIso
@@ -74,7 +76,9 @@ internal data class ParsedFeedBatch(
 internal fun canonicalizeFeedUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     val channelId = extractYoutubeChannelId(trimmed)
-    return if (channelId != null) buildYoutubeChannelFeedUrl(channelId) else trimmed
+    if (channelId != null) return buildYoutubeChannelFeedUrl(channelId)
+    val playlistId = extractYoutubePlaylistId(trimmed)
+    return if (playlistId != null) buildYoutubePlaylistFeedUrl(playlistId) else trimmed
 }
 
 internal object LocalFeedPoller {
@@ -336,7 +340,8 @@ internal object LocalFeedPoller {
             feed.title.takeIf {
                 it.isNotBlank() &&
                     !it.equals(extractHostTitle(feed.url), ignoreCase = true) &&
-                    it != "YouTube Channel"
+                    it != "YouTube Channel" &&
+                    it != "YouTube Playlist"
             } ?: batch.title?.takeIf { it.isNotBlank() } ?: feed.title
         return feed.copy(
             title = resolvedTitle,

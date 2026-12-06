@@ -634,3 +634,213 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].url.as_str(), feed_url_2);
 }
+
+#[test]
+fn test_cli_parses_feeds_backfill_command_and_conflicts() {
+    let single = Cli::try_parse_from(["roche", "feeds", "backfill", "3Blue1Brown"]).unwrap();
+    assert_eq!(
+        single.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Backfill {
+                target: Some("3Blue1Brown".to_owned()),
+                all: false,
+                pages: 1,
+                full: false,
+                archive: false,
+                json: false,
+            }),
+        })
+    );
+
+    let full_archive = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "backfill",
+        "--all",
+        "--full",
+        "--archive",
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(
+        full_archive.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Backfill {
+                target: None,
+                all: true,
+                pages: 1,
+                full: true,
+                archive: true,
+                json: true,
+            }),
+        })
+    );
+
+    let paged =
+        Cli::try_parse_from(["roche", "feeds", "backfill", "3Blue1Brown", "--pages", "5"]).unwrap();
+    assert_eq!(
+        paged.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Backfill {
+                target: Some("3Blue1Brown".to_owned()),
+                all: false,
+                pages: 5,
+                full: false,
+                archive: false,
+                json: false,
+            }),
+        })
+    );
+
+    assert!(Cli::try_parse_from(["roche", "feeds", "backfill", "x", "--all"]).is_err());
+    assert!(
+        Cli::try_parse_from(["roche", "feeds", "backfill", "x", "--full", "--pages", "3"]).is_err()
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_cli_feeds_backfill_full_archive_all_and_offline_guard() {
+    use std::collections::HashMap;
+
+    use crate::{
+        config::NetworkMode,
+        db::{InboxState, ItemFilter, ItemStatusFilter},
+        domain::FeedType,
+        ingest::FeedFetcher,
+        service::RocheService,
+    };
+
+    struct CliBackfillFetcher {
+        html: HashMap<String, String>,
+        cont: HashMap<String, String>,
+    }
+
+    impl FeedFetcher for CliBackfillFetcher {
+        fn fetch_feed(&self, url: &url::Url) -> impl Future<Output = anyhow::Result<String>> {
+            std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed: {url}")))
+        }
+
+        fn fetch_html(
+            &self,
+            url: &url::Url,
+        ) -> impl Future<Output = anyhow::Result<Option<String>>> {
+            std::future::ready(Ok(self.html.get(url.as_str()).cloned()))
+        }
+
+        fn post_json(
+            &self,
+            _url: &url::Url,
+            json_body: &str,
+        ) -> impl Future<Output = anyhow::Result<Option<String>>> {
+            let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+            let tok = parsed["continuation"].as_str().unwrap_or_default();
+            std::future::ready(Ok(self.cont.get(tok).cloned()))
+        }
+    }
+
+    let cid = "UCYO_jab_esuFRV4b17AJtAw";
+    let browse_url = format!("https://www.youtube.com/channel/{cid}/videos");
+    let page_1 = r#"<html><head><script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaCliKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script></head><body><script>
+        var ytInitialData = {
+          "metadata": { "channelMetadataRenderer": { "title": "3Blue1Brown" } },
+          "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+            "selected": true,
+            "content": { "richGridRenderer": { "contents": [
+              { "richItemRenderer": { "content": { "videoRenderer": {
+                "videoId": "cliVid00001",
+                "title": { "simpleText": "CLI Video 1" },
+                "lengthText": { "simpleText": "10:00" }
+              } } } },
+              { "continuationItemRenderer": { "continuationEndpoint": {
+                "continuationCommand": { "token": "CLI_PAGE_2" }
+              } } }
+            ] } }
+          } }] } }
+        };</script></body></html>"#;
+    let page_2 = r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[
+        {"richItemRenderer":{"content":{"videoRenderer":{
+            "videoId":"cliVid00002",
+            "title":{"simpleText":"CLI Video 2"},
+            "lengthText":{"simpleText":"20:00"}
+        }}}}
+    ]}}]}"#;
+
+    let fetcher = CliBackfillFetcher {
+        html: HashMap::from([(browse_url, page_1.to_owned())]),
+        cont: HashMap::from([("CLI_PAGE_2".to_owned(), page_2.to_owned())]),
+    };
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(db.clone(), fetcher, Config::default());
+
+    let yt_feed = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &url::Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}"))
+                .unwrap(),
+            Some("3Blue1Brown"),
+            None,
+        )
+        .await
+        .unwrap();
+    // Non-YouTube feed should be skipped cleanly by `--all`
+    let _rss_feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &url::Url::parse("https://example.com/rss.xml").unwrap(),
+            Some("Example RSS"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Offline mode must reject backfill
+    let offline_err = feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Backfill {
+            target: None,
+            all: true,
+            pages: 1,
+            full: false,
+            archive: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(offline_err.to_string().contains("offline"));
+
+    // `--all --full --archive` paginates both pages and inserts as Dismissed
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Backfill {
+            target: None,
+            all: true,
+            pages: 1,
+            full: true,
+            archive: true,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let items = service
+        .items()
+        .query()
+        .with_filter(ItemFilter {
+            status: Some(ItemStatusFilter::All),
+            per_page: Some(20),
+            ..ItemFilter::default()
+        })
+        .feed_id(yt_feed.id)
+        .list_page()
+        .await
+        .unwrap();
+    assert_eq!(items.items.len(), 2);
+    assert!(items.items.iter().all(|i| i.inbox_state == InboxState::Dismissed));
+}

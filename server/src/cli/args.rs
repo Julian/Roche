@@ -531,6 +531,26 @@ pub enum FeedCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Backfill older videos from a YouTube channel or playlist feed
+    Backfill {
+        /// Feed UUID, unique ID prefix, exact URL, or title (omit with `--all`)
+        target: Option<String>,
+        /// Backfill all active YouTube feeds sequentially
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+        /// Number of pages to fetch per feed (default: 1)
+        #[arg(long, default_value_t = 1, value_name = "N", conflicts_with = "full")]
+        pages: usize,
+        /// Paginate all the way to the beginning of the channel or playlist (capped at 200 pages)
+        #[arg(long, conflicts_with = "pages")]
+        full: bool,
+        /// Insert newly backfilled videos as dismissed so they do not flood Unread
+        #[arg(long)]
+        archive: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a feed subscription
     #[command(visible_aliases = ["rm", "delete"])]
     Remove {

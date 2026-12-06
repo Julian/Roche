@@ -9,6 +9,8 @@ import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
+import com.grayvines.roche.core.buildYoutubeChannelUrl
+import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.coreJson
@@ -17,6 +19,7 @@ import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDoiFromText
 import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.fillMissingFrom
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivPaperUrl
@@ -86,12 +89,22 @@ internal data class ExtractedWebPageSnapshot(
     val duration: String? = null,
 )
 
-internal fun normalizeUserSubmittedUrl(rawInput: String): String {
+internal fun normalizeUserSubmittedUrl(
+    rawInput: String,
+    rewriteYoutubeFeedUrls: Boolean = true,
+): String {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) return trimmed
     return when {
-        isYoutubeChannelId(trimmed) -> buildYoutubeChannelFeedUrl(trimmed)
+        isYoutubeChannelId(trimmed) ->
+            if (rewriteYoutubeFeedUrls) {
+                buildYoutubeChannelFeedUrl(trimmed)
+            } else {
+                buildYoutubeChannelUrl(trimmed)
+            }
         isBareYoutubeHandle(trimmed) -> "https://www.youtube.com/$trimmed"
+        rewriteYoutubeFeedUrls && extractYoutubePlaylistId(trimmed) != null ->
+            buildYoutubePlaylistFeedUrl(extractYoutubePlaylistId(trimmed).orEmpty())
         isHttpOrHttpsUrl(trimmed) || isLocalPdfUrl(trimmed) -> trimmed
         "://" in trimmed -> trimmed
         else -> "https://$trimmed"
@@ -118,7 +131,7 @@ private fun validateEditedFeedUrlForType(
     when (currentFeedType) {
         FeedType.YOUTUBE -> {
             require(isYoutubeFeedUrl(normalizedUrl)) {
-                "YouTube feed URL must be a @handle, channel ID, /channel/UC... URL, or youtube.com/feeds/videos.xml URL"
+                "YouTube feed URL must be a @handle, channel ID, /channel/UC... URL, /playlist?list=... URL, or youtube.com/feeds/videos.xml URL"
             }
         }
         FeedType.ARXIV -> {

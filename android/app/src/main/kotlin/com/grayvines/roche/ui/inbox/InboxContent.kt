@@ -4,6 +4,8 @@ package com.grayvines.roche.ui.inbox
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,19 +35,26 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -54,8 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.reader.extractInboxSnippet
@@ -85,10 +98,13 @@ import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 
 internal data class InboxRowLayout(
     val showLeadingStarButton: Boolean,
@@ -162,6 +178,8 @@ fun InboxTabContent(
         InboxEntryListBody(
             state = state,
             entries = entries,
+            selectedFeedId = selectedFeedId,
+            selectedTag = selectedTag,
             onAction = onAction,
             listState = listState,
             activeAudioEntryId = activeAudioEntryId,
@@ -177,11 +195,18 @@ internal fun InboxEntryListBody(
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
     entries: List<InboxEntry> = state.visibleEntries,
+    selectedFeedId: String? = state.selectedFeedId,
+    selectedTag: String? = state.selectedTag,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
-    val colors = LocalRocheColors.current
+    val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     if (entries.isEmpty()) {
-        InboxEmptyOrLoadingPane(state = state, onAction = onAction)
+        InboxEmptyOrLoadingPane(
+            state = state,
+            selectedFeed = selectedFeed,
+            selectedTag = selectedTag,
+            onAction = onAction,
+        )
         return
     }
 
@@ -192,7 +217,46 @@ internal fun InboxEntryListBody(
         remember(entries, today, zoneId) {
             entries.map { entry -> resolveInboxDayBucket(entry, today, zoneId) }
         }
+    YoutubeAutoBackfillEffect(
+        listState = listState,
+        selectedFeed = selectedFeed,
+        activeFilter = state.activeFilter,
+        selectedTag = selectedTag,
+        isInitialLoading = state.isInitialLoading,
+        loadedCount = entries.size,
+        backfillingFeedId = state.backfillingFeedId,
+        cursor = selectedFeed?.id?.let { state.feedBackfillCursors[it] },
+        onAutoBackfill = { feedId ->
+            onAction(MainAction.BackfillYoutubeFeed(feedId = feedId, silent = true))
+        },
+    )
+    InboxEntryLazyList(
+        state = state,
+        entries = entries,
+        dayBuckets = dayBuckets,
+        selectedFeed = selectedFeed,
+        selectedTag = selectedTag,
+        listState = listState,
+        activeAudioEntryId = activeAudioEntryId,
+        nextQueuedAudioId = nextQueuedAudioId,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
 
+@Composable
+private fun InboxEntryLazyList(
+    state: MainUiState,
+    entries: List<InboxEntry>,
+    dayBuckets: List<String?>,
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+    listState: LazyListState,
+    activeAudioEntryId: String?,
+    nextQueuedAudioId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
         LazyColumn(
@@ -202,43 +266,197 @@ internal fun InboxEntryListBody(
         ) {
             itemsIndexed(items = entries, key = { _, item -> item.id }) { index, entry ->
                 val bucket = dayBuckets[index]
-                val showDividerHeader =
-                    bucket != null && (index == 0 || dayBuckets[index - 1] != bucket)
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (showDividerHeader) {
-                        InboxDayDivider(label = bucket)
-                    }
-                    InboxEntryRowItem(
-                        entry = entry,
-                        ultraDense = state.settings.ultraDenseRows,
-                        swipeToArchiveEnabled = state.settings.swipeToArchive,
-                        isCompactWidth = isCompactWidth,
-                        isPlayingAudio = entry.id == activeAudioEntryId,
-                        isQueuedNextAudio = entry.id == nextQueuedAudioId,
-                        isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
-                        onOpen =
-                            resolveInboxEntryOpenAction(
-                                entry = entry,
-                                onOpenReader = { onAction(MainAction.OpenReader(it)) },
-                                onOpenExternalUrl = onOpenExternalUrl,
-                            ),
-                        onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
-                        onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
-                        onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
-                        onPlayAudio = {
-                            onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false))
-                        },
-                        onDownloadOffline = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
-                    )
-                    HorizontalDivider(color = colors.border, thickness = 1.dp)
-                }
+                val showDivider = bucket != null && (index == 0 || dayBuckets[index - 1] != bucket)
+                InboxEntryListItemBlock(
+                    entry = entry,
+                    dayBucket = if (showDivider) bucket else null,
+                    state = state,
+                    isCompactWidth = isCompactWidth,
+                    activeAudioEntryId = activeAudioEntryId,
+                    nextQueuedAudioId = nextQueuedAudioId,
+                    onAction = onAction,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                )
             }
+            youtubeBackfillFooterItem(
+                selectedFeed = selectedFeed,
+                selectedTag = selectedTag,
+                state = state,
+                onAction = onAction,
+            )
         }
     }
 }
 
 @Composable
-private fun InboxEmptyOrLoadingPane(state: MainUiState, onAction: (MainAction) -> Unit) {
+@Suppress("LongParameterList")
+private fun InboxEntryListItemBlock(
+    entry: InboxEntry,
+    dayBucket: String?,
+    state: MainUiState,
+    isCompactWidth: Boolean,
+    activeAudioEntryId: String?,
+    nextQueuedAudioId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (dayBucket != null) {
+            InboxDayDivider(label = dayBucket)
+        }
+        InboxEntryRowItem(
+            entry = entry,
+            ultraDense = state.settings.ultraDenseRows,
+            swipeToArchiveEnabled = state.settings.swipeToArchive,
+            isCompactWidth = isCompactWidth,
+            isPlayingAudio = entry.id == activeAudioEntryId,
+            isQueuedNextAudio = entry.id == nextQueuedAudioId,
+            isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+            onOpen =
+                resolveInboxEntryOpenAction(
+                    entry = entry,
+                    onOpenReader = { onAction(MainAction.OpenReader(it)) },
+                    onOpenExternalUrl = onOpenExternalUrl,
+                ),
+            onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
+            onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
+            onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
+            onPlayAudio = { onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false)) },
+            onDownloadOffline = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
+        )
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+    }
+}
+
+private const val YT_AUTO_BACKFILL_LOOKAHEAD = 3
+private val YOUTUBE_BACKFILL_FILTERS =
+    setOf(InboxFilter.UNREAD, InboxFilter.ALL, InboxFilter.VIDEOS)
+
+internal fun canBackfillYoutubeScope(
+    selectedFeed: FeedItem?,
+    activeFilter: InboxFilter,
+    selectedTag: String?,
+    isInitialLoading: Boolean,
+): Boolean =
+    selectedFeed != null &&
+        selectedFeed.feedType == FeedType.YOUTUBE &&
+        !isInitialLoading &&
+        selectedTag == null &&
+        activeFilter in YOUTUBE_BACKFILL_FILTERS
+
+@Suppress("LongParameterList")
+internal fun shouldAutoBackfillYoutube(
+    selectedFeed: FeedItem?,
+    lastVisibleIndex: Int,
+    totalItemsCount: Int,
+    backfillingFeedId: String?,
+    cursor: YoutubeBackfillCursor?,
+    activeFilter: InboxFilter = InboxFilter.UNREAD,
+    selectedTag: String? = null,
+    isInitialLoading: Boolean = false,
+): Boolean {
+    if (!canBackfillYoutubeScope(selectedFeed, activeFilter, selectedTag, isInitialLoading)) {
+        return false
+    }
+    if (totalItemsCount <= 0 || lastVisibleIndex < 0) return false
+    if (backfillingFeedId != null) return false
+    val blockedByCursor =
+        cursor?.hasMore == false || cursor?.lastFailed == true || cursor?.autoPaused == true
+    if (blockedByCursor) return false
+    val triggerIndex = (totalItemsCount - YT_AUTO_BACKFILL_LOOKAHEAD).coerceAtLeast(0)
+    return lastVisibleIndex >= triggerIndex
+}
+
+@Composable
+private fun YoutubeAutoBackfillEffect(
+    listState: LazyListState,
+    selectedFeed: FeedItem?,
+    activeFilter: InboxFilter,
+    selectedTag: String?,
+    isInitialLoading: Boolean,
+    loadedCount: Int,
+    backfillingFeedId: String?,
+    cursor: YoutubeBackfillCursor?,
+    onAutoBackfill: (String) -> Unit,
+) {
+    val currentOnAutoBackfill by rememberUpdatedState(onAutoBackfill)
+    val currentBackfillingId by rememberUpdatedState(backfillingFeedId)
+    val currentCursor by rememberUpdatedState(cursor)
+    val canAutoLoad =
+        canBackfillYoutubeScope(selectedFeed, activeFilter, selectedTag, isInitialLoading) &&
+            cursor?.hasMore != false &&
+            cursor?.lastFailed != true &&
+            cursor?.autoPaused != true
+    LaunchedEffect(
+        listState,
+        selectedFeed?.id,
+        activeFilter,
+        selectedTag,
+        isInitialLoading,
+        loadedCount,
+        cursor?.continuation,
+        canAutoLoad,
+    ) {
+        if (canAutoLoad && selectedFeed != null) {
+            snapshotFlow {
+                val layout = listState.layoutInfo
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                shouldAutoBackfillYoutube(
+                    selectedFeed = selectedFeed,
+                    lastVisibleIndex = lastVisible,
+                    totalItemsCount = layout.totalItemsCount,
+                    backfillingFeedId = currentBackfillingId,
+                    cursor = currentCursor,
+                    activeFilter = activeFilter,
+                    selectedTag = selectedTag,
+                    isInitialLoading = isInitialLoading,
+                )
+            }
+                .distinctUntilChanged()
+                .first { it }
+            currentOnAutoBackfill(selectedFeed.id)
+        }
+    }
+}
+
+private fun LazyListScope.youtubeBackfillFooterItem(
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+    state: MainUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (
+        !canBackfillYoutubeScope(
+            selectedFeed = selectedFeed,
+            activeFilter = state.activeFilter,
+            selectedTag = selectedTag,
+            isInitialLoading = state.isInitialLoading,
+        )
+    ) {
+        return
+    }
+    val feed = selectedFeed ?: return
+    val cursor = state.feedBackfillCursors[feed.id]
+    val isBackfilling = state.backfillingFeedId == feed.id
+    item(key = "yt_backfill_footer_${feed.id}") {
+        YoutubeBackfillFooter(
+            isLoading = isBackfilling,
+            isDisabled = state.backfillingFeedId != null && !isBackfilling,
+            hasMore = cursor?.hasMore != false,
+            lastFailed = cursor?.lastFailed == true,
+            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(feed.id)) },
+        )
+    }
+}
+
+@Composable
+private fun InboxEmptyOrLoadingPane(
+    state: MainUiState,
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+    onAction: (MainAction) -> Unit,
+) {
     val colors = LocalRocheColors.current
     if (state.isInitialLoading) {
         Box(
@@ -253,13 +471,133 @@ private fun InboxEmptyOrLoadingPane(state: MainUiState, onAction: (MainAction) -
             )
         }
     } else {
+        val youtubeFeed = selectedFeed?.takeIf {
+            canBackfillYoutubeScope(
+                selectedFeed = it,
+                activeFilter = state.activeFilter,
+                selectedTag = selectedTag,
+                isInitialLoading = state.isInitialLoading,
+            )
+        }
+        val isBackfilling = youtubeFeed != null && state.backfillingFeedId == youtubeFeed.id
+        val cursor = youtubeFeed?.id?.let { state.feedBackfillCursors[it] }
+        val hasMoreBackfill = cursor?.hasMore != false
+        val lastFailed = cursor?.lastFailed == true
         InboxEmptyState(
             hasEntriesAtAll = state.allEntries.any { it.inFeedInbox },
             canResetFilter = state.activeFilter != InboxFilter.ALL,
             onShowAllClick = { onAction(MainAction.SelectFilter(InboxFilter.ALL)) },
             onManageFeedsClick = { onAction(MainAction.SelectTab(AppTab.FEEDS)) },
             onSyncClick = { onAction(MainAction.SyncNow) },
+            content =
+                youtubeFeed?.let { feed ->
+                    {
+                        YoutubeBackfillFooter(
+                            isLoading = isBackfilling,
+                            isDisabled = state.backfillingFeedId != null && !isBackfilling,
+                            hasMore = hasMoreBackfill,
+                            lastFailed = lastFailed,
+                            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(feed.id)) },
+                        )
+                    }
+                },
         )
+    }
+}
+
+@Composable
+internal fun YoutubeBackfillFooter(
+    isLoading: Boolean,
+    isDisabled: Boolean,
+    hasMore: Boolean,
+    onLoadOlder: () -> Unit,
+    lastFailed: Boolean = false,
+) {
+    val colors = LocalRocheColors.current
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!hasMore) {
+            Text(
+                text = "All available videos loaded",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                modifier = Modifier.testTag("youtube_backfill_done_label"),
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (lastFailed && !isLoading) {
+                    Text(
+                        text = "Could not load older videos",
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.testTag("youtube_backfill_error_label"),
+                    )
+                }
+                YoutubeBackfillButton(
+                    isLoading = isLoading,
+                    enabled = !isLoading && !isDisabled,
+                    label = if (lastFailed) "Retry" else "Load older videos",
+                    onClick = onLoadOlder,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YoutubeBackfillButton(
+    isLoading: Boolean,
+    enabled: Boolean,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Control
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .heightIn(min = 40.dp)
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.controlOutline, shape)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    if (!enabled) {
+                        disabled()
+                    }
+                }
+                .padding(horizontal = 18.dp, vertical = 9.dp)
+                .testTag("youtube_load_older_videos_btn"),
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                color = colors.accentBlue,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "Loading older videos…",
+                color = colors.textSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        } else {
+            Text(
+                text = label,
+                color = if (enabled) colors.textPrimary else colors.textMuted,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 
@@ -534,6 +872,7 @@ private fun InboxEmptyState(
     onShowAllClick: () -> Unit,
     onManageFeedsClick: () -> Unit,
     onSyncClick: () -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     Box(
@@ -569,6 +908,7 @@ private fun InboxEmptyState(
                 HeaderActionButton(label = "Manage Feeds", onClick = onManageFeedsClick)
                 HeaderActionButton(label = "Sync", onClick = onSyncClick)
             }
+            content?.invoke()
         }
     }
 }

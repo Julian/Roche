@@ -7,6 +7,7 @@ import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.File
+import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -119,6 +120,43 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
             )
         ensureExternalSuccess(response)
         response.body
+    }
+
+    internal suspend fun postYoutubeJson(url: String, jsonBody: String): String {
+        val trimmed = url.trim()
+        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val host = uri?.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+        val validPort = uri != null && (uri.port == -1 || uri.port == YOUTUBE_HTTPS_PORT)
+        val validTarget =
+            uri != null &&
+                uri.scheme.equals("https", ignoreCase = true) &&
+                host == YOUTUBE_PRIMARY_HOST &&
+                validPort &&
+                uri.path == YOUTUBE_BROWSE_PATH
+        require(validTarget) {
+            "YouTube browse POST must target https://www.youtube.com/youtubei/v1/browse"
+        }
+        val headers =
+            mapOf(
+                HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
+                HEADER_ACCEPT to PUBLIC_JSON_ACCEPT,
+                HEADER_CONTENT_TYPE_PUBLIC to CONTENT_TYPE_JSON_PUBLIC,
+                HEADER_COOKIE to YOUTUBE_CONSENT_COOKIE,
+            )
+        val response =
+            transport.execute(
+                HttpRequest(
+                    method = METHOD_POST_PUBLIC,
+                    url = trimmed,
+                    headers = headers,
+                    body = jsonBody,
+                    requirePublicIp = true,
+                    maxResponseBytes = MAX_PUBLIC_JSON_BYTES,
+                )
+            )
+        ensureExternalSuccess(response)
+        return response.body
     }
 
     internal suspend fun fetchImageBytes(
@@ -286,6 +324,10 @@ internal fun HttpResponse.headerValue(name: String): String? =
 
 private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 private const val HEADER_CONTENT_TYPE_PUBLIC = "Content-Type"
+private const val CONTENT_TYPE_JSON_PUBLIC = "application/json"
+private const val YOUTUBE_PRIMARY_HOST = "www.youtube.com"
+private const val YOUTUBE_HTTPS_PORT = 443
+private const val YOUTUBE_BROWSE_PATH = "/youtubei/v1/browse"
 private const val HEADER_COOKIE = "Cookie"
 internal const val YOUTUBE_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
 private const val MARKUP_PREFIX_SCAN_BYTES = 64

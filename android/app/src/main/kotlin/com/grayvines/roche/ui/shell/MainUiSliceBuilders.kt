@@ -328,16 +328,7 @@ internal fun buildInboxStateFlow(
 ): StateFlow<InboxUiState> {
     val initLocal = deps.transientState.value
     val initNav = deps.navBackStack.value
-    val triggers =
-        mergeStateTriggers(
-            deps.navBackStack
-                .map { InboxNavScopeKey(it.selectedTag, it.selectedFeedId, it.scopeOriginTab) }
-                .distinctUntilChanged(),
-            deps.transientState.map { it.refreshingFeedIds to it.isSyncing }.distinctUntilChanged(),
-            deps.inboxFeedsFeature.isManualRefreshing,
-            deps.inboxFeedsFeature.isSyncActive,
-            deps.inboxFeedsFeature.inFlightOfflineEntryIds,
-        )
+    val triggers = buildInboxStateTriggers(deps)
     return combine(coreEntriesFlow, redactedSettingsFlow, triggers) { core, settings, _ ->
             val local = deps.transientState.value
             val nav = deps.navBackStack.value
@@ -361,6 +352,8 @@ internal fun buildInboxStateFlow(
                 isSyncing = local.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
                 inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
                 refreshingFeedIds = local.refreshingFeedIds,
+                backfillingFeedId = local.backfillingFeedId,
+                feedBackfillCursors = local.feedBackfillCursors,
                 settings = settings,
             )
         }
@@ -379,6 +372,25 @@ internal fun buildInboxStateFlow(
             ),
         )
 }
+
+internal fun buildInboxStateTriggers(deps: MainUiSliceDeps): Flow<Unit> =
+    mergeStateTriggers(
+        deps.navBackStack
+            .map { InboxNavScopeKey(it.selectedTag, it.selectedFeedId, it.scopeOriginTab) }
+            .distinctUntilChanged(),
+        deps.transientState
+            .map {
+                Triple(
+                    it.refreshingFeedIds to it.isSyncing,
+                    it.backfillingFeedId,
+                    it.feedBackfillCursors,
+                )
+            }
+            .distinctUntilChanged(),
+        deps.inboxFeedsFeature.isManualRefreshing,
+        deps.inboxFeedsFeature.isSyncActive,
+        deps.inboxFeedsFeature.inFlightOfflineEntryIds,
+    )
 
 internal fun buildBoardsStateFlow(
     deps: MainUiSliceDeps,
