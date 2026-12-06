@@ -3,6 +3,7 @@ pub mod opml;
 pub mod rss;
 mod rss_supplemental;
 pub mod youtube;
+pub mod youtube_browse;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
@@ -12,6 +13,10 @@ pub use rss::{RssFeed, RssItem, RssParser};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 pub use youtube::{YouTubeFeed, YouTubeParser, YouTubeVideo};
+pub use youtube_browse::{
+    YouTubeBrowseItem, YouTubeBrowsePage, parse_clock_duration_secs, parse_relative_published_at,
+    parse_youtube_browse_continuation, parse_youtube_browse_html,
+};
 
 use crate::{
     domain::FeedType,

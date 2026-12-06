@@ -59,6 +59,7 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
 internal data class PolledUpsertResult(
     val newCount: Int,
     val insertedVideoItems: List<InboxItemRow>,
+    val mutated: Boolean = false,
 )
 
 internal fun shouldSkipShortCandidate(
@@ -134,7 +135,12 @@ internal suspend fun upsertPolledFeedBatch(
     if (batch.extraLinks.isNotEmpty()) {
         persistExtraFeedLinks(dao, feed.id, batch.extraLinks, nowIso, markDirty, nodeId)
     }
-    return PolledUpsertResult(newCount = newCount, insertedVideoItems = batch.insertedVideoItems)
+    val mutated = batch.toUpsert.isNotEmpty() || batch.extraLinks.isNotEmpty()
+    return PolledUpsertResult(
+        newCount = newCount,
+        insertedVideoItems = batch.insertedVideoItems,
+        mutated = mutated,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -461,7 +467,8 @@ private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String
         it.isNotBlank() &&
             it != DEFAULT_SAVED_HOST &&
             !it.equals(extractHostTitle(feed.url), ignoreCase = true) &&
-            it != "YouTube Channel"
+            it != "YouTube Channel" &&
+            it != "YouTube Playlist"
     } ?: feed.title
 
 private fun resolveMergedDuration(existingDuration: String?, candidateDuration: String?): String? =

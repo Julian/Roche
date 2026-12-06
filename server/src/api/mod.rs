@@ -203,6 +203,7 @@ impl ApiRoutes {
                 .route("/api/v1/refresh-all", post(views::refresh_all_sources))
                 .route("/api/v1/feeds/refresh-all", post(feeds::feeds_refresh_all))
                 .route("/api/v1/feeds/{id}/refresh", post(feeds::feeds_refresh))
+                .route("/api/v1/feeds/{id}/backfill", post(feeds::feeds_backfill))
                 .route("/api/v1/boards/refresh-all", post(boards::boards_refresh_all))
                 .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
                 // Exports

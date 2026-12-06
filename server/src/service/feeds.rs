@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{
@@ -7,18 +8,88 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::HtmlSanitizer,
-    db::Feed,
+    content::{HtmlSanitizer, HttpFetchError},
+    db::{BackfillVideoCandidate, Feed},
     domain::{FeedType, OpmlOutline},
-    feeds::{FeedSource, OpmlDocument},
+    feeds::{
+        FeedSource, OpmlDocument, parse_youtube_browse_continuation, parse_youtube_browse_html,
+    },
     ingest::{FeedFetcher, FeedIngester, PollOutcome},
     util::{
+        clock::now_utc,
         media_urls::{
-            canonical_youtube_watch_url, is_arxiv_host, is_youtube_feed_url, is_youtube_host,
+            canonical_youtube_watch_url, extract_youtube_channel_id, extract_youtube_playlist_id,
+            is_arxiv_host, is_youtube_feed_url, is_youtube_host,
         },
-        url_guard::validate_public_url,
+        url_guard::{sanitize_upstream_error, validate_public_url},
     },
 };
+
+pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
+const MAX_YOUTUBE_CONTINUATION_BYTES: usize = 4096;
+const DEFAULT_INNERTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
+const YOUTUBE_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(not(test))]
+const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::ZERO;
+#[cfg(not(test))]
+const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+#[cfg(test)]
+const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [0, 0];
+
+#[derive(Debug, Clone)]
+pub struct FeedBackfillOptions {
+    pub continuation: Option<String>,
+    pub api_key: Option<String>,
+    pub client_version: Option<String>,
+    pub max_pages: usize,
+    pub skip_known_pages: bool,
+    pub archive_only: bool,
+}
+
+impl Default for FeedBackfillOptions {
+    fn default() -> Self {
+        Self {
+            continuation: None,
+            api_key: None,
+            client_version: None,
+            max_pages: 1,
+            skip_known_pages: false,
+            archive_only: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedBackfillResult {
+    pub feed_id: String,
+    pub pages_fetched: usize,
+    pub videos_seen: usize,
+    pub inserted: usize,
+    #[serde(default)]
+    pub linked: usize,
+    pub existing: usize,
+    pub skipped_shorts: usize,
+    pub continuation: Option<String>,
+    pub api_key: Option<String>,
+    pub client_version: Option<String>,
+    pub has_more: bool,
+}
+
+fn is_valid_innertube_api_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 256
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn clean_optional_client_version(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_owned()).filter(|s| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
+}
 
 #[derive(Debug, Clone)]
 struct DiscoveredFeedTarget {
@@ -539,6 +610,278 @@ impl FeedService<'_> {
             .collect();
         Ok(OpmlDocument::to_xml(&outlines))
     }
+
+    /// Lazily backfills older videos for a `YouTube` channel or playlist feed by browsing its
+    /// `/channel/{id}/videos` or `/playlist?list={id}` page and `InnerTube` continuation API.
+    #[allow(clippy::too_many_lines)]
+    pub async fn backfill_youtube(
+        &self,
+        feed_id: &str,
+        opts: FeedBackfillOptions,
+    ) -> Result<FeedBackfillResult, AppError> {
+        let feed = self.get(feed_id).await?;
+        if feed.feed_type != FeedType::Youtube {
+            return Err(AppError::bad_request(
+                "History backfill is only supported for YouTube channel and playlist feeds",
+            ));
+        }
+
+        let (target_url, is_channel) = Self::resolve_youtube_backfill_target(&feed)?;
+
+        let mut current_continuation =
+            opts.continuation.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Some(ref token) = current_continuation
+            && token.len() > MAX_YOUTUBE_CONTINUATION_BYTES
+        {
+            return Err(AppError::bad_request(
+                "YouTube continuation token exceeds maximum allowed length",
+            ));
+        }
+        let mut api_key = opts.api_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Some(ref key) = api_key
+            && !is_valid_innertube_api_key(key)
+        {
+            return Err(AppError::bad_request("Invalid YouTube InnerTube api_key"));
+        }
+        if current_continuation.is_some() && api_key.is_none() {
+            return Err(AppError::bad_request(
+                "A valid YouTube InnerTube api_key is required when providing a continuation token",
+            ));
+        }
+        let mut client_version = clean_optional_client_version(opts.client_version);
+        let max_pages = opts.max_pages.clamp(1, MAX_BACKFILL_PAGES_PER_CALL);
+
+        let _poll_guard = self.service.feed_poll_locks.acquire(&feed.id).await;
+
+        let mut pages_fetched = 0usize;
+        let mut videos_seen = 0usize;
+        let mut inserted = 0usize;
+        let mut linked = 0usize;
+        let mut existing = 0usize;
+        let mut skipped_shorts = 0usize;
+        let mut resolved_channel_title: Option<String> = None;
+
+        while pages_fetched < max_pages {
+            if pages_fetched > 0 && !YOUTUBE_BACKFILL_PAGE_DELAY.is_zero() {
+                tokio::time::sleep(YOUTUBE_BACKFILL_PAGE_DELAY).await;
+            }
+
+            let now = now_utc();
+            let page = if let Some(ref token) = current_continuation {
+                let key = api_key.as_deref().ok_or_else(|| {
+                    AppError::bad_request(
+                        "A valid YouTube InnerTube api_key is required for continuation requests",
+                    )
+                })?;
+                let effective_ver =
+                    client_version.as_deref().unwrap_or(DEFAULT_INNERTUBE_CLIENT_VERSION);
+                let json_body =
+                    self.post_youtube_browse_continuation(key, effective_ver, token).await?;
+                tokio::task::spawn_blocking(move || {
+                    parse_youtube_browse_continuation(&json_body, now)
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("YouTube continuation parse task failed: {e}"))?
+                .map_err(|e| {
+                    AppError::bad_gateway(format!(
+                        "Failed to parse YouTube browse continuation response: {e}"
+                    ))
+                })?
+            } else {
+                let html = self.fetch_youtube_browse_html(&target_url).await?;
+                tokio::task::spawn_blocking(move || parse_youtube_browse_html(&html, now))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("YouTube HTML parse task failed: {e}"))?
+                    .map_err(|e| {
+                        AppError::bad_gateway(format!("Failed to parse YouTube browse page: {e}"))
+                    })?
+            };
+
+            if let Some(parsed_key) = page.api_key.filter(|k| is_valid_innertube_api_key(k)) {
+                api_key = Some(parsed_key);
+            }
+            if let Some(parsed_ver) = clean_optional_client_version(page.client_version) {
+                client_version = Some(parsed_ver);
+            }
+
+            let next_continuation = page
+                .continuation
+                .filter(|next| Some(next.as_str()) != current_continuation.as_deref());
+
+            videos_seen = videos_seen.saturating_add(page.items.len());
+
+            if let Some(title) =
+                page.channel_title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                resolved_channel_title = Some(title.to_owned());
+            }
+            let channel_author_fallback = if is_channel {
+                resolved_channel_title.as_deref().or(feed.title.as_deref())
+            } else {
+                None
+            };
+
+            let mut candidates = Vec::with_capacity(page.items.len());
+            for item in page.items {
+                if !feed.include_shorts && item.is_short {
+                    skipped_shorts = skipped_shorts.saturating_add(1);
+                    continue;
+                }
+                let author = item.author.or_else(|| channel_author_fallback.map(ToOwned::to_owned));
+                candidates.push(BackfillVideoCandidate {
+                    title: item.title,
+                    watch_url: item.watch_url,
+                    author,
+                    thumbnail_url: item.thumbnail_url,
+                    duration_secs: item.duration_secs,
+                    published_at: item.published_at,
+                });
+            }
+
+            let counts = self
+                .service
+                .db
+                .feeds()
+                .record_youtube_backfill_batch(&feed.id, &candidates, opts.archive_only)
+                .await?;
+            let page_added = counts.inserted.saturating_add(counts.linked);
+            inserted = inserted.saturating_add(counts.inserted);
+            linked = linked.saturating_add(counts.linked);
+            existing = existing.saturating_add(counts.existing);
+            pages_fetched = pages_fetched.saturating_add(1);
+            current_continuation = next_continuation;
+
+            if current_continuation.is_none() || api_key.is_none() {
+                break;
+            }
+            if opts.skip_known_pages && page_added > 0 {
+                break;
+            }
+        }
+
+        let has_more = current_continuation.is_some() && api_key.is_some();
+        Ok(FeedBackfillResult {
+            feed_id: feed.id,
+            pages_fetched,
+            videos_seen,
+            inserted,
+            linked,
+            existing,
+            skipped_shorts,
+            continuation: current_continuation,
+            api_key,
+            client_version,
+            has_more,
+        })
+    }
+
+    fn resolve_youtube_backfill_target(feed: &Feed) -> Result<(Url, bool), AppError> {
+        if let Some(channel_id) = extract_youtube_channel_id(feed.url.as_str()) {
+            let url = Url::parse(&format!("https://www.youtube.com/channel/{channel_id}/videos"))
+                .map_err(|e| AppError::bad_request(format!("Invalid channel URL: {e}")))?;
+            return Ok((url, true));
+        }
+        if let Some(playlist_id) = extract_youtube_playlist_id(feed.url.as_str()) {
+            let url = Url::parse(&format!("https://www.youtube.com/playlist?list={playlist_id}"))
+                .map_err(|e| AppError::bad_request(format!("Invalid playlist URL: {e}")))?;
+            return Ok((url, false));
+        }
+        Err(AppError::bad_request(
+            "YouTube feed URL does not contain a valid channel_id or playlist_id",
+        ))
+    }
+
+    async fn fetch_youtube_browse_html(&self, url: &Url) -> Result<String, AppError> {
+        let mut attempt = 0usize;
+        loop {
+            let fetch_res = tokio::time::timeout(
+                YOUTUBE_BACKFILL_REQUEST_TIMEOUT,
+                self.service.fetcher.fetch_html(url),
+            )
+            .await;
+
+            match fetch_res {
+                Ok(Ok(Some(html))) => return Ok(html),
+                Ok(Ok(None)) => {
+                    let fallback = tokio::time::timeout(
+                        YOUTUBE_BACKFILL_REQUEST_TIMEOUT,
+                        self.service.fetcher.fetch_feed(url),
+                    )
+                    .await;
+                    return match fallback {
+                        Ok(Ok(html)) => Ok(html),
+                        Ok(Err(err)) => Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
+                        Err(_) => {
+                            Err(AppError::bad_gateway("Timed out fetching YouTube browse page"))
+                        }
+                    };
+                }
+                Ok(Err(err))
+                    if err
+                        .downcast_ref::<HttpFetchError>()
+                        .is_some_and(HttpFetchError::is_retryable)
+                        && attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() =>
+                {
+                    let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
+                    attempt += 1;
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+                Ok(Err(err)) => return Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
+                Err(_) if attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() => {
+                    let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
+                    attempt += 1;
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+                Err(_) => {
+                    return Err(AppError::bad_gateway("Timed out fetching YouTube browse page"));
+                }
+            }
+        }
+    }
+
+    async fn post_youtube_browse_continuation(
+        &self,
+        api_key: &str,
+        client_version: &str,
+        token: &str,
+    ) -> Result<String, AppError> {
+        if !is_valid_innertube_api_key(api_key) {
+            return Err(AppError::bad_request("Invalid YouTube InnerTube api_key"));
+        }
+        let browse_url =
+            Url::parse(&format!("https://www.youtube.com/youtubei/v1/browse?key={api_key}"))
+                .map_err(|e| AppError::bad_request(format!("Invalid YouTube browse URL: {e}")))?;
+        let payload = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": client_version,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "continuation": token,
+        });
+        let body_str = payload.to_string();
+
+        match tokio::time::timeout(
+            YOUTUBE_BACKFILL_REQUEST_TIMEOUT,
+            self.service.fetcher.post_json(&browse_url, &body_str),
+        )
+        .await
+        {
+            Ok(Ok(Some(resp))) => Ok(resp),
+            Ok(Ok(None)) => {
+                Err(AppError::bad_gateway("YouTube continuation endpoint returned no response"))
+            }
+            Ok(Err(err)) => Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
+            Err(_) => Err(AppError::bad_gateway("Timed out fetching YouTube continuation page")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -781,5 +1124,712 @@ mod tests {
             );
             assert_eq!(feed_calls.load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handles_playlists() {
+        use std::sync::{Arc, Mutex};
+
+        use chrono::{TimeZone as _, Utc};
+
+        use crate::db::{InboxState, ItemFilter, ItemStatusFilter, PollBatch, PollItemCandidate};
+
+        struct BackfillMockFetcher {
+            html_pages: HashMap<String, String>,
+            post_responses: HashMap<String, String>,
+            posted_bodies: Arc<Mutex<Vec<(String, String)>>>,
+        }
+
+        impl FeedFetcher for BackfillMockFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed: {url}")))
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let res = self
+                    .html_pages
+                    .get(url.as_str())
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected html url: {url}"));
+                std::future::ready(res)
+            }
+
+            fn post_json(
+                &self,
+                url: &Url,
+                json_body: &str,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                self.posted_bodies
+                    .lock()
+                    .unwrap()
+                    .push((url.as_str().to_owned(), json_body.to_owned()));
+                let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+                let token = parsed["continuation"].as_str().unwrap_or_default();
+                let res = self
+                    .post_responses
+                    .get(token)
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected continuation token: {token}"));
+                std::future::ready(res)
+            }
+        }
+
+        let channel_id = "UCYO_jab_esuFRV4b17AJtAw";
+        let playlist_id = "PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab";
+        let channel_browse_url = format!("https://www.youtube.com/channel/{channel_id}/videos");
+        let playlist_browse_url = format!("https://www.youtube.com/playlist?list={playlist_id}");
+
+        let channel_page_1 = r#"<!DOCTYPE html><html><head><script>
+            ytcfg.set({"INNERTUBE_API_KEY":"AIzaTestBackfillKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});
+        </script></head><body><script>
+            var ytInitialData = {
+              "metadata": { "channelMetadataRenderer": { "title": "3Blue1Brown" } },
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "selected": true,
+                      "content": {
+                        "richGridRenderer": {
+                          "contents": [
+                            { "richItemRenderer": { "content": {
+                              "lockupViewModel": {
+                                "contentId": "existingVid1",
+                                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                "metadata": { "lockupMetadataViewModel": {
+                                  "title": { "content": "Existing Video Title" },
+                                  "metadata": { "contentMetadataViewModel": {
+                                    "metadataRows": [{ "metadataParts": [
+                                      { "text": { "content": "500K views" } },
+                                      { "text": { "content": "2 weeks ago" } }
+                                    ] }]
+                                  } }
+                                } },
+                                "contentImage": { "thumbnailViewModel": {
+                                  "image": { "sources": [{ "url": "https://i.ytimg.com/vi/existingVid1/hqdefault.jpg" }] },
+                                  "overlays": [{ "thumbnailBottomOverlayViewModel": {
+                                    "badges": [{ "thumbnailBadgeViewModel": { "text": "12:34" } }]
+                                  } }]
+                                } }
+                              }
+                            } } },
+                            { "richItemRenderer": { "content": {
+                              "lockupViewModel": {
+                                "contentId": "shortClip001",
+                                "contentType": "LOCKUP_CONTENT_TYPE_SHORT",
+                                "metadata": { "lockupMetadataViewModel": {
+                                  "title": { "content": "A Filtered Short" }
+                                } }
+                              }
+                            } } },
+                            { "continuationItemRenderer": { "continuationEndpoint": {
+                              "continuationCommand": { "token": "CONT_PAGE_2" }
+                            } } }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            };
+        </script></body></html>"#;
+
+        let channel_page_2 = r#"{
+          "onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {
+              "continuationItems": [
+                { "richItemRenderer": { "content": {
+                  "lockupViewModel": {
+                    "contentId": "olderVid0002",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": { "lockupMetadataViewModel": {
+                      "title": { "content": "Older Lecture 2" },
+                      "metadata": { "contentMetadataViewModel": {
+                        "metadataRows": [{ "metadataParts": [
+                          { "text": { "content": "1M views" } },
+                          { "text": { "content": "3 months ago" } }
+                        ] }]
+                      } }
+                    } },
+                    "contentImage": { "thumbnailViewModel": {
+                      "image": { "sources": [{ "url": "https://i.ytimg.com/vi/olderVid0002/maxresdefault.jpg" }] },
+                      "overlays": [{ "thumbnailBottomOverlayViewModel": {
+                        "badges": [{ "thumbnailBadgeViewModel": { "text": "25:10" } }]
+                      } }]
+                    } }
+                  }
+                } } },
+                { "continuationItemRenderer": { "continuationEndpoint": {
+                  "continuationCommand": { "token": "CONT_PAGE_3" }
+                } } }
+              ]
+            }
+          }]
+        }"#;
+
+        let channel_page_3 = r#"{
+          "onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {
+              "continuationItems": [
+                { "richItemRenderer": { "content": {
+                  "videoRenderer": {
+                    "videoId": "oldestVid003",
+                    "title": { "simpleText": "Oldest Lecture 3" },
+                    "lengthText": { "simpleText": "1:00:05" },
+                    "publishedTimeText": { "simpleText": "2 years ago" }
+                  }
+                } } }
+              ]
+            }
+          }]
+        }"#;
+
+        let playlist_page_1 = r#"<html><head><script>
+            ytcfg.set({"INNERTUBE_API_KEY":"AIzaPlaylistKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});
+        </script></head><body><script>
+            var ytInitialData = {
+              "metadata": { "playlistMetadataRenderer": { "title": "Linear Algebra Series" } },
+              "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                "selected": true,
+                "content": { "sectionListRenderer": { "contents": [{ "itemSectionRenderer": {
+                  "contents": [{ "playlistVideoListRenderer": { "contents": [
+                    { "playlistVideoRenderer": {
+                      "videoId": "existingVid1",
+                      "title": { "runs": [{ "text": "Existing Video Title" }] },
+                      "shortBylineText": { "runs": [{ "text": "3Blue1Brown" }] },
+                      "lengthSeconds": "754"
+                    } },
+                    { "playlistVideoRenderer": {
+                      "videoId": "playlistOnly1",
+                      "title": { "runs": [{ "text": "Playlist Exclusive Video" }] },
+                      "shortBylineText": { "runs": [{ "text": "Guest Creator" }] },
+                      "lengthSeconds": "320"
+                    } }
+                  ] } }]
+                } }] } }
+              } }] } }
+            };
+        </script></body></html>"#;
+
+        let posted_bodies = Arc::new(Mutex::new(Vec::new()));
+        let fetcher = BackfillMockFetcher {
+            html_pages: HashMap::from([
+                (channel_browse_url, channel_page_1.to_owned()),
+                (playlist_browse_url, playlist_page_1.to_owned()),
+            ]),
+            post_responses: HashMap::from([
+                ("CONT_PAGE_2".to_owned(), channel_page_2.to_owned()),
+                ("CONT_PAGE_3".to_owned(), channel_page_3.to_owned()),
+            ]),
+            posted_bodies: Arc::clone(&posted_bodies),
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        // Create channel feed + seed existing Atom video (no duration yet, exact timestamp, dismissed + read_at)
+        let channel_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+                ))
+                .unwrap(),
+                Some("3Blue1Brown"),
+                None,
+            )
+            .await
+            .unwrap();
+        let exact_atom_ts = Utc.with_ymd_and_hms(2026, 3, 28, 15, 42, 11).unwrap();
+        let inserted_atom = db
+            .feeds()
+            .record_poll_batch(
+                &channel_feed.id,
+                &PollBatch {
+                    title: Some("3Blue1Brown".to_owned()),
+                    description: None,
+                    language: None,
+                    items: vec![PollItemCandidate {
+                        title: "Existing Video Title".to_owned(),
+                        url: Url::parse("https://www.youtube.com/watch?v=existingVid1").unwrap(),
+                        creators: vec!["3Blue1Brown".to_owned()],
+                        published_at: Some(exact_atom_ts),
+                        summary: "Original Atom description".to_owned(),
+                        content_html: None,
+                        thumbnail_url: None,
+                        audio_url: None,
+                        duration: None,
+                        content_type: crate::domain::ContentType::Video,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        let existing_item_id = inserted_atom[0].0.clone();
+        svc.items().finish_reader_item(&existing_item_id, None).await.unwrap();
+        let before_item = db.items().get(&existing_item_id).await.unwrap().unwrap();
+        assert_eq!(before_item.inbox_state, InboxState::Dismissed);
+        assert!(before_item.read_at.is_some());
+        assert_eq!(before_item.duration, None);
+
+        // 1. Backfill with skip_known_pages = true, max_pages = 3:
+        //    Page 1 has only existingVid1 (+ filtered short), so it auto-advances to Page 2,
+        //    inserts olderVid0002, and STOPS before Page 3!
+        let res1 = svc
+            .feeds()
+            .backfill_youtube(
+                &channel_feed.id,
+                FeedBackfillOptions {
+                    max_pages: 3,
+                    skip_known_pages: true,
+                    archive_only: false,
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1.pages_fetched, 2);
+        assert_eq!(res1.videos_seen, 3);
+        assert_eq!(res1.inserted, 1);
+        assert_eq!(res1.existing, 1);
+        assert_eq!(res1.skipped_shorts, 1);
+        assert_eq!(res1.continuation.as_deref(), Some("CONT_PAGE_3"));
+        assert_eq!(res1.api_key.as_deref(), Some("AIzaTestBackfillKey"));
+        assert!(res1.has_more);
+
+        // Existing Atom video preserved exact published_at, inbox_state=dismissed, read_at, AND got duration backfilled!
+        let after_item = db.items().get(&existing_item_id).await.unwrap().unwrap();
+        assert_eq!(after_item.published_at, Some(exact_atom_ts));
+        assert_eq!(after_item.inbox_state, InboxState::Dismissed);
+        assert_eq!(after_item.read_at, before_item.read_at);
+        assert_eq!(after_item.duration, Some(12 * 60 + 34));
+
+        // 2. Continue to Page 3 with archive_only = true -> inserts oldestVid003 as Dismissed and ends history.
+        let res2 = svc
+            .feeds()
+            .backfill_youtube(
+                &channel_feed.id,
+                FeedBackfillOptions {
+                    continuation: res1.continuation.clone(),
+                    api_key: res1.api_key.clone(),
+                    client_version: res1.client_version.clone(),
+                    max_pages: 3,
+                    skip_known_pages: true,
+                    archive_only: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.pages_fetched, 1);
+        assert_eq!(res2.inserted, 1);
+        assert!(!res2.has_more);
+        assert_eq!(res2.continuation, None);
+
+        let all_channel_items = svc
+            .items()
+            .query()
+            .with_filter(ItemFilter {
+                status: Some(ItemStatusFilter::All),
+                per_page: Some(20),
+                ..ItemFilter::default()
+            })
+            .feed_id(channel_feed.id.clone())
+            .list_page()
+            .await
+            .unwrap();
+        assert_eq!(all_channel_items.items.len(), 3);
+        let older2 = all_channel_items
+            .items
+            .iter()
+            .find(|i| i.url.as_str().ends_with("olderVid0002"))
+            .unwrap();
+        assert_eq!(older2.inbox_state, InboxState::Unread);
+        assert_eq!(older2.duration, Some(25 * 60 + 10));
+        assert_eq!(older2.author.as_deref(), Some("3Blue1Brown"));
+
+        let oldest3 = all_channel_items
+            .items
+            .iter()
+            .find(|i| i.url.as_str().ends_with("oldestVid003"))
+            .unwrap();
+        assert_eq!(oldest3.inbox_state, InboxState::Dismissed);
+        assert_eq!(oldest3.duration, Some(3_605));
+
+        // 3. Playlist backfill attaches existingVid1 to playlist without altering its state and inserts playlistOnly1
+        let playlist_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"
+                ))
+                .unwrap(),
+                Some("Linear Algebra Series"),
+                None,
+            )
+            .await
+            .unwrap();
+        let pl_res = svc
+            .feeds()
+            .backfill_youtube(&playlist_feed.id, FeedBackfillOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(pl_res.inserted, 1);
+        assert_eq!(pl_res.linked, 1);
+        assert_eq!(pl_res.existing, 0);
+        assert!(!pl_res.has_more);
+
+        let pl_items = svc
+            .items()
+            .query()
+            .with_filter(ItemFilter {
+                status: Some(ItemStatusFilter::All),
+                per_page: Some(20),
+                ..ItemFilter::default()
+            })
+            .feed_id(playlist_feed.id.clone())
+            .list_page()
+            .await
+            .unwrap();
+        assert_eq!(pl_items.items.len(), 2);
+        let pl_only =
+            pl_items.items.iter().find(|i| i.url.as_str().ends_with("playlistOnly1")).unwrap();
+        assert_eq!(pl_only.author.as_deref(), Some("Guest Creator"));
+        assert_eq!(pl_only.duration, Some(320));
+
+        // 4. Reject non-YouTube feed and reject continuation without api_key
+        let rss_feed = db
+            .feeds()
+            .create(FeedType::Rss, &Url::parse("https://example.com/rss.xml").unwrap(), None, None)
+            .await
+            .unwrap();
+        let non_yt_err = svc
+            .feeds()
+            .backfill_youtube(&rss_feed.id, FeedBackfillOptions::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(non_yt_err, AppError::BadRequest(_)));
+
+        let missing_key_err = svc
+            .feeds()
+            .backfill_youtube(
+                &channel_feed.id,
+                FeedBackfillOptions {
+                    continuation: Some("CONT_PAGE_2".to_owned()),
+                    api_key: None,
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(missing_key_err, AppError::BadRequest(_)));
+
+        let bad_key_err = svc
+            .feeds()
+            .backfill_youtube(
+                &channel_feed.id,
+                FeedBackfillOptions {
+                    continuation: Some("CONT_PAGE_2".to_owned()),
+                    api_key: Some("bad&key=1".to_owned()),
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_key_err, AppError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_youtube_backfill_linked_skip_known_pages_channel_title_retention_and_token_cap() {
+        use crate::db::{ItemFilter, ItemStatusFilter, PollBatch, PollItemCandidate};
+
+        struct MultiPageFetcher {
+            html_pages: HashMap<String, String>,
+            post_responses: HashMap<String, String>,
+        }
+
+        impl FeedFetcher for MultiPageFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed: {url}")))
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let res = self
+                    .html_pages
+                    .get(url.as_str())
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected html url: {url}"));
+                std::future::ready(res)
+            }
+
+            fn post_json(
+                &self,
+                _url: &Url,
+                json_body: &str,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+                let token = parsed["continuation"].as_str().unwrap_or_default();
+                let res = self
+                    .post_responses
+                    .get(token)
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected continuation token: {token}"));
+                std::future::ready(res)
+            }
+        }
+
+        let channel_id = "UCUntitledChan0000000001";
+        let playlist_id = "PLCrossFeedLinkTest00001";
+        let channel_browse_url = format!("https://www.youtube.com/channel/{channel_id}/videos");
+        let playlist_browse_url = format!("https://www.youtube.com/playlist?list={playlist_id}");
+
+        // Channel page 1 has only an already-known video; page 2 has an older video with no explicit author.
+        // Because feed.title is None, page 2 must inherit "Resolved Channel Name" from page 1!
+        let channel_page_1 = r#"<html><head><script>
+            ytcfg.set({"INNERTUBE_API_KEY":"AIzaRetainTitleKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});
+        </script></head><body><script>
+            var ytInitialData = {
+              "metadata": { "channelMetadataRenderer": { "title": "Resolved Channel Name" } },
+              "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                "selected": true,
+                "content": { "richGridRenderer": { "contents": [
+                  { "richItemRenderer": { "content": { "videoRenderer": {
+                    "videoId": "sharedVid01",
+                    "title": { "simpleText": "Shared Video 1" }
+                  } } } },
+                  { "continuationItemRenderer": { "continuationEndpoint": {
+                    "continuationCommand": { "token": "CHAN_CONT_2" }
+                  } } }
+                ] } }
+              } }] } }
+            };
+        </script></body></html>"#;
+
+        let channel_page_2 = r#"{
+          "onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {
+              "continuationItems": [
+                { "richItemRenderer": { "content": { "videoRenderer": {
+                  "videoId": "chanOlder02",
+                  "title": { "simpleText": "Channel Older Video 2" }
+                } } } }
+              ]
+            }
+          }]
+        }"#;
+
+        // Playlist page 1 has ONLY `sharedVid01` (already in DB via channel feed, NOT yet in playlist) + continuation.
+        let playlist_page_1 = r#"<html><head><script>
+            ytcfg.set({"INNERTUBE_API_KEY":"AIzaPlaylistLinkKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});
+        </script></head><body><script>
+            var ytInitialData = {
+              "metadata": { "playlistMetadataRenderer": { "title": "Cross-Feed Playlist" } },
+              "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                "selected": true,
+                "content": { "sectionListRenderer": { "contents": [{ "itemSectionRenderer": {
+                  "contents": [{ "playlistVideoListRenderer": { "contents": [
+                    { "playlistVideoRenderer": {
+                      "videoId": "sharedVid01",
+                      "title": { "simpleText": "Shared Video 1" }
+                    } },
+                    { "continuationItemRenderer": { "continuationEndpoint": {
+                      "continuationCommand": { "token": "PL_CONT_2" }
+                    } } }
+                  ] } }]
+                } }] } }
+              } }] } }
+            };
+        </script></body></html>"#;
+
+        let playlist_page_2 = r#"{
+          "onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {
+              "continuationItems": [
+                { "playlistVideoRenderer": {
+                  "videoId": "plPage2Vid1",
+                  "title": { "simpleText": "Playlist Page 2 Video" }
+                } }
+              ]
+            }
+          }]
+        }"#;
+
+        let fetcher = MultiPageFetcher {
+            html_pages: HashMap::from([
+                (channel_browse_url, channel_page_1.to_owned()),
+                (playlist_browse_url, playlist_page_1.to_owned()),
+            ]),
+            post_responses: HashMap::from([
+                ("CHAN_CONT_2".to_owned(), channel_page_2.to_owned()),
+                ("PL_CONT_2".to_owned(), playlist_page_2.to_owned()),
+            ]),
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        // Create untitled channel feed (`title: None`) and seed `sharedVid01`
+        let untitled_channel = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+                ))
+                .unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        db.feeds()
+            .record_poll_batch(
+                &untitled_channel.id,
+                &PollBatch {
+                    title: None,
+                    description: None,
+                    language: None,
+                    items: vec![PollItemCandidate {
+                        title: "Shared Video 1".to_owned(),
+                        url: Url::parse("https://www.youtube.com/watch?v=sharedVid01").unwrap(),
+                        creators: vec!["Resolved Channel Name".to_owned()],
+                        published_at: None,
+                        summary: String::new(),
+                        content_html: None,
+                        thumbnail_url: None,
+                        audio_url: None,
+                        duration: None,
+                        content_type: crate::domain::ContentType::Video,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        // 1. Channel backfill skips known page 1 -> page 2 inherits `Resolved Channel Name` even though feed.title is None!
+        let chan_res = svc
+            .feeds()
+            .backfill_youtube(
+                &untitled_channel.id,
+                FeedBackfillOptions {
+                    max_pages: 3,
+                    skip_known_pages: true,
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(chan_res.pages_fetched, 2);
+        assert_eq!(chan_res.inserted, 1);
+        assert_eq!(chan_res.linked, 0);
+        assert_eq!(chan_res.existing, 1);
+
+        let chan_items = svc
+            .items()
+            .query()
+            .with_filter(ItemFilter {
+                status: Some(ItemStatusFilter::All),
+                per_page: Some(20),
+                ..ItemFilter::default()
+            })
+            .feed_id(untitled_channel.id.clone())
+            .list_page()
+            .await
+            .unwrap();
+        let older =
+            chan_items.items.iter().find(|i| i.url.as_str().ends_with("chanOlder02")).unwrap();
+        assert_eq!(older.author.as_deref(), Some("Resolved Channel Name"));
+
+        // 2. Playlist backfill with skip_known_pages=true stops on page 1 when linking `sharedVid01`!
+        let playlist_feed = db
+            .feeds()
+            .create(
+                FeedType::Youtube,
+                &Url::parse(&format!(
+                    "https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"
+                ))
+                .unwrap(),
+                Some("Cross-Feed Playlist"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let pl_first = svc
+            .feeds()
+            .backfill_youtube(
+                &playlist_feed.id,
+                FeedBackfillOptions {
+                    max_pages: 3,
+                    skip_known_pages: true,
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(pl_first.pages_fetched, 1);
+        assert_eq!(pl_first.inserted, 0);
+        assert_eq!(pl_first.linked, 1);
+        assert_eq!(pl_first.existing, 0);
+        assert_eq!(pl_first.continuation.as_deref(), Some("PL_CONT_2"));
+        assert!(pl_first.has_more);
+
+        // Re-running from page 1 now sees `sharedVid01` as existing in playlist and auto-advances to page 2!
+        let pl_second = svc
+            .feeds()
+            .backfill_youtube(
+                &playlist_feed.id,
+                FeedBackfillOptions {
+                    max_pages: 3,
+                    skip_known_pages: true,
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(pl_second.pages_fetched, 2);
+        assert_eq!(pl_second.inserted, 1);
+        assert_eq!(pl_second.linked, 0);
+        assert_eq!(pl_second.existing, 1);
+        assert!(!pl_second.has_more);
+
+        // 3. Oversized continuation token (> 4096 bytes) returns BadRequest
+        let oversized_err = svc
+            .feeds()
+            .backfill_youtube(
+                &untitled_channel.id,
+                FeedBackfillOptions {
+                    continuation: Some("A".repeat(MAX_YOUTUBE_CONTINUATION_BYTES + 1)),
+                    api_key: Some("AIzaRetainTitleKey".to_owned()),
+                    ..FeedBackfillOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(oversized_err, AppError::BadRequest(_)));
     }
 }

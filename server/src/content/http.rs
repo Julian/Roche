@@ -358,6 +358,39 @@ impl SafeHttpClient {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub async fn post_json_text(
+        &self,
+        url: &Url,
+        json_body: &str,
+        max_bytes: usize,
+    ) -> Result<String, HttpFetchError> {
+        validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
+        let mut req = self
+            .client
+            .post(url.clone())
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .header(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static("application/json"),
+            );
+        if should_send_youtube_consent_cookie(url) {
+            req = req.header(
+                reqwest::header::COOKIE,
+                reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
+            );
+        }
+        let response = req.body(json_body.to_owned()).send().await?;
+        let bytes =
+            Self::read_validated_response_bytes(url, response, max_bytes, FetchValidation::Raw)
+                .await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     async fn fetch_bytes_with_validation(
         &self,
         url: &Url,
@@ -651,6 +684,9 @@ mod tests {
         for should_send in [
             "https://www.youtube.com/@3Blue1Brown",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos",
+            "https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab",
+            "https://www.youtube.com/youtubei/v1/browse?key=AIzaTest",
             "https://m.youtube.com/shorts/dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ",
         ] {
@@ -668,5 +704,19 @@ mod tests {
                 "must NOT send cookie for {should_not_send}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_post_json_text_enforces_ssrf_and_test_guards() {
+        let client = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+
+        let loopback = Url::parse("http://127.0.0.1/youtubei/v1/browse").unwrap();
+        let ssrf_err = client.post_json_text(&loopback, "{}", 1024).await.unwrap_err();
+        assert!(matches!(ssrf_err, HttpFetchError::BlockedUrl(_)));
+
+        let yt_browse = Url::parse("https://www.youtube.com/youtubei/v1/browse?key=test").unwrap();
+        let dns_err = client.post_json_text(&yt_browse, "{}", 1024).await.unwrap_err();
+        assert!(!dns_err.is_retryable());
+        assert!(format!("{:?}", anyhow::Error::from(dns_err)).contains("Refused live DNS"));
     }
 }

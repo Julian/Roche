@@ -42,6 +42,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
@@ -484,6 +485,9 @@ fun FeedContextBottomSheet(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     availableTags: List<String> = emptyList(),
+    isBackfilling: Boolean = false,
+    hasMoreBackfill: Boolean = true,
+    isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
 ) {
     val colors = LocalRocheColors.current
     RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseFeedContextSheet) }) {
@@ -507,6 +511,9 @@ fun FeedContextBottomSheet(
             HorizontalDivider(color = colors.border, thickness = 1.dp)
             FeedContextActionsList(
                 feed = feed,
+                isBackfilling = isBackfilling,
+                hasMoreBackfill = hasMoreBackfill,
+                isBackfillEnabled = isBackfillEnabled,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
@@ -784,10 +791,11 @@ internal fun FeedYoutubeSettingsSection(
 ) {
     if (feed.feedType != FeedType.YOUTUBE) return
     val colors = LocalRocheColors.current
+    val sourceNoun = if (extractYoutubePlaylistId(feed.url) != null) "playlist" else "channel"
     HorizontalDivider(color = colors.border, thickness = 1.dp)
     SettingToggleRow(
         title = "Include YouTube Shorts",
-        subtitle = "Include Shorts from ${feed.title} when polling this channel",
+        subtitle = "Include Shorts from ${feed.title} when polling this $sourceNoun",
         checked = feed.includeShorts,
         onCheckedChange = { enabled ->
             onAction(MainAction.SetFeedIncludeShorts(feedId = feed.id, includeShorts = enabled))
@@ -826,10 +834,22 @@ internal fun FeedContextActionsList(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isBackfilling: Boolean = false,
+    hasMoreBackfill: Boolean = true,
+    isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
 ) {
     val colors = LocalRocheColors.current
     var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
-    val feedActions = buildFeedPrimaryActions(feed, onAction, onOpenExternalUrl)
+    val feedActions =
+        buildFeedPrimaryActions(
+            feed = feed,
+            isBackfilling = isBackfilling,
+            hasMoreBackfill = hasMoreBackfill,
+            isBackfillEnabled = isBackfillEnabled,
+            disabledTextColor = colors.textSecondary,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         RocheSheetActionCardGroup(feedActions)
         RocheSheetActionCardGroup(
@@ -858,8 +878,13 @@ internal fun FeedContextActionsList(
     }
 }
 
+@Suppress("LongParameterList")
 private fun buildFeedPrimaryActions(
     feed: FeedItem,
+    isBackfilling: Boolean,
+    hasMoreBackfill: Boolean,
+    isBackfillEnabled: Boolean,
+    disabledTextColor: Color,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
@@ -889,6 +914,18 @@ private fun buildFeedPrimaryActions(
             )
         )
     }
+    if (feed.feedType == FeedType.YOUTUBE) {
+        add(
+            buildYoutubeBackfillFeedAction(
+                feed = feed,
+                isBackfilling = isBackfilling,
+                hasMoreBackfill = hasMoreBackfill,
+                isBackfillEnabled = isBackfillEnabled,
+                disabledTextColor = disabledTextColor,
+                onAction = onAction,
+            )
+        )
+    }
     add(
         RocheSheetActionSpec(
             label = "Open Feed / Site URL ↗",
@@ -904,6 +941,37 @@ private fun buildFeedPrimaryActions(
             onClick = { onAction(MainAction.ToggleFeedArchive(feed.id)) },
             modifier = Modifier.testTag("toggle_archive_feed_${feed.id}"),
         )
+    )
+}
+
+@Suppress("LongParameterList")
+private fun buildYoutubeBackfillFeedAction(
+    feed: FeedItem,
+    isBackfilling: Boolean,
+    hasMoreBackfill: Boolean,
+    isBackfillEnabled: Boolean,
+    disabledTextColor: Color,
+    onAction: (MainAction) -> Unit,
+): RocheSheetActionSpec {
+    val effectiveEnabled = isBackfillEnabled && !isBackfilling && hasMoreBackfill
+    val label =
+        when {
+            isBackfilling -> "Loading Older Videos…"
+            !hasMoreBackfill -> "All Available Videos Loaded"
+            else -> "Load Older Videos"
+        }
+    return RocheSheetActionSpec(
+        label = label,
+        onClick = {
+            if (effectiveEnabled) {
+                onAction(MainAction.CloseFeedContextSheet)
+                onAction(MainAction.BackfillYoutubeFeed(feed.id))
+            }
+        },
+        textColor = if (effectiveEnabled) null else disabledTextColor,
+        isLoading = isBackfilling,
+        enabled = effectiveEnabled,
+        modifier = Modifier.testTag("feed_load_older_videos_btn"),
     )
 }
 
@@ -1142,7 +1210,8 @@ private fun AddSheetFormBody(
     val isFeedMode = mode == AddSheetMode.SUBSCRIBE_FEED
     val urlHint =
         when {
-            isFeedMode && feedType == FeedType.YOUTUBE -> "YouTube @handle, channel, or video URL"
+            isFeedMode && feedType == FeedType.YOUTUBE ->
+                "YouTube @handle, channel, playlist, or video URL"
             isFeedMode -> "Blog, Podcast, YouTube @handle / channel, or RSS URL"
             else -> "Article, PDF, YouTube video, or Media URL"
         }

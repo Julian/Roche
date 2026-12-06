@@ -1,4 +1,6 @@
 use std::path::Path;
+#[cfg(not(test))]
+use std::time::Duration;
 
 use serde::Serialize;
 use tokio::io::AsyncReadExt as _;
@@ -8,9 +10,15 @@ use crate::{
     config::{Config, NetworkMode},
     db::Feed,
     domain::FeedType,
-    service::{AppError, FeedService, RocheService},
+    service::{AppError, FeedBackfillOptions, FeedService, RocheService},
     util::terminal::sanitize_terminal_text,
 };
+
+const FULL_BACKFILL_MAX_PAGES: usize = 200;
+#[cfg(not(test))]
+const CLI_BACKFILL_INTER_PAGE_DELAY: Duration = Duration::from_millis(200);
+#[cfg(not(test))]
+const CLI_BACKFILL_INTER_FEED_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Serialize)]
 struct FeedAddOutcome {
@@ -47,6 +55,32 @@ struct FeedRefreshItem {
     error: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+struct FeedBackfillReport {
+    backfilled: usize,
+    failed: usize,
+    total_inserted: usize,
+    total_linked: usize,
+    total_existing: usize,
+    total_skipped_shorts: usize,
+    results: Vec<FeedBackfillItem>,
+}
+
+#[derive(Debug, Serialize)]
+struct FeedBackfillItem {
+    id: String,
+    title: String,
+    pages_fetched: usize,
+    videos_seen: usize,
+    inserted: usize,
+    linked: usize,
+    existing: usize,
+    skipped_shorts: usize,
+    has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
 pub(super) async fn run_feeds_cmd(cfg: &Config, action: Option<FeedCommand>) -> anyhow::Result<()> {
     let action =
         action.unwrap_or(FeedCommand::List { feed_type: None, active_only: false, json: false });
@@ -57,6 +91,9 @@ pub(super) async fn run_feeds_cmd(cfg: &Config, action: Option<FeedCommand>) -> 
         }
         FeedCommand::Refresh { .. } => {
             crate::ensure_online_cli_action(cfg.server.network_mode, "feeds refresh")?;
+        }
+        FeedCommand::Backfill { .. } => {
+            crate::ensure_online_cli_action(cfg.server.network_mode, "feeds backfill")?;
         }
         _ => {}
     }
@@ -149,6 +186,21 @@ pub(super) async fn run_feeds_action_with_service(
         FeedCommand::Refresh { target, all, json } => {
             crate::ensure_online_cli_action(network_mode, "feeds refresh")?;
             run_feeds_refresh(service, target.as_deref(), all, json).await
+        }
+        FeedCommand::Backfill { target, all, pages, full, archive, json } => {
+            crate::ensure_online_cli_action(network_mode, "feeds backfill")?;
+            run_feeds_backfill(
+                service,
+                FeedBackfillCliParams {
+                    target: target.as_deref(),
+                    all,
+                    pages,
+                    full,
+                    archive,
+                    json,
+                },
+            )
+            .await
         }
         FeedCommand::Remove { target } => run_feeds_remove(service, &target).await,
     }
@@ -522,6 +574,213 @@ async fn run_feeds_refresh(
     Ok(())
 }
 
+#[allow(clippy::struct_excessive_bools)]
+struct FeedBackfillCliParams<'a> {
+    target: Option<&'a str>,
+    all: bool,
+    pages: usize,
+    full: bool,
+    archive: bool,
+    json: bool,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_feeds_backfill(
+    service: &RocheService,
+    params: FeedBackfillCliParams<'_>,
+) -> anyhow::Result<()> {
+    let FeedBackfillCliParams { target, all, pages, full, archive, json } = params;
+    if !full && pages == 0 {
+        anyhow::bail!("--pages must be at least 1");
+    }
+    let page_limit = if full { FULL_BACKFILL_MAX_PAGES } else { pages };
+
+    let feeds_to_backfill: Vec<Feed> = match (target, all) {
+        (Some(query), false) => vec![resolve_feed_target(service, query).await?],
+        (None, true) => service
+            .feeds()
+            .list()
+            .await?
+            .into_iter()
+            .filter(|f| f.is_active && f.feed_type == FeedType::Youtube)
+            .collect(),
+        _ => anyhow::bail!(
+            "Provide a YouTube feed target or pass --all to backfill all active YouTube feeds"
+        ),
+    };
+
+    if feeds_to_backfill.is_empty() {
+        if json {
+            let empty = FeedBackfillReport {
+                backfilled: 0,
+                failed: 0,
+                total_inserted: 0,
+                total_linked: 0,
+                total_existing: 0,
+                total_skipped_shorts: 0,
+                results: Vec::new(),
+            };
+            println!("{}", serde_json::to_string_pretty(&empty)?);
+        } else {
+            println!("No active YouTube feeds to backfill.");
+        }
+        return Ok(());
+    }
+
+    let mut results = Vec::with_capacity(feeds_to_backfill.len());
+    let mut backfilled = 0usize;
+    let mut failed = 0usize;
+    let mut total_inserted = 0usize;
+    let mut total_linked = 0usize;
+    let mut total_existing = 0usize;
+    let mut total_skipped_shorts = 0usize;
+
+    for (feed_idx, feed) in feeds_to_backfill.into_iter().enumerate() {
+        #[cfg(not(test))]
+        if feed_idx > 0 {
+            tokio::time::sleep(CLI_BACKFILL_INTER_FEED_DELAY).await;
+        }
+        #[cfg(test)]
+        let _ = feed_idx;
+
+        let title = feed.title.clone().unwrap_or_else(|| feed.url.to_string());
+        let safe_title = sanitize_terminal_text(&title);
+
+        let mut continuation: Option<String> = None;
+        let mut api_key: Option<String> = None;
+        let mut client_version: Option<String> = None;
+        let mut pages_fetched = 0usize;
+        let mut videos_seen = 0usize;
+        let mut inserted = 0usize;
+        let mut linked = 0usize;
+        let mut existing = 0usize;
+        let mut skipped_shorts = 0usize;
+        let mut has_more = false;
+        let mut feed_error: Option<String> = None;
+
+        while pages_fetched < page_limit {
+            #[cfg(not(test))]
+            if pages_fetched > 0 {
+                tokio::time::sleep(CLI_BACKFILL_INTER_PAGE_DELAY).await;
+            }
+
+            let opts = FeedBackfillOptions {
+                continuation: continuation.clone(),
+                api_key: api_key.clone(),
+                client_version: client_version.clone(),
+                max_pages: 1,
+                skip_known_pages: false,
+                archive_only: archive,
+            };
+
+            match service.feeds().backfill_youtube(&feed.id, opts).await {
+                Ok(page) => {
+                    pages_fetched = pages_fetched.saturating_add(page.pages_fetched);
+                    videos_seen = videos_seen.saturating_add(page.videos_seen);
+                    inserted = inserted.saturating_add(page.inserted);
+                    linked = linked.saturating_add(page.linked);
+                    existing = existing.saturating_add(page.existing);
+                    skipped_shorts = skipped_shorts.saturating_add(page.skipped_shorts);
+                    continuation = page.continuation;
+                    api_key = page.api_key;
+                    client_version = page.client_version;
+                    has_more = page.has_more;
+
+                    if !json && (full || page_limit > 1) {
+                        let linked_note = format_linked_note(page.linked);
+                        eprintln!(
+                            "  [{safe_title}] page {pages_fetched}: +{} new{linked_note}, {} existing (seen {})",
+                            page.inserted, page.existing, page.videos_seen
+                        );
+                    }
+
+                    if !has_more {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    feed_error = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+
+        total_inserted = total_inserted.saturating_add(inserted);
+        total_linked = total_linked.saturating_add(linked);
+        total_existing = total_existing.saturating_add(existing);
+        total_skipped_shorts = total_skipped_shorts.saturating_add(skipped_shorts);
+
+        if let Some(err_msg) = feed_error {
+            failed += 1;
+            if !json {
+                eprintln!(
+                    "Backfill failed '{safe_title}' after {pages_fetched} page(s): {}",
+                    sanitize_terminal_text(&err_msg)
+                );
+            }
+            results.push(FeedBackfillItem {
+                id: feed.id,
+                title,
+                pages_fetched,
+                videos_seen,
+                inserted,
+                linked,
+                existing,
+                skipped_shorts,
+                has_more,
+                error: Some(err_msg),
+            });
+        } else {
+            backfilled += 1;
+            if !json {
+                println!(
+                    "{}",
+                    format_backfill_summary_line(
+                        &safe_title,
+                        archive,
+                        pages_fetched,
+                        inserted,
+                        linked,
+                        existing,
+                        skipped_shorts,
+                        has_more,
+                    )
+                );
+            }
+            results.push(FeedBackfillItem {
+                id: feed.id,
+                title,
+                pages_fetched,
+                videos_seen,
+                inserted,
+                linked,
+                existing,
+                skipped_shorts,
+                has_more,
+                error: None,
+            });
+        }
+    }
+
+    if json {
+        let report = FeedBackfillReport {
+            backfilled,
+            failed,
+            total_inserted,
+            total_linked,
+            total_existing,
+            total_skipped_shorts,
+            results,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+
+    if failed > 0 {
+        anyhow::bail!("{failed} feed backfill(s) failed");
+    }
+    Ok(())
+}
+
 async fn run_feeds_remove(service: &RocheService, target: &str) -> anyhow::Result<()> {
     let feed = resolve_feed_target(service, target).await?;
     service.feeds().delete(&feed.id).await?;
@@ -602,5 +861,48 @@ const fn feed_type_label(ft: FeedType) -> &'static str {
         FeedType::Podcast => "podcast",
         FeedType::Youtube => "youtube",
         FeedType::Arxiv => "arxiv",
+    }
+}
+
+fn format_linked_note(linked: usize) -> String {
+    if linked > 0 { format!(" (+{linked} linked)") } else { String::new() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_backfill_summary_line(
+    safe_title: &str,
+    archive: bool,
+    pages_fetched: usize,
+    inserted: usize,
+    linked: usize,
+    existing: usize,
+    skipped_shorts: usize,
+    has_more: bool,
+) -> String {
+    let more_note = if has_more { " (more available)" } else { " (end of history)" };
+    let archive_note = if archive { " [archived]" } else { "" };
+    let linked_note = format_linked_note(linked);
+    format!(
+        "Backfilled '{safe_title}'{archive_note}: {pages_fetched} page(s), +{inserted} new{linked_note}, {existing} existing, {skipped_shorts} short(s) skipped{more_note}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_backfill_summary_line_includes_linked_when_nonzero() {
+        let with_linked = format_backfill_summary_line("My Playlist", false, 1, 2, 5, 3, 0, true);
+        assert_eq!(
+            with_linked,
+            "Backfilled 'My Playlist': 1 page(s), +2 new (+5 linked), 3 existing, 0 short(s) skipped (more available)"
+        );
+
+        let without_linked = format_backfill_summary_line("My Channel", true, 2, 4, 0, 1, 1, false);
+        assert_eq!(
+            without_linked,
+            "Backfilled 'My Channel' [archived]: 2 page(s), +4 new, 1 existing, 1 short(s) skipped (end of history)"
+        );
     }
 }

@@ -129,6 +129,14 @@ pub trait FeedFetcher: Send + Sync + 'static {
     fn fetch_pdf(&self, _url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
         std::future::ready(Ok(None))
     }
+
+    fn post_json(
+        &self,
+        _url: &Url,
+        _json_body: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        std::future::ready(Ok(None))
+    }
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -142,6 +150,11 @@ trait BoxedFeedFetcher: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<ConditionalFeedFetch>>;
     fn fetch_html<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<String>>>;
     fn fetch_pdf<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>>>;
+    fn post_json<'a>(
+        &'a self,
+        url: &'a Url,
+        json_body: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>>>;
 }
 
 impl<T: FeedFetcher> BoxedFeedFetcher for T {
@@ -163,6 +176,14 @@ impl<T: FeedFetcher> BoxedFeedFetcher for T {
 
     fn fetch_pdf<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
         Box::pin(FeedFetcher::fetch_pdf(self, url))
+    }
+
+    fn post_json<'a>(
+        &'a self,
+        url: &'a Url,
+        json_body: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(FeedFetcher::post_json(self, url, json_body))
     }
 }
 
@@ -202,6 +223,10 @@ impl FeedFetcher for DynFeedFetcher {
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
         self.0.fetch_pdf(url).await
+    }
+
+    async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
+        self.0.post_json(url, json_body).await
     }
 }
 
@@ -246,6 +271,14 @@ impl FeedFetcher for OfflineFeedFetcher {
     }
 
     fn fetch_pdf(&self, url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
+    fn post_json(
+        &self,
+        url: &Url,
+        _json_body: &str,
+    ) -> impl Future<Output = Result<Option<String>>> {
         std::future::ready(Err(Self::reject(url)))
     }
 }
@@ -307,6 +340,13 @@ impl FeedFetcher for HttpFeedFetcher {
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
         Ok(Some(self.client.fetch_pdf_bytes(url, MAX_PDF_BYTES).await?))
+    }
+
+    async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
+        Ok(Some(
+            self.fetch_with_retry(|| self.client.post_json_text(url, json_body, MAX_HTML_BYTES))
+                .await?,
+        ))
     }
 }
 

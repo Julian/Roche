@@ -18,6 +18,9 @@ import com.grayvines.roche.data.catalog.attachEntryIdentifiers
 import com.grayvines.roche.data.catalog.hasYoutubeAlbumBrowseId
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.enrichment.withResolvedStreamingIds
+import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.feeds.YoutubeBackfillResult
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.NetworkTier
@@ -350,6 +353,19 @@ internal constructor(
         feeds.applyTagToFeedItems(feedId = feedId, tagName = tagName)
 
     suspend fun refreshFeed(feedId: String): Result<String> = feeds.refreshFeed(feedId)
+
+    suspend fun backfillYoutubeFeed(
+        feedId: String,
+        cursor: YoutubeBackfillCursor? = null,
+        maxPages: Int = DEFAULT_YT_BACKFILL_MAX_PAGES,
+        skipKnownPages: Boolean = true,
+    ): YoutubeBackfillResult =
+        feeds.backfillYoutubeFeed(
+            feedId = feedId,
+            cursor = cursor,
+            maxPages = maxPages,
+            skipKnownPages = skipKnownPages,
+        )
 
     suspend fun deleteFeed(feedId: String): Result<String> = feeds.deleteFeed(feedId)
 

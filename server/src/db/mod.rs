@@ -46,7 +46,9 @@ pub use catalog::{
     strip_album_edition_suffix,
 };
 pub use error::{DbError, DbResult};
-pub use feeds::{Feed, FeedRepo, PollBatch, PollItemCandidate};
+pub use feeds::{
+    BackfillBatchCounts, BackfillVideoCandidate, Feed, FeedRepo, PollBatch, PollItemCandidate,
+};
 #[cfg(test)]
 pub use items::NewItem;
 pub use items::{Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput};
