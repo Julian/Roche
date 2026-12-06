@@ -234,6 +234,13 @@ impl NetworkRuntime for OfflineNetworkRuntime {
     }
 }
 
+pub(crate) fn ensure_online_cli_action(
+    mode: config::NetworkMode,
+    action: &str,
+) -> anyhow::Result<()> {
+    network_runtime_for(mode).ensure_online_cli_action(action)
+}
+
 fn network_runtime_for(mode: config::NetworkMode) -> &'static dyn NetworkRuntime {
     match mode {
         config::NetworkMode::Online => &OnlineNetworkRuntime,
@@ -490,7 +497,9 @@ impl RocheServer {
         Ok(db)
     }
 
-    async fn connect_service(cfg: &config::Config) -> anyhow::Result<service::RocheService> {
+    pub(crate) async fn connect_service(
+        cfg: &config::Config,
+    ) -> anyhow::Result<service::RocheService> {
         let runtime = network_runtime_for(cfg.server.network_mode);
         let db = Self::connect_db(cfg).await?;
         Self::build_service(db, cfg, runtime, None)

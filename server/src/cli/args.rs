@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use figment::{
     Figment, Metadata, Profile, Provider,
     value::{Dict, Map},
 };
 
-use crate::{db::UpsertEntryInput, domain::EntryKind, service::CatalogService};
+use crate::{
+    db::UpsertEntryInput,
+    domain::{EntryKind, FeedType},
+    service::CatalogService,
+};
 
 /// Command-line configuration overrides (highest precedence: CLI > env > config.toml > defaults).
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
@@ -59,6 +63,7 @@ impl Provider for CliOverrides {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::doc_markdown)]
 pub enum Command {
     /// Run the HTTP server (default)
     Serve,
@@ -70,6 +75,12 @@ pub enum Command {
     Devices {
         #[command(subcommand)]
         action: DeviceCommand,
+    },
+    /// Manage subscribed feeds (RSS, podcasts, YouTube channels, arXiv)
+    #[command(visible_alias = "feed")]
+    Feeds {
+        #[command(subcommand)]
+        action: Option<FeedCommand>,
     },
     /// Import feeds from an OPML file into the local database
     Import {
@@ -409,5 +420,121 @@ pub enum DrawCommand {
         /// Optional notes on why it was abandoned
         #[arg(long)]
         notes: Option<String>,
+    },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliFeedType {
+    Rss,
+    Podcast,
+    Youtube,
+    Arxiv,
+}
+
+impl From<CliFeedType> for FeedType {
+    fn from(value: CliFeedType) -> Self {
+        match value {
+            CliFeedType::Rss => Self::Rss,
+            CliFeedType::Podcast => Self::Podcast,
+            CliFeedType::Youtube => Self::Youtube,
+            CliFeedType::Arxiv => Self::Arxiv,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::doc_markdown)]
+pub enum FeedCommand {
+    /// List subscribed feeds (default when no subcommand is given)
+    List {
+        /// Filter by feed type
+        #[arg(short = 't', long = "type", value_enum)]
+        feed_type: Option<CliFeedType>,
+        /// Show only active (non-paused) feeds
+        #[arg(long)]
+        active_only: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Subscribe to one or more RSS, podcast, YouTube (`@handle`, URL, `UC...`), or arXiv feeds
+    #[command(visible_alias = "subscribe")]
+    Add {
+        /// Feed URLs, YouTube `@handles`, `UC...` channel IDs, video links, or arXiv categories
+        #[arg(value_name = "SOURCE")]
+        sources: Vec<String>,
+        /// Read newline-separated sources from a file (or `-` for stdin; ignores blank lines and `#` comments)
+        #[arg(short = 'f', long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Explicit feed type (auto-detected for YouTube and arXiv when omitted)
+        #[arg(short = 't', long = "type", value_enum)]
+        feed_type: Option<CliFeedType>,
+        /// Custom feed title (only valid when adding a single feed)
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional feed description (only valid when adding a single feed)
+        #[arg(long)]
+        description: Option<String>,
+        /// Include YouTube Shorts for newly added YouTube channels
+        #[arg(long)]
+        include_shorts: bool,
+        /// Immediately poll newly added feed(s)
+        #[arg(long)]
+        poll: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update settings on an existing feed subscription
+    Update {
+        /// Feed UUID, unique ID prefix, exact URL, or title
+        target: String,
+        /// Replace the feed URL (supports YouTube `@handle`/channel/video discovery)
+        #[arg(long)]
+        url: Option<String>,
+        /// Rename the feed
+        #[arg(long)]
+        title: Option<String>,
+        /// Switch feed type between `rss` and `podcast`
+        #[arg(short = 't', long = "type", value_enum)]
+        feed_type: Option<CliFeedType>,
+        /// Poll interval in minutes
+        #[arg(long)]
+        poll_interval: Option<i64>,
+        /// Resume polling this feed
+        #[arg(long, conflicts_with = "pause")]
+        active: bool,
+        /// Pause polling this feed
+        #[arg(long, conflicts_with = "active")]
+        pause: bool,
+        /// Include YouTube Shorts for this channel
+        #[arg(long, conflicts_with = "no_include_shorts")]
+        include_shorts: bool,
+        /// Filter out YouTube Shorts for this channel
+        #[arg(long, conflicts_with = "include_shorts")]
+        no_include_shorts: bool,
+        /// Immediately poll the updated feed
+        #[arg(long)]
+        poll: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Poll one feed or all active feeds immediately
+    Refresh {
+        /// Feed UUID, unique ID prefix, exact URL, or title (omit with `--all`)
+        target: Option<String>,
+        /// Refresh all active feeds
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a feed subscription
+    #[command(visible_aliases = ["rm", "delete"])]
+    Remove {
+        /// Feed UUID, unique ID prefix, exact URL, or title
+        target: String,
     },
 }
