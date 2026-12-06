@@ -551,6 +551,17 @@ pub enum FeedCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Fetch and store missing channel avatars for subscribed YouTube channels
+    RefreshAvatars {
+        /// Optional feed UUID, unique ID prefix, exact URL, or title (refreshes all YouTube channels when omitted)
+        target: Option<String>,
+        /// Re-fetch and overwrite existing channel avatars
+        #[arg(long)]
+        force: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a feed subscription
     #[command(visible_aliases = ["rm", "delete"])]
     Remove {

@@ -116,6 +116,7 @@ internal fun buildSnapshot(
                     autoDownloadEpisodes = feed.autoDownloadEpisodes,
                     customPlaybackSpeed = feed.customPlaybackSpeed,
                     includeShorts = feed.includeShorts,
+                    thumbnailUrl = feed.thumbnailUrl,
                 )
             }
             .sortedWith(
@@ -182,6 +183,7 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         discussions = extractDiscussionsForEntry(entity.metadataJson, entity.hackerNewsId),
         releaseYear = entity.releaseYear,
         interactionUpdatedAt = entity.interactionUpdatedAt,
+        feedThumbnailUrl = entity.feedThumbnailUrl,
     )
 
 internal fun createSavedItemEntity(

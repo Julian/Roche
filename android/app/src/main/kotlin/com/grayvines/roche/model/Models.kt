@@ -6,7 +6,9 @@ import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.core.formatArticleMinutes
 import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.inferContentTypeWireValue
+import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.resolveFallbackFaviconUrl
@@ -20,6 +22,9 @@ import kotlin.math.roundToInt
 
 internal fun inferContentType(url: String): ContentType =
     ContentType.fromWireValue(inferContentTypeWireValue(url))
+
+internal fun safePublicHttpsAvatar(raw: String?): String? =
+    raw?.trim()?.takeIf { isHttpsUrl(it) && isSyncablePublicUrl(it) }
 
 enum class ContentType(val wireValue: String) {
     ARTICLE("article"),
@@ -176,9 +181,13 @@ data class FeedItem(
     val autoDownloadEpisodes: Boolean = false,
     val customPlaybackSpeed: Float? = null,
     val includeShorts: Boolean = false,
+    val thumbnailUrl: String? = null,
 ) {
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive
+
+    private val safeThumbnailUrl: String? by
+        lazy(LazyThreadSafetyMode.PUBLICATION) { safePublicHttpsAvatar(thumbnailUrl) }
 
     val displayDomain: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -187,12 +196,17 @@ data class FeedItem(
 
     val faviconUrl: String? by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            resolveOriginFaviconUrl(siteUrl?.takeIf { it.isNotBlank() } ?: url)
+            safeThumbnailUrl ?: resolveOriginFaviconUrl(siteUrl?.takeIf { it.isNotBlank() } ?: url)
         }
 
     val fallbackFaviconUrl: String? by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
-            resolveFallbackFaviconUrl(siteUrl?.takeIf { it.isNotBlank() } ?: url)
+            val sourceUrl = siteUrl?.takeIf { it.isNotBlank() } ?: url
+            if (safeThumbnailUrl != null) {
+                resolveOriginFaviconUrl(sourceUrl)
+            } else {
+                resolveFallbackFaviconUrl(sourceUrl)
+            }
         }
 
     val hasPollError: Boolean = !lastError.isNullOrBlank()
@@ -235,6 +249,7 @@ data class InboxEntry(
     val discussions: List<DiscussionLink> = emptyList(),
     val releaseYear: Int? = null,
     val interactionUpdatedAt: String? = null,
+    val feedThumbnailUrl: String? = null,
 ) {
     val isPlayableAudio: Boolean
         get() = contentType == ContentType.AUDIO || !audioUrl.isNullOrBlank()
@@ -314,13 +329,24 @@ data class InboxEntry(
             }
         }
 
+    private val safeFeedThumbnailUrl: String? by
+        lazy(LazyThreadSafetyMode.PUBLICATION) { safePublicHttpsAvatar(feedThumbnailUrl) }
+
     val displayDomain: String by lazy(LazyThreadSafetyMode.PUBLICATION) { extractCleanDomain(url) }
 
     val faviconUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) { resolveOriginFaviconUrl(url) }
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            safeFeedThumbnailUrl ?: resolveOriginFaviconUrl(url)
+        }
 
     val fallbackFaviconUrl: String? by
-        lazy(LazyThreadSafetyMode.PUBLICATION) { resolveFallbackFaviconUrl(url) }
+        lazy(LazyThreadSafetyMode.PUBLICATION) {
+            if (safeFeedThumbnailUrl != null) {
+                resolveOriginFaviconUrl(url)
+            } else {
+                resolveFallbackFaviconUrl(url)
+            }
+        }
 
     val readEstimateLabel: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {

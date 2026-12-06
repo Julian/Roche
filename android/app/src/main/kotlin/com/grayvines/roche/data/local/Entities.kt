@@ -501,6 +501,7 @@ data class InboxItemRow(
     val metadataJson: String = "{}",
     val hackerNewsId: String? = null,
     val releaseYear: Int? = null,
+    val feedThumbnailUrl: String? = null,
 )
 
 @Suppress("LongParameterList")

@@ -38,9 +38,11 @@ import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.formatArticleMinutes
 import com.grayvines.roche.core.inferContentTypeWireValue
 import com.grayvines.roche.core.isEntryUserEdited
+import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
@@ -1485,6 +1487,38 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
         }
         clearFallbackFeedTitleForFeed(feedId)
     }
+}
+
+@Suppress("FunctionNameMaxLength")
+internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
+    feedId: String,
+    thumbnailUrl: String,
+    nowIso: String,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean {
+    val clean = thumbnailUrl.trim()
+    val isFeed =
+        if (isHttpsUrl(clean) && isSyncablePublicUrl(clean)) {
+            getFeedSourceById(feedId) != null
+        } else {
+            false
+        }
+    val entry = if (isFeed) getEntryById(feedId) else null
+    val canUpdate =
+        entry != null && entry.mergedIntoId == null && entry.thumbnailUrl.isNullOrBlank()
+    if (!canUpdate) {
+        return false
+    }
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+    upsertEntry(
+        entry.copy(
+            thumbnailUrl = clean,
+            updatedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = true,
+        )
+    )
+    return true
 }
 
 internal suspend fun RocheDao.updateFeedIncludeShortsGraph(

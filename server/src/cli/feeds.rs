@@ -10,7 +10,10 @@ use crate::{
     config::{Config, NetworkMode},
     db::Feed,
     domain::FeedType,
-    service::{AppError, FeedBackfillOptions, FeedService, RocheService},
+    service::{
+        AppError, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
+        FeedService, RocheService,
+    },
     util::terminal::sanitize_terminal_text,
 };
 
@@ -95,6 +98,9 @@ pub(super) async fn run_feeds_cmd(cfg: &Config, action: Option<FeedCommand>) -> 
         FeedCommand::Backfill { .. } => {
             crate::ensure_online_cli_action(cfg.server.network_mode, "feeds backfill")?;
         }
+        FeedCommand::RefreshAvatars { .. } => {
+            crate::ensure_online_cli_action(cfg.server.network_mode, "feeds refresh-avatars")?;
+        }
         _ => {}
     }
 
@@ -153,20 +159,9 @@ pub(super) async fn run_feeds_action_with_service(
             if poll {
                 crate::ensure_online_cli_action(network_mode, "--poll")?;
             }
-            let is_active = if active {
-                Some(true)
-            } else if pause {
-                Some(false)
-            } else {
-                None
-            };
-            let shorts_patch = if include_shorts {
-                Some(true)
-            } else if no_include_shorts {
-                Some(false)
-            } else {
-                None
-            };
+            let is_active = active.then_some(true).or_else(|| pause.then_some(false));
+            let shorts_patch =
+                include_shorts.then_some(true).or_else(|| no_include_shorts.then_some(false));
             run_feeds_update(
                 service,
                 &target,
@@ -201,6 +196,10 @@ pub(super) async fn run_feeds_action_with_service(
                 },
             )
             .await
+        }
+        FeedCommand::RefreshAvatars { target, force, json } => {
+            crate::ensure_online_cli_action(network_mode, "feeds refresh-avatars")?;
+            run_feeds_refresh_avatars(service, target.as_deref(), force, json).await
         }
         FeedCommand::Remove { target } => run_feeds_remove(service, &target).await,
     }
@@ -779,6 +778,66 @@ async fn run_feeds_backfill(
         anyhow::bail!("{failed} feed backfill(s) failed");
     }
     Ok(())
+}
+
+async fn run_feeds_refresh_avatars(
+    service: &RocheService,
+    target: Option<&str>,
+    force: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    let feed_id = match target {
+        Some(query) => Some(resolve_feed_target(service, query).await?.id),
+        None => None,
+    };
+
+    let report = service
+        .feeds()
+        .refresh_youtube_avatars(feed_id.as_deref(), force, |done, total, outcome| {
+            if !json {
+                print_avatar_refresh_progress(done, total, outcome);
+            }
+        })
+        .await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if report.results.is_empty() {
+        println!("No YouTube feeds found.");
+    } else {
+        println!("{}", format_avatar_refresh_summary(&report));
+    }
+
+    if report.failed > 0 {
+        anyhow::bail!("{} channel avatar refresh(es) failed", report.failed);
+    }
+    Ok(())
+}
+
+fn print_avatar_refresh_progress(done: usize, total: usize, outcome: &FeedAvatarRefreshOutcome) {
+    let safe_title = sanitize_terminal_text(&outcome.title);
+    match outcome.status {
+        "updated" => eprintln!("  [{done}/{total}] Updated avatar: {safe_title}"),
+        "already_set" => eprintln!("  [{done}/{total}] Unchanged avatar: {safe_title}"),
+        "not_found" => eprintln!("  [{done}/{total}] No avatar found: {safe_title}"),
+        _ => {
+            let err_msg =
+                sanitize_terminal_text(outcome.error.as_deref().unwrap_or("unknown error"));
+            eprintln!("  [{done}/{total}] Failed '{safe_title}': {err_msg}");
+        }
+    }
+}
+
+fn format_avatar_refresh_summary(report: &FeedAvatarRefreshReport) -> String {
+    let mut details = vec![
+        format!("{} already set", report.already_set),
+        format!("{} not found", report.not_found),
+        format!("{} failed", report.failed),
+    ];
+    if report.skipped_non_channel > 0 {
+        details.push(format!("{} non-channel skipped", report.skipped_non_channel));
+    }
+    format!("Updated {} channel avatar(s) ({})", report.updated, details.join(", "))
 }
 
 async fn run_feeds_remove(service: &RocheService, target: &str) -> anyhow::Result<()> {
