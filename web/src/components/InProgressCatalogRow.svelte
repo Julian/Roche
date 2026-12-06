@@ -171,10 +171,16 @@
   li.catalog-progress-row {
     display: flex;
     align-items: flex-start;
-    gap: 0.65rem;
-    padding: 0.72rem 0.45rem;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    padding: 0.72rem 0.5rem;
     border-bottom: 1px solid var(--rule-soft);
     border-radius: 2px;
+    transition: background 120ms ease;
+  }
+
+  li.catalog-progress-row:hover {
+    background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
   }
 
   .catalog-thumb-link {
@@ -197,7 +203,7 @@
   }
 
   .catalog-body {
-    flex: 1;
+    flex: 1 1 14rem;
     min-width: 0;
   }
 
@@ -245,6 +251,7 @@
     gap: 0.32rem;
     flex-shrink: 0;
     flex-wrap: wrap;
+    margin-left: auto;
   }
 
   @media (max-width: 600px) {
@@ -252,8 +259,13 @@
       flex-wrap: wrap;
       gap: 0.35rem 0.55rem;
     }
+    .catalog-body {
+      flex: 1 1 0;
+      min-width: 0;
+    }
     .inbox-controls {
       flex-basis: 100%;
+      margin-left: 0;
     }
   }
 </style>

@@ -829,8 +829,7 @@
     margin-bottom: 1.75rem;
   }
 
-  ol.queue-list,
-  ul.inbox-list {
+  ol.queue-list {
     list-style: none;
     padding: 0;
     margin: 0;

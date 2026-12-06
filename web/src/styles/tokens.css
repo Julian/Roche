@@ -53,6 +53,8 @@
   --page-gutter: clamp(1.25rem, 2.5vw, 2.75rem);
   --sidebar-width: clamp(13.5rem, 16vw, 17rem);
   --rail-width: clamp(17.5rem, 22vw, 23rem);
+  --home-sidebar-width: clamp(11.75rem, 14vw, 15rem);
+  --home-rail-width: clamp(17.5rem, 21.5vw, 22rem);
   --reader-rail-width: clamp(13rem, 17vw, 16.5rem);
   --prose-measure: 46rem;
   --reader-header-measure: 56rem;

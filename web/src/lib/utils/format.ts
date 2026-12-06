@@ -6,6 +6,11 @@ import type {
   FeedType,
 } from '../api/types';
 
+/** Returns the display label for a feed (trimmed title, falling back to URL). */
+export function feedLabel(feed: { title?: string | null; url: string }): string {
+  return feed.title?.trim() || feed.url;
+}
+
 export function formatDuration(totalSeconds: number | null | undefined): string | null {
   if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
     return null;

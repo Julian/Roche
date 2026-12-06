@@ -288,6 +288,7 @@
 
 <style>
   .album-sleeve {
+    container-type: inline-size;
     background: var(--paper-deep);
     border: 1px solid var(--rule);
     border-radius: 2px;
@@ -434,6 +435,19 @@
     flex: 1;
     height: 5px;
     accent-color: var(--accent);
+  }
+
+  @container (max-width: 315px) {
+    .sleeve-body {
+      grid-template-columns: 4.75rem minmax(0, 1fr);
+      gap: 0.7rem;
+    }
+    .album-cover,
+    .album-cover-placeholder {
+      width: 4.75rem;
+      height: 4.75rem;
+      font-size: 1.65rem;
+    }
   }
 
   @media (max-width: 600px) {

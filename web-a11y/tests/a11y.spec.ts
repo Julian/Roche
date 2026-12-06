@@ -748,10 +748,10 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
 
   const populatedRoutes: Array<{ route: string; expectedPath?: string; checkSelector: string }> = [
     { route: '/', expectedPath: '/', checkSelector: '.album-sleeve' },
-    { route: '/inbox', expectedPath: '/inbox', checkSelector: ':is(.inbox-row, p.empty)' },
+    { route: '/inbox', expectedPath: '/', checkSelector: ':is(.inbox-row, p.empty)' },
     {
       route: '/inbox?kind=article&q=Accessibility',
-      expectedPath: '/inbox',
+      expectedPath: '/',
       checkSelector: '.active-filters',
     },
     { route: '/starred', expectedPath: '/lists/starred', checkSelector: 'h2:has-text("Starred")' },
@@ -777,6 +777,34 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       await page.context().addCookies(sessionCookies);
       await gotoAndAssertOk(page, baseUrl, route, expectedPath);
       await expect(page.locator(checkSelector).first()).toBeVisible();
+      if (route === '/inbox?kind=article&q=Accessibility') {
+        const currentUrl = new URL(page.url());
+        expect(currentUrl.searchParams.get('kind')).toBe('article');
+        expect(currentUrl.searchParams.get('q')).toBe('Accessibility');
+        await expect(page.locator('.active-filters')).toContainText('Format: Articles');
+      }
+      if (route === '/') {
+        await expect(page.locator('#roche-nav a[href="/inbox"]')).toHaveCount(0);
+        await expect(page.locator('#roche-inbox-search')).toBeVisible();
+        await expect(page.locator('section[aria-label="Reading Queue"]')).toBeVisible();
+        await expect(page.locator('section[aria-label="Recent Diary"]')).toBeVisible();
+        const vpWidth = page.viewportSize()?.width ?? 1280;
+        if (vpWidth > 880) {
+          await expect(page.locator('aside.inbox-sidebar')).toBeVisible();
+          await expect(page.locator('aside.inbox-sidebar')).toContainText('Editorial Essays');
+          // Clicking a 0-unread feed must not render a "Dismiss Feed New (0)" button
+          await page
+            .locator('aside.inbox-sidebar a', { hasText: 'Editorial Essays' })
+            .click();
+          await expect(page.locator('.home-stream-title-group h2')).toHaveText('Editorial Essays');
+          await expect(page.locator('button', { hasText: /Dismiss Feed New/ })).toHaveCount(0);
+          await expect(page.locator('a', { hasText: 'Show all items in Editorial Essays' })).toBeVisible();
+          await page.locator('.active-filters a', { hasText: 'Clear filters' }).click();
+          await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');
+        } else {
+          await expect(page.locator('.inbox-mobile-filters')).toBeVisible();
+        }
+      }
       if (route === '/feeds') {
         await expect(page.locator('#sub-url-hint')).toBeVisible();
         await page.locator('#sub-url').fill('@3Blue1Brown');
@@ -1214,7 +1242,32 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       ).toBeLessThanOrEqual(clientWidth);
     };
 
-    // 3. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + Settings popover
+    // 3. Populated unified Home `/` (in-progress dedup) and feed-filtered stream with excerpts pass axe WCAG AA
+    await gotoAndAssertOk(page, baseUrl, '/', '/');
+    const inProgressStory = page.locator('.home-main .inbox-row', {
+      hasText: 'Ranked Engineering Story #5',
+    });
+    await expect(inProgressStory).toBeVisible();
+    await expect(page.locator('.home-stream-region')).toContainText(
+      'All unread items are currently in progress above.'
+    );
+    await assertNoHorizontalOverflow('/ (populated with in-progress item)');
+    await assertAccessible(page, '/ (populated with in-progress item)');
+
+    const systemsFeedHref = await inProgressStory
+      .locator('a.feed-byline-link', { hasText: 'Systems Digest' })
+      .getAttribute('href');
+    expect(systemsFeedHref).toBeTruthy();
+    const canonicalFeedId = new URL(systemsFeedHref!, baseUrl).searchParams.get('feed');
+    expect(canonicalFeedId).toBeTruthy();
+
+    await gotoAndAssertOk(page, baseUrl, `/?status=all&feed=${canonicalFeedId}`, '/');
+    await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(2);
+    await expect(page.locator('.home-stream-list .inbox-excerpt').first()).toBeVisible();
+    await assertNoHorizontalOverflow('/?status=all&feed=... (populated stream)');
+    await assertAccessible(page, '/?status=all&feed=... (populated stream)');
+
+    // 4. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + Settings popover
     await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
     await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
     await expect(page.locator('.board-comments-link').first()).toContainText('38 comments');

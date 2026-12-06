@@ -9,6 +9,7 @@
     formatClockDuration,
     formatDuration,
     formatShortDate,
+    safeHttpHref,
   } from '../lib/utils/format';
   import {
     addItemToQueue,
@@ -32,7 +33,7 @@
     primaryMode?: 'auto' | 'dismiss' | 'done';
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
-    onTriageRemoved?: (id: string) => void;
+    onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
     onTriageRestored?: () => void;
   }
 
@@ -40,7 +41,7 @@
     item,
     titleHtml,
     feedThumbnailUrl = null,
-    returnTo = '/inbox',
+    returnTo = '/',
     selected = false,
     compact = false,
     showProgress = false,
@@ -60,9 +61,9 @@
   let inQueue = $derived(item.in_want_to_read);
 
   let readerHref = $derived(
-    returnTo === '/inbox'
-      ? `/reader/${encodeURIComponent(item.id)}`
-      : `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(returnTo)}`,
+    returnTo
+      ? `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(returnTo)}`
+      : `/reader/${encodeURIComponent(item.id)}`,
   );
   let isVideo = $derived(isVideoItem(item));
   let externalVideoHref = $derived(videoExternalHref(item));
@@ -112,7 +113,34 @@
   let effectivePrimary = $derived<'dismiss' | 'done'>(
     primaryMode === 'auto' ? (item.feed_id ? 'dismiss' : 'done') : primaryMode,
   );
-  let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 220) : '');
+  let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
+  let authorText = $derived.by(() => {
+    if (compact) return '';
+    const raw = item.author?.trim();
+    if (!raw) return '';
+    const feedNorm = item.feed_title?.trim().toLowerCase() ?? '';
+    if (feedNorm && raw.toLowerCase() === feedNorm) return '';
+    return raw.length > 48 ? `${raw.slice(0, 47).trimEnd()}…` : raw;
+  });
+  let feedLinkHref = $derived(
+    item.feed_id
+      ? compact || item.status !== 'unread'
+        ? `/?status=all&feed=${encodeURIComponent(item.feed_id)}`
+        : `/?feed=${encodeURIComponent(item.feed_id)}`
+      : null,
+  );
+  let discussionLinks = $derived.by(() => {
+    if (compact || !item.discussions.length) return [];
+    const seen = new Set<string>();
+    const out: Array<{ href: string; label: string }> = [];
+    for (const d of item.discussions) {
+      const href = safeHttpHref(d.url);
+      if (!href || seen.has(href)) continue;
+      seen.add(href);
+      out.push({ href, label: d.label?.trim() || d.source });
+    }
+    return out;
+  });
 
   async function toggleStar(): Promise<void> {
     if (busyStar) return;
@@ -173,7 +201,7 @@
     busyTriage = true;
     try {
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/dismiss`);
-      onTriageRemoved?.(item.id);
+      onTriageRemoved?.(item.id, 'dismiss');
       toast.show('Dismissed', {
         onUndo: async () => {
           await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
@@ -194,7 +222,7 @@
     busyTriage = true;
     try {
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
-      onTriageRemoved?.(item.id);
+      onTriageRemoved?.(item.id, 'restore');
       toast.show('Put back to Inbox');
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to restore item.', {
@@ -210,7 +238,7 @@
     busyTriage = true;
     try {
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/finish`, {});
-      onTriageRemoved?.(item.id);
+      onTriageRemoved?.(item.id, 'finish');
       toast.show(
         isVideo ? 'Marked watched & logged to Diary' : 'Marked finished & logged to Diary',
         {
@@ -304,10 +332,10 @@
     </div>
 
     <div class="item-byline">
-      {#if item.feed_title && item.feed_id}
+      {#if item.feed_title && feedLinkHref}
         <a
           class="feed-byline-link"
-          href={`/inbox?status=new&feed=${encodeURIComponent(item.feed_id)}`}
+          href={feedLinkHref}
         >
           <FeedFavicon
             title={item.feed_title}
@@ -317,6 +345,9 @@
           />
           <span>{item.feed_title}</span>
         </a>
+      {/if}
+      {#if authorText}
+        <span class="byline-item byline-author">{authorText}</span>
       {/if}
       {#if durationText}
         <span class="byline-item">{durationText}</span>
@@ -330,10 +361,21 @@
       {#if item.published_at || item.created_at}
         <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
       {/if}
+      {#each discussionLinks as disc (disc.href)}
+        <a
+          class="byline-discussion-link"
+          href={disc.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`${disc.label} discussion for ${item.title} (opens in new tab)`}
+        >
+          {disc.label}<span class="ext-link-mark" aria-hidden="true">↗</span>
+        </a>
+      {/each}
       {#each item.tag_names as tagName (tagName)}
         {@const tid = tagIdByLowerName[tagName.toLowerCase()]}
         {#if tid}
-          <a class="tag-pill" href={`/inbox?status=all&tag=${encodeURIComponent(tid)}`}>#{tagName}</a>
+          <a class="tag-pill" href={`/?status=all&tag=${encodeURIComponent(tid)}`}>#{tagName}</a>
         {:else}
           <span class="tag-pill">#{tagName}</span>
         {/if}
@@ -401,7 +443,7 @@
         <Icons name="restore" />
         <span>Inbox</span>
       </button>
-    {:else if effectivePrimary === 'done'}
+    {:else if !isFinished && effectivePrimary === 'done'}
       <button
         type="button"
         class="btn btn-small btn-ghost btn-quiet"
@@ -444,25 +486,40 @@
   li.inbox-row {
     display: flex;
     align-items: flex-start;
-    gap: 0.65rem;
-    padding: 0.72rem 0.45rem;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    padding: 0.72rem 0.5rem;
     border-bottom: 1px solid var(--rule-soft);
     border-radius: 2px;
+    transition: background 120ms ease;
+  }
+
+  li.inbox-row:hover {
+    background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
   }
 
   li.inbox-row.is-compact {
-    flex-wrap: wrap;
     gap: 0.35rem 0.55rem;
     padding: 0.55rem 0.25rem;
   }
 
+  li.inbox-row.is-compact:hover {
+    background: transparent;
+  }
+
   li.inbox-row.is-compact .inbox-body {
-    flex: 1 1 11rem;
+    flex: 1 1 8rem;
   }
 
   li.inbox-row.is-selected {
     background: var(--paper-deep);
-    outline: 1px solid var(--accent);
+    box-shadow: inset 2.5px 0 0 var(--accent);
+  }
+
+  @media (forced-colors: active) {
+    li.inbox-row.is-selected {
+      outline: 2px solid Highlight;
+    }
   }
 
   .inbox-star-btn {
@@ -492,7 +549,7 @@
   }
 
   .inbox-body {
-    flex: 1;
+    flex: 1 1 14rem;
     min-width: 0;
   }
 
@@ -520,10 +577,17 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem 0.65rem;
+    gap: 0.2rem 0.5rem;
     font-size: 0.8rem;
     color: var(--ink-faint);
-    margin-top: 0.2rem;
+    margin-top: 0.22rem;
+  }
+
+  .item-byline > * + .byline-item::before {
+    content: "·";
+    margin-right: 0.5rem;
+    color: var(--control-border);
+    pointer-events: none;
   }
 
   .feed-byline-link {
@@ -531,11 +595,23 @@
     align-items: center;
     gap: 0.32rem;
     color: var(--ink-soft);
+    font-weight: 500;
     text-decoration: none;
   }
 
   .feed-byline-link:hover {
     color: var(--accent);
+    text-decoration: underline;
+  }
+
+  .byline-discussion-link {
+    font-size: 0.76rem;
+    color: var(--link);
+    text-decoration: none;
+  }
+
+  .byline-discussion-link:hover {
+    color: var(--link-hover);
     text-decoration: underline;
   }
 
@@ -564,11 +640,16 @@
   }
 
   .inbox-excerpt {
-    margin: 0.32rem 0 0;
+    margin: 0.34rem 0 0;
     font-size: 0.86rem;
     color: var(--ink-soft);
     line-height: 1.45;
     max-width: var(--prose-measure);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .inbox-controls {
@@ -577,6 +658,7 @@
     flex-wrap: wrap;
     gap: 0.32rem;
     flex-shrink: 0;
+    margin-left: auto;
   }
 
   .inbox-controls-subtle {
@@ -594,8 +676,13 @@
       flex-wrap: wrap;
       gap: 0.35rem 0.55rem;
     }
+    .inbox-body {
+      flex: 1 1 0;
+      min-width: 0;
+    }
     .inbox-controls {
       flex-basis: 100%;
+      margin-left: 0;
       padding-left: 1.75rem;
     }
     li.inbox-row.is-compact .inbox-controls {
