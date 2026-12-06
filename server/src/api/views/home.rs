@@ -49,6 +49,16 @@ pub(in crate::api) async fn refresh_all_sources(
     })))
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub(in crate::api) struct HomeQuery {
+    #[serde(default = "default_true")]
+    include_unread: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub(in crate::api) struct HomePayload {
     in_progress: Vec<InProgressRow>,
@@ -71,14 +81,8 @@ pub(in crate::api) struct HomePayload {
 #[allow(clippy::too_many_lines)]
 pub(in crate::api) async fn home_get(
     State(service): State<Arc<RocheService>>,
+    ProblemQuery(query): ProblemQuery<HomeQuery>,
 ) -> Result<Json<HomePayload>, ApiError> {
-    let unread_filter = ItemFilter {
-        status: Some(ItemStatusFilter::Unread),
-        inbox_only: Some(true),
-        include_content: Some(false),
-        per_page: Some(20),
-        ..ItemFilter::default()
-    };
     let wtr_filter = ItemFilter {
         collection_id: Some(WANT_TO_READ_COLLECTION_ID.to_owned()),
         include_content: Some(false),
@@ -89,6 +93,20 @@ pub(in crate::api) async fn home_get(
 
     let catalog = service.catalog();
     let sync = service.sync();
+    let unread_fut = async {
+        if query.include_unread {
+            let unread_filter = ItemFilter {
+                status: Some(ItemStatusFilter::Unread),
+                inbox_only: Some(true),
+                include_content: Some(false),
+                per_page: Some(20),
+                ..ItemFilter::default()
+            };
+            service.items().query().with_filter(unread_filter).list_page().await.map(Some)
+        } else {
+            Ok(None)
+        }
+    };
     let (
         active_generators_res,
         unread_page_res,
@@ -99,7 +117,7 @@ pub(in crate::api) async fn home_get(
         collections_res,
     ) = tokio::join!(
         catalog.list_collection_generators(true),
-        service.items().query().with_filter(unread_filter).list_page(),
+        unread_fut,
         service.list_in_progress(Some(6)),
         service.items().query().with_filter(wtr_filter).list_page(),
         sync.status(),
@@ -116,11 +134,9 @@ pub(in crate::api) async fn home_get(
 
     let in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
     let in_progress_ids: HashSet<&str> = in_progress.iter().map(InProgressRow::entry_id).collect();
-    let unread_items: Vec<Item> = unread_page
-        .items
-        .into_iter()
-        .filter(|i| !in_progress_ids.contains(i.id.as_str()))
-        .collect();
+    let unread_items: Vec<Item> = unread_page.map_or_default(|page| {
+        page.items.into_iter().filter(|i| !in_progress_ids.contains(i.id.as_str())).collect()
+    });
     let want_to_read_items: Vec<Item> = want_to_read_page
         .items
         .into_iter()

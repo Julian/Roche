@@ -534,6 +534,13 @@ details.editorial-panel[open] > summary {
 .fav-tone-3 { background: var(--fav-tone-3-bg); color: var(--fav-tone-3-fg); border-color: var(--fav-tone-3-bd); }
 .fav-tone-4 { background: var(--fav-tone-4-bg); color: var(--fav-tone-4-fg); border-color: var(--fav-tone-4-bd); }
 
+/* Shared Stream List Reset */
+ul.inbox-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* Shared Layout & Spacing Utilities */
 .page-head {
   display: flex;

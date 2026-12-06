@@ -7,6 +7,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import {
     extractDisplayHost,
+    feedLabel,
     feedTypeLabel,
     formatRelativeAge,
     normalizeUrlInput,
@@ -58,10 +59,6 @@
   let backfillBusyIds = $state<Set<string>>(new Set());
   let loadController: AbortController | null = null;
 
-  function feedTitle(feed: Feed): string {
-    return feed.title?.trim() || feed.url;
-  }
-
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
   let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
   let errorCount = $derived(feeds.filter((f) => f.is_active && Boolean(f.last_error)).length);
@@ -71,14 +68,14 @@
     return [...feeds]
       .sort((a, b) => {
         const rank = (f: Feed) => (f.is_active && f.last_error ? 0 : f.is_active ? 1 : 2);
-        return rank(a) - rank(b) || feedTitle(a).localeCompare(feedTitle(b));
+        return rank(a) - rank(b) || feedLabel(a).localeCompare(feedLabel(b));
       })
       .filter((f) => {
         if (statusFilter === 'active' && !f.is_active) return false;
         if (statusFilter === 'paused' && f.is_active) return false;
         if (statusFilter === 'errors' && (!f.is_active || !f.last_error)) return false;
         if (kindFilter !== 'all' && f.feed_type !== kindFilter) return false;
-        if (q && !`${feedTitle(f)} ${f.url}`.toLowerCase().includes(q)) return false;
+        if (q && !`${feedLabel(f)} ${f.url}`.toLowerCase().includes(q)) return false;
         return true;
       });
   });
@@ -177,7 +174,7 @@
       subIncludeShorts = false;
       subType = 'rss';
       subTypeTouched = false;
-      toast.show(`Subscribed to '${feedTitle(created)}' (refreshing in background)`);
+      toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
       refresh.startPolling();
       await loadFeeds();
     } catch (err) {
@@ -290,7 +287,7 @@
     try {
       await api.post(`/api/v1/feeds/${encodeURIComponent(feed.id)}/refresh?background=true`);
       refresh.startPolling();
-      toast.show(`Refreshing '${feedTitle(feed)}'…`);
+      toast.show(`Refreshing '${feedLabel(feed)}'…`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to refresh feed.', {
         isError: true,
@@ -307,7 +304,7 @@
     try {
       const ep = feed.is_active ? 'archive' : 'unarchive';
       await api.post(`/api/v1/feeds/${encodeURIComponent(feed.id)}/${ep}`);
-      toast.show(feed.is_active ? `Paused '${feedTitle(feed)}'` : `Resumed '${feedTitle(feed)}'`);
+      toast.show(feed.is_active ? `Paused '${feedLabel(feed)}'` : `Resumed '${feedLabel(feed)}'`);
       await loadFeeds();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
@@ -321,7 +318,7 @@
   }
 
   async function handleDeleteFeed(feed: Feed): Promise<void> {
-    const label = feedTitle(feed);
+    const label = feedLabel(feed);
     if (!window.confirm(`Delete feed '${label}' and stop polling it?`)) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
@@ -457,7 +454,7 @@
           {@const busy = busyIds.has(feed.id)}
           {@const backfilling = backfillBusyIds.has(feed.id)}
           {@const backfillCursor = backfillByFeed[feed.id]}
-          {@const title = feedTitle(feed)}
+          {@const title = feedLabel(feed)}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
               <FeedFavicon {title} url={feed.url} imageUrl={feed.thumbnail_url} size="lg" />
@@ -465,7 +462,7 @@
                 <div class="feed-title-line">
                   <a
                     class="feed-title"
-                    href={`/inbox?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`}
+                    href={`/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`}
                   >
                     {title}
                   </a>

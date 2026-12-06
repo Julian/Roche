@@ -786,7 +786,7 @@
           <div class="flex-row flex-center">
             {#each data.tags as tag (tag.id)}
               <span class="tag-chip">
-                <a href={`/inbox?status=all&tag=${encodeURIComponent(tag.id)}`}>#{tag.name}</a>
+                <a href={`/?status=all&tag=${encodeURIComponent(tag.id)}`}>#{tag.name}</a>
                 <button
                   type="button"
                   class="tag-remove-btn"

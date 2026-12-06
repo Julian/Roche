@@ -2,7 +2,6 @@
 
 export type NavSection =
   | 'home'
-  | 'inbox'
   | 'boards'
   | 'starred'
   | 'feeds'
@@ -15,7 +14,6 @@ export type RouteMatch =
   | { name: 'login'; query: URLSearchParams }
   | { name: 'home'; query: URLSearchParams }
   | { name: 'search'; query: URLSearchParams }
-  | { name: 'inbox'; query: URLSearchParams }
   | { name: 'feeds'; query: URLSearchParams }
   | { name: 'reader'; id: string; query: URLSearchParams }
   | { name: 'boards'; boardId: string | null; query: URLSearchParams }
@@ -36,14 +34,21 @@ function decodeSegment(raw: string): string {
   }
 }
 
+export function canonicalizePath(pathname: string): string {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (clean === '/inbox') return '/';
+  if (clean === '/starred') return '/lists/starred';
+  if (clean === '/rank') return '/lists';
+  return pathname;
+}
+
 export function matchRoute(pathname: string, search: string): RouteMatch {
   const query = new URLSearchParams(search);
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
 
-  if (clean === '/' || clean === '') return { name: 'home', query };
+  if (clean === '/' || clean === '' || clean === '/inbox') return { name: 'home', query };
   if (clean === '/login') return { name: 'login', query };
   if (clean === '/search') return { name: 'search', query };
-  if (clean === '/inbox') return { name: 'inbox', query };
   if (clean === '/starred') return { name: 'list_detail', slug: 'starred', query };
   if (clean === '/feeds') return { name: 'feeds', query };
   if (clean === '/boards') return { name: 'boards', boardId: null, query };
@@ -84,8 +89,6 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
   switch (route.name) {
     case 'home':
       return 'home';
-    case 'inbox':
-      return 'inbox';
     case 'boards':
     case 'board_reader':
       return 'boards';
@@ -109,7 +112,8 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
       if (ret.startsWith('/boards')) return 'boards';
       if (ret.startsWith('/queue')) return 'queue';
       if (ret.startsWith('/lists/starred') || ret.startsWith('/starred')) return 'starred';
-      return 'inbox';
+      if (ret.startsWith('/lists')) return 'lists';
+      return 'home';
     }
     case 'search':
     case 'login':
@@ -142,11 +146,9 @@ class RouterStore {
     this.#initialized = true;
 
     // Canonicalize legacy redirect aliases on initial load.
-    if (window.location.pathname === '/starred') {
-      window.history.replaceState(null, '', `/lists/starred${window.location.search}`);
-      this.syncFromWindow();
-    } else if (window.location.pathname === '/rank') {
-      window.history.replaceState(null, '', `/lists${window.location.search}`);
+    const canonical = canonicalizePath(window.location.pathname);
+    if (canonical !== window.location.pathname) {
+      window.history.replaceState(null, '', `${canonical}${window.location.search}${window.location.hash}`);
       this.syncFromWindow();
     }
 
@@ -225,9 +227,7 @@ class RouterStore {
     } catch {
       return;
     }
-    let nextPath = parsed.pathname;
-    if (nextPath === '/starred') nextPath = '/lists/starred';
-    if (nextPath === '/rank') nextPath = '/lists';
+    const nextPath = canonicalizePath(parsed.pathname);
     const nextUrl = `${nextPath}${parsed.search}${parsed.hash}`;
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 

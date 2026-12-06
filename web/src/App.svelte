@@ -19,7 +19,6 @@
   import LoginPage from './routes/LoginPage.svelte';
   import HomePage from './routes/HomePage.svelte';
   import SearchPage from './routes/SearchPage.svelte';
-  import InboxPage from './routes/InboxPage.svelte';
   import FeedsPage from './routes/FeedsPage.svelte';
   import ReaderPage from './routes/ReaderPage.svelte';
   import BoardsPage from './routes/BoardsPage.svelte';
@@ -123,8 +122,6 @@
         <HomePage />
       {:else if router.route.name === 'search'}
         <SearchPage />
-      {:else if router.route.name === 'inbox'}
-        <InboxPage />
       {:else if router.route.name === 'feeds'}
         <FeedsPage />
       {:else if router.route.name === 'reader'}

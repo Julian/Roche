@@ -72,12 +72,12 @@ pub fn router(service: Arc<RocheService>) -> Router<Arc<RocheService>> {
         // Public login SPA route (redirects away if already authenticated)
         .route("/login", get(spa_login_get))
         // Canonical redirects for legacy shortcuts
+        .route("/inbox", get(spa_redirect_inbox))
         .route("/starred", get(spa_redirect_starred))
         .route("/rank", get(spa_redirect_rank))
         // Protected SPA routes
         .route("/", get(spa_shell_get))
         .route("/search", get(spa_shell_get))
-        .route("/inbox", get(spa_shell_get))
         .route("/feeds", get(spa_shell_get))
         .route("/reader/{id}", get(spa_shell_get))
         .route("/boards", get(spa_shell_get))
@@ -257,17 +257,18 @@ async fn spa_shell_get(
     }
 }
 
-async fn spa_redirect_starred(
-    State(service): State<Arc<RocheService>>,
+async fn spa_authenticated_redirect(
+    service: &RocheService,
     connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    headers: HeaderMap,
-    uri: Uri,
+    headers: &HeaderMap,
+    uri: &Uri,
+    dest: &str,
 ) -> Response {
     let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    match check_spa_shell_auth(&service, peer_addr, &headers, &uri).await {
+    match check_spa_shell_auth(service, peer_addr, headers, uri).await {
         ShellAuthOutcome::RedirectToLogin(resp) => resp,
         ShellAuthOutcome::Authenticated { newly_minted_token, secure, had_host_session } => {
-            let mut resp = redirect_see_other("/lists/starred");
+            let mut resp = redirect_see_other(dest);
             if let Some(minted) = newly_minted_token {
                 append_session_set_cookies(&mut resp, &minted, secure, had_host_session);
             }
@@ -276,23 +277,33 @@ async fn spa_redirect_starred(
     }
 }
 
+async fn spa_redirect_inbox(
+    State(service): State<Arc<RocheService>>,
+    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let dest =
+        uri.query().filter(|q| !q.is_empty()).map_or_else(|| "/".to_owned(), |q| format!("/?{q}"));
+    spa_authenticated_redirect(&service, connect_info, &headers, &uri, &dest).await
+}
+
+async fn spa_redirect_starred(
+    State(service): State<Arc<RocheService>>,
+    connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    spa_authenticated_redirect(&service, connect_info, &headers, &uri, "/lists/starred").await
+}
+
 async fn spa_redirect_rank(
     State(service): State<Arc<RocheService>>,
     connect_info: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let peer_addr = connect_info.ok().map(|ConnectInfo(addr)| addr);
-    match check_spa_shell_auth(&service, peer_addr, &headers, &uri).await {
-        ShellAuthOutcome::RedirectToLogin(resp) => resp,
-        ShellAuthOutcome::Authenticated { newly_minted_token, secure, had_host_session } => {
-            let mut resp = redirect_see_other("/lists");
-            if let Some(minted) = newly_minted_token {
-                append_session_set_cookies(&mut resp, &minted, secure, had_host_session);
-            }
-            resp
-        }
-    }
+    spa_authenticated_redirect(&service, connect_info, &headers, &uri, "/lists").await
 }
 
 const WEB_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src 'self' https: http:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";

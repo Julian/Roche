@@ -53,7 +53,7 @@
       </section>
 
       <section>
-        <h3>Inbox &amp; Boards</h3>
+        <h3>Home &amp; Boards</h3>
         <dl class="shortcuts-dl">
           <div><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous item</dd></div>
           <div><dt><kbd>o</kbd> / <kbd>Enter</kbd></dt><dd>Open item</dd></div>

@@ -7,7 +7,6 @@
 
   const NAV_ITEMS: Array<{ section: Exclude<NavSection, null>; href: string; label: string }> = [
     { section: 'home', href: '/', label: 'Home' },
-    { section: 'inbox', href: '/inbox', label: 'Inbox' },
     { section: 'boards', href: '/boards', label: 'Boards' },
     { section: 'starred', href: '/lists/starred', label: 'Starred' },
     { section: 'feeds', href: '/feeds', label: 'Feeds' },
@@ -20,6 +19,12 @@
   let searchValue = $state('');
   let navEl = $state<HTMLElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let hasLocalSearch = $derived(
+    router.route.name === 'home' ||
+      router.route.name === 'boards' ||
+      router.route.name === 'queue' ||
+      router.route.name === 'rank',
+  );
 
   $effect(() => {
     const r = router.route;
@@ -77,7 +82,9 @@
         placeholder="Search…"
         autocomplete="off"
       />
-      <kbd class="search-kbd" aria-hidden="true">/</kbd>
+      {#if !hasLocalSearch}
+        <kbd class="search-kbd" aria-hidden="true">/</kbd>
+      {/if}
     </form>
 
     <div class="masthead-utils">

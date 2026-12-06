@@ -1,6 +1,51 @@
 /* Shared Fluid Page Layouts (Sidebar, Utility Rail, Full-Width Reader Shell) */
 
-/* Left navigation/filter sidebar + fluid main stream (Inbox, Boards) */
+/* Unified three-column Home layout (left filter sidebar + fluid stream + right widget rail) */
+.layout-home {
+  display: grid;
+  grid-template-columns: var(--home-sidebar-width) minmax(0, 1fr) var(--home-rail-width);
+  gap: clamp(1.25rem, 2vw, 2.25rem);
+  align-items: start;
+}
+
+.layout-home > * {
+  min-width: 0;
+}
+
+@media (max-width: 1220px) {
+  .layout-home {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    gap: clamp(1.5rem, 2.5vw, 2.25rem);
+  }
+  .layout-home > .home-rail {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
+    gap: 1.25rem;
+    align-items: start;
+  }
+  .layout-home > .home-rail > .rail-block {
+    margin-bottom: 0;
+  }
+}
+
+@media (max-width: 880px) {
+  .layout-home {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .layout-home > .home-rail {
+    grid-column: auto;
+    display: block;
+  }
+  .layout-home > .home-rail > .rail-block {
+    margin-bottom: 1.25rem;
+  }
+  .layout-home > .home-rail > .rail-block:last-child {
+    margin-bottom: 0;
+  }
+}
+
+/* Left navigation/filter sidebar + fluid main stream (Boards) */
 .layout-sidebar {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -18,7 +63,7 @@
   }
 }
 
-/* Fluid main column + proportional right rail (Home, Queue, Feeds, Lists, List Detail, Diary, Entry Detail, Rank) */
+/* Fluid main column + proportional right rail (Queue, Feeds, Lists, List Detail, Diary, Entry Detail, Rank) */
 .layout-rail {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail-width);

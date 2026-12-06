@@ -254,22 +254,33 @@ async fn test_spa_assets_etag_immutable_cache_and_login_csrf_logout() {
 
     // 4. Authenticated SPA shell routes & canonical redirects
     let (cookie, csrf) = login_browser(&db, &app).await;
-    for path in [
-        "/",
-        "/inbox",
-        "/boards",
-        "/lists/starred",
-        "/feeds",
-        "/lists",
-        "/diary",
-        "/queue",
-        "/search",
-    ] {
+    for path in
+        ["/", "/boards", "/lists/starred", "/feeds", "/lists", "/diary", "/queue", "/search"]
+    {
         let resp = get_authed(&app, path, &cookie).await;
         assert_eq!(resp.status(), StatusCode::OK, "expected 200 OK on {path}");
         let html = read_body_text(resp).await;
         assert!(html.contains("<div id=\"app\"></div>"), "missing SPA root on {path}");
     }
+    let inbox_redir = get_authed(&app, "/inbox", &cookie).await;
+    assert_eq!(inbox_redir.status(), StatusCode::SEE_OTHER);
+    assert_eq!(inbox_redir.headers().get(header::LOCATION).unwrap(), "/");
+
+    let inbox_empty_q_redir = get_authed(&app, "/inbox?", &cookie).await;
+    assert_eq!(inbox_empty_q_redir.status(), StatusCode::SEE_OTHER);
+    assert_eq!(inbox_empty_q_redir.headers().get(header::LOCATION).unwrap(), "/");
+
+    let inbox_query_redir = get_authed(&app, "/inbox?kind=article&q=Accessibility", &cookie).await;
+    assert_eq!(inbox_query_redir.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        inbox_query_redir.headers().get(header::LOCATION).unwrap(),
+        "/?kind=article&q=Accessibility"
+    );
+
+    let inbox_utf8_q_redir = get_authed(&app, "/inbox?q=caf%C3%A9", &cookie).await;
+    assert_eq!(inbox_utf8_q_redir.status(), StatusCode::SEE_OTHER);
+    assert_eq!(inbox_utf8_q_redir.headers().get(header::LOCATION).unwrap(), "/?q=caf%C3%A9");
+
     let starred_redir = get_authed(&app, "/starred", &cookie).await;
     assert_eq!(starred_redir.status(), StatusCode::SEE_OTHER);
     assert_eq!(starred_redir.headers().get(header::LOCATION).unwrap(), "/lists/starred");
@@ -889,11 +900,18 @@ async fn test_spa_api_home_reader_finish_unfinish_and_rank_session() {
         .await
         .unwrap();
 
-    // 1. GET /api/v1/home
+    // 1. GET /api/v1/home (both default and include_unread=false)
     let home_resp = get_authed(&app, "/api/v1/home", &cookie).await;
     assert_eq!(home_resp.status(), StatusCode::OK);
     let home_json = read_body_json(home_resp).await;
     assert_eq!(home_json["unread_total"], 1);
+    assert_eq!(home_json["unread_items"].as_array().unwrap().len(), 1);
+
+    let home_no_unread_resp = get_authed(&app, "/api/v1/home?include_unread=false", &cookie).await;
+    assert_eq!(home_no_unread_resp.status(), StatusCode::OK);
+    let home_no_unread_json = read_body_json(home_no_unread_resp).await;
+    assert_eq!(home_no_unread_json["unread_total"], 1);
+    assert_eq!(home_no_unread_json["unread_items"].as_array().unwrap().len(), 0);
 
     // 2. GET /api/v1/items/{id}/reader verifies sanitization & accessibility hardening
     let reader_resp = get_authed(&app, &format!("/api/v1/items/{}/reader", item.id), &cookie).await;

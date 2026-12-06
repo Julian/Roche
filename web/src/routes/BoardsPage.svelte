@@ -1039,7 +1039,7 @@
                   {#if story.linked_feed_id}
                     <a
                       class="board-feed-pill"
-                      href={`/inbox?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
+                      href={`/?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
                       title={`In your subscribed feed: ${story.linked_feed_title ?? 'Subscribed feed'}`}
                     >
                       <FeedFavicon

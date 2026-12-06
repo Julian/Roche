@@ -59,18 +59,18 @@
   let loadController: AbortController | null = null;
 
   let returnTo = $derived.by(() => {
-    const fallback = data?.detail.in_want_to_read ? '/queue' : '/inbox';
+    const fallback = data?.detail.in_want_to_read ? '/queue' : '/';
     return safeLocalReturnTo(router.route.query.get('return_to'), fallback);
   });
 
   let backLabel = $derived.by(() => {
-    if (returnTo === '/') return 'Back to Home';
+    if (returnTo === '/' || returnTo.startsWith('/?')) return 'Back to Home';
     if (returnTo.startsWith('/boards')) return 'Back to Boards';
     if (returnTo.startsWith('/queue')) return 'Back to Queue';
     if (returnTo.startsWith('/search')) return 'Back to Search';
     if (returnTo.startsWith('/lists/starred') || returnTo.startsWith('/starred')) return 'Back to Starred';
     if (returnTo.startsWith('/lists')) return 'Back to List';
-    return 'Back to Inbox';
+    return 'Back to Home';
   });
 
   let isFinished = $derived(data?.triage_state === 'finished');
@@ -638,7 +638,7 @@
             {#if data.feed && feedLabel}
               <a
                 class="feed-meta-link"
-                href={`/inbox?status=all&feed=${encodeURIComponent(data.feed.id)}`}
+                href={`/?status=all&feed=${encodeURIComponent(data.feed.id)}`}
               >
                 <FeedFavicon
                   title={feedLabel}
@@ -960,7 +960,7 @@
         <div class="flex-row flex-center">
           {#each data.detail.tags as tag (tag.id)}
             <span class="tag-chip">
-              <a href={`/inbox?status=all&tag=${encodeURIComponent(tag.id)}`}>#{tag.name}</a>
+              <a href={`/?status=all&tag=${encodeURIComponent(tag.id)}`}>#{tag.name}</a>
               <button
                 type="button"
                 class="tag-remove-btn"
