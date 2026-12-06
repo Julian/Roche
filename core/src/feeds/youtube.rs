@@ -1,11 +1,12 @@
-use std::collections::HashMap;
-
 use anyhow::Result;
-use chrono::{DateTime, Utc};
-use quick_xml::{Reader, events::Event};
+use chrono::{DateTime, SubsecRound, Utc};
+use quick_xml::{
+    Reader,
+    events::{BytesStart, Event},
+};
 use url::Url;
 
-use super::{MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp};
+use super::MAX_PARSED_FEED_ENTRIES;
 use crate::{
     media_urls,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
@@ -30,197 +31,282 @@ pub struct YouTubeVideo {
 }
 
 #[derive(Default)]
-struct FallbackMediaEntry {
+struct RawYouTubeEntry {
+    video_id: Option<String>,
+    title: Option<String>,
+    media_title: Option<String>,
+    author: Option<String>,
     description: Option<String>,
+    summary: Option<String>,
     thumbnail_url: Option<String>,
+    published_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    is_short: bool,
 }
 
 fn is_youtube_shorts_href(href: &str) -> bool {
     href.to_ascii_lowercase().contains("/shorts/")
 }
 
+fn parse_atom_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(trimmed)
+        .or_else(|_| DateTime::parse_from_rfc2822(trimmed))
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).trunc_subsecs(0))
+}
+
+fn apply_entry_link_attrs(entry: &mut RawYouTubeEntry, tag: &BytesStart<'_>) {
+    let rel = xml_util::find_attr_ignore_ascii_case(tag, "rel");
+    let is_alternate = rel.as_deref().is_none_or(|r| r.trim().eq_ignore_ascii_case("alternate"));
+    if is_alternate
+        && let Some(href) = xml_util::find_non_empty_attr(tag, "href")
+        && is_youtube_shorts_href(&href)
+    {
+        entry.is_short = true;
+    }
+}
+
+fn apply_thumbnail_attr(entry: &mut RawYouTubeEntry, tag: &BytesStart<'_>) {
+    if entry.thumbnail_url.is_none()
+        && let Some(url) = xml_util::find_non_empty_attr(tag, "url")
+    {
+        entry.thumbnail_url = Some(url);
+    }
+}
+
+fn finalize_raw_entry(
+    raw: RawYouTubeEntry,
+    channel_author_fallback: Option<&str>,
+) -> Option<YouTubeVideo> {
+    let video_id = raw.video_id?.trim().to_owned();
+    if !media_urls::is_valid_youtube_video_id(&video_id) {
+        return None;
+    }
+
+    // Always canonicalize to https://www.youtube.com/watch?v={id} (even for Shorts)
+    // so deterministic item UUIDs match Android across peer sync.
+    let watch_url =
+        parse_public_url(&format!("https://www.youtube.com/watch?v={video_id}")).ok()?;
+    let title = raw.title.or(raw.media_title).unwrap_or_default();
+    let author = raw
+        .author
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .or_else(|| channel_author_fallback.map(ToOwned::to_owned));
+    let description = raw.description.filter(|d| !d.is_empty()).or(raw.summary).unwrap_or_default();
+    let thumbnail_url = raw
+        .thumbnail_url
+        .as_deref()
+        .and_then(|raw_thumb| resolve_and_validate_thumbnail_url(raw_thumb, Some(&watch_url)))
+        .or_else(|| media_urls::youtube_thumbnail_url(&watch_url));
+    let published_at = raw.published_at.or(raw.updated_at);
+
+    Some(YouTubeVideo {
+        watch_url,
+        title,
+        author,
+        description,
+        thumbnail_url,
+        published_at,
+        is_short: raw.is_short,
+    })
+}
+
+fn read_trimmed_text(reader: &mut Reader<&[u8]>, tag_name: &str) -> Option<String> {
+    xml_util::read_element_text(reader, tag_name).map(|s| s.trim().to_owned())
+}
+
+fn handle_entry_start_tag(
+    reader: &mut Reader<&[u8]>,
+    tag: &BytesStart<'_>,
+    entry: &mut RawYouTubeEntry,
+    in_author: &mut bool,
+) {
+    let name = tag.name();
+    let tag_name = name.as_ref();
+    match tag_name {
+        "author" => *in_author = true,
+        "name" if *in_author => {
+            if entry.author.is_none()
+                && let Some(text) = read_trimmed_text(reader, tag_name)
+                && !text.is_empty()
+            {
+                entry.author = Some(text);
+            }
+        }
+        "yt:videoId" => {
+            if let Some(vid) = read_trimmed_text(reader, tag_name)
+                && !vid.is_empty()
+            {
+                entry.video_id = Some(vid);
+            }
+        }
+        "id" if entry.video_id.is_none() => {
+            if let Some(raw_id) = read_trimmed_text(reader, tag_name)
+                && let Some(vid) = raw_id.strip_prefix("yt:video:")
+            {
+                let trimmed = vid.trim();
+                if !trimmed.is_empty() {
+                    entry.video_id = Some(trimmed.to_owned());
+                }
+            }
+        }
+        "title" if !*in_author => {
+            if let Some(text) = read_trimmed_text(reader, tag_name) {
+                entry.title = Some(text);
+            }
+        }
+        "media:title" => {
+            if let Some(text) = read_trimmed_text(reader, tag_name)
+                && !text.is_empty()
+            {
+                entry.media_title = Some(text);
+            }
+        }
+        "media:description" => {
+            if let Some(text) = read_trimmed_text(reader, tag_name) {
+                entry.description = Some(text);
+            }
+        }
+        "summary" => {
+            if let Some(text) = read_trimmed_text(reader, tag_name) {
+                entry.summary = Some(text);
+            }
+        }
+        "published" => {
+            if let Some(text) = read_trimmed_text(reader, tag_name) {
+                entry.published_at = parse_atom_timestamp(&text);
+            }
+        }
+        "updated" => {
+            if let Some(text) = read_trimmed_text(reader, tag_name) {
+                entry.updated_at = parse_atom_timestamp(&text);
+            }
+        }
+        "link" => apply_entry_link_attrs(entry, tag),
+        "media:thumbnail" => apply_thumbnail_attr(entry, tag),
+        _ => {}
+    }
+}
+
 pub struct YouTubeParser;
 
 impl YouTubeParser {
+    /// Parses a `YouTube` Atom feed directly via `quick_xml`, avoiding `feed-rs`'s panic/error on
+    /// empty `<media:description></media:description>` elements and tolerating unknown HTML
+    /// entities inside descriptions.
     pub fn parse(content: &str) -> Result<YouTubeFeed> {
-        let mut feed = feed_rs::parser::parse(content.as_bytes())?;
-        feed.entries.truncate(MAX_PARSED_FEED_ENTRIES);
+        let mut reader = Reader::from_str(content);
+        let mut saw_feed_root = false;
+        let mut in_entry = false;
+        let mut in_author = false;
+        let mut channel_title = String::new();
+        let mut raw_entries: Vec<RawYouTubeEntry> = Vec::new();
+        let mut current: Option<RawYouTubeEntry> = None;
 
-        let channel_title = feed.title.map_or_default(|t| t.content);
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(tag)) => {
+                    let name = tag.name();
+                    let tag_name = name.as_ref();
+                    if !saw_feed_root {
+                        if tag_name == "feed" || tag_name.ends_with(":feed") {
+                            saw_feed_root = true;
+                        }
+                        continue;
+                    }
+                    if in_entry {
+                        if let Some(entry) = current.as_mut() {
+                            handle_entry_start_tag(&mut reader, &tag, entry, &mut in_author);
+                        }
+                    } else {
+                        match tag_name {
+                            "entry" if raw_entries.len() < MAX_PARSED_FEED_ENTRIES => {
+                                in_entry = true;
+                                in_author = false;
+                                current = Some(RawYouTubeEntry::default());
+                            }
+                            "author" => in_author = true,
+                            "title" if !in_author && channel_title.is_empty() => {
+                                if let Some(text) = read_trimmed_text(&mut reader, tag_name) {
+                                    channel_title = text;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Event::Empty(tag)) => {
+                    let name = tag.name();
+                    let tag_name = name.as_ref();
+                    if !saw_feed_root {
+                        if tag_name == "feed" || tag_name.ends_with(":feed") {
+                            saw_feed_root = true;
+                        }
+                        continue;
+                    }
+                    if in_entry && let Some(entry) = current.as_mut() {
+                        match tag_name {
+                            "link" => apply_entry_link_attrs(entry, &tag),
+                            "media:thumbnail" => apply_thumbnail_attr(entry, &tag),
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Event::End(tag)) => match tag.name().as_ref() {
+                    "author" => in_author = false,
+                    "entry" if in_entry => {
+                        in_entry = false;
+                        in_author = false;
+                        if let Some(entry) = current.take() {
+                            raw_entries.push(entry);
+                        }
+                    }
+                    _ => {}
+                },
+                Ok(Event::Eof) => break,
+                Err(err) => {
+                    if !saw_feed_root {
+                        anyhow::bail!("Unable to parse YouTube Atom feed: {err}");
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        if !saw_feed_root {
+            anyhow::bail!("Unable to parse YouTube Atom feed: missing <feed> element");
+        }
+
         let channel_author_fallback = {
             let trimmed = channel_title.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         };
-        let fallback_media = Self::extract_all_media_fallbacks(content);
 
-        let items = feed
-            .entries
+        let items = raw_entries
             .into_iter()
-            .filter_map(|entry| {
-                let published_at = extract_entry_timestamp(&entry);
-                let video_id =
-                    entry.id.strip_prefix("yt:video:").unwrap_or(&entry.id).trim().to_string();
-                if !media_urls::is_valid_youtube_video_id(&video_id) {
-                    return None;
-                }
-
-                let is_short = entry.links.iter().any(|l| {
-                    l.rel.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("alternate"))
-                        && is_youtube_shorts_href(&l.href)
-                });
-
-                // Always canonicalize to https://www.youtube.com/watch?v={id} (even for Shorts)
-                // so deterministic item UUIDs match Android across peer sync.
-                let watch_url =
-                    parse_public_url(&format!("https://www.youtube.com/watch?v={video_id}"))
-                        .ok()?;
-                let title = entry.title.map_or_default(|t| t.content);
-
-                let author = entry
-                    .authors
-                    .iter()
-                    .find_map(|a| {
-                        let name = a.name.as_deref()?.trim();
-                        (!name.is_empty()).then(|| name.to_owned())
-                    })
-                    .or_else(|| channel_author_fallback.clone());
-
-                let mut description = entry
-                    .media
-                    .first()
-                    .and_then(|m| m.description.as_ref().map(|d| d.content.clone()))
-                    .or_else(|| entry.summary.map(|s| s.content))
-                    .unwrap_or_default();
-
-                let fallback = fallback_media.get(&video_id);
-                if description.is_empty()
-                    && let Some(desc) = fallback.and_then(|f| f.description.as_deref())
-                {
-                    desc.clone_into(&mut description);
-                }
-
-                let thumbnail_url = entry
-                    .media
-                    .iter()
-                    .flat_map(|m| m.thumbnails.iter())
-                    .find_map(|t| {
-                        resolve_and_validate_thumbnail_url(&t.image.uri, Some(&watch_url))
-                    })
-                    .or_else(|| {
-                        fallback.and_then(|f| f.thumbnail_url.as_deref()).and_then(|raw| {
-                            resolve_and_validate_thumbnail_url(raw, Some(&watch_url))
-                        })
-                    })
-                    .or_else(|| media_urls::youtube_thumbnail_url(&watch_url));
-
-                Some(YouTubeVideo {
-                    watch_url,
-                    title,
-                    author,
-                    description,
-                    thumbnail_url,
-                    published_at,
-                    is_short,
-                })
-            })
+            .filter_map(|entry| finalize_raw_entry(entry, channel_author_fallback.as_deref()))
             .collect();
 
         Ok(YouTubeFeed { channel_title, items })
     }
 
     #[cfg(test)]
-    fn extract_all_media_descriptions(xml: &str) -> HashMap<String, String> {
-        Self::extract_all_media_fallbacks(xml)
-            .into_iter()
-            .filter_map(|(vid, entry)| entry.description.map(|d| (vid, d)))
-            .collect()
-    }
-
-    fn extract_all_media_fallbacks(xml: &str) -> HashMap<String, FallbackMediaEntry> {
-        let mut reader = Reader::from_str(xml);
-        let mut map = HashMap::new();
-        let mut current_video_id = None;
-        let mut current_desc = None;
-        let mut current_thumb = None;
-        let mut seen_entries = 0usize;
-
-        loop {
-            if seen_entries >= MAX_PARSED_FEED_ENTRIES {
-                break;
-            }
-            match reader.read_event() {
-                Ok(Event::Start(tag)) => match tag.name().as_ref() {
-                    "entry" => {
-                        current_video_id = None;
-                        current_desc = None;
-                        current_thumb = None;
-                    }
-                    "yt:videoId" => {
-                        if let Some(vid) =
-                            xml_util::read_element_text(&mut reader, tag.name().as_ref())
-                        {
-                            current_video_id = Some(vid.trim().to_owned());
-                        }
-                    }
-                    "id" if current_video_id.is_none() => {
-                        if let Some(raw_id) =
-                            xml_util::read_element_text(&mut reader, tag.name().as_ref())
-                            && let Some(vid) = raw_id.trim().strip_prefix("yt:video:")
-                        {
-                            current_video_id = Some(vid.trim().to_string());
-                        }
-                    }
-                    "media:description" => {
-                        if let Some(desc) =
-                            xml_util::read_element_text(&mut reader, tag.name().as_ref())
-                        {
-                            current_desc = Some(desc.trim().to_owned());
-                        }
-                    }
-                    "media:thumbnail" if current_thumb.is_none() => {
-                        if let Some(url) = xml_util::find_attr_ignore_ascii_case(&tag, "url") {
-                            let trimmed = url.trim();
-                            if !trimmed.is_empty() {
-                                current_thumb = Some(trimmed.to_owned());
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                Ok(Event::Empty(tag)) => {
-                    if tag.name().as_ref() == "media:thumbnail"
-                        && current_thumb.is_none()
-                        && let Some(url) = xml_util::find_attr_ignore_ascii_case(&tag, "url")
-                    {
-                        let trimmed = url.trim();
-                        if !trimmed.is_empty() {
-                            current_thumb = Some(trimmed.to_owned());
-                        }
-                    }
-                }
-                Ok(Event::End(tag)) if tag.name().as_ref() == "entry" => {
-                    seen_entries += 1;
-                    if let Some(vid) = current_video_id.take()
-                        && media_urls::is_valid_youtube_video_id(&vid)
-                        && (current_desc.is_some() || current_thumb.is_some())
-                    {
-                        map.insert(
-                            vid,
-                            FallbackMediaEntry {
-                                description: current_desc.take(),
-                                thumbnail_url: current_thumb.take(),
-                            },
-                        );
-                    } else {
-                        current_desc = None;
-                        current_thumb = None;
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-        }
-        map
+    fn extract_all_media_descriptions(xml: &str) -> std::collections::HashMap<String, String> {
+        Self::parse(xml).map_or_default(|feed| {
+            feed.items
+                .into_iter()
+                .filter_map(|item| {
+                    let vid = media_urls::extract_youtube_video_id(&item.watch_url)?;
+                    (!item.description.is_empty()).then_some((vid, item.description))
+                })
+                .collect()
+        })
     }
 }
 
@@ -400,5 +486,40 @@ mod tests {
             long.thumbnail_url.as_deref(),
             Some("https://i.ytimg.com/vi/longVid4567/hqdefault.jpg")
         );
+    }
+
+    #[test]
+    fn test_parse_youtube_atom_handles_empty_media_description_and_rejects_html() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+              xmlns:media="http://search.yahoo.com/mrss/"
+              xmlns="http://www.w3.org/2005/Atom">
+         <title>Armin Ronacher</title>
+         <entry>
+          <id>yt:video:R_JSATvB4GQ</id>
+          <yt:videoId>R_JSATvB4GQ</yt:videoId>
+          <title>Armin Ronacher Live Stream</title>
+          <link rel="alternate" href="https://www.youtube.com/watch?v=R_JSATvB4GQ"/>
+          <author><name>Armin Ronacher</name></author>
+          <published>2026-10-20T20:37:13+00:00</published>
+          <media:group>
+           <media:title>Armin Ronacher Live Stream</media:title>
+           <media:thumbnail url="https://i3.ytimg.com/vi/R_JSATvB4GQ/hqdefault.jpg" width="480" height="360"/>
+           <media:description></media:description>
+          </media:group>
+         </entry>
+        </feed>"#;
+
+        let feed = YouTubeParser::parse(xml).unwrap();
+        assert_eq!(feed.channel_title, "Armin Ronacher");
+        assert_eq!(feed.items.len(), 1);
+        assert_eq!(feed.items[0].watch_url.as_str(), "https://www.youtube.com/watch?v=R_JSATvB4GQ");
+        assert_eq!(feed.items[0].description, "");
+        assert_eq!(
+            feed.items[0].thumbnail_url.as_deref(),
+            Some("https://i3.ytimg.com/vi/R_JSATvB4GQ/hqdefault.jpg")
+        );
+
+        assert!(YouTubeParser::parse("<!DOCTYPE html><html><body>Error</body></html>").is_err());
     }
 }
