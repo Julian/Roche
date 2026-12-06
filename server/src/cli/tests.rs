@@ -345,3 +345,292 @@ fn test_cli_parses_catalog_deduplicate_songs_command() {
         })
     );
 }
+
+#[test]
+fn test_cli_parses_feeds_subcommands_and_aliases() {
+    let default_list = Cli::try_parse_from(["roche", "feeds"]).unwrap();
+    assert_eq!(default_list.command, Some(Command::Feeds { action: None }));
+
+    let filtered_list = Cli::try_parse_from([
+        "roche",
+        "feed",
+        "list",
+        "--type",
+        "youtube",
+        "--active-only",
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(
+        filtered_list.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::List {
+                feed_type: Some(CliFeedType::Youtube),
+                active_only: true,
+                json: true,
+            }),
+        })
+    );
+
+    let add_cmd = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "subscribe",
+        "@3Blue1Brown",
+        "UCYO_jab_esuFRV4b17AJtAw",
+        "--include-shorts",
+        "--poll",
+    ])
+    .unwrap();
+    assert_eq!(
+        add_cmd.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Add {
+                sources: vec!["@3Blue1Brown".to_owned(), "UCYO_jab_esuFRV4b17AJtAw".to_owned()],
+                file: None,
+                feed_type: None,
+                title: None,
+                description: None,
+                include_shorts: true,
+                poll: true,
+                json: false,
+            }),
+        })
+    );
+
+    let update_cmd = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "update",
+        "3Blue1Brown",
+        "--no-include-shorts",
+        "--pause",
+        "--poll-interval",
+        "60",
+    ])
+    .unwrap();
+    assert_eq!(
+        update_cmd.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update {
+                target: "3Blue1Brown".to_owned(),
+                url: None,
+                title: None,
+                feed_type: None,
+                poll_interval: Some(60),
+                active: false,
+                pause: true,
+                include_shorts: false,
+                no_include_shorts: true,
+                poll: false,
+                json: false,
+            }),
+        })
+    );
+
+    let refresh_all = Cli::try_parse_from(["roche", "feeds", "refresh", "--all"]).unwrap();
+    assert_eq!(
+        refresh_all.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Refresh { target: None, all: true, json: false }),
+        })
+    );
+
+    let rm_cmd = Cli::try_parse_from(["roche", "feeds", "rm", "abc123"]).unwrap();
+    assert_eq!(
+        rm_cmd.command,
+        Some(Command::Feeds { action: Some(FeedCommand::Remove { target: "abc123".to_owned() }) })
+    );
+
+    assert!(Cli::try_parse_from(["roche", "feeds", "update", "x", "--active", "--pause"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "x",
+            "--include-shorts",
+            "--no-include-shorts",
+        ])
+        .is_err()
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
+    use std::collections::HashMap;
+
+    use crate::{
+        config::NetworkMode, domain::FeedType, ingest::FeedFetcher, service::RocheService,
+    };
+
+    struct StaticFetcher(HashMap<String, String>);
+
+    impl FeedFetcher for StaticFetcher {
+        fn fetch_feed(&self, url: &url::Url) -> impl Future<Output = anyhow::Result<String>> {
+            std::future::ready(
+                self.0.get(url.as_str()).cloned().ok_or_else(|| anyhow::anyhow!("not found")),
+            )
+        }
+    }
+
+    let handle_url = "https://www.youtube.com/@3Blue1Brown";
+    let feed_url_1 = "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw";
+    let feed_url_2 = "https://www.youtube.com/feeds/videos.xml?channel_id=UCHnyfMqiRRG1u-2MsSQLbXA";
+    let handle_html = r#"<!DOCTYPE html><html><head>
+        <meta property="og:image" content="https://yt3.googleusercontent.com/ytc/3b1b=s900">
+        <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+    </head><body></body></html>"#;
+    let atom_1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+            <title>3Blue1Brown</title>
+            <entry>
+                <yt:videoId>zqzk43bSdDI</yt:videoId>
+                <title>Linear Algebra</title>
+                <link rel="alternate" href="https://www.youtube.com/watch?v=zqzk43bSdDI"/>
+                <author><name>3Blue1Brown</name></author>
+                <published>2026-01-01T00:00:00Z</published>
+            </entry>
+        </feed>"#;
+    let atom_2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+            <title>Veritasium</title>
+        </feed>"#;
+
+    let fetcher = StaticFetcher(HashMap::from([
+        (handle_url.to_owned(), handle_html.to_owned()),
+        (feed_url_1.to_owned(), atom_1.to_owned()),
+        (feed_url_2.to_owned(), atom_2.to_owned()),
+    ]));
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(db.clone(), fetcher, Config::default());
+
+    // 1. Add single YouTube @handle with --poll and --title
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Add {
+            sources: vec!["@3Blue1Brown".to_owned()],
+            file: None,
+            feed_type: None,
+            title: Some("3Blue1Brown".to_owned()),
+            description: None,
+            include_shorts: false,
+            poll: true,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let listed = service.feeds().list().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].feed_type, FeedType::Youtube);
+    assert_eq!(listed[0].url.as_str(), feed_url_1);
+    assert!(!listed[0].include_shorts);
+    assert_eq!(
+        listed[0].thumbnail_url.as_deref(),
+        Some("https://yt3.googleusercontent.com/ytc/3b1b=s900")
+    );
+    assert_eq!(listed[0].unread_count, 1);
+
+    // 2. Bulk add via --file with comments, blank lines, one duplicate, and one new channel ID
+    let tmp_path =
+        std::env::temp_dir().join(format!("roche-cli-feeds-{}.txt", uuid::Uuid::new_v4()));
+    tokio::fs::write(&tmp_path, "# YouTube channels\n\n@3Blue1Brown\nUCHnyfMqiRRG1u-2MsSQLbXA\n")
+        .await
+        .unwrap();
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Add {
+            sources: Vec::new(),
+            file: Some(tmp_path.clone()),
+            feed_type: None,
+            title: None,
+            description: None,
+            include_shorts: true,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+
+    let listed = service.feeds().list().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    let veritasium = listed.iter().find(|f| f.url.as_str() == feed_url_2).unwrap();
+    assert!(veritasium.include_shorts);
+
+    // 3. Update by bare UC... channel ID to enable Shorts on 3Blue1Brown
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Update {
+            target: "UCYO_jab_esuFRV4b17AJtAw".to_owned(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: true,
+            no_include_shorts: false,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let updated_3b1b = service
+        .feeds()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.url.as_str() == feed_url_1)
+        .unwrap();
+    assert!(updated_3b1b.include_shorts);
+
+    // 4. Reject --title with multiple sources and reject offline --poll
+    let multi_title_err = feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Add {
+            sources: vec!["@a".to_owned(), "@b".to_owned()],
+            file: None,
+            feed_type: None,
+            title: Some("Nope".to_owned()),
+            description: None,
+            include_shorts: false,
+            poll: false,
+            json: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(multi_title_err.to_string().contains("--title"));
+
+    let offline_poll_err = feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Refresh { target: None, all: true, json: false },
+    )
+    .await
+    .unwrap_err();
+    assert!(offline_poll_err.to_string().contains("offline"));
+
+    // 5. Remove by title
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Online,
+        FeedCommand::Remove { target: "3Blue1Brown".to_owned() },
+    )
+    .await
+    .unwrap();
+    let remaining = service.feeds().list().await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].url.as_str(), feed_url_2);
+}

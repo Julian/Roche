@@ -1,6 +1,7 @@
 mod args;
 mod backup;
 mod catalog;
+mod feeds;
 mod format;
 mod rank;
 #[cfg(test)]
@@ -11,12 +12,13 @@ use std::path::PathBuf;
 use clap::Parser;
 
 pub use self::args::{
-    BackupCommand, BackupRunArgs, CatalogCommand, CliOverrides, Command, DeviceCommand,
-    DrawCommand, MediaEntryArgs, RankArgs,
+    BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, CliOverrides, Command,
+    DeviceCommand, DrawCommand, FeedCommand, MediaEntryArgs, RankArgs,
 };
 use self::{
     backup::run_backup_cmd,
     catalog::{run_catalog_cmd, run_diary_cmd, run_lists_cmd, run_log_entry_cmd, run_show_cmd},
+    feeds::run_feeds_cmd,
     rank::{run_draw_cmd, run_rank_cmd},
 };
 use crate::{
@@ -109,6 +111,7 @@ impl Cli {
                     Ok(())
                 }
             },
+            Some(Command::Feeds { action }) => run_feeds_cmd(&cfg, action).await,
             Some(Command::Import { file, poll }) => {
                 let imported = crate::RocheServer::import_opml_file(&cfg, &file, poll).await?;
                 println!("Imported {imported} feeds from {}", file.display());
