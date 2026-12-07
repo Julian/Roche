@@ -1032,6 +1032,8 @@ sealed interface MainAction {
 
     data object StopCastDiscovery : CastMutation
 
+    data object RestartCastDiscovery : CastMutation
+
     data class SelectCastRoute(val routeId: String) : CastMutation
 
     data object DisconnectCast : CastMutation
