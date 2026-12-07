@@ -56,7 +56,7 @@ class SmartTubeLoungeParserTest {
         val minimalJson = """{"screen":{"screenId":"scr-2","loungeToken":"tok-2"}}"""
         val fallback = SmartTubeLoungeParser.parseGetScreenResponse(minimalJson, nowMs = 5_000L)
         assertNotNull(fallback)
-        assertEquals("SmartTube TV", fallback!!.name)
+        assertEquals("Linked TV", fallback!!.name)
         assertTrue(fallback.tokenExpiresAtMs > 5_000L)
 
         assertNull(

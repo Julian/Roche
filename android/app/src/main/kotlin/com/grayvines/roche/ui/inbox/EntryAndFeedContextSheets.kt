@@ -399,7 +399,7 @@ private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
         if (isSmartTubeConnected && extractYoutubeVideoId(entry.url) != null) {
             add(
                 RocheSheetActionSpec(
-                    label = "Queue on SmartTube",
+                    label = "Queue on TV",
                     textColor = accentBlue,
                     onClick = {
                         onAction(

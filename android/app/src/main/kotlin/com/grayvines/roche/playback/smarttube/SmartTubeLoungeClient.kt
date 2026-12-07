@@ -70,10 +70,10 @@ internal class SmartTubeLoungeClient(
     ): PairedSmartTubeDevice {
         val normalized =
             SmartTubeLoungeParser.parsePairingCode(pairingCode)
-                ?: throw SmartTubeUserException("Enter a valid 12-digit SmartTube TV code")
+                ?: throw SmartTubeUserException("Enter a valid 12-digit TV code")
         val response =
             postForm(url = GET_SCREEN_URL, formParams = mapOf("pairing_code" to normalized))
-        ensureSuccessStatus(response, "Pairing failed")
+        ensureSuccessStatus(response, "TV linking failed")
         val parsed =
             SmartTubeLoungeParser.parseGetScreenResponse(response.body, nowMs = clockMs())
                 ?: throw SmartTubeUserException("TV code was rejected or expired")
@@ -124,7 +124,7 @@ internal class SmartTubeLoungeClient(
                 onTokenRefreshed?.invoke(effectiveDevice)
                 val retryBind =
                     bindFreshSessionOrNullLocked(effectiveDevice)
-                        ?: throw SmartTubeUserException("Could not reach SmartTube TV")
+                        ?: throw SmartTubeUserException("Could not reach TV")
                 LoungeCommandResult(device = effectiveDevice, bindState = retryBind.second)
             }
         }
@@ -148,7 +148,7 @@ internal class SmartTubeLoungeClient(
                 onTokenRefreshed?.invoke(effectiveDevice)
                 val retryState =
                     executeCommandOnSessionLocked(effectiveDevice, command, params)
-                        ?: throw SmartTubeUserException("SmartTube TV could not run command")
+                        ?: throw SmartTubeUserException("TV could not run command")
                 LoungeCommandResult(device = effectiveDevice, bindState = retryState)
             }
         }
@@ -164,13 +164,13 @@ internal class SmartTubeLoungeClient(
                 url = GET_TOKEN_BATCH_URL,
                 formParams = mapOf("screen_ids" to device.screenId),
             )
-        ensureSuccessStatus(response, "Could not refresh SmartTube session")
+        ensureSuccessStatus(response, "Could not refresh TV session")
         val refreshed =
             SmartTubeLoungeParser.parseLoungeTokenBatchResponse(
                 body = response.body,
                 expectedScreenId = device.screenId,
                 nowMs = clockMs(),
-            ) ?: throw SmartTubeUserException("SmartTube TV is no longer paired")
+            ) ?: throw SmartTubeUserException("TV is no longer linked")
         return device.copy(
             loungeToken = refreshed.loungeToken,
             tokenExpiresAtMs = refreshed.tokenExpiresAtMs,
@@ -209,7 +209,7 @@ internal class SmartTubeLoungeClient(
                 loungeTokenHeader = device.loungeToken,
             )
         if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) return null
-        ensureSuccessStatus(response, "SmartTube command failed")
+        ensureSuccessStatus(response, "TV command failed")
         val parsed = SmartTubeLoungeParser.parseLoungeBindChunks(response.body)
         return if (parsed.screenDisconnected) null else parsed
     }
@@ -225,7 +225,7 @@ internal class SmartTubeLoungeClient(
                 loungeTokenHeader = device.loungeToken,
             )
         if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) return null
-        ensureSuccessStatus(response, "Could not connect to SmartTube TV")
+        ensureSuccessStatus(response, "Could not connect to TV")
         val parsed = SmartTubeLoungeParser.parseLoungeBindChunks(response.body)
         val sid = parsed.sid
         val gSessionId = parsed.gSessionId

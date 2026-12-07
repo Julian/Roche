@@ -64,7 +64,7 @@ describe('SmartTubeStore', () => {
 
     expect(smartTube.activePlayback?.videoId).toBe('videoBBBBBB');
     expect(smartTube.activePlayback?.itemId).toBeNull();
-    expect(smartTube.activePlayback?.title).toBe('Playing on SmartTube');
+    expect(smartTube.activePlayback?.title).toBe('Playing on TV');
 
     // Next progress poll on Video B must NOT post to item-A
     vi.advanceTimersByTime(6_000);

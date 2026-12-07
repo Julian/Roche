@@ -73,13 +73,13 @@ fun DockedSmartTubeMiniBar(
 ) {
     val colors = LocalRocheColors.current
     val playback = smartTubeState.playback
-    val tvName = smartTubeState.connectedDevice?.name ?: "SmartTube TV"
+    val tvName = smartTubeState.connectedDevice?.name ?: "Linked TV"
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
                 .background(colors.surfaceElevated)
-                .clickable(onClickLabel = "Open SmartTube remote") {
+                .clickable(onClickLabel = "Open TV remote") {
                     onAction(MainAction.OpenSmartTubeRemote)
                 }
                 .semantics { role = Role.Button }
@@ -144,7 +144,7 @@ private fun SmartTubeMiniBarActions(
             modifier = Modifier.testTag("smarttube_mini_play_pause_btn"),
         )
         RocheIconActionButton(
-            contentDescription = "Stop SmartTube video",
+            contentDescription = "Stop TV video",
             onClick = { onAction(MainAction.SmartTubeStop) },
             outlined = false,
             modifier = Modifier.testTag("smarttube_mini_stop_btn"),
@@ -174,7 +174,7 @@ fun SmartTubeRemoteBottomSheet(
         }
     }
     val playback = smartTubeState.playback
-    val tvName = smartTubeState.connectedDevice?.name ?: "SmartTube TV"
+    val tvName = smartTubeState.connectedDevice?.name ?: "Linked TV"
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -274,7 +274,7 @@ private fun SmartTubeRemoteScrubber(
                     onAction(MainAction.SmartTubeSeekTo(playback.durationSec * frac.toDouble()))
                 }
             },
-            contentDescription = "SmartTube playback position",
+            contentDescription = "TV playback position",
             stateDescription = "$elapsedLabel of ${playback.formattedDuration}",
             modifier = Modifier.fillMaxWidth(),
         )
@@ -358,7 +358,7 @@ private fun SmartTubeRemoteVolumeRow(
                 val targetVol = (nextFrac * VOLUME_PERCENT_SCALE).roundToInt()
                 onAction(MainAction.SmartTubeSetVolume(targetVol))
             },
-            contentDescription = "SmartTube TV volume",
+            contentDescription = "TV volume",
             stateDescription = "$displayedPct percent",
             modifier = Modifier.weight(1f),
         )

@@ -32,7 +32,7 @@
     const tvName = smartTube.activeDevice?.name ?? null;
     const ccName = chromecast.isConnected ? (chromecast.deviceName ?? 'Chromecast') : null;
     if (tvName && ccName) return `Cast & TV connected: ${tvName}, ${ccName}`;
-    if (tvName) return `SmartTube TV connected: ${tvName}`;
+    if (tvName) return `TV connected: ${tvName}`;
     if (ccName) return `Chromecast connected: ${ccName}`;
     return 'Cast & TV settings';
   });

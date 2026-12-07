@@ -45,7 +45,7 @@
     e.preventDefault();
     const cleaned = pairingCode.replace(/\s+/g, '').trim();
     if (!cleaned) {
-      errorMsg = 'Enter the 12-digit TV code shown in SmartTube.';
+      errorMsg = 'Enter the 12-digit TV code shown on your TV.';
       return;
     }
     pairing = true;
@@ -55,7 +55,7 @@
       pairingCode = '';
       deviceName = '';
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to pair with SmartTube TV.';
+      errorMsg = err instanceof ApiError ? err.message : 'Unable to link TV.';
     } finally {
       pairing = false;
     }
@@ -110,12 +110,12 @@
       <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>
     {/if}
 
-    <section class="cast-section" aria-labelledby="cast-smarttube-heading">
-      <h3 id="cast-smarttube-heading" class="mt-0">SmartTube TVs</h3>
+    <section class="cast-section" aria-labelledby="cast-tv-heading">
+      <h3 id="cast-tv-heading" class="mt-0">Linked TVs</h3>
 
       {#if smartTube.devices.length === 0}
         <p class="cast-note">
-          No SmartTube TVs paired yet. Pair your TV below to cast YouTube videos directly from Roche.
+          No TVs linked yet. Enter a TV code below to cast videos directly from Roche.
         </p>
       {:else}
         <ul class="cast-device-list">
@@ -175,9 +175,9 @@
       {/if}
 
       <form class="cast-pair-form" onsubmit={handlePairSubmit}>
-        <div class="cast-pair-title">Pair SmartTube TV</div>
+        <div class="cast-pair-title">Link with TV code</div>
         <p id="cast-pair-hint" class="cast-hint">
-          In SmartTube: Settings → Remote control → Link with TV code
+          Open Settings → Link with TV code in your TV video app.
         </p>
         <div class="roche-modal-grid">
           <div class="field">
@@ -206,7 +206,7 @@
         </div>
         <div class="roche-modal-actions">
           <button type="submit" class="btn btn-primary btn-small" disabled={pairing}>
-            {pairing ? 'Pairing…' : 'Pair TV'}
+            {pairing ? 'Linking…' : 'Link TV'}
           </button>
         </div>
       </form>

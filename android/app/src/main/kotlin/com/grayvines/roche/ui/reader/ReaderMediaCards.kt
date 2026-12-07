@@ -133,7 +133,7 @@ private fun VideoHeroThumbnailSurface(
         if (externalUrl != null) {
             val desc =
                 if (canCastYoutube) {
-                    "Cast video to SmartTube: ${entry.title}"
+                    "Cast video to TV: ${entry.title}"
                 } else {
                     "Watch video: ${entry.title}"
                 }
@@ -270,14 +270,14 @@ private fun VideoHeroWatchButtons(
 ) {
     if (externalUrl == null) return
     HeaderActionButton(
-        label = if (canCastYoutube) "Cast to SmartTube" else "Watch Video ↗",
+        label = if (canCastYoutube) "Cast to TV" else "Watch Video ↗",
         style = RocheButtonStyle.PRIMARY,
         onClick = { onWatchExternal(externalUrl) },
         modifier = Modifier.testTag("reader_watch_video_btn"),
     )
     if (canCastYoutube && onQueueOnSmartTube != null) {
         HeaderActionButton(
-            label = "Queue on SmartTube",
+            label = "Queue on TV",
             style = RocheButtonStyle.SECONDARY,
             onClick = onQueueOnSmartTube,
             modifier = Modifier.testTag("reader_queue_smarttube_btn"),

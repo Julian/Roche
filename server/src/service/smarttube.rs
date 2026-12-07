@@ -13,7 +13,7 @@ use crate::{
 
 const LOUNGE_BASE_URL: &str = "https://www.youtube.com/api/lounge";
 const LOUNGE_ORIGIN: &str = "https://www.youtube.com";
-const DEFAULT_TV_NAME: &str = "SmartTube TV";
+const DEFAULT_TV_NAME: &str = "Linked TV";
 const MAX_TV_NAME_CHARS: usize = 120;
 const MAX_LOUNGE_FIELD_LEN: usize = 2048;
 const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
@@ -82,8 +82,8 @@ impl LoungeTransport for OnlineLoungeTransport {
             self.client.post_form_text_with_status(url, form, extra_headers).await.map_err(|err| {
                 let safe =
                     crate::util::url_guard::sanitize_upstream_error(&anyhow::Error::from(err));
-                tracing::warn!(error = %safe, "SmartTube Lounge HTTP request failed");
-                AppError::bad_gateway(format!("SmartTube TV request failed: {safe}"))
+                tracing::warn!(error = %safe, "TV Lounge HTTP request failed");
+                AppError::bad_gateway(format!("TV request failed: {safe}"))
             })
         })
     }
@@ -101,7 +101,7 @@ impl LoungeTransport for OfflineLoungeTransport {
         _extra_headers: &'a [(&'a str, &'a str)],
     ) -> BoxFuture<'a, Result<(u16, String), AppError>> {
         Box::pin(std::future::ready(Err(AppError::bad_gateway(
-            "SmartTube TV casting is unavailable in offline mode",
+            "TV casting is unavailable in offline mode",
         ))))
     }
 }
@@ -289,12 +289,10 @@ impl SmartTubeService<'_> {
             .await?;
 
         if matches!(status, 400 | 404) {
-            return Err(AppError::bad_request("Invalid or expired TV pairing code"));
+            return Err(AppError::bad_request("Invalid or expired TV code"));
         }
         if !(200..300).contains(&status) {
-            return Err(AppError::bad_gateway(format!(
-                "SmartTube pairing failed with HTTP {status}"
-            )));
+            return Err(AppError::bad_gateway(format!("TV linking failed with HTTP {status}")));
         }
 
         let screen = parse_screen_response(&body)?;
@@ -456,13 +454,13 @@ impl SmartTubeService<'_> {
             .await?;
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
-                "SmartTube token refresh failed with HTTP {status}"
+                "TV token refresh failed with HTTP {status}"
             )));
         }
         let tokens = parse_token_batch_response(&body)?;
         let refreshed =
             tokens.into_iter().find(|t| t.screen_id == device.screen_id).ok_or_else(|| {
-                AppError::bad_gateway("SmartTube token refresh response did not match TV screen")
+                AppError::bad_gateway("TV token refresh response did not match screen")
             })?;
 
         let now = now_utc().to_rfc3339();
@@ -495,7 +493,7 @@ impl SmartTubeService<'_> {
         }
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
-                "SmartTube availability check failed with HTTP {status}"
+                "TV availability check failed with HTTP {status}"
             )));
         }
         if parse_availability_response(&body)? {
@@ -549,14 +547,14 @@ impl SmartTubeService<'_> {
         }
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
-                "SmartTube TV bind failed with HTTP {status}"
+                "TV session bind failed with HTTP {status}"
             )));
         }
 
         let parsed = parse_lounge_chunks(&body);
         let (Some(sid), Some(gsessionid)) = (parsed.sid, parsed.gsessionid) else {
             return Err(AppError::bad_gateway(
-                "SmartTube TV bind response did not contain session IDs",
+                "TV session bind response did not contain session IDs",
             ));
         };
         let session = LoungeSession { sid, gsessionid, rid: 2, ofs: 0, client_id };
@@ -580,7 +578,7 @@ impl SmartTubeService<'_> {
                 Err(status) => {
                     *session_guard = None;
                     return Err(AppError::bad_gateway(format!(
-                        "SmartTube TV bind failed with HTTP {status}"
+                        "TV session bind failed with HTTP {status}"
                     )));
                 }
             }
@@ -616,7 +614,7 @@ impl SmartTubeService<'_> {
         }
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
-                "SmartTube TV command '{sc}' failed with HTTP {status}"
+                "TV command '{sc}' failed with HTTP {status}"
             )));
         }
 
@@ -645,7 +643,7 @@ impl SmartTubeService<'_> {
                     Err(status) => {
                         *session_guard = None;
                         return Err(AppError::bad_gateway(format!(
-                            "SmartTube TV bind failed with HTTP {status}"
+                            "TV session bind failed with HTTP {status}"
                         )));
                     }
                 }
@@ -670,13 +668,13 @@ impl SmartTubeService<'_> {
                 Err(status) => {
                     *session_guard = None;
                     return Err(AppError::bad_gateway(format!(
-                        "SmartTube TV command '{sc}' failed with HTTP {status}"
+                        "TV command '{sc}' failed with HTTP {status}"
                     )));
                 }
             }
         }
 
-        Err(AppError::bad_gateway(format!("SmartTube TV command '{sc}' failed after retry")))
+        Err(AppError::bad_gateway(format!("TV command '{sc}' failed after retry")))
     }
 
     async fn resolve_video_target(
@@ -771,7 +769,7 @@ pub fn normalize_pairing_code(raw: &str) -> Result<String, AppError> {
     let cleaned: String =
         raw.chars().filter(|ch| !ch.is_ascii_whitespace() && *ch != '-').collect();
     if !(9..=16).contains(&cleaned.len()) || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AppError::bad_request("TV pairing code must contain 9 to 16 digits"));
+        return Err(AppError::bad_request("TV code must contain 9 to 16 digits"));
     }
     Ok(cleaned)
 }
@@ -857,23 +855,23 @@ fn parse_json_f64(val: &serde_json::Value) -> Option<f64> {
 /// Parses `POST /api/lounge/pairing/get_screen` JSON response.
 pub fn parse_screen_response(body: &str) -> Result<ParsedScreen, AppError> {
     let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in SmartTube pairing response"))?;
+        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV linking response"))?;
     let Some(screen) = root.get("screen").and_then(serde_json::Value::as_object) else {
-        return Err(AppError::bad_request("Invalid or expired TV pairing code"));
+        return Err(AppError::bad_request("Invalid or expired TV code"));
     };
     let screen_id = screen
         .get("screenId")
         .and_then(serde_json::Value::as_str)
         .and_then(validate_lounge_field)
         .ok_or_else(|| {
-            AppError::bad_gateway("SmartTube pairing response missing valid screen.screenId")
+            AppError::bad_gateway("TV linking response missing valid screen.screenId")
         })?;
     let lounge_token = screen
         .get("loungeToken")
         .and_then(serde_json::Value::as_str)
         .and_then(validate_lounge_field)
         .ok_or_else(|| {
-            AppError::bad_gateway("SmartTube pairing response missing valid screen.loungeToken")
+            AppError::bad_gateway("TV linking response missing valid screen.loungeToken")
         })?;
     let name = screen.get("name").and_then(serde_json::Value::as_str).and_then(sanitize_tv_name);
     let expiration = screen.get("expiration").and_then(parse_json_i64).unwrap_or(0).max(0);
@@ -884,10 +882,11 @@ pub fn parse_screen_response(body: &str) -> Result<ParsedScreen, AppError> {
 /// Parses `POST /api/lounge/pairing/get_lounge_token_batch` JSON response.
 pub fn parse_token_batch_response(body: &str) -> Result<Vec<RefreshedScreenToken>, AppError> {
     let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in SmartTube token refresh response"))?;
-    let screens = root.get("screens").and_then(serde_json::Value::as_array).ok_or_else(|| {
-        AppError::bad_gateway("SmartTube token refresh response missing screens array")
-    })?;
+        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV token refresh response"))?;
+    let screens = root
+        .get("screens")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| AppError::bad_gateway("TV token refresh response missing screens array"))?;
 
     let mut out = Vec::with_capacity(screens.len());
     for entry in screens {
@@ -915,7 +914,7 @@ pub fn parse_token_batch_response(body: &str) -> Result<Vec<RefreshedScreenToken
 /// Parses `POST /api/lounge/pairing/get_screen_availability` JSON response.
 pub fn parse_availability_response(body: &str) -> Result<bool, AppError> {
     let root: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| AppError::bad_gateway("Invalid JSON in SmartTube availability response"))?;
+        .map_err(|_| AppError::bad_gateway("Invalid JSON in TV availability response"))?;
     if let Some(screens) = root.get("screens").and_then(serde_json::Value::as_array) {
         return Ok(screens.iter().any(|screen| {
             screen

@@ -59,7 +59,7 @@ internal class MainCastDelegate(
                 else -> Result.success(Unit)
             }
         result.onFailure { err ->
-            showStatusMessage(sanitizeSmartTubeError(err, "SmartTube command failed"))
+            showStatusMessage(sanitizeSmartTubeError(err, "TV command failed"))
         }
     }
 
@@ -67,9 +67,9 @@ internal class MainCastDelegate(
         val controller = smartTubeController ?: return
         controller
             .pair(code = code, customName = name)
-            .onSuccess { device -> showStatusMessage("Paired with ${device.name}") }
+            .onSuccess { device -> showStatusMessage("Linked ${device.name}") }
             .onFailure { err ->
-                showStatusMessage(sanitizeSmartTubeError(err, "SmartTube pairing failed"))
+                showStatusMessage(sanitizeSmartTubeError(err, "TV linking failed"))
             }
     }
 
@@ -79,7 +79,7 @@ internal class MainCastDelegate(
             .connect(deviceId)
             .onSuccess { device -> showStatusMessage("Connected to ${device.name}") }
             .onFailure { err ->
-                showStatusMessage(sanitizeSmartTubeError(err, "Could not connect to SmartTube"))
+                showStatusMessage(sanitizeSmartTubeError(err, "Could not connect to TV"))
             }
     }
 
@@ -87,9 +87,7 @@ internal class MainCastDelegate(
         val controller = smartTubeController ?: return
         val prevName = controller.state.value.connectedDevice?.name
         controller.disconnect()
-        showStatusMessage(
-            prevName?.let { "Disconnected from $it" } ?: "Disconnected from SmartTube"
-        )
+        showStatusMessage(prevName?.let { "Disconnected from $it" } ?: "Disconnected from TV")
     }
 
     private suspend fun performRemoveSmartTube(deviceId: String) {
@@ -119,9 +117,7 @@ internal class MainCastDelegate(
                     ?.castVideo(request)
                     ?.onSuccess { showStatusMessage("Casting to $tvName") }
                     ?.onFailure { err ->
-                        showStatusMessage(
-                            sanitizeSmartTubeError(err, "Could not cast video to SmartTube")
-                        )
+                        showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
                     }
             }
             is VideoTapDestination.OpenExternal -> {
@@ -134,7 +130,7 @@ internal class MainCastDelegate(
         onCloseContextSheet()
         val controller = smartTubeController
         if (controller == null || !controller.isConnected) {
-            showStatusMessage("Connect a $DEFAULT_TV_LABEL first")
+            showStatusMessage("Connect a linked TV first")
             return
         }
         val tvName = controller.state.value.connectedDevice?.name ?: DEFAULT_TV_LABEL
@@ -146,12 +142,12 @@ internal class MainCastDelegate(
                 showStatusMessage("Queued on $tvName$suffix")
             }
             .onFailure { err ->
-                showStatusMessage(sanitizeSmartTubeError(err, "Could not queue video on SmartTube"))
+                showStatusMessage(sanitizeSmartTubeError(err, "Could not queue video on TV"))
             }
     }
 
     private companion object {
         const val SNACKBAR_TITLE_LIMIT = 36
-        const val DEFAULT_TV_LABEL = "SmartTube TV"
+        const val DEFAULT_TV_LABEL = "Linked TV"
     }
 }
