@@ -156,12 +156,29 @@ internal suspend fun loadSmallCollectionRanked(
         isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
     val (memberEntries, addedAtByEntryId) = loadMembersWithAddedAt(dao, spec, hasGenerator)
     if (memberEntries.isEmpty()) return emptyList()
-    val mergeRedirects = MergeRedirectIndex.load(dao)
+    val memberIds = memberEntries.map { it.id }
     val ep =
         if (isPriorityScoped) {
-            resolveScopedEpScores(dao, spec.collectionId, mergeRedirects, epScoreCache)
+            epScoreCache?.resolveLocalFromDao(dao, spec.collectionId, persistToSqlite = true)
+                ?: run {
+                    val redirects = MergeRedirectIndex.load(dao)
+                    computeEpScoresCold(
+                        loadScopedComparisons(dao, spec.collectionId, redirects),
+                        redirects,
+                    )
+                }
+        } else if (epScoreCache != null) {
+            val scope = epScoreCache.loadGlobalScopeSnapshot(dao)
+            val scores =
+                epScoreCache.resolveScoresForTargets(
+                    snapshot = scope,
+                    targetIds = memberIds,
+                    dao = dao,
+                    persistToSqlite = true,
+                )
+            CachedEpScores(orderings = scope.orderings, scores = scores)
         } else {
-            resolveGlobalEpScores(dao, mergeRedirects, epScoreCache)
+            computeEpScoresCold(dao.getGlobalComparisons(), MergeRedirectIndex.load(dao))
         }
     return rankEntriesByOrderings(
         entries = memberEntries,
@@ -304,9 +321,7 @@ internal suspend fun resolveCollectionMemberCount(
     if (!spec.isDynamic) {
         val hasGen =
             isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-        val agg =
-            dao.getManualCollectionAggregates().firstOrNull { it.collectionId == spec.collectionId }
-        return if (hasGen) agg?.consumedCount ?: 0 else agg?.totalCount ?: 0
+        return dao.countManualCollectionMembers(spec.collectionId, consumedOnly = hasGen)
     }
     val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
     if (simpleKind != null) {
@@ -731,11 +746,10 @@ internal suspend fun resolveGlobalEpScores(
     dao: RocheDao,
     mergeRedirects: MergeRedirectIndex,
     epScoreCache: EpScoreCache?,
-): CachedEpScores {
-    val globalComparisons = dao.getGlobalComparisons()
-    return epScoreCache?.resolveGlobal(globalComparisons, mergeRedirects)
-        ?: computeEpScoresCold(globalComparisons, mergeRedirects)
-}
+    persistToSqlite: Boolean = true,
+): CachedEpScores =
+    epScoreCache?.resolveGlobalFromDao(dao, mergeRedirects, persistToSqlite)
+        ?: computeEpScoresCold(dao.getGlobalComparisons(), mergeRedirects)
 
 private fun computeRankedTierCounts(entries: List<RankedCatalogEntry>): Map<Char, Int> {
     val counts = LinkedHashMap<Char, Int>()

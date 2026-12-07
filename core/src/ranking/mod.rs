@@ -28,6 +28,7 @@ pub use self::{
 };
 pub use crate::domain::MAX_FOCUSED_ROUNDS;
 
+pub const EP_SOLVER_VERSION: u32 = 1;
 pub const PRIOR_ALPHA: f64 = 1.0;
 pub const COLD_START_VARIANCE: f64 = 1.0 / PRIOR_ALPHA;
 pub const MIN_K: usize = 2;

@@ -309,6 +309,7 @@ impl RocheServer {
         });
 
         let bg_service = roche_service.clone();
+        roche_service.spawn_ep_cache_warm_immediate();
         let app = api::ApiRoutes::router_with_service(roche_service);
 
         tracing::info!(addr = %addr, "Roche server listening");

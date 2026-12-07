@@ -10,6 +10,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 object EpRankingEngine {
+    const val EP_SOLVER_VERSION: Int = 1
     const val PRIOR_ALPHA: Double = 1.0
     const val COLD_START_VARIANCE: Double = 1.0 / PRIOR_ALPHA
     const val MIN_K: Int = 2
@@ -33,6 +34,11 @@ object EpRankingEngine {
     data class SelectedCluster(
         val orderedIds: List<String>,
         val priorityIds: List<String>,
+    )
+
+    data class EpComponent(
+        val items: List<String>,
+        val pairs: List<Pair<Int, Int>>,
     )
 
     fun tierLabel(quantile: Int): Char =
@@ -133,14 +139,10 @@ object EpRankingEngine {
         }
     }
 
-    fun inferScores(
+    fun extractEpComponents(
         itemIds: List<String>,
         orderings: List<List<List<String>>>,
-    ): Map<String, Score> {
-        val scores = LinkedHashMap<String, Score>(itemIds.size)
-        for (id in itemIds) {
-            scores[id] = Score()
-        }
+    ): List<EpComponent> {
         val rawPairs =
             if (itemIds.isEmpty() || orderings.isEmpty()) {
                 emptyList()
@@ -149,56 +151,111 @@ object EpRankingEngine {
                     .filter { ord -> ord.sumOf { it.size } <= MAX_COMPARISON_WIDTH }
                     .flatMap(::toPairs)
             }
-        if (rawPairs.isNotEmpty()) {
-            solveAllConnectedComponents(itemIds.toHashSet(), rawPairs, scores)
+        if (rawPairs.isEmpty()) return emptyList()
+        val (compItems, nodeLoc) = collectTargetComponents(itemIds, buildAdjacency(rawPairs))
+        if (compItems.isEmpty()) return emptyList()
+        val compPairs = partitionPairsByComponent(rawPairs, nodeLoc, compItems.size)
+        return compItems.indices.mapNotNull { idx ->
+            val pairs = compPairs[idx]
+            if (pairs.isEmpty()) null else EpComponent(items = compItems[idx], pairs = pairs)
+        }
+    }
+
+    private fun collectTargetComponents(
+        itemIds: List<String>,
+        adj: Map<String, List<String>>,
+    ): Pair<List<List<String>>, Map<String, Long>> {
+        val visited = HashSet<String>()
+        val compItems = ArrayList<List<String>>()
+        val nodeLoc = HashMap<String, Long>()
+        for (seed in itemIds.toHashSet().sorted()) {
+            if (seed !in visited && seed in adj) {
+                val comp = collectConnectedComponent(seed, adj, visited)
+                val compIdx = compItems.size
+                comp.forEachIndexed { localIdx, id ->
+                    nodeLoc[id] = compIdx.toLong() shl 32 or (localIdx.toLong() and 0xFFFF_FFFFL)
+                }
+                compItems.add(comp)
+            }
+        }
+        return compItems to nodeLoc
+    }
+
+    private fun partitionPairsByComponent(
+        rawPairs: List<Pair<String, String>>,
+        nodeLoc: Map<String, Long>,
+        compCount: Int,
+    ): List<List<Pair<Int, Int>>> {
+        val compPairs = List(compCount) { ArrayList<Pair<Int, Int>>() }
+        for ((w, l) in rawPairs) {
+            val wLoc = nodeLoc[w]
+            val lLoc = nodeLoc[l]
+            if (wLoc != null && lLoc != null) {
+                appendIfSameComponent(compPairs, wLoc, lLoc)
+            }
+        }
+        return compPairs
+    }
+
+    private fun appendIfSameComponent(
+        compPairs: List<MutableList<Pair<Int, Int>>>,
+        wLoc: Long,
+        lLoc: Long,
+    ) {
+        val wComp = (wLoc ushr 32).toInt()
+        val lComp = (lLoc ushr 32).toInt()
+        val wIdx = wLoc.toInt()
+        val lIdx = lLoc.toInt()
+        if (wComp == lComp && wIdx != lIdx) {
+            compPairs[wComp].add(wIdx to lIdx)
+        }
+    }
+
+    fun solveEpComponent(component: EpComponent): List<Score>? {
+        val n = component.items.size
+        val invalid =
+            n == 0 ||
+                component.pairs.isEmpty() ||
+                component.pairs.any { (a, b) -> a == b || a < 0 || b < 0 || a >= n || b >= n }
+        if (invalid) return null
+        val solved =
+            EpGaussianMath.epPairwiseComponent(n, component.pairs, PRIOR_ALPHA, DEFAULT_MAX_ITER)
+                ?: return null
+        val (means, variances) = solved
+        return List(n) { i ->
+            val cleanMean = if (abs(means[i]) < ZERO_MEAN_SNAP) 0.0 else means[i]
+            Score(mean = cleanMean, variance = variances[i])
+        }
+    }
+
+    fun inferScores(
+        itemIds: List<String>,
+        orderings: List<List<List<String>>>,
+    ): Map<String, Score> {
+        val scores = LinkedHashMap<String, Score>(itemIds.size)
+        for (id in itemIds) {
+            scores[id] = Score()
+        }
+        val targetSet = itemIds.toHashSet()
+        for (component in extractEpComponents(itemIds, orderings)) {
+            val solved = solveEpComponent(component) ?: continue
+            for (i in component.items.indices) {
+                val id = component.items[i]
+                if (id in targetSet) {
+                    scores[id] = solved[i]
+                }
+            }
         }
         return scores
     }
 
-    private fun solveAllConnectedComponents(
-        targetSet: Set<String>,
-        rawPairs: List<Pair<String, String>>,
-        scores: MutableMap<String, Score>,
-    ) {
+    private fun buildAdjacency(rawPairs: List<Pair<String, String>>): Map<String, List<String>> {
         val adj = HashMap<String, MutableList<String>>()
         for ((w, l) in rawPairs) {
             adj.getOrPut(w) { ArrayList() }.add(l)
             adj.getOrPut(l) { ArrayList() }.add(w)
         }
-        val visited = HashSet<String>()
-        for (seed in targetSet.sorted()) {
-            if (seed !in visited && seed in adj) {
-                val comp = collectConnectedComponent(seed, adj, visited)
-                solveSingleComponent(comp, rawPairs, targetSet, scores)
-            }
-        }
-    }
-
-    private fun solveSingleComponent(
-        comp: List<String>,
-        rawPairs: List<Pair<String, String>>,
-        targetSet: Set<String>,
-        scores: MutableMap<String, Score>,
-    ) {
-        val idxMap = HashMap<String, Int>(comp.size)
-        comp.forEachIndexed { idx, id -> idxMap[id] = idx }
-        val compPairs = rawPairs.mapNotNull { (w, l) ->
-            val wi = idxMap[w]
-            val li = idxMap[l]
-            if (wi != null && li != null && wi != li) wi to li else null
-        }
-        if (compPairs.isEmpty()) return
-        val solved =
-            EpGaussianMath.epPairwiseComponent(comp.size, compPairs, PRIOR_ALPHA, DEFAULT_MAX_ITER)
-                ?: return
-        val (means, variances) = solved
-        for (i in comp.indices) {
-            val id = comp[i]
-            if (id in targetSet) {
-                val cleanMean = if (abs(means[i]) < ZERO_MEAN_SNAP) 0.0 else means[i]
-                scores[id] = Score(mean = cleanMean, variance = variances[i])
-            }
-        }
+        return adj
     }
 
     private fun collectConnectedComponent(

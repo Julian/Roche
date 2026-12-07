@@ -2,141 +2,63 @@
 
 package com.grayvines.roche.ranking
 
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.floor
-import kotlin.math.ln
 import kotlin.math.min
-import kotlin.math.sqrt
 
 internal object EpGaussianMath {
     private const val THRESHOLD: Double = 1e-6
-    internal val SQRT2: Double = sqrt(2.0)
-    private const val SQRT_2_OVER_PI: Double = 0.7978845608028654
-    private const val SQRT_2PI: Double = 2.5066282746310002
-    private val LN_2: Double = ln(2.0)
+    internal val SQRT2: Double = EpMomentMath.SQRT2
 
-    private val LOG_PHI_CS =
-        doubleArrayOf(
-            0.00048204,
-            -0.00142906,
-            0.0013200243174,
-            0.0009461589032,
-            -0.0045563339802,
-            0.00556964649138,
-            0.00125993961762116,
-            -0.01621575378835404,
-            0.02629651521057465,
-            -0.001829764677455021,
-            2.0 * (1.0 - PI / 3.0),
-            (4.0 - PI) / 3.0,
-            1.0,
-            1.0,
-        )
-
-    private val LOG_PHI_RS =
-        doubleArrayOf(
-            1.275366644729966,
-            5.019049726784267,
-            6.16020985310963,
-            7.409740605964742,
-            2.978865626393993,
-        )
-
-    private val LOG_PHI_QS =
-        doubleArrayOf(
-            2.260528520767327,
-            9.396034016235054,
-            12.048951927855129,
-            17.081440747466004,
-            9.608965327192788,
-            3.369075206982753,
-        )
-
-    private val LOGIT_LAMBDAS =
-        doubleArrayOf(
-            SQRT2 * 0.44,
-            SQRT2 * 0.41,
-            SQRT2 * 0.40,
-            SQRT2 * 0.39,
-            SQRT2 * 0.36,
-        )
-
-    private val LOGIT_CS =
-        doubleArrayOf(
-            1.146480988574439e2,
-            -1.508871030070582e3,
-            2.676085036831241e3,
-            -1.356294962039222e3,
-            7.54328564211185e1,
-        )
-
-    private val ERFC_A =
-        doubleArrayOf(
-            3.1611237438705656,
-            1.1386415415105016e2,
-            3.77485237685302e2,
-            3.2093775891384695e3,
-            1.8577770618460315e-1,
-        )
-
-    private val ERFC_B =
-        doubleArrayOf(
-            2.360129095234412e1,
-            2.4402463793444417e2,
-            1.2826165260773723e3,
-            2.844236833439171e3,
-        )
-
-    private val ERFC_C =
-        doubleArrayOf(
-            5.641884969886701e-1,
-            8.883149794388376,
-            6.611919063714163e1,
-            2.986351381974001e2,
-            8.81952221241769e2,
-            1.7120476126340706e3,
-            2.0510783778260715e3,
-            1.2303393547979972e3,
-            2.1531153547440385e-8,
-        )
-
-    private val ERFC_D =
-        doubleArrayOf(
-            1.5744926110709835e1,
-            1.176939508913125e2,
-            5.371811018620099e2,
-            1.6213895745666902e3,
-            3.2907992357334596e3,
-            4.362619090143247e3,
-            3.4393676741437216e3,
-            1.2303393548037494e3,
-        )
-
-    private val ERFC_P =
-        doubleArrayOf(
-            3.0532663496123234e-1,
-            3.6034489994980444e-1,
-            1.2578172611122925e-1,
-            1.608378514874228e-2,
-            6.587491615298378e-4,
-            1.6315387137302098e-2,
-        )
-
-    private val ERFC_Q =
-        doubleArrayOf(
-            2.568520192289822,
-            1.8729528499234605,
-            5.279051029514284e-1,
-            6.051834131244132e-2,
-            2.335204976268692e-3,
-        )
-
-    private class EpBuffers(nItems: Int, m: Int, alpha: Double) {
-        val nItems: Int = nItems
+    private class ParallelEpBuffers(
+        val nItems: Int,
+        pairs: List<Pair<Int, Int>>,
+        alpha: Double,
+    ) {
+        val pairA = IntArray(pairs.size)
+        val pairB = IntArray(pairs.size)
+        val pairEdgeIdx = IntArray(pairs.size)
+        val edgeLo: IntArray
+        val edgeHi: IntArray
         val mean = DoubleArray(nItems)
-        var cov =
+        val prevMean = DoubleArray(nItems)
+        val diagCov = DoubleArray(nItems) { 1.0 / alpha }
+        val prevDiagCov = DoubleArray(nItems) { 1.0 / alpha }
+        val edgeCov: DoubleArray
+        val tau = DoubleArray(pairs.size)
+        val nu = DoubleArray(pairs.size)
+        val xs = DoubleArray(nItems)
+        val workspace = EpCholeskyWorkspace(nItems)
+        val scratch = EpMomentScratch()
+
+        init {
+            val edgeLookup = HashMap<Long, Int>(pairs.size)
+            val loList = ArrayList<Int>()
+            val hiList = ArrayList<Int>()
+            for (i in pairs.indices) {
+                val (a, b) = pairs[i]
+                pairA[i] = a
+                pairB[i] = b
+                val lo = min(a, b)
+                val hi = if (a <= b) b else a
+                val edgeKey = lo.toLong() shl 32 or (hi.toLong() and 0xFFFF_FFFFL)
+                val edgeIdx =
+                    edgeLookup.getOrPut(edgeKey) {
+                        val next = loList.size
+                        loList.add(lo)
+                        hiList.add(hi)
+                        next
+                    }
+                pairEdgeIdx[i] = edgeIdx
+            }
+            edgeLo = loList.toIntArray()
+            edgeHi = hiList.toIntArray()
+            edgeCov = DoubleArray(edgeLo.size)
+        }
+    }
+
+    private class SequentialEpBuffers(val nItems: Int, m: Int, alpha: Double) {
+        val mean = DoubleArray(nItems)
+        val cov =
             DoubleArray(nItems * nItems).also { arr ->
                 for (i in 0 until nItems) arr[i * nItems + i] = 1.0 / alpha
             }
@@ -145,18 +67,211 @@ internal object EpGaussianMath {
         val prec = DoubleArray(nItems * nItems)
         val xs = DoubleArray(nItems)
         val diffCol = DoubleArray(nItems)
+        val workspace = EpCholeskyWorkspace(nItems)
+        val scratch = EpMomentScratch()
     }
 
     private val MACHINE_EPSILON: Double = Math.ulp(1.0)
-    private const val ASYMPTOTIC_TAIL_SHORT_CIRCUIT: Double = 1e-15
+    private const val OSCILLATION_RATIO: Double = 0.99
+    private const val DAMPING_DECAY: Double = 0.7
+    private const val MIN_DAMPING: Double = 0.2
+    private const val MAX_FLOOR_STAGNATION: Int = 6
 
     fun epPairwiseComponent(
         nItems: Int,
         pairs: List<Pair<Int, Int>>,
         alpha: Double,
         maxIter: Int,
+    ): Pair<DoubleArray, DoubleArray>? =
+        epPairwiseComponentParallel(nItems, pairs, alpha, maxIter)
+            ?: epPairwiseComponentSequential(nItems, pairs, alpha, maxIter)
+
+    /**
+     * Synchronous (parallel-site) EP: evaluates all M pairs in O(M) against the current joint
+     * Gaussian and refreshes (diagCov, edgeCov, mean) once per sweep via [EpCholeskyWorkspace],
+     * evaluating covariances only on diagonals and unique undirected edges. Uses adaptive damping
+     * on oscillation and bails out early to sequential EP if stalled at the damping floor.
+     */
+    private class ParallelDampingTracker {
+        var damping: Double = 1.0
+        var prevResidual: Double = Double.POSITIVE_INFINITY
+        var stagnantAtFloor: Int = 0
+
+        fun updateAndShouldAbort(iter: Int, residual: Double): Boolean {
+            val oscillating = iter > 0 && residual > prevResidual * OSCILLATION_RATIO
+            prevResidual = residual
+            return if (oscillating && damping <= MIN_DAMPING) {
+                stagnantAtFloor += 1
+                stagnantAtFloor >= MAX_FLOOR_STAGNATION
+            } else {
+                if (oscillating) {
+                    damping = (damping * DAMPING_DECAY).coerceAtLeast(MIN_DAMPING)
+                }
+                stagnantAtFloor = 0
+                false
+            }
+        }
+    }
+
+    internal fun epPairwiseComponentParallel(
+        nItems: Int,
+        pairs: List<Pair<Int, Int>>,
+        alpha: Double,
+        maxIter: Int,
     ): Pair<DoubleArray, DoubleArray>? {
-        val state = EpBuffers(nItems, pairs.size, alpha)
+        val state = ParallelEpBuffers(nItems, pairs, alpha)
+        val tracker = ParallelDampingTracker()
+        var iter = 0
+        var aborted = false
+        var result: Pair<DoubleArray, DoubleArray>? = null
+        while (iter < maxIter && result == null && !aborted) {
+            val residual = runParallelEpSweep(state, alpha, tracker.damping)
+            if (residual == null || !refreshParallelPosterior(state)) {
+                aborted = true
+            } else if (isParallelConverged(state, residual)) {
+                val ok = state.diagCov.all { it >= 0.0 }
+                result = if (ok) state.mean to state.diagCov else null
+                aborted = !ok
+            } else {
+                state.workspace.writeEdgeCovs(state.edgeLo, state.edgeHi, state.edgeCov)
+                aborted = tracker.updateAndShouldAbort(iter, residual)
+            }
+            iter += 1
+        }
+        return result
+    }
+
+    private fun refreshParallelPosterior(state: ParallelEpBuffers): Boolean {
+        state.mean.copyInto(state.prevMean)
+        state.diagCov.copyInto(state.prevDiagCov)
+        if (!state.workspace.factorSolveAndInvertL(state.xs, state.mean)) return false
+        state.workspace.writeDiagCov(state.diagCov)
+        return true
+    }
+
+    private fun isParallelConverged(state: ParallelEpBuffers, residual: Double): Boolean {
+        val meanDelta = maxFiniteVecDelta(state.mean, state.prevMean) ?: return false
+        val varDelta = maxFiniteVecDelta(state.diagCov, state.prevDiagCov) ?: return false
+        return residual <= THRESHOLD && meanDelta <= THRESHOLD && varDelta <= THRESHOLD
+    }
+
+    private fun runParallelEpSweep(
+        state: ParallelEpBuffers,
+        alpha: Double,
+        damping: Double,
+    ): Double? {
+        val n = state.nItems
+        val sys = state.workspace.sys
+        sys.fill(0.0)
+        for (d in 0 until n) {
+            sys[d * n + d] = alpha
+        }
+        state.xs.fill(0.0)
+
+        var maxResidual = 0.0
+        var valid = true
+        for (i in state.pairA.indices) {
+            val residual = updateParallelSite(state, i, damping)
+            if (residual == null) {
+                valid = false
+                break
+            }
+            if (residual > maxResidual) maxResidual = residual
+        }
+        return if (valid) maxResidual else null
+    }
+
+    @Suppress("LongParameterList")
+    private fun computeSiteMomentsInto(
+        fVar: Double,
+        fMean: Double,
+        tauCur: Double,
+        nuCur: Double,
+        scratch: EpMomentScratch,
+    ): Boolean {
+        if (fVar <= 0.0 || !fVar.isFinite()) return false
+        val tauTot = 1.0 / fVar
+        val nuTot = tauTot * fMean
+        val tauCav = tauTot - tauCur
+        if (tauCav <= 0.0 || !tauCav.isFinite()) return false
+        val nuCav = nuTot - nuCur
+        val covCav = 1.0 / tauCav
+        EpMomentMath.matchMomentsLogitInto(covCav * nuCav, covCav, scratch)
+        val dlogpart = scratch.dlogpart
+        val d2logpart = scratch.d2logpart
+        val denom = 1.0 + d2logpart / tauCav
+        val valid =
+            dlogpart.isFinite() &&
+                d2logpart.isFinite() &&
+                denom.isFinite() &&
+                abs(denom) > MACHINE_EPSILON
+        val tHat = if (valid) -d2logpart / denom else Double.NaN
+        val nHat = if (valid) (dlogpart - nuCav / tauCav * d2logpart) / denom else Double.NaN
+        scratch.siteFVar = fVar
+        scratch.siteFMean = fMean
+        scratch.siteTHat = tHat
+        scratch.siteNHat = nHat
+        return tHat.isFinite() && nHat.isFinite()
+    }
+
+    private fun updateParallelSite(
+        state: ParallelEpBuffers,
+        index: Int,
+        damping: Double,
+    ): Double? {
+        val a = state.pairA[index]
+        val b = state.pairB[index]
+        val fVar =
+            state.diagCov[a] + state.diagCov[b] - 2.0 * state.edgeCov[state.pairEdgeIdx[index]]
+        val fMean = state.mean[a] - state.mean[b]
+        val scratch = state.scratch
+        if (!computeSiteMomentsInto(fVar, fMean, state.tau[index], state.nu[index], scratch)) {
+            return null
+        }
+        val resT = abs(scratch.siteTHat - state.tau[index])
+        val resN = abs(scratch.siteNHat - state.nu[index])
+        val nextT = dampValue(state.tau[index], scratch.siteTHat, damping)
+        val nextN = dampValue(state.nu[index], scratch.siteNHat, damping)
+        return if (allFinite(resT, resN, nextT, nextN)) {
+            accumulateParallelSite(state, index, a, b, nextT, nextN)
+            if (resT >= resN) resT else resN
+        } else {
+            null
+        }
+    }
+
+    private fun dampValue(current: Double, target: Double, damping: Double): Double =
+        if (damping >= 1.0) target else (1.0 - damping) * current + damping * target
+
+    @Suppress("LongParameterList")
+    private fun accumulateParallelSite(
+        state: ParallelEpBuffers,
+        index: Int,
+        a: Int,
+        b: Int,
+        nextT: Double,
+        nextN: Double,
+    ) {
+        val n = state.nItems
+        val lo = min(a, b)
+        val hi = if (a <= b) b else a
+        state.tau[index] = nextT
+        state.nu[index] = nextN
+        val sys = state.workspace.sys
+        sys[a * n + a] += nextT
+        sys[b * n + b] += nextT
+        sys[hi * n + lo] -= nextT
+        state.xs[a] += nextN
+        state.xs[b] -= nextN
+    }
+
+    internal fun epPairwiseComponentSequential(
+        nItems: Int,
+        pairs: List<Pair<Int, Int>>,
+        alpha: Double,
+        maxIter: Int,
+    ): Pair<DoubleArray, DoubleArray>? {
+        val state = SequentialEpBuffers(nItems, pairs.size, alpha)
         var result: Pair<DoubleArray, DoubleArray>? = null
         var aborted = false
         var iter = 0
@@ -175,22 +290,30 @@ internal object EpGaussianMath {
     }
 
     private fun runSingleEpIteration(
-        state: EpBuffers,
+        state: SequentialEpBuffers,
         pairs: List<Pair<Int, Int>>,
         nItems: Int,
         alpha: Double,
     ): Double? {
         val tauOld = state.tau.copyOf()
         val nuOld = state.nu.copyOf()
-        if (!runEpSweep(state, pairs, tauOld, nuOld)) return null
-        val nextCov = invertSystemMatrix(state.prec, nItems, alpha) ?: return null
-        state.cov = nextCov
-        matVecMul(state.cov, state.xs, state.mean, nItems)
-        return maxFiniteSiteDelta(state.tau, tauOld, state.nu, nuOld)
+        val swept = runEpSweep(state, pairs, tauOld, nuOld)
+        val factored =
+            if (swept) {
+                val sys = state.workspace.sys
+                state.prec.copyInto(sys)
+                for (d in 0 until nItems) {
+                    sys[d * nItems + d] += alpha
+                }
+                state.workspace.factorInvertAndSolve(state.cov, state.xs, state.mean)
+            } else {
+                false
+            }
+        return if (factored) maxFiniteSiteDelta(state.tau, tauOld, state.nu, nuOld) else null
     }
 
     private fun extractValidPosterior(
-        state: EpBuffers,
+        state: SequentialEpBuffers,
         nItems: Int,
     ): Pair<DoubleArray, DoubleArray>? {
         val variances = DoubleArray(nItems) { k -> state.cov[k * nItems + k] }
@@ -199,47 +322,40 @@ internal object EpGaussianMath {
     }
 
     private fun runEpSweep(
-        state: EpBuffers,
+        state: SequentialEpBuffers,
         pairs: List<Pair<Int, Int>>,
         tauOld: DoubleArray,
         nuOld: DoubleArray,
     ): Boolean = pairs.indices.all { i -> updateSingleFactor(state, i, pairs[i], tauOld, nuOld) }
 
     private fun updateSingleFactor(
-        state: EpBuffers,
+        state: SequentialEpBuffers,
         index: Int,
         pair: Pair<Int, Int>,
         tauOld: DoubleArray,
         nuOld: DoubleArray,
     ): Boolean {
-        val n = state.nItems
         val (a, b) = pair
-        val fVar = state.cov[a * n + a] + state.cov[b * n + b] - 2.0 * state.cov[a * n + b]
-        val tauCav = if (fVar > 0.0 && fVar.isFinite()) 1.0 / fVar - state.tau[index] else -1.0
-        if (tauCav <= 0.0 || !tauCav.isFinite()) return false
+        val n = state.nItems
+        val lo = min(a, b)
+        val hi = if (a <= b) b else a
+        val fVar = state.cov[a * n + a] + state.cov[b * n + b] - 2.0 * state.cov[lo * n + hi]
         val fMean = state.mean[a] - state.mean[b]
-        val nuCav = fMean / fVar - state.nu[index]
-        val covCav = 1.0 / tauCav
-        val (_, dlogpart, d2logpart) = matchMomentsLogit(covCav * nuCav, covCav)
-        val denom = 1.0 + d2logpart / tauCav
-        val validMoments =
-            dlogpart.isFinite() &&
-                d2logpart.isFinite() &&
-                denom.isFinite() &&
-                abs(denom) > MACHINE_EPSILON
-        val nextTau = if (validMoments) -d2logpart / denom else Double.NaN
-        val nextNu =
-            if (validMoments) (dlogpart - nuCav / tauCav * d2logpart) / denom else Double.NaN
-        val deltaTau = nextTau - tauOld[index]
-        val deltaNu = nextNu - nuOld[index]
-        return if (allFinite(nextTau, nextNu, deltaTau, deltaNu)) {
-            state.tau[index] = nextTau
-            state.nu[index] = nextNu
+        val scratch = state.scratch
+        if (!computeSiteMomentsInto(fVar, fMean, state.tau[index], state.nu[index], scratch)) {
+            return false
+        }
+        val deltaTau = scratch.siteTHat - tauOld[index]
+        val deltaNu = scratch.siteNHat - nuOld[index]
+        return if (deltaTau.isFinite() && deltaNu.isFinite()) {
+            state.tau[index] = scratch.siteTHat
+            state.nu[index] = scratch.siteNHat
             applyFactorDelta(
                 state = state,
                 a = a,
                 b = b,
-                fVar = fVar,
+                fVar = scratch.siteFVar,
+                fMean = scratch.siteFMean,
                 deltaTau = deltaTau,
                 deltaNu = deltaNu,
             )
@@ -253,10 +369,11 @@ internal object EpGaussianMath {
 
     @Suppress("LongParameterList")
     private fun applyFactorDelta(
-        state: EpBuffers,
+        state: SequentialEpBuffers,
         a: Int,
         b: Int,
         fVar: Double,
+        fMean: Double,
         deltaTau: Double,
         deltaNu: Double,
     ): Boolean {
@@ -267,44 +384,86 @@ internal object EpGaussianMath {
         state.prec[b * n + b] += deltaTau
         state.xs[a] += deltaNu
         state.xs[b] -= deltaNu
-        if (abs(deltaTau) > 0.0) {
-            val scaleDenom = 1.0 / deltaTau + fVar
-            if (!scaleDenom.isFinite() || abs(scaleDenom) <= MACHINE_EPSILON) return false
-            rankOneUpdate(state.cov, state.diffCol, a, b, n, -1.0 / scaleDenom)
+        if (abs(deltaTau) == 0.0 && abs(deltaNu) == 0.0) return true
+        computeDiffColUpper(state.cov, state.diffCol, a, b, n)
+        val scale = applyRankOneScale(state, fVar, deltaTau)
+        val ok = scale != null
+        if (scale != null) {
+            val meanStep = if (scale == 0.0) deltaNu else deltaNu + scale * (fMean + deltaNu * fVar)
+            for (k in 0 until n) {
+                state.mean[k] += meanStep * state.diffCol[k]
+            }
         }
-        matVecMul(state.cov, state.xs, state.mean, n)
-        return true
+        return ok
     }
 
-    private fun invertSystemMatrix(prec: DoubleArray, nItems: Int, alpha: Double): DoubleArray? {
-        val sysMat = prec.copyOf()
-        for (d in 0 until nItems) {
-            sysMat[d * nItems + d] += alpha
-        }
-        val low = choleskyDecompose(sysMat, nItems) ?: return null
-        val invLow = invertLowerTriangular(low, nItems)
-        return multiplyUpperByLower(invLow, nItems)
+    private fun applyRankOneScale(
+        state: SequentialEpBuffers,
+        fVar: Double,
+        deltaTau: Double,
+    ): Double? {
+        if (abs(deltaTau) == 0.0) return 0.0
+        val denom = 1.0 + deltaTau * fVar
+        if (!denom.isFinite() || denom <= MACHINE_EPSILON) return null
+        val scale = -deltaTau / denom
+        rankOneUpdateUpper(state.cov, state.diffCol, state.nItems, scale)
+        return scale
     }
 
-    @Suppress("LongParameterList")
-    private fun rankOneUpdate(
+    private fun computeDiffColUpper(
         cov: DoubleArray,
         diffCol: DoubleArray,
         a: Int,
         b: Int,
         nItems: Int,
+    ) {
+        for (k in 0 until a) {
+            diffCol[k] = cov[k * nItems + a]
+        }
+        val aOff = a * nItems
+        for (k in a until nItems) {
+            diffCol[k] = cov[aOff + k]
+        }
+        for (k in 0 until b) {
+            diffCol[k] -= cov[k * nItems + b]
+        }
+        val bOff = b * nItems
+        for (k in b until nItems) {
+            diffCol[k] -= cov[bOff + k]
+        }
+    }
+
+    private fun rankOneUpdateUpper(
+        cov: DoubleArray,
+        diffCol: DoubleArray,
+        nItems: Int,
         scale: Double,
     ) {
-        for (k in 0 until nItems) {
-            diffCol[k] = cov[a * nItems + k] - cov[b * nItems + k]
-        }
         for (r in 0 until nItems) {
-            val sr = scale * diffCol[r]
+            val dr = diffCol[r]
+            if (dr == 0.0) continue
+            val sr = scale * dr
             val rowOffset = r * nItems
-            for (c in 0 until nItems) {
+            for (c in r until nItems) {
                 cov[rowOffset + c] += sr * diffCol[c]
             }
         }
+    }
+
+    private fun maxFiniteVecDelta(cur: DoubleArray, prev: DoubleArray): Double? {
+        var maxDiff = 0.0
+        var valid = true
+        for (i in cur.indices) {
+            val c = cur[i]
+            val p = prev[i]
+            val diff = abs(c - p)
+            if (!c.isFinite() || !p.isFinite() || !diff.isFinite()) {
+                valid = false
+                break
+            }
+            if (diff > maxDiff) maxDiff = diff
+        }
+        return if (valid) maxDiff else null
     }
 
     internal fun maxFiniteSiteDelta(
@@ -329,240 +488,8 @@ internal object EpGaussianMath {
         return if (valid) maxDiff else null
     }
 
-    private fun matVecMul(mat: DoubleArray, vecX: DoubleArray, out: DoubleArray, n: Int) {
-        for (r in 0 until n) {
-            val rowStart = r * n
-            var sum = 0.0
-            for (c in 0 until n) {
-                sum += mat[rowStart + c] * vecX[c]
-            }
-            out[r] = sum
-        }
-    }
+    fun matchMomentsLogit(meanCav: Double, covCav: Double): Triple<Double, Double, Double> =
+        EpMomentMath.matchMomentsLogit(meanCav, covCav)
 
-    private fun choleskyDecompose(mat: DoubleArray, n: Int): DoubleArray? {
-        val low = DoubleArray(n * n)
-        for (i in 0 until n) {
-            if (!computeCholeskyRow(mat, low, n, i)) return null
-        }
-        return low
-    }
-
-    private fun computeCholeskyRow(mat: DoubleArray, low: DoubleArray, n: Int, i: Int): Boolean {
-        for (j in 0..i) {
-            var sum = mat[i * n + j]
-            for (k in 0 until j) {
-                sum -= low[i * n + k] * low[j * n + k]
-            }
-            if (i == j) {
-                if (sum <= 0.0 || !sum.isFinite()) return false
-                low[i * n + i] = sqrt(sum)
-            } else {
-                low[i * n + j] = sum / low[j * n + j]
-            }
-        }
-        return true
-    }
-
-    private fun invertLowerTriangular(low: DoubleArray, n: Int): DoubleArray {
-        val invLow = DoubleArray(n * n)
-        for (col in 0 until n) {
-            invLow[col * n + col] = 1.0 / low[col * n + col]
-            for (row in col + 1 until n) {
-                var sum = 0.0
-                for (k in col until row) {
-                    sum += low[row * n + k] * invLow[k * n + col]
-                }
-                invLow[row * n + col] = -sum / low[row * n + row]
-            }
-        }
-        return invLow
-    }
-
-    private fun multiplyUpperByLower(invLow: DoubleArray, n: Int): DoubleArray {
-        val out = DoubleArray(n * n)
-        for (i in 0 until n) {
-            for (j in i until n) {
-                var sum = 0.0
-                for (k in j until n) {
-                    sum += invLow[k * n + i] * invLow[k * n + j]
-                }
-                out[i * n + j] = sum
-                out[j * n + i] = sum
-            }
-        }
-        return out
-    }
-
-    private fun logPhi(z: Double): Pair<Double, Double> =
-        when {
-            z * z < 0.0492 -> {
-                val coef = -z / SQRT_2PI
-                var acc = 0.0
-                for (c in LOG_PHI_CS) {
-                    acc = coef * (c + acc)
-                }
-                val res = -2.0 * acc - LN_2
-                val dres = exp(-z * z / 2.0 - res) / SQRT_2PI
-                res to dres
-            }
-            z < -11.3137 -> {
-                var num = 0.5641895835477551
-                for (r in LOG_PHI_RS) {
-                    num = -z * num / SQRT2 + r
-                }
-                var den = 1.0
-                for (q in LOG_PHI_QS) {
-                    den = -z * den / SQRT2 + q
-                }
-                val res = ln(num / (2.0 * den)) - z * z / 2.0
-                val dres = abs(den / num) * SQRT_2_OVER_PI
-                res to dres
-            }
-            else -> {
-                val cdf = 0.5 * codyErfc(-z / SQRT2)
-                val res = ln(cdf)
-                val dres = exp(-z * z / 2.0 - res) / SQRT_2PI
-                res to dres
-            }
-        }
-
-    private fun matchMomentsProbit(
-        meanCav: Double,
-        covCav: Double,
-    ): Triple<Double, Double, Double> {
-        val s = sqrt(1.0 + covCav)
-        val z = meanCav / s
-        val (logpart, v) = logPhi(z)
-        val dlogpart = v / s
-        val d2logpart = -v * (z + v) / (1.0 + covCav)
-        return Triple(logpart, dlogpart, d2logpart)
-    }
-
-    private fun evaluateProbitMixture(
-        meanCav: Double,
-        covCav: Double,
-    ): Triple<Double, Double, Double>? {
-        val arr1 = DoubleArray(5)
-        val arr2 = DoubleArray(5)
-        val arr3 = DoubleArray(5)
-        var maxA1 = Double.NEGATIVE_INFINITY
-        for (i in 0 until 5) {
-            val lam = LOGIT_LAMBDAS[i]
-            val (p1, p2, p3) = matchMomentsProbit(lam * meanCav, lam * lam * covCav)
-            arr1[i] = p1
-            arr2[i] = p2
-            arr3[i] = p3
-            if (p1 > maxA1) maxA1 = p1
-        }
-        var denom = 0.0
-        var num1 = 0.0
-        var num2 = 0.0
-        for (i in 0 until 5) {
-            val w = exp(arr1[i] - maxA1) * LOGIT_CS[i]
-            val lam = LOGIT_LAMBDAS[i]
-            denom += w
-            num1 += w * arr2[i] * lam
-            num2 += w * (arr2[i] * arr2[i] + arr3[i]) * lam * lam
-        }
-        if (!denom.isFinite() || denom <= 0.0) return null
-        val logpart1 = maxA1 + ln(denom)
-        val dlogpart1 = num1 / denom
-        val d2logpart1 = num2 / denom - dlogpart1 * dlogpart1
-        return Triple(logpart1, dlogpart1, d2logpart1)
-    }
-
-    fun matchMomentsLogit(meanCav: Double, covCav: Double): Triple<Double, Double, Double> {
-        val exponent = -10.0 * (abs(meanCav) - 196.0 / 200.0 * covCav - 4.0)
-        var lambd = 0.0
-        var logpart2 = 0.0
-        var dlogpart2 = 0.0
-        if (exponent < 500.0) {
-            lambd = 1.0 / (1.0 + exp(exponent))
-            val lp2Raw = min(covCav / 2.0 - abs(meanCav), -0.1)
-            if (meanCav > 0.0) {
-                logpart2 = ln(1.0 - exp(lp2Raw))
-            } else {
-                logpart2 = lp2Raw
-                dlogpart2 = 1.0
-            }
-        }
-        if (1.0 - lambd < ASYMPTOTIC_TAIL_SHORT_CIRCUIT) {
-            return Triple(logpart2, dlogpart2, 0.0)
-        }
-        val mixture = evaluateProbitMixture(meanCav, covCav)
-        return when {
-            mixture != null -> blendLogitMoments(lambd, mixture, logpart2, dlogpart2)
-            lambd > 0.0 -> Triple(logpart2, dlogpart2, 0.0)
-            else -> Triple(Double.NaN, Double.NaN, Double.NaN)
-        }
-    }
-
-    private fun blendLogitMoments(
-        lambd: Double,
-        mixture: Triple<Double, Double, Double>,
-        logpart2: Double,
-        dlogpart2: Double,
-    ): Triple<Double, Double, Double> {
-        val (logpart1, dlogpart1, d2logpart1) = mixture
-        return Triple(
-            (1.0 - lambd) * logpart1 + lambd * logpart2,
-            (1.0 - lambd) * dlogpart1 + lambd * dlogpart2,
-            (1.0 - lambd) * d2logpart1,
-        )
-    }
-
-    fun codyErfc(x: Double): Double {
-        if (x.isNaN()) return Double.NaN
-        val ax = abs(x)
-        if (ax <= 0.46875) {
-            return 1.0 - codyErfNearZero(x, ax)
-        }
-        val res =
-            when {
-                ax <= 4.0 -> codyErfcMid(ax)
-                ax >= 26.55 -> 0.0
-                else -> codyErfcTail(ax)
-            }
-        return if (x < 0.0) 2.0 - res else res
-    }
-
-    private fun codyErfNearZero(x: Double, ax: Double): Double {
-        val ysq = ax * ax
-        var xnum = ERFC_A[4] * ysq
-        var xden = ysq
-        for (i in 0 until 3) {
-            xnum = (xnum + ERFC_A[i]) * ysq
-            xden = (xden + ERFC_B[i]) * ysq
-        }
-        return x * (xnum + ERFC_A[3]) / (xden + ERFC_B[3])
-    }
-
-    private fun codyErfcMid(ax: Double): Double {
-        var xnum = ERFC_C[8] * ax
-        var xden = ax
-        for (i in 0 until 7) {
-            xnum = (xnum + ERFC_C[i]) * ax
-            xden = (xden + ERFC_D[i]) * ax
-        }
-        val ratio = (xnum + ERFC_C[7]) / (xden + ERFC_D[7])
-        val ysq = floor(ax * 16.0) / 16.0
-        val del = (ax - ysq) * (ax + ysq)
-        return exp(-ysq * ysq) * exp(-del) * ratio
-    }
-
-    private fun codyErfcTail(ax: Double): Double {
-        val ysq = 1.0 / (ax * ax)
-        var xnum = ERFC_P[5] * ysq
-        var xden = ysq
-        for (i in 0 until 4) {
-            xnum = (xnum + ERFC_P[i]) * ysq
-            xden = (xden + ERFC_Q[i]) * ysq
-        }
-        val ratio = ysq * (xnum + ERFC_P[4]) / (xden + ERFC_Q[4])
-        val scaled = (0.5641895835477563 - ratio) / ax
-        val ysqHi = floor(ax * 16.0) / 16.0
-        val del = (ax - ysqHi) * (ax + ysqHi)
-        return exp(-ysqHi * ysqHi) * exp(-del) * scaled
-    }
+    fun codyErfc(x: Double): Double = EpMomentMath.codyErfc(x)
 }

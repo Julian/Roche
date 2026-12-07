@@ -69,72 +69,159 @@ pub(super) fn max_finite_site_delta(
     Some(max_delta)
 }
 
-#[allow(clippy::needless_range_loop)]
-pub(super) fn mat_vec_mul(mat: &[f64], vec_x: &[f64], out: &mut [f64], n: usize) {
-    for r in 0..n {
-        let row = &mat[r * n..(r + 1) * n];
-        let mut sum = 0.0;
-        for c in 0..n {
-            sum += row[c] * vec_x[c];
-        }
-        out[r] = sum;
-    }
+/// Reusable scratch buffers for repeated Cholesky factorizations and inversions across EP sweeps.
+pub(super) struct CholeskyWorkspace {
+    n: usize,
+    sys: Vec<f64>,
+    low: Vec<f64>,
+    inv_low_t: Vec<f64>,
 }
 
-#[allow(clippy::needless_range_loop)]
-pub(super) fn cholesky_invert(mat: &[f64], n: usize) -> Option<Vec<f64>> {
-    let mut low = vec![0.0; n * n];
-    for i in 0..n {
-        let row_i_off = i * n;
-        for j in 0..=i {
-            let row_j_off = j * n;
-            let mut sum = mat[row_i_off + j];
-            for k in 0..j {
-                sum -= low[row_i_off + k] * low[row_j_off + k];
-            }
-            if i == j {
-                if sum <= 0.0 || !sum.is_finite() {
-                    return None;
+impl CholeskyWorkspace {
+    pub(super) fn new(n: usize) -> Self {
+        let len = n * n;
+        Self { n, sys: vec![0.0; len], low: vec![0.0; len], inv_low_t: vec![0.0; len] }
+    }
+
+    pub(super) fn sys_mut(&mut self) -> &mut [f64] {
+        &mut self.sys
+    }
+
+    /// Computes the Cholesky factor `L` of `self.sys` (reading only its lower triangle), solves
+    /// `self.sys * mean_out = xs` in `O(n^2)`, and computes `L^{-T}` into internal transposed
+    /// storage so subsequent covariance dot products read contiguous slices.
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn factor_solve_and_invert_l(&mut self, xs: &[f64], mean_out: &mut [f64]) -> bool {
+        let n = self.n;
+        debug_assert_eq!(self.sys.len(), n * n);
+        debug_assert_eq!(xs.len(), n);
+        debug_assert_eq!(mean_out.len(), n);
+
+        // 1. Cholesky decomposition: sys = L * L^T (lower triangle of `self.low`).
+        for i in 0..n {
+            let row_i_off = i * n;
+            for j in 0..=i {
+                let row_j_off = j * n;
+                let mut sum = self.sys[row_i_off + j];
+                if j > 0 {
+                    let (lo_part, hi_part) = self.low.split_at(row_i_off);
+                    let row_i = &hi_part[..j];
+                    let row_j = if i == j { row_i } else { &lo_part[row_j_off..row_j_off + j] };
+                    for k in 0..j {
+                        sum -= row_i[k] * row_j[k];
+                    }
                 }
-                low[row_i_off + i] = sum.sqrt();
-            } else {
-                low[row_i_off + j] = sum / low[row_j_off + j];
+                if i == j {
+                    if sum <= 0.0 || !sum.is_finite() {
+                        return false;
+                    }
+                    self.low[row_i_off + i] = sum.sqrt();
+                } else {
+                    self.low[row_i_off + j] = sum / self.low[row_j_off + j];
+                }
             }
+        }
+
+        // 2. Solve `L * L^T * mean = xs` in O(n^2) using `self.low`.
+        for i in 0..n {
+            let row_i = &self.low[i * n..i * n + i];
+            let mut sum = xs[i];
+            for k in 0..i {
+                sum -= row_i[k] * mean_out[k];
+            }
+            mean_out[i] = sum / self.low[i * n + i];
+        }
+        for i in (0..n).rev() {
+            let mut sum = mean_out[i];
+            for k in (i + 1)..n {
+                sum -= self.low[k * n + i] * mean_out[k];
+            }
+            mean_out[i] = sum / self.low[i * n + i];
+        }
+
+        // 3. Invert `L` into transposed storage `inv_low_t[col * n + row] = (L^{-1})_{row, col}`
+        // so both triangular inversion and `L^{-T} L^{-1}` read contiguous row-major slices.
+        for col in 0..n {
+            let col_off = col * n;
+            self.inv_low_t[col_off + col] = 1.0 / self.low[col_off + col];
+            for row in (col + 1)..n {
+                let low_row = &self.low[row * n + col..row * n + row];
+                let inv_col = &self.inv_low_t[col_off + col..col_off + row];
+                let mut sum = 0.0;
+                for k in 0..low_row.len() {
+                    sum += low_row[k] * inv_col[k];
+                }
+                self.inv_low_t[col_off + row] = -sum / self.low[row * n + row];
+            }
+        }
+        true
+    }
+
+    /// Writes the diagonal entries `(sys^{-1})_{i, i}` using the `L^{-T}` computed by the most
+    /// recent successful [`Self::factor_solve_and_invert_l`] call (`O(n^2)`).
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn write_diag_cov(&self, diag_out: &mut [f64]) {
+        let n = self.n;
+        debug_assert_eq!(diag_out.len(), n);
+        for i in 0..n {
+            let tail = &self.inv_low_t[i * n + i..(i + 1) * n];
+            let mut sum = 0.0;
+            for &v in tail {
+                sum += v * v;
+            }
+            diag_out[i] = sum;
         }
     }
 
-    // Store `L^{-1}` transposed (`inv_low_t[col * n + row] = (L^{-1})_{row, col}`) so both
-    // triangular inversion and `L^{-T} L^{-1}` read contiguous row-major slices with identical
-    // IEEE-754 summation order.
-    let mut inv_low_t = vec![0.0; n * n];
-    for col in 0..n {
-        let col_off = col * n;
-        inv_low_t[col_off + col] = 1.0 / low[col_off + col];
-        for row in (col + 1)..n {
-            let low_row = &low[row * n + col..row * n + row];
-            let inv_col = &inv_low_t[col_off + col..col_off + row];
+    /// Writes the off-diagonal covariance entries `(sys^{-1})_{lo, hi}` for each unique undirected
+    /// edge `(lo, hi)` (`lo < hi`) using `L^{-T}` (`O(edges.len() * n)`).
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn write_edge_covs(&self, edges: &[(usize, usize)], edge_out: &mut [f64]) {
+        let n = self.n;
+        debug_assert_eq!(edges.len(), edge_out.len());
+        for (idx, &(lo, hi)) in edges.iter().enumerate() {
+            debug_assert!(lo < hi && hi < n);
+            let tail_lo = &self.inv_low_t[lo * n + hi..(lo + 1) * n];
+            let tail_hi = &self.inv_low_t[hi * n + hi..(hi + 1) * n];
             let mut sum = 0.0;
-            for k in 0..low_row.len() {
-                sum += low_row[k] * inv_col[k];
+            for k in 0..tail_hi.len() {
+                sum += tail_lo[k] * tail_hi[k];
             }
-            inv_low_t[col_off + row] = -sum / low[row * n + row];
+            edge_out[idx] = sum;
         }
     }
 
-    let mut out = vec![0.0; n * n];
-    for i in 0..n {
-        let row_i = &inv_low_t[i * n..(i + 1) * n];
-        for j in i..n {
-            let row_j = &inv_low_t[j * n..(j + 1) * n];
-            let mut sum = 0.0;
-            for k in j..n {
-                sum += row_i[k] * row_j[k];
-            }
-            out[i * n + j] = sum;
-            out[j * n + i] = sum;
+    /// Computes the Cholesky factor `L` of `self.sys`, solves `self.sys * mean_out = xs`, and
+    /// writes the upper triangle of `self.sys^{-1}` into `cov_out`.
+    #[allow(clippy::needless_range_loop)]
+    pub(super) fn factor_invert_and_solve(
+        &mut self,
+        cov_out: &mut [f64],
+        xs: &[f64],
+        mean_out: &mut [f64],
+    ) -> bool {
+        if !self.factor_solve_and_invert_l(xs, mean_out) {
+            return false;
         }
+        let n = self.n;
+        debug_assert_eq!(cov_out.len(), n * n);
+
+        // 4. Form the upper triangle of `cov = L^{-T} L^{-1}`.
+        for i in 0..n {
+            let row_i = &self.inv_low_t[i * n..(i + 1) * n];
+            for j in i..n {
+                let row_j = &self.inv_low_t[j * n..(j + 1) * n];
+                let mut sum = 0.0;
+                let tail_i = &row_i[j..];
+                let tail_j = &row_j[j..];
+                for k in 0..tail_i.len() {
+                    sum += tail_i[k] * tail_j[k];
+                }
+                cov_out[i * n + j] = sum;
+            }
+        }
+        true
     }
-    Some(out)
 }
 
 fn log_phi(z: f64) -> (f64, f64) {

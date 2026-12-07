@@ -41,6 +41,15 @@ pub(super) async fn sync_peer(
     let Extension(device) =
         device.ok_or_else(|| ApiError::forbidden("Peer sync requires a device bearer token"))?;
     service.auth().verify_sync_peer_binding(&device.token_id, &req.peer_id).await?;
+    let has_ranking_changes = !req.comparisons.is_empty()
+        || req.entries.iter().any(|e| e.merged_into_id.is_some())
+        || req
+            .tombstones
+            .iter()
+            .any(|t| t.entity_type == crate::db::ActivityEntityType::Comparison);
     let res = service.sync().peer_sync(req).await?;
+    if has_ranking_changes {
+        service.spawn_ep_cache_warm();
+    }
     Ok(Json(res))
 }

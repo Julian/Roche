@@ -9,8 +9,9 @@ use super::{
     collections::{append_dynamic_rule_sql_filters, append_dynamic_rule_sql_filters_opts},
     models::{
         CatalogEntry, CatalogError, CatalogResult, CollectionPageMeta, CollectionRankableIds,
-        CollectionRankingInputs, ComparisonRecord, DynamicCollectionRule, ManualWantQueueBatch,
-        RawCollectionRow, RawEntryRow, WantQueueSort, raw_entry_columns,
+        CollectionRankingInputs, ComparedMemberStub, ComparisonRecord, DynamicCollectionRule,
+        ManualWantQueueBatch, RawCollectionRow, RawComparedStubRow, RawEntryRow, WantQueueSort,
+        raw_entry_columns,
     },
 };
 use crate::{
@@ -64,12 +65,31 @@ impl CatalogRepo<'_> {
 
     /// Deletes a comparison by ID and records a sync tombstone so Rank Undo propagates cleanly.
     pub async fn delete_comparison(&self, comparison_id: &str) -> CatalogResult<bool> {
+        Ok(self.delete_comparison_returning_scope(comparison_id).await?.is_some())
+    }
+
+    /// Deletes a comparison by ID and returns `Some(scope_collection_id)` if a row was deleted
+    /// (`Some(None)` for global scope, `Some(Some(col_id))` for a priority collection scope), or
+    /// `None` if no matching comparison existed.
+    pub async fn delete_comparison_returning_scope(
+        &self,
+        comparison_id: &str,
+    ) -> CatalogResult<Option<Option<String>>> {
         let trimmed = comparison_id.trim();
         if trimmed.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let scope: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT scope_collection_id FROM comparisons WHERE id = ?")
+                .bind(trimmed)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some((scope_collection_id,)) = scope else {
+            tx.commit().await?;
+            return Ok(None);
+        };
         let res = sqlx::query("DELETE FROM comparisons WHERE id = ?")
             .bind(trimmed)
             .execute(tx.conn())
@@ -88,7 +108,7 @@ impl CatalogRepo<'_> {
                 .await?;
         }
         tx.commit().await?;
-        Ok(deleted)
+        Ok(deleted.then_some(scope_collection_id))
     }
 
     pub(super) async fn append_comparison_in_tx(
@@ -216,6 +236,51 @@ impl CatalogRepo<'_> {
         let loaded = Self::load_entries_by_ids_in_tx(tx.conn(), &unique_ids).await?;
         tx.commit().await?;
         Ok(loaded)
+    }
+
+    /// Hydrates ONLY live (`merged_into_id IS NULL`) requested entry IDs (plus optional
+    /// manual-collection `added_at` timestamps) in a single read snapshot. For manual collections,
+    /// entries concurrently removed from `collection_entries` are excluded so stale tombstones or
+    /// unmembered items are never rendered.
+    pub async fn load_entries_with_added_at_by_ids(
+        &self,
+        manual_collection_id: Option<&str>,
+        ids: &[String],
+    ) -> CatalogResult<(HashMap<String, CatalogEntry>, HashMap<String, DateTime<Utc>>)> {
+        if ids.is_empty() {
+            return Ok((HashMap::new(), HashMap::new()));
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+        let unique_ids: Vec<String> =
+            ids.iter().filter(|id| seen.insert(id.as_str())).cloned().collect();
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let raw_rows: Vec<RawEntryRow> = crate::db::query_util::fetch_chunked_by_ids(
+            tx.conn(),
+            &unique_ids,
+            concat!(
+                "SELECT ",
+                raw_entry_columns!(),
+                " FROM entries WHERE merged_into_id IS NULL AND id IN ("
+            ),
+            ")",
+        )
+        .await?;
+        let mut loaded: HashMap<String, CatalogEntry> =
+            Self::hydrate_entries_in_tx(tx.conn(), raw_rows)
+                .await?
+                .into_iter()
+                .map(|e| (e.id.clone(), e))
+                .collect();
+        let added_at_by_id = if let Some(col_id) = manual_collection_id {
+            let added =
+                Self::load_collection_entry_added_at_in_tx(tx.conn(), col_id, &unique_ids).await?;
+            loaded.retain(|id, _| added.contains_key(id));
+            added
+        } else {
+            HashMap::new()
+        };
+        tx.commit().await?;
+        Ok((loaded, added_at_by_id))
     }
 
     /// Loads ONLY `(id, title)` pairs for the requested entry IDs without querying
@@ -460,9 +525,9 @@ impl CatalogRepo<'_> {
         Self::load_orderings_for_scope_in_tx(&mut conn, scope_collection_id).await
     }
 
-    /// Loads collection metadata, exact total & per-kind counts, hydrated entries ONLY for
-    /// `compared_ids` belonging to the collection, and membership status for `check_member_ids`
-    /// (avoiding full-collection hydration).
+    /// Loads collection metadata, exact total & per-kind counts, lightweight `ComparedMemberStub`s
+    /// ONLY for `compared_ids` belonging to the collection, and membership status for
+    /// `check_member_ids` (deferring full-entry hydration to page-slice rendering).
     pub async fn load_collection_page_meta(
         &self,
         slug_or_id: &str,
@@ -478,14 +543,8 @@ impl CatalogRepo<'_> {
         let total_count: usize = kind_counts.iter().map(|(_, c)| *c).sum();
 
         let compared_members =
-            Self::load_collection_members_in_id_set_in_tx(tx.conn(), &raw_col, compared_ids)
+            Self::load_collection_member_stubs_in_id_set_in_tx(tx.conn(), &raw_col, compared_ids)
                 .await?;
-        let added_at_by_id = if raw_col.is_dynamic() || compared_members.is_empty() {
-            HashMap::new()
-        } else {
-            let ids: Vec<String> = compared_members.iter().map(|m| m.id.clone()).collect();
-            Self::load_collection_entry_added_at_in_tx(tx.conn(), &raw_col.id, &ids).await?
-        };
         let mut present_member_ids: HashSet<String> = HashSet::new();
         if !check_member_ids.is_empty() {
             let compared_id_set: HashSet<&str> =
@@ -521,7 +580,6 @@ impl CatalogRepo<'_> {
             total_count,
             kind_counts,
             compared_members,
-            added_at_by_id,
             present_member_ids,
         })
     }
@@ -970,11 +1028,11 @@ impl CatalogRepo<'_> {
             .collect())
     }
 
-    async fn load_collection_members_in_id_set_in_tx(
+    async fn load_collection_member_stubs_in_id_set_in_tx(
         conn: &mut SqliteConnection,
         raw_col: &RawCollectionRow,
         candidate_ids: &[String],
-    ) -> CatalogResult<Vec<CatalogEntry>> {
+    ) -> CatalogResult<Vec<ComparedMemberStub>> {
         if candidate_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -988,12 +1046,12 @@ impl CatalogRepo<'_> {
         };
 
         let id_col = if raw_col.is_dynamic() { "e.id" } else { "ce.entry_id" };
-        let matched: Vec<RawEntryRow> =
+        let matched: Vec<RawComparedStubRow> =
             crate::db::query_util::fetch_chunked_with_builder(&mut *conn, candidate_ids, |chunk| {
                 let mut qb = build_collection_select_qb(
                     raw_col,
                     dyn_rule.as_ref(),
-                    SelectMode::Entries,
+                    SelectMode::ComparedStubs,
                     true,
                 );
                 qb.push(" AND ").push(id_col).push(" IN (");
@@ -1002,7 +1060,7 @@ impl CatalogRepo<'_> {
                 qb
             })
             .await?;
-        Self::hydrate_entries_in_tx(&mut *conn, matched).await
+        Ok(matched.into_iter().map(RawComparedStubRow::into_stub).collect())
     }
 
     async fn check_collection_member_ids_in_tx(
@@ -1042,6 +1100,134 @@ impl CatalogRepo<'_> {
         .await?;
         Ok(ids.into_iter().collect())
     }
+
+    /// Loads cached solved EP component score blobs and `updated_at` timestamps from local SQLite
+    /// storage by 32-byte digest.
+    pub async fn load_ep_component_cache_entries(
+        &self,
+        digests: &[[u8; 32]],
+    ) -> CatalogResult<HashMap<[u8; 32], (usize, Vec<u8>, i64)>> {
+        if digests.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.pool.acquire().await?;
+        let mut out = HashMap::with_capacity(digests.len());
+        for chunk in digests.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT digest, item_count, scores_blob, updated_at \
+                 FROM ep_component_cache WHERE digest IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for digest in chunk {
+                sep.push_bind(digest.as_slice());
+            }
+            sep.push_unseparated(")");
+            let rows: Vec<(Vec<u8>, i64, Vec<u8>, i64)> =
+                qb.build_query_as().fetch_all(&mut *conn).await?;
+            for (raw_digest, item_count, blob, updated_at) in rows {
+                if let (Ok(arr), Ok(cnt)) =
+                    (<[u8; 32]>::try_from(raw_digest.as_slice()), usize::try_from(item_count))
+                {
+                    out.insert(arr, (cnt, blob, updated_at));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lazily refreshes `updated_at` on stale persisted EP cache hits so LRU pruning keeps hot
+    /// long-lived components ahead of one-off stale ones.
+    pub async fn touch_ep_component_cache_entries(
+        &self,
+        digests: &[[u8; 32]],
+        lock_timeout: std::time::Duration,
+    ) -> CatalogResult<()> {
+        if digests.is_empty() {
+            return Ok(());
+        }
+        let Ok(permit_res) = tokio::time::timeout(lock_timeout, self.write_lock.acquire()).await
+        else {
+            return Ok(());
+        };
+        let _write_permit = permit_res?;
+        let now_secs = now_utc().timestamp();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for chunk in digests.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new("UPDATE ep_component_cache SET updated_at = ");
+            qb.push_bind(now_secs);
+            qb.push(" WHERE digest IN (");
+            let mut sep = qb.separated(", ");
+            for digest in chunk {
+                sep.push_bind(digest.as_slice());
+            }
+            sep.push_unseparated(")");
+            qb.build().execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Best-effort persistence of solved EP component blobs into local SQLite storage.
+    ///
+    /// Uses a bounded write-lock wait (`lock_timeout`) so foreground paths never stall behind long
+    /// background writes; if the lock is busy, the in-memory LRU still retains the solved scores.
+    pub async fn save_ep_component_cache_entries(
+        &self,
+        entries: &[([u8; 32], usize, Vec<u8>)],
+        max_entries: usize,
+        lock_timeout: std::time::Duration,
+    ) -> CatalogResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let Ok(permit_res) = tokio::time::timeout(lock_timeout, self.write_lock.acquire()).await
+        else {
+            return Ok(());
+        };
+        let _write_permit = permit_res?;
+        let now_secs = now_utc().timestamp();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for (digest, item_count, blob) in entries {
+            let cnt = i64::try_from(*item_count).unwrap_or(0);
+            if cnt <= 0 {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO ep_component_cache (digest, item_count, scores_blob, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(digest) DO UPDATE SET
+                     item_count = excluded.item_count,
+                     scores_blob = excluded.scores_blob,
+                     updated_at = excluded.updated_at",
+            )
+            .bind(digest.as_slice())
+            .bind(cnt)
+            .bind(blob.as_slice())
+            .bind(now_secs)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let cap = i64::try_from(max_entries.max(1)).unwrap_or(1024);
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ep_component_cache")
+            .fetch_one(&mut *tx)
+            .await?;
+        if total > cap {
+            let excess = total - cap;
+            sqlx::query(
+                "DELETE FROM ep_component_cache
+                 WHERE digest IN (
+                     SELECT digest FROM ep_component_cache
+                     ORDER BY updated_at ASC, digest DESC
+                     LIMIT ?
+                 )",
+            )
+            .bind(excess)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -1056,6 +1242,7 @@ struct ScopedRawEntryRow {
 enum SelectMode {
     Count,
     IdOnly,
+    ComparedStubs,
     Entries,
 }
 
@@ -1068,6 +1255,9 @@ fn build_collection_select_qb(
     let prefix = match mode {
         SelectMode::Count => "SELECT COUNT(*)",
         SelectMode::IdOnly => "SELECT e.id",
+        SelectMode::ComparedStubs => {
+            "SELECT e.id, e.kind, e.title, e.creators_json, e.release_year"
+        }
         SelectMode::Entries => concat!("SELECT ", raw_entry_columns!(e)),
     };
     let mut qb = QueryBuilder::<Sqlite>::new(prefix);

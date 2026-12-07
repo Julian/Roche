@@ -30,6 +30,23 @@ class DbWriteLock {
         return mutex.withLock { withContext(HeldElement(this)) { block() } }
     }
 
+    /**
+     * Re-enters if the current coroutine already owns this lock; otherwise tries to acquire the
+     * lock without suspending and returns `null` when another writer holds it.
+     */
+    suspend fun <T> tryWithLock(block: suspend () -> T): T? {
+        val held = currentCoroutineContext()[HeldElement]
+        if (held != null && held.owner === this) {
+            return block()
+        }
+        if (!mutex.tryLock()) return null
+        return try {
+            withContext(HeldElement(this)) { block() }
+        } finally {
+            mutex.unlock()
+        }
+    }
+
     internal suspend fun <T> withWriteTx(
         dao: SyncDao,
         block: suspend () -> T,

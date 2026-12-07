@@ -427,6 +427,7 @@ pub(super) async fn catalog_entry_merge(
     ProblemJson(req): ProblemJson<MergeEntryRequest>,
 ) -> Result<Json<CatalogEntry>, ApiError> {
     let merged = service.catalog().merge_entries(&id, &req.canonical_id).await?;
+    service.spawn_ep_cache_warm();
     Ok(Json(merged))
 }
 
@@ -528,6 +529,9 @@ pub(super) async fn catalog_comparisons_create(
         .catalog()
         .append_comparison(req.scope_collection_id.as_deref(), &req.ordering, req.ts)
         .await?;
+    if record.scope_collection_id.is_none() {
+        service.spawn_ep_cache_warm();
+    }
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -536,6 +540,9 @@ pub(super) async fn catalog_batch_apply(
     ProblemJson(batch): ProblemJson<CatalogBatchInput>,
 ) -> Result<Json<CatalogBatchResult>, ApiError> {
     let result = service.catalog().apply_batch(&batch).await?;
+    if !result.dry_run && result.comparisons_recorded > 0 {
+        service.spawn_ep_cache_warm();
+    }
     Ok(Json(result))
 }
 

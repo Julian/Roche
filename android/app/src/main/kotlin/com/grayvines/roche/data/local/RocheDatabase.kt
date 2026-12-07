@@ -31,11 +31,12 @@ import kotlin.coroutines.CoroutineContext
             TombstoneEntity::class,
             LocalSyncFlagEntity::class,
             TableRevisionEntity::class,
+            EpComponentCacheEntity::class,
             BoardEntity::class,
             BoardItemEntity::class,
             BoardItemStateEntity::class,
         ],
-    version = 18,
+    version = 19,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -262,6 +263,13 @@ abstract class RocheDatabase : RoomDatabase() {
                 }
             }
 
+        internal val MIGRATION_18_19 =
+            object : Migration(18, 19) {
+                override suspend fun migrate(connection: SQLiteConnection) {
+                    migrateSchemaV18ToV19(connection)
+                }
+            }
+
         internal fun schemaCallback(): Callback =
             object : Callback() {
                 override suspend fun onCreate(connection: SQLiteConnection) {
@@ -294,6 +302,7 @@ abstract class RocheDatabase : RoomDatabase() {
                 MIGRATION_15_16,
                 MIGRATION_16_17,
                 MIGRATION_17_18,
+                MIGRATION_18_19,
             )
 
         internal fun createInMemory(

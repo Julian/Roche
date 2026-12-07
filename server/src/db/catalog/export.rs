@@ -53,7 +53,7 @@ impl CatalogRepo<'_> {
             "SELECT ",
             raw_collection_columns!(),
             " FROM collection_specs cs
-             JOIN entries e ON e.id = cs.collection_id
+             CROSS JOIN entries e ON e.id = cs.collection_id
              WHERE e.merged_into_id IS NULL
                AND cs.collection_role != 'tag'
                AND cs.collection_role != 'feed'

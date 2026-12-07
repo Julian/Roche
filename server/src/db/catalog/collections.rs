@@ -32,7 +32,7 @@ impl CatalogRepo<'_> {
             "SELECT ",
             raw_collection_columns!(),
             " FROM collection_specs cs
-             JOIN entries e ON e.id = cs.collection_id
+             CROSS JOIN entries e ON e.id = cs.collection_id
              WHERE e.merged_into_id IS NULL AND cs.collection_role != 'tag' AND cs.collection_role != 'feed'"
         ));
         if !include_want {
@@ -816,16 +816,35 @@ impl CatalogRepo<'_> {
     ) -> CatalogResult<RawCollectionRow> {
         let q = slug_or_id.trim();
         let norm_slug = q.to_ascii_lowercase().replace('-', "_");
+        // Fast exact probe on indexed `collection_id` PK and unique `slug` index before falling
+        // back to case-insensitive title/slug scans across all `collection_specs` (feeds & tags).
         if let Some(row) = sqlx::query_as::<_, RawCollectionRow>(concat!(
             "SELECT ",
             raw_collection_columns!(),
             " FROM collection_specs cs
-             JOIN entries e ON e.id = cs.collection_id
+             CROSS JOIN entries e ON e.id = cs.collection_id
              WHERE e.merged_into_id IS NULL
-               AND (e.id = ? OR LOWER(cs.slug) = LOWER(?) OR LOWER(cs.slug) = ? OR LOWER(e.title) = LOWER(?))
+               AND (cs.collection_id = ? OR cs.slug = ? OR cs.slug = ?)
              LIMIT 1"
         ))
         .bind(q)
+        .bind(q)
+        .bind(&norm_slug)
+        .fetch_optional(&mut *conn)
+        .await?
+        {
+            return Ok(row);
+        }
+
+        if let Some(row) = sqlx::query_as::<_, RawCollectionRow>(concat!(
+            "SELECT ",
+            raw_collection_columns!(),
+            " FROM collection_specs cs
+             CROSS JOIN entries e ON e.id = cs.collection_id
+             WHERE e.merged_into_id IS NULL
+               AND (LOWER(cs.slug) = LOWER(?) OR LOWER(cs.slug) = ? OR LOWER(e.title) = LOWER(?))
+             LIMIT 1"
+        ))
         .bind(q)
         .bind(&norm_slug)
         .bind(q)
@@ -842,7 +861,7 @@ impl CatalogRepo<'_> {
                 "SELECT ",
                 raw_collection_columns!(),
                 " FROM collection_specs cs
-                 JOIN entries e ON e.id = cs.collection_id
+                 CROSS JOIN entries e ON e.id = cs.collection_id
                  WHERE e.merged_into_id IS NULL AND cs.slug = ?
                  LIMIT 1"
             ))

@@ -440,6 +440,43 @@ impl RocheService {
         CatalogService::with_cache(&self.db, &self.ep_cache)
     }
 
+    /// Schedules a single-flight, debounced background task to warm global EP component scores
+    /// into both the in-memory LRU and SQLite cache so subsequent page loads (e.g. Starred) hit
+    /// cache without flooding the EP worker pool during rapid mutations.
+    pub fn spawn_ep_cache_warm(&self) {
+        self.spawn_ep_cache_warm_with_delay(std::time::Duration::from_millis(150));
+    }
+
+    /// Immediately schedules a single-flight background EP cache warm (used on server startup).
+    pub fn spawn_ep_cache_warm_immediate(&self) {
+        self.spawn_ep_cache_warm_with_delay(std::time::Duration::ZERO);
+    }
+
+    fn spawn_ep_cache_warm_with_delay(&self, initial_delay: std::time::Duration) {
+        let Some(mut warm_guard) = self.ep_cache.try_claim_warm() else {
+            return;
+        };
+        let db = self.db.clone();
+        let ep_cache = self.ep_cache.clone();
+        let _ = self.spawn_background(async move {
+            let mut delay = initial_delay;
+            loop {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let svc = CatalogService::with_cache(&db, &ep_cache);
+                if let Err(err) = svc.warm_global_ep_cache().await {
+                    tracing::debug!(error = %err, "Background EP cache warm skipped");
+                }
+                if !warm_guard.finish_pass() {
+                    break;
+                }
+                // Coalesce burst mutations arriving while the previous pass ran.
+                delay = std::time::Duration::from_millis(150);
+            }
+        });
+    }
+
     /// Logs a consumption status for `entry_id` — atomically finishing & archiving the reader item
     /// when `status == Consumed` and a reader item exists — and optionally resolves the next
     /// ranking list target.
