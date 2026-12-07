@@ -25,12 +25,8 @@ internal class MainCastDelegate(
     val videoLaunchEffects: Flow<VideoLaunchEffect> = externalEffects.receiveAsFlow()
 
     suspend fun execute(action: MainAction.CastMutation) {
+        if (executeChromecastAction(action)) return
         when (action) {
-            is MainAction.StartCastDiscovery -> castSessionManager?.startDiscovery()
-            is MainAction.StopCastDiscovery -> castSessionManager?.stopDiscovery()
-            is MainAction.SelectCastRoute -> castSessionManager?.selectRoute(action.routeId)
-            is MainAction.DisconnectCast -> performDisconnectCast()
-            is MainAction.SetCastVolume -> castSessionManager?.setVolume(action.volume)
             is MainAction.PairSmartTube -> performPairSmartTube(action.code, action.name)
             is MainAction.ConnectSmartTube -> performConnectSmartTube(action.deviceId)
             is MainAction.DisconnectSmartTube -> performDisconnectSmartTube()
@@ -40,6 +36,21 @@ internal class MainCastDelegate(
             is MainAction.QueueVideoOnSmartTube -> performQueueVideo(action.url, action.title)
             else -> executeSmartTubeControl(action)
         }
+    }
+
+    private fun executeChromecastAction(action: MainAction.CastMutation): Boolean {
+        val handled: Unit? =
+            when (action) {
+                is MainAction.StartCastDiscovery -> castSessionManager?.startDiscovery() ?: Unit
+                is MainAction.StopCastDiscovery -> castSessionManager?.stopDiscovery() ?: Unit
+                is MainAction.RestartCastDiscovery -> castSessionManager?.restartDiscovery() ?: Unit
+                is MainAction.SelectCastRoute ->
+                    castSessionManager?.selectRoute(action.routeId) ?: Unit
+                is MainAction.DisconnectCast -> performDisconnectCast()
+                is MainAction.SetCastVolume -> castSessionManager?.setVolume(action.volume) ?: Unit
+                else -> null
+            }
+        return handled != null
     }
 
     private fun performDisconnectCast() {

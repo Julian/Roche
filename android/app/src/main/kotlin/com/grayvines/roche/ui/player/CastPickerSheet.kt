@@ -2,6 +2,16 @@
 
 package com.grayvines.roche.ui.player
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -47,9 +58,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.grayvines.roche.playback.cast.CastDiscoveryStatus
 import com.grayvines.roche.playback.cast.CastRouteInfo
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.PairedSmartTubeDevice
@@ -110,6 +123,49 @@ internal fun CastDevicesPanel(
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val currentOnAction by rememberUpdatedState(onAction)
+    var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
+    val localNetworkPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            permissionDeniedOnce = !granted
+            currentOnAction(MainAction.RestartCastDiscovery)
+        }
+    CastDiscoveryLifecycleEffect(onAction = currentOnAction)
+    val shouldOpenPermissionSettings =
+        permissionDeniedOnce &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+            context.findActivity()?.let { activity ->
+                !ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.ACCESS_LOCAL_NETWORK,
+                )
+            } == true
+    val onRequestLocalNetworkPermission = {
+        if (shouldOpenPermissionSettings) {
+            openAppSettings(context)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            currentOnAction(MainAction.RestartCastDiscovery)
+        }
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        ChromecastSection(
+            castState = castState,
+            shouldOpenPermissionSettings = shouldOpenPermissionSettings,
+            onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
+            onAction = onAction,
+        )
+        SmartTubeSection(smartTubeState = smartTubeState, onAction = onAction)
+    }
+}
+
+@Composable
+private fun CastDiscoveryLifecycleEffect(onAction: (MainAction) -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnAction by rememberUpdatedState(onAction)
     DisposableEffect(lifecycleOwner) {
@@ -143,23 +199,37 @@ internal fun CastDevicesPanel(
             stopIfNeeded()
         }
     }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        ChromecastSection(castState = castState, onAction = onAction)
-        SmartTubeSection(smartTubeState = smartTubeState, onAction = onAction)
-    }
 }
 
 @Composable
 private fun ChromecastSection(
     castState: ChromecastUiState,
+    shouldOpenPermissionSettings: Boolean,
+    onRequestLocalNetworkPermission: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val needsPermission =
+        castState.discoveryStatus == CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION
+    val isScanning = castState.discoveryStatus == CastDiscoveryStatus.SCANNING
+    val canRescan =
+        castState.isAvailable &&
+            !castState.isConnected &&
+            !castState.isConnecting &&
+            !needsPermission &&
+            !isScanning
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RocheSectionHeader(label = "Podcast Speakers & TVs (Chromecast)")
+        RocheSectionHeader(
+            label = "Podcast Speakers & TVs (Chromecast)",
+            actionLabel = if (canRescan) "Scan again" else null,
+            actionTestTag = if (canRescan) "cast_rescan_btn" else null,
+            onActionClick =
+                if (canRescan) {
+                    { onAction(MainAction.RestartCastDiscovery) }
+                } else {
+                    null
+                },
+        )
         RocheSurfaceCard {
             if (!castState.isAvailable) {
                 Text(
@@ -169,7 +239,12 @@ private fun ChromecastSection(
                     modifier = Modifier.padding(14.dp),
                 )
             } else {
-                ChromecastRoutesBody(castState = castState, onAction = onAction)
+                ChromecastRoutesBody(
+                    castState = castState,
+                    shouldOpenPermissionSettings = shouldOpenPermissionSettings,
+                    onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
+                    onAction = onAction,
+                )
             }
         }
     }
@@ -178,6 +253,8 @@ private fun ChromecastSection(
 @Composable
 private fun ChromecastRoutesBody(
     castState: ChromecastUiState,
+    shouldOpenPermissionSettings: Boolean,
+    onRequestLocalNetworkPermission: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -188,22 +265,20 @@ private fun ChromecastRoutesBody(
             HorizontalDivider(color = colors.border, thickness = 1.dp)
         }
     }
-    if (unselectedRoutes.isEmpty() && !castState.isConnected && !castState.isConnecting) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CircularProgressIndicator(
-                color = colors.accentBlue,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = "Searching for Chromecast speakers & TVs…",
-                color = colors.textMuted,
-                fontSize = 13.sp,
-            )
+    if (
+        castState.discoveryStatus == CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION &&
+            !castState.isConnected &&
+            !castState.isConnecting
+    ) {
+        ChromecastPermissionBlock(
+            shouldOpenSettings = shouldOpenPermissionSettings,
+            onRequestPermission = onRequestLocalNetworkPermission,
+        )
+    } else if (unselectedRoutes.isEmpty() && !castState.isConnected && !castState.isConnecting) {
+        if (castState.discoveryStatus == CastDiscoveryStatus.NO_DEVICES_FOUND) {
+            ChromecastNoDevicesBlock()
+        } else {
+            ChromecastSearchingRow()
         }
     } else {
         unselectedRoutes.forEachIndexed { idx, route ->
@@ -216,6 +291,95 @@ private fun ChromecastRoutesBody(
             )
         }
     }
+}
+
+@Composable
+private fun ChromecastPermissionBlock(
+    shouldOpenSettings: Boolean,
+    onRequestPermission: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier =
+            Modifier.fillMaxWidth().padding(14.dp).testTag("cast_local_network_permission_block"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Allow local network access to find Chromecast speakers & TVs on your Wi-Fi.",
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            HeaderActionButton(
+                label = if (shouldOpenSettings) "Open Settings" else "Allow",
+                style = RocheButtonStyle.PRIMARY,
+                onClick = onRequestPermission,
+                modifier = Modifier.testTag("cast_local_network_permission_btn"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChromecastSearchingRow() {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("cast_searching_row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        CircularProgressIndicator(
+            color = colors.accentBlue,
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = "Searching for Chromecast speakers & TVs…",
+            color = colors.textMuted,
+            fontSize = 13.sp,
+        )
+    }
+}
+
+@Composable
+private fun ChromecastNoDevicesBlock() {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("cast_no_devices_found"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "No Chromecast speakers or TVs found.",
+            color = colors.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text =
+                "Make sure this phone and your Chromecast device are on the same Wi-Fi network. " +
+                    "For TV video apps, use Linked TVs below.",
+            color = colors.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+private fun openAppSettings(context: Context) {
+    val intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        )
+    runCatching { context.startActivity(intent) }
 }
 
 @Composable

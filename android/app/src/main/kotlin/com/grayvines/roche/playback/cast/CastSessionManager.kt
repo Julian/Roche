@@ -1,8 +1,12 @@
 package com.grayvines.roche.playback.cast
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.Cast
@@ -18,6 +22,14 @@ import kotlinx.coroutines.flow.update
 private const val DEFAULT_CAST_VOLUME = 0.5f
 private const val DEFAULT_CAST_DEVICE_NAME = "Chromecast"
 private const val CONNECT_TIMEOUT_MS = 15_000L
+private const val DISCOVERY_TIMEOUT_MS = 10_000L
+
+enum class CastDiscoveryStatus {
+    IDLE,
+    NEEDS_LOCAL_NETWORK_PERMISSION,
+    SCANNING,
+    NO_DEVICES_FOUND,
+}
 
 data class CastRouteInfo(
     val id: String,
@@ -33,12 +45,13 @@ data class ChromecastUiState(
     val isConnected: Boolean = false,
     val volume: Float = DEFAULT_CAST_VOLUME,
     val isAvailable: Boolean = false,
+    val discoveryStatus: CastDiscoveryStatus = CastDiscoveryStatus.IDLE,
 )
 
 /**
  * Manages Google Cast session lifecycle, reference-counted MediaRouter discovery for the Default
- * Media Receiver (`CC1AD845`), connect timeout recovery, and Cast volume control without
- * `AppCompat` or XML dialogs.
+ * Media Receiver (`CC1AD845`), Android 17 `ACCESS_LOCAL_NETWORK` gating, scan/connect timeout
+ * recovery, and Cast volume control without `AppCompat` or XML dialogs.
  *
  * Gracefully degrades to `isAvailable = false` on devices without Google Play Services.
  */
@@ -54,15 +67,38 @@ class CastSessionManager(context: Context) : AutoCloseable {
     private var activeSession: CastSession? = null
     private var discoveryRefCount: Int = 0
     private var isRouterCallbackRegistered: Boolean = false
+    private var isDiscoveryTimeoutScheduled: Boolean = false
+    private var hasDiscoveryTimedOut: Boolean = false
     private var isClosed: Boolean = false
 
     private val connectTimeoutRunnable = Runnable {
         if (_state.value.isConnecting && !_state.value.isConnected) {
             _state.update { it.copy(isConnecting = false, connectedDeviceName = null) }
+            mediaRouter?.let(::refreshRoutesOnMain)
         }
     }
 
-    private val routeSelector: MediaRouteSelector =
+    private val discoveryTimeoutRunnable = Runnable {
+        isDiscoveryTimeoutScheduled = false
+        if (!isClosed && discoveryRefCount > 0) {
+            hasDiscoveryTimedOut = true
+            _state.update { current ->
+                current.copy(
+                    discoveryStatus =
+                        resolveNextDiscoveryStatus(
+                            isAvailable = current.isAvailable,
+                            isScanningRequested = true,
+                            hasLocalNetworkPermission = hasLocalNetworkPermission(appContext),
+                            hasRoutes = current.availableRoutes.isNotEmpty(),
+                            isConnectedOrConnecting = current.isConnected || current.isConnecting,
+                            hasTimedOut = true,
+                        )
+                )
+            }
+        }
+    }
+
+    private val defaultRouteSelector: MediaRouteSelector =
         MediaRouteSelector.Builder()
             .addControlCategory(
                 CastMediaControlIntent.categoryForCast(
@@ -169,7 +205,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
         postOnMain(mainHandler) {
             if (!isClosed) {
                 discoveryRefCount++
-                syncRouterDiscoveryOnMain()
+                syncRouterDiscoveryOnMain(forceRescan = discoveryRefCount == 1)
             }
         }
     }
@@ -183,10 +219,26 @@ class CastSessionManager(context: Context) : AutoCloseable {
         }
     }
 
+    fun restartDiscovery() {
+        postOnMain(mainHandler) {
+            if (!isClosed) {
+                syncRouterDiscoveryOnMain(forceRescan = true)
+            }
+        }
+    }
+
     fun selectRoute(routeId: String) {
         postOnMain(mainHandler) {
             if (castContext == null || !_state.value.isAvailable) {
                 _state.update { it.copy(isConnecting = false, connectedDeviceName = null) }
+            } else if (!hasLocalNetworkPermission(appContext)) {
+                _state.update {
+                    it.copy(
+                        isConnecting = false,
+                        connectedDeviceName = null,
+                        discoveryStatus = CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION,
+                    )
+                }
             } else {
                 val router = ensureMediaRouterOnMain()
                 val route = router?.routes?.firstOrNull { it.id == routeId }
@@ -235,11 +287,10 @@ class CastSessionManager(context: Context) : AutoCloseable {
             if (!isClosed) {
                 isClosed = true
                 cancelConnectTimeoutOnMain()
+                cancelDiscoveryTimeoutOnMain()
+                hasDiscoveryTimedOut = false
                 discoveryRefCount = 0
-                if (isRouterCallbackRegistered) {
-                    isRouterCallbackRegistered = false
-                    runCatching { mediaRouter?.removeCallback(mediaRouterCallback) }
-                }
+                unregisterRouterCallbackOnMain()
                 activeSession?.let { runCatching { it.removeCastListener(castVolumeListener) } }
                 activeSession = null
                 runCatching {
@@ -265,25 +316,70 @@ class CastSessionManager(context: Context) : AutoCloseable {
         mainHandler.removeCallbacks(connectTimeoutRunnable)
     }
 
-    private fun syncRouterDiscoveryOnMain() {
-        val shouldScan = !isClosed && discoveryRefCount > 0 && _state.value.isAvailable
-        if (shouldScan) {
-            val router = ensureMediaRouterOnMain()
-            if (router != null) {
-                if (!isRouterCallbackRegistered) {
-                    isRouterCallbackRegistered = true
-                    router.addCallback(
-                        routeSelector,
-                        mediaRouterCallback,
-                        MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN,
-                    )
-                }
-                refreshRoutesOnMain(router)
-            }
-        } else if (isRouterCallbackRegistered) {
+    private fun scheduleDiscoveryTimeoutOnMain() {
+        mainHandler.removeCallbacks(discoveryTimeoutRunnable)
+        isDiscoveryTimeoutScheduled = true
+        mainHandler.postDelayed(discoveryTimeoutRunnable, DISCOVERY_TIMEOUT_MS)
+    }
+
+    private fun cancelDiscoveryTimeoutOnMain() {
+        isDiscoveryTimeoutScheduled = false
+        mainHandler.removeCallbacks(discoveryTimeoutRunnable)
+    }
+
+    private fun unregisterRouterCallbackOnMain() {
+        if (isRouterCallbackRegistered) {
             isRouterCallbackRegistered = false
             runCatching { mediaRouter?.removeCallback(mediaRouterCallback) }
         }
+    }
+
+    private fun activeRouteSelector(): MediaRouteSelector =
+        runCatching { castContext?.mergedSelector }.getOrNull()?.takeUnless { it.isEmpty }
+            ?: defaultRouteSelector
+
+    private fun syncRouterDiscoveryOnMain(forceRescan: Boolean = false) {
+        val shouldScan = !isClosed && discoveryRefCount > 0 && _state.value.isAvailable
+        if (!shouldScan) {
+            cancelDiscoveryTimeoutOnMain()
+            hasDiscoveryTimedOut = false
+            unregisterRouterCallbackOnMain()
+            _state.update { it.copy(discoveryStatus = CastDiscoveryStatus.IDLE) }
+            return
+        }
+        if (!hasLocalNetworkPermission(appContext)) {
+            cancelDiscoveryTimeoutOnMain()
+            hasDiscoveryTimedOut = false
+            unregisterRouterCallbackOnMain()
+            _state.update {
+                it.copy(
+                    availableRoutes = emptyList(),
+                    discoveryStatus = CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION,
+                )
+            }
+            return
+        }
+        val router = ensureMediaRouterOnMain()
+        if (router == null) {
+            cancelDiscoveryTimeoutOnMain()
+            _state.update { it.copy(discoveryStatus = CastDiscoveryStatus.NO_DEVICES_FOUND) }
+            return
+        }
+        if (forceRescan) {
+            hasDiscoveryTimedOut = false
+            cancelDiscoveryTimeoutOnMain()
+            unregisterRouterCallbackOnMain()
+        }
+        if (!isRouterCallbackRegistered) {
+            isRouterCallbackRegistered = true
+            hasDiscoveryTimedOut = false
+            router.addCallback(
+                activeRouteSelector(),
+                mediaRouterCallback,
+                MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN,
+            )
+        }
+        refreshRoutesOnMain(router)
     }
 
     private fun initializeCastOnMain() {
@@ -311,7 +407,14 @@ class CastSessionManager(context: Context) : AutoCloseable {
         }
         task.addOnFailureListener {
             cancelConnectTimeoutOnMain()
-            _state.update { it.copy(isAvailable = false, isConnecting = false) }
+            cancelDiscoveryTimeoutOnMain()
+            _state.update {
+                it.copy(
+                    isAvailable = false,
+                    isConnecting = false,
+                    discoveryStatus = CastDiscoveryStatus.IDLE,
+                )
+            }
         }
     }
 
@@ -336,6 +439,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 isConnected = true,
                 connectedDeviceName = session.castDevice?.friendlyName ?: DEFAULT_CAST_DEVICE_NAME,
                 volume = vol ?: current.volume,
+                discoveryStatus = CastDiscoveryStatus.IDLE,
             )
         }
         mediaRouter?.let(::refreshRoutesOnMain)
@@ -347,6 +451,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
             activeSession?.let { runCatching { it.removeCastListener(castVolumeListener) } }
             activeSession = null
         }
+        hasDiscoveryTimedOut = false
         _state.update {
             it.copy(
                 isConnecting = false,
@@ -358,10 +463,58 @@ class CastSessionManager(context: Context) : AutoCloseable {
     }
 
     internal fun refreshRoutesOnMain(router: MediaRouter) {
-        val routes = buildCastRouteInfoList(router, routeSelector)
-        _state.update { it.copy(availableRoutes = routes) }
+        val routes = buildCastRouteInfoList(router, activeRouteSelector())
+        if (routes.isNotEmpty()) {
+            hasDiscoveryTimedOut = false
+            cancelDiscoveryTimeoutOnMain()
+        }
+        val current = _state.value
+        val nextStatus =
+            resolveNextDiscoveryStatus(
+                isAvailable = current.isAvailable,
+                isScanningRequested = !isClosed && discoveryRefCount > 0,
+                hasLocalNetworkPermission = hasLocalNetworkPermission(appContext),
+                hasRoutes = routes.isNotEmpty(),
+                isConnectedOrConnecting = current.isConnected || current.isConnecting,
+                hasTimedOut = hasDiscoveryTimedOut,
+            )
+        _state.update { it.copy(availableRoutes = routes, discoveryStatus = nextStatus) }
+        if (nextStatus == CastDiscoveryStatus.SCANNING) {
+            if (!isDiscoveryTimeoutScheduled) {
+                scheduleDiscoveryTimeoutOnMain()
+            }
+        } else {
+            cancelDiscoveryTimeoutOnMain()
+        }
     }
 }
+
+internal fun needsLocalNetworkPermission(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= Build.VERSION_CODES.CINNAMON_BUN
+
+internal fun hasLocalNetworkPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return true
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_LOCAL_NETWORK,
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+internal fun resolveNextDiscoveryStatus(
+    isAvailable: Boolean,
+    isScanningRequested: Boolean,
+    hasLocalNetworkPermission: Boolean,
+    hasRoutes: Boolean,
+    isConnectedOrConnecting: Boolean,
+    hasTimedOut: Boolean,
+): CastDiscoveryStatus =
+    when {
+        !isAvailable || !isScanningRequested -> CastDiscoveryStatus.IDLE
+        !hasLocalNetworkPermission -> CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION
+        hasRoutes || isConnectedOrConnecting -> CastDiscoveryStatus.IDLE
+        hasTimedOut -> CastDiscoveryStatus.NO_DEVICES_FOUND
+        else -> CastDiscoveryStatus.SCANNING
+    }
 
 internal fun postOnMain(handler: Handler, block: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -376,7 +529,7 @@ internal fun buildCastRouteInfoList(
     selector: MediaRouteSelector,
 ): List<CastRouteInfo> =
     router.routes
-        .filter { route -> !route.isDefault && route.matchesSelector(selector) }
+        .filter { route -> !route.isDefault && route.isEnabled && route.matchesSelector(selector) }
         .map { route ->
             CastRouteInfo(
                 id = route.id,
