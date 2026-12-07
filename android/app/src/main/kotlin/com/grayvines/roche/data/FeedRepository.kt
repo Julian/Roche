@@ -33,6 +33,7 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.LocalFeedPoller
+import com.grayvines.roche.data.feeds.MAX_OPML_INPUT_CHARS
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.YoutubeBackfillCoordinator
@@ -43,7 +44,9 @@ import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
+import com.grayvines.roche.data.feeds.importOpmlOutlinesInDao
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
+import com.grayvines.roche.data.feeds.parseOpmlDocument
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.FeedRow
@@ -67,6 +70,8 @@ import com.grayvines.roche.data.local.updateFeedUrlGraph
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.local.upsertTag
+import com.grayvines.roche.data.remote.HttpStatusException
+import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
@@ -166,30 +171,27 @@ internal constructor(
     internal suspend fun importOpml(opmlXml: String): Result<Int> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val trimmed = opmlXml.trim()
-                check(trimmed.isNotBlank()) { "OPML file is empty" }
-                val currentSettings = settings.settings.first()
-                check(
-                    currentSettings.serverUrl.isNotBlank() &&
-                        currentSettings.bearerToken.isNotBlank()
-                ) {
-                    "Configure Server URL in Settings before importing OPML"
-                }
-                val imported =
-                    serverApi.importOpml(
-                        serverUrl = currentSettings.serverUrl,
-                        token = currentSettings.bearerToken,
-                        opmlXml = trimmed,
-                    )
-                syncManager.syncWithServer()
-                imported
+                importOpmlCore(
+                    database = database,
+                    settings = settings,
+                    syncManager = syncManager,
+                    serverApi = serverApi,
+                    mutationNotifier = mutationNotifier,
+                    opmlXml = opmlXml,
+                )
             }
         }
 
     internal suspend fun exportOpml(): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val endpoint = syncManager.resolveAuthorizedServer(settings.settings.first())
+                val currentSettings = settings.settings.first()
+                val endpoint =
+                    if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
+                        syncManager.resolveAuthorizedServer(currentSettings)
+                    } else {
+                        null
+                    }
                 if (endpoint != null) {
                     runSuspendCatching {
                         serverApi.exportOpml(
@@ -203,6 +205,9 @@ internal constructor(
                                 "Server OPML export failed; falling back to local",
                                 err,
                             )
+                            if (isServerUnreachableFailure(err)) {
+                                syncManager.recordServerTransportFailure()
+                            }
                         }
                         .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
                 } else {
@@ -371,9 +376,11 @@ internal constructor(
                         localPeerId = currentSettings.peerId,
                         writeLock = database.writeLock,
                     )
-                if (syncManager.resolveAuthorizedServer(currentSettings) != null) {
+                if (localPoll.isSuccess) {
+                    mutationNotifier.notifyLocalMutation()
+                } else if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
                     val syncOutcome = syncManager.syncWithServer()
-                    if (localPoll.isFailure && syncOutcome.isFailure) {
+                    if (syncOutcome.isFailure) {
                         localPoll.getOrThrow()
                     }
                 } else {
@@ -711,6 +718,93 @@ internal constructor(
 }
 
 private const val FEED_LOG_TAG = "FeedRepository"
+private const val HTTP_NOT_FOUND = 404
+private const val HTTP_METHOD_NOT_ALLOWED = 405
+
+internal fun isMissingEndpointFailure(error: Throwable): Boolean =
+    when (error) {
+        is ProblemDetailsException ->
+            error.statusCode == HTTP_NOT_FOUND || error.statusCode == HTTP_METHOD_NOT_ALLOWED
+        is HttpStatusException ->
+            error.statusCode == HTTP_NOT_FOUND || error.statusCode == HTTP_METHOD_NOT_ALLOWED
+        else -> false
+    }
+
+@Suppress("LongParameterList")
+internal suspend fun importOpmlCore(
+    database: RocheDatabase,
+    settings: SettingsRepository,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    mutationNotifier: LocalMutationNotifier,
+    opmlXml: String,
+): Int {
+    val trimmed = opmlXml.trim()
+    check(trimmed.isNotBlank()) { "OPML file is empty" }
+    check(trimmed.length <= MAX_OPML_INPUT_CHARS) { "OPML file is too large" }
+    val currentSettings = settings.settings.first()
+    val endpoint =
+        if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
+            syncManager.resolveAuthorizedServer(currentSettings)
+        } else {
+            null
+        }
+    val serverImported = endpoint?.let { target ->
+        runSuspendCatching {
+                serverApi.importOpml(
+                    serverUrl = target.serverUrl,
+                    token = target.bearerToken,
+                    opmlXml = trimmed,
+                )
+            }
+            .fold(
+                onSuccess = { imported ->
+                    syncManager.syncWithServer()
+                    imported
+                },
+                onFailure = { err ->
+                    handleOpmlServerFailure(syncManager, err)
+                    null
+                },
+            )
+    }
+    return serverImported ?: importOpmlLocally(database, syncManager, mutationNotifier, trimmed)
+}
+
+internal suspend fun handleOpmlServerFailure(syncManager: SyncManager, err: Throwable) {
+    if (isAuthFailure(err)) {
+        syncManager.recordServerAuthFailure(err)
+        throw err
+    }
+    val unreachable = isServerUnreachableFailure(err)
+    val canFallback = unreachable || isMissingEndpointFailure(err)
+    if (!canFallback) {
+        throw err
+    }
+    RocheLog.warn(
+        FEED_LOG_TAG,
+        "Server OPML import failed; falling back to local",
+        err,
+    )
+    if (unreachable) {
+        syncManager.recordServerTransportFailure()
+    }
+}
+
+internal suspend fun importOpmlLocally(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    opmlXml: String,
+): Int {
+    val outlines = parseOpmlDocument(opmlXml)
+    val nodeId = syncManager.currentLocalPeerId()
+    val imported = database.inWriteTx { importOpmlOutlinesInDao(database.dao(), outlines, nodeId) }
+    if (imported > 0) {
+        mutationNotifier.notifyLocalMutation()
+    }
+    return imported
+}
 
 @Suppress("LongParameterList")
 internal suspend fun enrichCatalogEntryOnlineCore(
@@ -728,22 +822,13 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     val localEntry = dao.getEntryById(cleanId)
     val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
     val endpoint =
-        if (isLocalOnlyPdf) null else syncManager.resolveAuthorizedServer(currentSettings)
-    var enriched = false
-    if (endpoint != null) {
-        val serverOk = runSuspendCatching {
-            serverApi.enrichCatalogEntry(
-                serverUrl = endpoint.serverUrl,
-                token = endpoint.bearerToken,
-                entryId = cleanId,
-            )
-            syncManager.syncWithServer().getOrThrow()
+        if (!isLocalOnlyPdf && syncManager.canAttemptServerAutoRequest(currentSettings)) {
+            syncManager.resolveAuthorizedServer(currentSettings)
+        } else {
+            null
         }
-            .isSuccess
-        if (serverOk) {
-            enriched = true
-        }
-    }
+    var enriched =
+        endpoint != null && tryServerCatalogEnrichment(syncManager, serverApi, endpoint, cleanId)
     val deviceEnriched =
         enrichDocumentEntryOnDevice(
             dao = dao,
@@ -760,6 +845,30 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     }
     return enriched
 }
+
+internal suspend fun tryServerCatalogEnrichment(
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    endpoint: AuthorizedServerEndpoint,
+    cleanId: String,
+): Boolean = runSuspendCatching {
+    serverApi.enrichCatalogEntry(
+        serverUrl = endpoint.serverUrl,
+        token = endpoint.bearerToken,
+        entryId = cleanId,
+    )
+}
+    .fold(
+        onSuccess = { syncManager.syncWithServer().isSuccess },
+        onFailure = { err ->
+            if (isAuthFailure(err)) {
+                syncManager.recordServerAuthFailure(err)
+            } else if (isServerUnreachableFailure(err)) {
+                syncManager.recordServerTransportFailure()
+            }
+            false
+        },
+    )
 
 internal data class EditedFeedUrlTarget(
     val url: String,

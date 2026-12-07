@@ -1,0 +1,60 @@
+package com.grayvines.roche.data.sync
+
+import com.grayvines.roche.core.parseIsoEpochSecs
+import com.grayvines.roche.data.remote.NetworkTier
+import com.grayvines.roche.data.remote.PeerNodeDto
+import java.time.Instant
+
+internal const val PEER_LEASE_TTL_MINUTES = 120L
+private const val SECONDS_PER_MINUTE = 60L
+internal const val PEER_LEASE_TTL_SECONDS = PEER_LEASE_TTL_MINUTES * SECONDS_PER_MINUTE
+
+private const val BACKOFF_STEP_1_MS = 30_000L
+private const val BACKOFF_STEP_2_MS = 60_000L
+private const val BACKOFF_STEP_3_MS = 120_000L
+private const val BACKOFF_STEP_4_MS = 240_000L
+private const val MAX_BACKOFF_DELAY_MS = 300_000L
+
+private val BACKOFF_DELAYS_MS =
+    longArrayOf(
+        BACKOFF_STEP_1_MS,
+        BACKOFF_STEP_2_MS,
+        BACKOFF_STEP_3_MS,
+        BACKOFF_STEP_4_MS,
+        MAX_BACKOFF_DELAY_MS,
+    )
+
+internal class ServerSyncBackoff(private val clockMs: () -> Long = System::currentTimeMillis) {
+    private val lock = Any()
+    private var consecutiveFailures: Int = 0
+    private var nextAllowedAtMs: Long = 0L
+
+    fun isInBackoff(): Boolean = synchronized(lock) { clockMs() < nextAllowedAtMs }
+
+    fun recordFailure(): Long =
+        synchronized(lock) {
+            consecutiveFailures += 1
+            val delayIndex = (consecutiveFailures - 1).coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)
+            val delayMs = BACKOFF_DELAYS_MS[delayIndex]
+            nextAllowedAtMs = clockMs() + delayMs
+            delayMs
+        }
+
+    fun reset() {
+        synchronized(lock) {
+            consecutiveFailures = 0
+            nextAllowedAtMs = 0L
+        }
+    }
+
+    fun failureCount(): Int = synchronized(lock) { consecutiveFailures }
+}
+
+internal fun filterFreshActivePeers(
+    peers: List<PeerNodeDto>,
+    nowEpochSeconds: Long = Instant.now().epochSecond,
+): List<PeerNodeDto> = peers.filter { peer ->
+    val isOnline = !peer.networkTier.equals(NetworkTier.OFFLINE.wireValue, ignoreCase = true)
+    val seenEpoch = parseIsoEpochSecs(peer.lastSeenAt)
+    isOnline && seenEpoch != null && nowEpochSeconds - seenEpoch <= PEER_LEASE_TTL_SECONDS
+}

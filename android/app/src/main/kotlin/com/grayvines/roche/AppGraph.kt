@@ -16,6 +16,7 @@ import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.HttpEngineTransport
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
+import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.VpnTransportCheck
@@ -101,6 +102,12 @@ class AppGraph(context: Context) : AutoCloseable {
             cacheDir = offlineCacheDir,
             thumbnailDiskCache = thumbnailDiskCache,
             writeLock = database.writeLock,
+            isServerReachable = ::isServerEndpointReachable,
+            onServerTransportFailure = {
+                if (syncManagerDelegate.isInitialized()) {
+                    syncManager.recordServerTransportFailure()
+                }
+            },
         )
     }
 
@@ -108,7 +115,7 @@ class AppGraph(context: Context) : AutoCloseable {
         BoardAdapterRegistry.default(publicWebFetcher)
     }
 
-    val syncManager: SyncManager by lazy {
+    private val syncManagerDelegate = lazy {
         SyncManager(
             database = database,
             serverApi = serverApi,
@@ -121,6 +128,8 @@ class AppGraph(context: Context) : AutoCloseable {
             backgroundScope = appScope,
         )
     }
+
+    val syncManager: SyncManager by syncManagerDelegate
 
     val catalogStore: CatalogStore by lazy {
         CatalogStore(
@@ -196,6 +205,7 @@ class AppGraph(context: Context) : AutoCloseable {
             settings = settings,
             cacheDir = offlineCacheDir,
             diskCache = thumbnailDiskCache,
+            isServerReachable = ::isServerEndpointReachable,
         )
     }
 
@@ -256,6 +266,12 @@ class AppGraph(context: Context) : AutoCloseable {
     @OptIn(UnstableApi::class)
     fun createAudioDataSourceFactory(): DataSource.Factory =
         createAudioDataSourceFactory(appContext)
+
+    private fun isServerEndpointReachable(serverUrl: String): Boolean =
+        PublicUrlValidator.isServerEndpointAllowed(
+            rawServerUrl = serverUrl,
+            isVpnActive = networkTierProvider::isVpnTransportActive,
+        ) && !(syncManagerDelegate.isInitialized() && syncManager.isServerInBackoff())
 
     fun prewarm() {
         networkTierProvider.isVpnTransportActive()
