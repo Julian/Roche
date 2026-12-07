@@ -76,6 +76,7 @@ pub struct QuickLogOutcome {
 /// and shared cross-surface workflows used identically by the REST API, SSR Web UI, and CLI/TUI.
 #[derive(Clone, Copy)]
 pub struct CatalogService<'a> {
+    db: &'a Db,
     repo: CatalogRepo<'a>,
     ep_cache: Option<&'a EpScoreCache>,
 }
@@ -83,12 +84,12 @@ pub struct CatalogService<'a> {
 impl<'a> CatalogService<'a> {
     #[must_use]
     pub const fn new(db: &'a Db) -> Self {
-        Self { repo: db.catalog(), ep_cache: None }
+        Self { db, repo: db.catalog(), ep_cache: None }
     }
 
     #[must_use]
     pub const fn with_cache(db: &'a Db, ep_cache: &'a EpScoreCache) -> Self {
-        Self { repo: db.catalog(), ep_cache: Some(ep_cache) }
+        Self { db, repo: db.catalog(), ep_cache: Some(ep_cache) }
     }
 
     /// Returns `true` when `input` carries explicit identifying or descriptive metadata beyond
@@ -539,8 +540,16 @@ impl<'a> CatalogService<'a> {
         Ok(self.repo.delete_consumption_log(log_id).await?)
     }
 
+    #[cfg(test)]
     pub async fn delete_comparison(&self, comparison_id: &str) -> Result<bool, AppError> {
         Ok(self.repo.delete_comparison(comparison_id).await?)
+    }
+
+    pub async fn delete_comparison_returning_scope(
+        &self,
+        comparison_id: &str,
+    ) -> Result<Option<Option<String>>, AppError> {
+        Ok(self.repo.delete_comparison_returning_scope(comparison_id).await?)
     }
 
     /// Logs a consumption event for either an existing `entry_id` or an inline `UpsertEntryInput`.

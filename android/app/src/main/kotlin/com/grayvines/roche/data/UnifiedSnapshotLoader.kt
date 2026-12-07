@@ -78,6 +78,7 @@ internal class UnifiedSnapshotLoader(
         tryShortCircuitLocked(observedStamp, activePeers)?.let {
             return it
         }
+        catalog.prewarmGlobalEpIfNeededLocked()
         val txResult = dao.executeInTransaction {
             val currentStamp = dao.getRepositoryStamp()
             SnapshotTxResult(

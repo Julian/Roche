@@ -288,6 +288,9 @@ pub(in crate::api) async fn rank_session_submit(
 
     let comparison =
         service.catalog().append_comparison(scope_col_id.as_deref(), &req.ordering, None).await?;
+    if scope_col_id.is_none() {
+        service.spawn_ep_cache_warm();
+    }
 
     let submitted_ids: Vec<&str> =
         req.ordering.iter().flat_map(|g| g.iter().map(String::as_str)).collect();
@@ -323,6 +326,8 @@ pub(in crate::api) async fn comparison_undo_post(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let _ = service.catalog().delete_comparison(&id).await?;
+    if matches!(service.catalog().delete_comparison_returning_scope(&id).await?, Some(None)) {
+        service.spawn_ep_cache_warm();
+    }
     Ok(StatusCode::NO_CONTENT)
 }

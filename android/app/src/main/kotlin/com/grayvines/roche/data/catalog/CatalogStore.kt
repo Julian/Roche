@@ -61,7 +61,7 @@ class CatalogStore(
         )
     private val mutationMutex: DbWriteLock = writeLock
     private val snapshotCacheMutex = Mutex()
-    internal val epScoreCache = EpScoreCache()
+    internal val epScoreCache = EpScoreCache(writeLock = writeLock)
     private var cachedState: CachedCatalogState? = null
 
     internal val epCacheStats: EpScoreCacheStats
@@ -168,24 +168,22 @@ class CatalogStore(
         val spec =
             resolveCollectionSpec(collectionIdOrSlug)
                 ?: return CatalogCollectionPageResult(collectionId = collectionIdOrSlug)
-        return dao.executeInTransaction {
-            loadCollectionPageFromDao(
-                dao = dao,
-                spec = spec,
-                epScoreCache = epScoreCache,
-                tierFilter = tierFilter,
-                kindFilter = kindFilter,
-                kindFilters = kindFilters,
-                limit = limit,
-                offset = offset,
-            )
-        }
+        return loadCollectionPageFromDao(
+            dao = dao,
+            spec = spec,
+            epScoreCache = epScoreCache,
+            tierFilter = tierFilter,
+            kindFilter = kindFilter,
+            kindFilters = kindFilters,
+            limit = limit,
+            offset = offset,
+        )
     }
 
     suspend fun loadCollectionEntries(collectionIdOrSlug: String): List<RankedCatalogEntry> {
         ensureSystemSeeded()
         val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
-        return dao.executeInTransaction { loadSmallCollectionRanked(dao, spec, epScoreCache) }
+        return loadSmallCollectionRanked(dao, spec, epScoreCache)
     }
 
     suspend fun loadEntryDetail(
@@ -195,15 +193,13 @@ class CatalogStore(
     ): CatalogEntryDetailResult? {
         ensureSystemSeeded()
         val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        return dao.executeInTransaction {
-            loadEntryDetailFromDao(
-                dao = dao,
-                entryId = entryId,
-                previousEntryId = previousEntryId,
-                globalTiers = tiers,
-                epScoreCache = epScoreCache,
-            )
-        }
+        return loadEntryDetailFromDao(
+            dao = dao,
+            entryId = entryId,
+            previousEntryId = previousEntryId,
+            globalTiers = tiers,
+            epScoreCache = epScoreCache,
+        )
     }
 
     suspend fun loadCatalogEntry(entryId: String): CatalogEntryItem? {
@@ -968,10 +964,7 @@ class CatalogStore(
                 "Cannot manually modify entries of $reason collection '$specTitle'"
             }
             val resolvedEntry = followMergedId(entryId) ?: entryId.trim()
-            val existing =
-                dao.getCollectionMemberships(spec.collectionId).any {
-                    it.entryId == resolvedEntry
-                }
+            val existing = dao.hasCollectionMembership(spec.collectionId, resolvedEntry) > 0
             if (existing) {
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
@@ -1293,21 +1286,19 @@ class CatalogStore(
     ): List<RankClusterCandidate> {
         ensureSystemSeeded()
         val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
-        return dao.executeInTransaction {
-            selectNextRankClusterFromDao(
-                dao = dao,
-                spec = spec,
-                epScoreCache = epScoreCache,
-                focusEntryId = focusEntryId,
-                roundIndex = roundIndex,
-                forceRandomNext = forceRandomNext,
-                maxK = maxK,
-                excludedOpponentIds = excludedOpponentIds,
-                random = random,
-                minConfusability = minConfusability,
-                unrestrictedRandomSeed = unrestrictedRandomSeed,
-            )
-        }
+        return selectNextRankClusterFromDao(
+            dao = dao,
+            spec = spec,
+            epScoreCache = epScoreCache,
+            focusEntryId = focusEntryId,
+            roundIndex = roundIndex,
+            forceRandomNext = forceRandomNext,
+            maxK = maxK,
+            excludedOpponentIds = excludedOpponentIds,
+            random = random,
+            minConfusability = minConfusability,
+            unrestrictedRandomSeed = unrestrictedRandomSeed,
+        )
     }
 
     suspend fun resolveCollectionRankMeta(
@@ -1351,16 +1342,14 @@ class CatalogStore(
         val targetSpec = preferredSpec ?: fallbackSpec
         return targetSpec?.let { spec ->
             val specTitle = lookupSpecTitle(spec)
-            dao.executeInTransaction {
-                resolveEntrySettlementFromDao(
-                    dao = dao,
-                    entryId = resolved,
-                    targetSpec = spec,
-                    specTitle = specTitle,
-                    epScoreCache = epScoreCache,
-                    includeNeighbors = includeNeighbors,
-                )
-            }
+            resolveEntrySettlementFromDao(
+                dao = dao,
+                entryId = resolved,
+                targetSpec = spec,
+                specTitle = specTitle,
+                epScoreCache = epScoreCache,
+                includeNeighbors = includeNeighbors,
+            )
         }
     }
 
@@ -1564,9 +1553,17 @@ class CatalogStore(
         return resolved.snapshot
     }
 
+    internal suspend fun prewarmGlobalEpIfNeededLocked() {
+        val currentStamp = dao.getCatalogStamp()
+        val existing = cachedState
+        if (existing != null && existing.stamp == currentStamp) return
+        epScoreCache.prewarmGlobalFromDao(dao)
+    }
+
     internal suspend fun getOrBuildCatalogSnapshot(): CatalogSnapshot {
         ensureSystemSeeded()
         return snapshotCacheMutex.withLock {
+            prewarmGlobalEpIfNeededLocked()
             commitOverviewSnapshotLocked(
                 dao.executeInTransaction { resolveOverviewInTxLocked(dao.getCatalogStamp()) }
             )

@@ -36,7 +36,7 @@ interface CollectionDao {
 
     @Query(
         "SELECT e.id FROM collection_specs cs " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
+            "CROSS JOIN entries e ON e.id = cs.collectionId " +
             "WHERE e.mergedIntoId IS NULL AND cs.role IN ('list', 'want', 'system') " +
             "AND (e.title LIKE :likePattern ESCAPE '\\' " +
             "OR COALESCE(cs.slug, '') LIKE :likePattern ESCAPE '\\') " +
@@ -167,9 +167,9 @@ interface CollectionDao {
 
     @Query(
         "SELECT e.* FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
-            "AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
+            "AND $ACTIVE_ENTRY_WHERE " +
             "AND $CONSUMED_FILTER_PREDICATE " +
             "ORDER BY LOWER(e.title) ASC, e.id ASC"
     )
@@ -180,11 +180,11 @@ interface CollectionDao {
 
     @Query(
         "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
-            "AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
+            "AND $ACTIVE_ENTRY_WHERE " +
             "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY ce.addedAt DESC, e.id DESC"
+            "ORDER BY ce.addedAt DESC, ce.entryId DESC"
     )
     suspend fun getActiveEntriesWithAddedAt(
         collectionId: String,
@@ -193,12 +193,12 @@ interface CollectionDao {
 
     @Query(
         "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
             "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY ce.addedAt DESC, e.id DESC LIMIT :limit OFFSET :offset"
+            "ORDER BY ce.addedAt DESC, ce.entryId DESC LIMIT :limit OFFSET :offset"
     )
     suspend fun getEntriesPageByAddedAt(
         collectionId: String,
@@ -225,6 +225,32 @@ interface CollectionDao {
     ): List<KindCountRow>
 
     @Query(
+        "SELECT COUNT(*) FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :collectionId " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $CONSUMED_FILTER_PREDICATE"
+    )
+    suspend fun countManualCollectionMembers(
+        collectionId: String,
+        consumedOnly: Boolean,
+    ): Int
+
+    @Query(
+        "SELECT e.id AS id, e.kind AS kind, e.title AS title FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :collectionId " +
+            "AND ce.entryId IN (:ids) " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $CONSUMED_FILTER_PREDICATE"
+    )
+    suspend fun getCollectionMemberStubsIn(
+        collectionId: String,
+        ids: List<String>,
+        consumedOnly: Boolean,
+    ): List<ComparedMemberStubRow>
+
+    @Query(
         "SELECT e.* FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
@@ -242,9 +268,9 @@ interface CollectionDao {
         "SELECT COUNT(*) FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
+            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND e.kind IN (SELECT value FROM json_each(:kindsJson)) " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE"
     )
     suspend fun countCollectionEntriesByKinds(
@@ -259,9 +285,9 @@ interface CollectionDao {
         "SELECT e.* FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
+            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $ACTIVE_ENTRY_WHERE " +
             "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE " +
             "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
@@ -278,8 +304,8 @@ interface CollectionDao {
         "SELECT COUNT(*) FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
+            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $TITLE_ID_BEFORE_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE"
     )
@@ -295,8 +321,8 @@ interface CollectionDao {
         "SELECT e.* FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
+            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE " +
             "AND $TITLE_ID_BEFORE_PREDICATE " +
             "ORDER BY LOWER(e.title) DESC, e.id DESC LIMIT 1"
@@ -313,8 +339,8 @@ interface CollectionDao {
         "SELECT e.* FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
+            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
             "AND $CONSUMED_FILTER_PREDICATE " +
             "AND $TITLE_ID_AFTER_PREDICATE " +
             "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT 1"
@@ -344,12 +370,12 @@ interface CollectionDao {
     @Query(
         "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl " +
             "FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
-            "AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
+            "AND $ACTIVE_ENTRY_WHERE " +
             "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != '' " +
             "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit"
+            "ORDER BY ce.entryId ASC LIMIT :limit"
     )
     suspend fun getCollectionThumbPreviews(
         collectionId: String,
@@ -445,10 +471,10 @@ interface CollectionDao {
     suspend fun hasCollectionCycleRaw(parentId: String, childId: String): Int
 
     @Query(
-        "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+        "SELECT ce.entryId FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
-            "AND (e.mergedIntoId IS NULL OR e.mergedIntoId = '') " +
+            "AND $ACTIVE_ENTRY_WHERE " +
             "AND NOT EXISTS (" +
             "SELECT 1 FROM consumption_log cl " +
             "WHERE cl.entryId = ce.entryId AND cl.status IN ('consumed', 'abandoned')" +

@@ -76,6 +76,16 @@ interface DiaryDao {
     suspend fun getConsumedEntryKindsByIds(ids: List<String>): List<EntryKindRow>
 
     @Query(
+        "SELECT e.id AS id, e.kind AS kind, e.title AS title FROM entries e " +
+            "WHERE e.id IN (:ids) AND e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
+            "AND $CONSUMED_LOG_EXISTS_EXPR"
+    )
+    suspend fun getConsumedKindStubsByIds(
+        kind: String,
+        ids: List<String>,
+    ): List<ComparedMemberStubRow>
+
+    @Query(
         "SELECT COUNT(*) FROM consumption_log cl " +
             "INNER JOIN entries e ON e.id = cl.entryId " +
             "WHERE $DIARY_VISIBLE_ENTRY_WHERE"
@@ -490,18 +500,41 @@ interface DiaryDao {
 
     // --- Comparisons ---
 
-    @Query("SELECT * FROM comparisons ORDER BY ts ASC")
+    @Query("SELECT * FROM comparisons ORDER BY ts ASC, id ASC")
     suspend fun getAllComparisons(): List<ComparisonEntity>
 
     @Query(
         "SELECT * FROM comparisons " +
-            "WHERE scopeCollectionId IS NULL OR TRIM(scopeCollectionId) = '' " +
-            "ORDER BY ts ASC"
+            "WHERE scopeCollectionId IS NULL OR scopeCollectionId = '' " +
+            "ORDER BY ts ASC, id ASC"
     )
     suspend fun getGlobalComparisons(): List<ComparisonEntity>
 
-    @Query("SELECT * FROM comparisons WHERE scopeCollectionId IN (:scopeIds) ORDER BY ts ASC")
+    @Query(
+        "SELECT * FROM comparisons WHERE scopeCollectionId IN (:scopeIds) ORDER BY ts ASC, id ASC"
+    )
     suspend fun getScopedComparisonsIn(scopeIds: List<String>): List<ComparisonEntity>
+
+    // --- Local EP Component Cache ---
+
+    @Query("SELECT * FROM ep_component_cache WHERE digest IN (:digests)")
+    suspend fun getEpComponentCacheEntries(digests: List<ByteArray>): List<EpComponentCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpComponentCacheEntries(entries: List<EpComponentCacheEntity>)
+
+    @Query("UPDATE ep_component_cache SET updatedAt = :updatedAt WHERE digest IN (:digests)")
+    suspend fun touchEpComponentCacheEntries(digests: List<ByteArray>, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) FROM ep_component_cache")
+    suspend fun countEpComponentCacheEntries(): Int
+
+    @Query(
+        "DELETE FROM ep_component_cache WHERE digest IN (" +
+            "SELECT digest FROM ep_component_cache ORDER BY updatedAt ASC, digest DESC LIMIT :excess" +
+            ")"
+    )
+    suspend fun pruneOldestEpCacheEntries(excess: Int)
 
     @Query("SELECT COUNT(*) FROM comparisons") suspend fun countComparisons(): Int
 

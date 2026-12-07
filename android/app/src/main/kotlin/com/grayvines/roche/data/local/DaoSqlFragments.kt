@@ -28,6 +28,9 @@ internal const val TITLE_ID_AFTER_PREDICATE =
 internal const val EXCLUDED_ENTRY_IDS_PREDICATE =
     "(:excludedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:excludedJson)))"
 
+internal const val COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE =
+    "(:excludedJson IS NULL OR ce.entryId NOT IN (SELECT value FROM json_each(:excludedJson)))"
+
 internal const val FEED_ID_SUBQUERY =
     "(SELECT ce_f.collectionId FROM collection_entries ce_f " +
         "LEFT JOIN collection_specs cs_f ON cs_f.collectionId = ce_f.collectionId " +

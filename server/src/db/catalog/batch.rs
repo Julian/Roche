@@ -1240,7 +1240,7 @@ impl CatalogRepo<'_> {
         let row: Option<(String, String, CollectionRole, Option<String>)> = sqlx::query_as(
             "SELECT e.id, e.title, cs.collection_role, cs.rule_json
              FROM collection_specs cs
-             JOIN entries e ON e.id = cs.collection_id
+             CROSS JOIN entries e ON e.id = cs.collection_id
              WHERE e.merged_into_id IS NULL
                AND (e.id = ? OR LOWER(cs.slug) = LOWER(?) OR LOWER(cs.slug) = ? OR LOWER(e.title) = LOWER(?))
              LIMIT 1",

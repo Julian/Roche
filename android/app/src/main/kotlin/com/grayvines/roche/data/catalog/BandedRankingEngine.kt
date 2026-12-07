@@ -3,7 +3,6 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
-import com.grayvines.roche.data.local.CatalogEntryDao
 import com.grayvines.roche.data.local.CollectionDao
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
@@ -27,12 +26,9 @@ internal data class BandedSourceDescriptor(
 internal interface BandedSourceAdapter {
     val descriptor: BandedSourceDescriptor
 
-    suspend fun loadEpScores(
-        mergeRedirects: MergeRedirectIndex,
-        epScoreCache: EpScoreCache?,
-    ): CachedEpScores
+    suspend fun loadScopeSnapshot(epScoreCache: EpScoreCache?): ScopeOrderingsSnapshot
 
-    suspend fun loadComparedRawEntries(candidateIds: Set<String>): List<EntryEntity>
+    suspend fun loadComparedMemberStubs(candidateIds: Collection<String>): List<ComparedMemberStub>
 
     suspend fun containsEntry(raw: EntryEntity): Boolean
 
@@ -76,16 +72,21 @@ internal class DynamicKindBandedSource(
             isPriorityScoped = false,
         )
 
-    override suspend fun loadEpScores(
-        mergeRedirects: MergeRedirectIndex,
-        epScoreCache: EpScoreCache?,
-    ): CachedEpScores = resolveGlobalEpScores(dao, mergeRedirects, epScoreCache)
+    override suspend fun loadScopeSnapshot(epScoreCache: EpScoreCache?): ScopeOrderingsSnapshot =
+        epScoreCache?.loadGlobalScopeSnapshot(dao)
+            ?: buildColdScopeSnapshot(dao.getGlobalComparisons(), MergeRedirectIndex.load(dao))
 
-    override suspend fun loadComparedRawEntries(candidateIds: Set<String>): List<EntryEntity> {
-        val comparedIds = loadComparedConsumedIds(candidateIds)
-        return loadEntriesByIdsChunked(comparedIds).filter {
-            it.mergedIntoId.isNullOrBlank() && it.kind == kind.wireValue
+    override suspend fun loadComparedMemberStubs(
+        candidateIds: Collection<String>
+    ): List<ComparedMemberStub> {
+        if (candidateIds.isEmpty()) return emptyList()
+        val result = ArrayList<ComparedMemberStub>()
+        for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+            for (row in dao.getConsumedKindStubsByIds(kind.wireValue, chunk)) {
+                result.add(ComparedMemberStub(row.id, EntryKind.fromWireValue(row.kind), row.title))
+            }
         }
+        return result
     }
 
     override suspend fun containsEntry(raw: EntryEntity): Boolean =
@@ -202,18 +203,33 @@ internal class ManualCollectionBandedSource(
             isPriorityScoped = isPriorityScoped,
         )
 
-    override suspend fun loadEpScores(
-        mergeRedirects: MergeRedirectIndex,
-        epScoreCache: EpScoreCache?,
-    ): CachedEpScores =
+    override suspend fun loadScopeSnapshot(epScoreCache: EpScoreCache?): ScopeOrderingsSnapshot =
         if (isPriorityScoped) {
-            resolveScopedEpScores(dao, collectionId, mergeRedirects, epScoreCache)
+            epScoreCache?.loadLocalScopeSnapshot(dao, collectionId)
+                ?: run {
+                    val redirects = MergeRedirectIndex.load(dao)
+                    buildColdScopeSnapshot(
+                        loadScopedComparisons(dao, collectionId, redirects),
+                        redirects,
+                    )
+                }
         } else {
-            resolveGlobalEpScores(dao, mergeRedirects, epScoreCache)
+            epScoreCache?.loadGlobalScopeSnapshot(dao)
+                ?: buildColdScopeSnapshot(dao.getGlobalComparisons(), MergeRedirectIndex.load(dao))
         }
 
-    override suspend fun loadComparedRawEntries(candidateIds: Set<String>): List<EntryEntity> =
-        loadMembersInChunked(candidateIds)
+    override suspend fun loadComparedMemberStubs(
+        candidateIds: Collection<String>
+    ): List<ComparedMemberStub> {
+        if (candidateIds.isEmpty()) return emptyList()
+        val result = ArrayList<ComparedMemberStub>()
+        for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+            for (row in dao.getCollectionMemberStubsIn(collectionId, chunk, hasGenerator)) {
+                result.add(ComparedMemberStub(row.id, EntryKind.fromWireValue(row.kind), row.title))
+            }
+        }
+        return result
+    }
 
     override suspend fun containsEntry(raw: EntryEntity): Boolean {
         if (dao.hasCollectionMembership(collectionId, raw.id) <= 0) return false
@@ -312,7 +328,7 @@ private data class BandedRankingContext(
     val totalCount: Int,
     val kindCounts: List<Pair<EntryKind, Int>>,
     val comparedScores: Map<String, EpRankingEngine.Score>,
-    val bands: ComparedBands,
+    val bands: ComparedStubBands,
     val quantiles: VirtualQuantileResult,
     val hasTierComparisons: Boolean,
     val minMean: Double,
@@ -334,13 +350,13 @@ private data class BandedRankingContext(
         return EpRankingEngine.tierLabel(bucket)
     }
 
-    fun matchesFilters(
-        entry: CatalogEntryItem,
+    fun matchesStubFilters(
+        stub: ComparedMemberStub,
         tierFilter: Char?,
         kindFilters: Set<EntryKind>,
     ): Boolean {
-        val kindOk = kindFilters.isEmpty() || entry.kind in kindFilters
-        val tierOk = tierFilter == null || tierFor(entry.id) == tierFilter
+        val kindOk = kindFilters.isEmpty() || stub.kind in kindFilters
+        val tierOk = tierFilter == null || tierFor(stub.id) == tierFilter
         return kindOk && tierOk
     }
 
@@ -363,7 +379,7 @@ internal data class EntryPlacementWithNeighbors(
 )
 
 internal class BandedRankingEngine(
-    private val dao: CatalogEntryDao,
+    private val dao: RocheDao,
     private val source: BandedSourceAdapter,
     private val epScoreCache: EpScoreCache?,
 ) {
@@ -419,21 +435,24 @@ internal class BandedRankingEngine(
         focusEntryId: String?,
         excludedOpponentIds: Set<String>,
     ): List<RankedCatalogEntry> {
-        val mergeRedirects = MergeRedirectIndex.load(dao)
-        val ep = source.loadEpScores(mergeRedirects, epScoreCache)
+        val scope = source.loadScopeSnapshot(epScoreCache)
+        val comparedStubs = source.loadComparedMemberStubs(scope.comparedIds)
+        val comparedMemberIds = comparedStubs.map { it.id }.toSet()
+        val targetScores = resolveTargetScores(scope, comparedMemberIds)
         val sampleLimit = LARGE_RANK_UNCOMPARED_SAMPLE_SIZE + excludedOpponentIds.size
         val sampleRaw = source.sampleRandomEntries(sampleLimit)
-        val rawById = LinkedHashMap<String, EntryEntity>(sampleRaw.size + ep.scores.size + 1)
+        val rawById =
+            LinkedHashMap<String, EntryEntity>(sampleRaw.size + comparedMemberIds.size + 1)
         for (row in sampleRaw) {
             if (row.id !in excludedOpponentIds) rawById[row.id] = row
         }
-        val extraRows = source.loadRankExtraEntries(ep.scores.keys, focusEntryId, rawById.keys)
+        val extraRows = source.loadRankExtraEntries(comparedMemberIds, focusEntryId, rawById.keys)
         for (row in extraRows) {
             rawById[row.id] = row
         }
         val domainEntries = hydrateDomainEntriesFromDao(dao, rawById.values.toList())
         return domainEntries.mapIndexed { idx, entry ->
-            val score = ep.scores[entry.id] ?: EpRankingEngine.Score()
+            val score = targetScores[entry.id] ?: EpRankingEngine.Score()
             RankedCatalogEntry(
                 entry = entry,
                 rank = idx + 1,
@@ -447,18 +466,16 @@ internal class BandedRankingEngine(
 
     private suspend fun buildContext(): BandedRankingContext {
         val desc = source.descriptor
-        val mergeRedirects = MergeRedirectIndex.load(dao)
-        val ep = source.loadEpScores(mergeRedirects, epScoreCache)
-        val comparedRaw = source.loadComparedRawEntries(ep.scores.keys)
-        val comparedEntries = hydrateDomainEntriesFromDao(dao, comparedRaw)
-        val comparedScores = comparedEntries.associate {
-            it.id to (ep.scores[it.id] ?: EpRankingEngine.Score())
+        val scope = source.loadScopeSnapshot(epScoreCache)
+        val comparedStubs = source.loadComparedMemberStubs(scope.comparedIds)
+        val targetIds = comparedStubs.map { it.id }
+        val targetScores = resolveTargetScores(scope, targetIds)
+        val comparedScores = comparedStubs.associate {
+            it.id to (targetScores[it.id] ?: EpRankingEngine.Score())
         }
-        val uncomparedCount = (desc.totalCount - comparedEntries.size).coerceAtLeast(0)
-        val bands = splitComparedBands(comparedEntries, comparedScores, uncomparedCount > 0)
-        val orderedIds = ep.orderings.asSequence().flatten().flatten().toHashSet()
-        val hasTierComparisons =
-            !desc.isPriorityScoped && comparedEntries.any { it.id in orderedIds }
+        val uncomparedCount = (desc.totalCount - comparedStubs.size).coerceAtLeast(0)
+        val bands = splitComparedStubBands(comparedStubs, comparedScores, uncomparedCount > 0)
+        val hasTierComparisons = !desc.isPriorityScoped && comparedStubs.isNotEmpty()
         val quantiles =
             if (hasTierComparisons) {
                 computeQuantilesWithUncompared(comparedScores, uncomparedCount)
@@ -492,7 +509,7 @@ internal class BandedRankingEngine(
         )
     }
 
-    private fun buildTierOnlyPage(
+    private suspend fun buildTierOnlyPage(
         ctx: BandedRankingContext,
         tierFilter: Char,
         kindFilters: Set<EntryKind>,
@@ -500,25 +517,28 @@ internal class BandedRankingEngine(
         offset: Int,
     ): CatalogCollectionPageResult {
         val matched =
-            (ctx.bands.bandAbove + ctx.bands.bandZeroCompared + ctx.bands.bandBelow).filter { entry
+            (ctx.bands.bandAbove + ctx.bands.bandZeroCompared + ctx.bands.bandBelow).filter { stub
                 ->
-                ctx.matchesFilters(entry, tierFilter, kindFilters)
+                ctx.matchesStubFilters(stub, tierFilter, kindFilters)
             }
-        val ranked = matched.mapIndexed { idx, entry -> ctx.toRanked(entry, idx + 1) }
-        val slice =
-            if (offset >= ranked.size) {
+        val sliceStubs =
+            if (offset >= matched.size) {
                 emptyList()
             } else {
-                ranked.subList(offset, offset + minOf(limit, ranked.size - offset))
+                matched.subList(offset, offset + minOf(limit, matched.size - offset))
             }
+        val hydratedById = hydrateLiveEntriesById(sliceStubs.map { it.id })
+        val slice = sliceStubs.mapIndexedNotNull { idx, stub ->
+            hydratedById[stub.id]?.let { entry -> ctx.toRanked(entry, offset + idx + 1) }
+        }
         return CatalogCollectionPageResult(
             collectionId = ctx.collectionId,
             entries = slice,
             totalCount = ctx.totalCount,
-            filteredTotalCount = ranked.size,
+            filteredTotalCount = matched.size,
             tierCounts = ctx.tierCounts,
             kindCounts = ctx.kindCounts,
-            hasMore = offset + slice.size < ranked.size,
+            hasMore = offset + sliceStubs.size < matched.size,
         )
     }
 
@@ -533,8 +553,8 @@ internal class BandedRankingEngine(
         val aboveRanked =
             filterBandWithIndices(ctx, ctx.bands.bandAbove, tierFilter, kindFilters).mapIndexed {
                 ordinalIdx,
-                (globalIdx, entry) ->
-                ctx.toRanked(entry, if (isFiltered) ordinalIdx + 1 else globalIdx + 1)
+                (globalIdx, stub) ->
+                (if (isFiltered) ordinalIdx + 1 else globalIdx + 1) to stub.id
             }
         val excludeIds = buildZeroBandExclusions(ctx, tierFilter)
         val zeroTotal = source.countZeroBand(kindFilters, excludeIds)
@@ -542,14 +562,14 @@ internal class BandedRankingEngine(
         val belowRanked =
             filterBandWithIndices(ctx, ctx.bands.bandBelow, tierFilter, kindFilters).mapIndexed {
                 ordinalIdx,
-                (globalIdx, entry) ->
+                (globalIdx, stub) ->
                 val rank =
                     if (isFiltered) {
                         aboveRanked.size + zeroTotal + ordinalIdx + 1
                     } else {
                         belowBaseGlobal + globalIdx
                     }
-                ctx.toRanked(entry, rank)
+                rank to stub.id
             }
         val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size
         val pageEntries =
@@ -580,8 +600,8 @@ internal class BandedRankingEngine(
         ctx: BandedRankingContext,
         kindFilters: Set<EntryKind>,
         isFiltered: Boolean,
-        aboveRanked: List<RankedCatalogEntry>,
-        belowRanked: List<RankedCatalogEntry>,
+        aboveRanked: List<Pair<Int, String>>,
+        belowRanked: List<Pair<Int, String>>,
         excludeIds: List<String>,
         zeroTotal: Int,
         limit: Int,
@@ -589,39 +609,81 @@ internal class BandedRankingEngine(
     ): List<RankedCatalogEntry> {
         val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size
         val initCap = minOf(limit, (filteredTotal - offset).coerceAtLeast(0), MAX_SLICE_INIT_CAP)
-        val result = ArrayList<RankedCatalogEntry>(initCap)
         var cursor = offset
         var remaining = limit
 
-        if (remaining > 0 && cursor < aboveRanked.size) {
-            val takeCount = minOf(remaining, aboveRanked.size - cursor)
-            result.addAll(aboveRanked.subList(cursor, cursor + takeCount))
-            remaining -= takeCount
-            cursor += takeCount
-        }
-        val zeroStartOffset = (cursor - aboveRanked.size).coerceAtLeast(0)
-        if (remaining > 0 && zeroStartOffset < zeroTotal) {
-            val zeroRaw =
-                source.fetchZeroBandSlice(kindFilters, excludeIds, zeroStartOffset, remaining)
-            val zeroDomain = hydrateDomainEntriesFromDao(dao, zeroRaw)
-            val rankBase =
-                if (isFiltered) {
-                    aboveRanked.size + zeroStartOffset + 1
-                } else {
-                    ctx.bands.bandAbove.size + zeroStartOffset + 1
-                }
-            zeroDomain.forEachIndexed { idx, entry ->
-                result.add(ctx.toRanked(entry, rankBase + idx))
+        val aboveSlice =
+            if (remaining > 0 && cursor < aboveRanked.size) {
+                val takeCount = minOf(remaining, aboveRanked.size - cursor)
+                val slice = aboveRanked.subList(cursor, cursor + takeCount)
+                remaining -= takeCount
+                cursor += takeCount
+                slice
+            } else {
+                emptyList()
             }
-            remaining -= zeroDomain.size
-            cursor += zeroDomain.size
-        }
+        val zeroStartOffset = (cursor - aboveRanked.size).coerceAtLeast(0)
+        val zeroDomain =
+            if (remaining > 0 && zeroStartOffset < zeroTotal) {
+                val zeroRaw =
+                    source.fetchZeroBandSlice(kindFilters, excludeIds, zeroStartOffset, remaining)
+                val hydrated = hydrateDomainEntriesFromDao(dao, zeroRaw)
+                remaining -= hydrated.size
+                cursor += hydrated.size
+                hydrated
+            } else {
+                emptyList()
+            }
         val belowStartOffset = (cursor - aboveRanked.size - zeroTotal).coerceAtLeast(0)
-        if (remaining > 0 && belowStartOffset < belowRanked.size) {
-            val takeCount = minOf(remaining, belowRanked.size - belowStartOffset)
-            result.addAll(belowRanked.subList(belowStartOffset, belowStartOffset + takeCount))
+        val belowSlice =
+            if (remaining > 0 && belowStartOffset < belowRanked.size) {
+                val takeCount = minOf(remaining, belowRanked.size - belowStartOffset)
+                belowRanked.subList(belowStartOffset, belowStartOffset + takeCount)
+            } else {
+                emptyList()
+            }
+
+        val comparedIdsToHydrate = ArrayList<String>(aboveSlice.size + belowSlice.size)
+        for ((_, id) in aboveSlice) comparedIdsToHydrate.add(id)
+        for ((_, id) in belowSlice) comparedIdsToHydrate.add(id)
+        val hydratedCompared = hydrateLiveEntriesById(comparedIdsToHydrate)
+
+        val result = ArrayList<RankedCatalogEntry>(initCap)
+        for ((rank, id) in aboveSlice) {
+            hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
+        }
+        val zeroRankBase =
+            if (isFiltered) {
+                aboveRanked.size + zeroStartOffset + 1
+            } else {
+                ctx.bands.bandAbove.size + zeroStartOffset + 1
+            }
+        zeroDomain.forEachIndexed { idx, entry ->
+            result.add(ctx.toRanked(entry, zeroRankBase + idx))
+        }
+        for ((rank, id) in belowSlice) {
+            hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
         }
         return result
+    }
+
+    private suspend fun hydrateLiveEntriesById(ids: List<String>): Map<String, CatalogEntryItem> {
+        if (ids.isEmpty()) return emptyMap()
+        val raw = ArrayList<EntryEntity>(ids.size)
+        for (chunk in ids.distinct().chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+            for (entry in dao.getEntriesByIds(chunk)) {
+                if (entry.mergedIntoId.isNullOrBlank()) {
+                    raw.add(entry)
+                }
+            }
+        }
+        return hydrateDomainEntriesFromDao(dao, raw).associateBy { it.id }
+    }
+
+    private suspend fun hydrateSingleById(entryId: String): CatalogEntryItem? {
+        val raw =
+            dao.getEntryById(entryId)?.takeIf { it.mergedIntoId.isNullOrBlank() } ?: return null
+        return hydrateDomainEntriesFromDao(dao, listOf(raw)).singleOrNull()
     }
 
     private suspend fun resolvePlacement(
@@ -629,9 +691,10 @@ internal class BandedRankingEngine(
         ctx: BandedRankingContext,
         includeNeighbors: Boolean,
     ): EntryPlacementWithNeighbors {
+        val domain = hydrateDomainEntriesFromDao(dao, listOf(raw)).single()
         val aboveIdx = ctx.bands.bandAbove.indexOfFirst { it.id == raw.id }
         if (aboveIdx >= 0) {
-            val ranked = ctx.toRanked(ctx.bands.bandAbove[aboveIdx], aboveIdx + 1)
+            val ranked = ctx.toRanked(domain, aboveIdx + 1)
             val neighbors =
                 if (includeNeighbors) buildAboveNeighbors(ctx, aboveIdx, ranked) else emptyList()
             return EntryPlacementWithNeighbors(ranked, neighbors)
@@ -639,14 +702,13 @@ internal class BandedRankingEngine(
         val belowIdx = ctx.bands.bandBelow.indexOfFirst { it.id == raw.id }
         if (belowIdx >= 0) {
             val rank = ctx.totalCount - ctx.bands.bandBelow.size + belowIdx + 1
-            val ranked = ctx.toRanked(ctx.bands.bandBelow[belowIdx], rank)
+            val ranked = ctx.toRanked(domain, rank)
             val neighbors =
                 if (includeNeighbors) buildBelowNeighbors(ctx, belowIdx, ranked) else emptyList()
             return EntryPlacementWithNeighbors(ranked, neighbors)
         }
         val zeroPos = source.countZeroBandBefore(raw, ctx.nonZeroBandIds)
         val rank = ctx.bands.bandAbove.size + zeroPos + 1
-        val domain = hydrateDomainEntriesFromDao(dao, listOf(raw)).single()
         val ranked = ctx.toRanked(domain, rank)
         val neighbors = if (includeNeighbors) buildZeroNeighbors(ctx, raw, ranked) else emptyList()
         return EntryPlacementWithNeighbors(ranked, neighbors)
@@ -657,11 +719,17 @@ internal class BandedRankingEngine(
         aboveIdx: Int,
         self: RankedCatalogEntry,
     ): List<RankedCatalogEntry> = buildList {
-        if (aboveIdx > 0) add(ctx.toRanked(ctx.bands.bandAbove[aboveIdx - 1], aboveIdx))
+        if (aboveIdx > 0) {
+            hydrateSingleById(ctx.bands.bandAbove[aboveIdx - 1].id)?.let {
+                add(ctx.toRanked(it, aboveIdx))
+            }
+        }
         add(self)
         when {
             aboveIdx + 1 < ctx.bands.bandAbove.size ->
-                add(ctx.toRanked(ctx.bands.bandAbove[aboveIdx + 1], aboveIdx + 2))
+                hydrateSingleById(ctx.bands.bandAbove[aboveIdx + 1].id)?.let {
+                    add(ctx.toRanked(it, aboveIdx + 2))
+                }
             ctx.zeroBandTotalCount > 0 ->
                 source
                     .fetchZeroBandSlice(emptySet(), ctx.nonZeroBandIds, 0, 1)
@@ -671,7 +739,9 @@ internal class BandedRankingEngine(
                         add(ctx.toRanked(nextDomain, self.rank + 1))
                     }
             ctx.bands.bandBelow.isNotEmpty() ->
-                add(ctx.toRanked(ctx.bands.bandBelow.first(), self.rank + 1))
+                hydrateSingleById(ctx.bands.bandBelow.first().id)?.let {
+                    add(ctx.toRanked(it, self.rank + 1))
+                }
         }
     }
 
@@ -681,7 +751,10 @@ internal class BandedRankingEngine(
         self: RankedCatalogEntry,
     ): List<RankedCatalogEntry> = buildList {
         when {
-            belowIdx > 0 -> add(ctx.toRanked(ctx.bands.bandBelow[belowIdx - 1], self.rank - 1))
+            belowIdx > 0 ->
+                hydrateSingleById(ctx.bands.bandBelow[belowIdx - 1].id)?.let {
+                    add(ctx.toRanked(it, self.rank - 1))
+                }
             ctx.zeroBandTotalCount > 0 ->
                 source
                     .fetchZeroBandSlice(
@@ -696,11 +769,15 @@ internal class BandedRankingEngine(
                         add(ctx.toRanked(prevDomain, self.rank - 1))
                     }
             ctx.bands.bandAbove.isNotEmpty() ->
-                add(ctx.toRanked(ctx.bands.bandAbove.last(), self.rank - 1))
+                hydrateSingleById(ctx.bands.bandAbove.last().id)?.let {
+                    add(ctx.toRanked(it, self.rank - 1))
+                }
         }
         add(self)
         if (belowIdx + 1 < ctx.bands.bandBelow.size) {
-            add(ctx.toRanked(ctx.bands.bandBelow[belowIdx + 1], self.rank + 1))
+            hydrateSingleById(ctx.bands.bandBelow[belowIdx + 1].id)?.let {
+                add(ctx.toRanked(it, self.rank + 1))
+            }
         }
     }
 
@@ -714,7 +791,9 @@ internal class BandedRankingEngine(
             val prevDomain = hydrateDomainEntriesFromDao(dao, listOf(prevRaw)).single()
             add(ctx.toRanked(prevDomain, self.rank - 1))
         } else if (ctx.bands.bandAbove.isNotEmpty()) {
-            add(ctx.toRanked(ctx.bands.bandAbove.last(), self.rank - 1))
+            hydrateSingleById(ctx.bands.bandAbove.last().id)?.let {
+                add(ctx.toRanked(it, self.rank - 1))
+            }
         }
         add(self)
         val nextRaw = source.findZeroBandNeighbor(raw, ctx.nonZeroBandIds, forward = true)
@@ -722,18 +801,35 @@ internal class BandedRankingEngine(
             val nextDomain = hydrateDomainEntriesFromDao(dao, listOf(nextRaw)).single()
             add(ctx.toRanked(nextDomain, self.rank + 1))
         } else if (ctx.bands.bandBelow.isNotEmpty()) {
-            add(ctx.toRanked(ctx.bands.bandBelow.first(), self.rank + 1))
+            hydrateSingleById(ctx.bands.bandBelow.first().id)?.let {
+                add(ctx.toRanked(it, self.rank + 1))
+            }
         }
     }
 
     private fun filterBandWithIndices(
         ctx: BandedRankingContext,
-        entries: List<CatalogEntryItem>,
+        stubs: List<ComparedMemberStub>,
         tierFilter: Char?,
         kindFilters: Set<EntryKind>,
-    ): List<Pair<Int, CatalogEntryItem>> = entries.mapIndexedNotNull { idx, entry ->
-        if (ctx.matchesFilters(entry, tierFilter, kindFilters)) idx to entry else null
+    ): List<Pair<Int, ComparedMemberStub>> = stubs.mapIndexedNotNull { idx, stub ->
+        if (ctx.matchesStubFilters(stub, tierFilter, kindFilters)) idx to stub else null
     }
+
+    private suspend fun resolveTargetScores(
+        snapshot: ScopeOrderingsSnapshot,
+        targetIds: Collection<String>,
+    ): Map<String, EpRankingEngine.Score> =
+        if (targetIds.isEmpty() || snapshot.orderings.isEmpty()) {
+            emptyMap()
+        } else {
+            epScoreCache?.resolveScoresForTargets(
+                snapshot = snapshot,
+                targetIds = targetIds,
+                dao = dao,
+                persistToSqlite = true,
+            ) ?: EpRankingEngine.inferScores(targetIds.toList(), snapshot.orderings)
+        }
 
     private fun buildZeroBandExclusions(
         ctx: BandedRankingContext,
@@ -744,6 +840,22 @@ internal class BandedRankingEngine(
             ctx.bands.bandZeroCompared.filter { ctx.tierFor(it.id) != tierFilter }.map { it.id }
         return if (extra.isEmpty()) ctx.nonZeroBandIds else ctx.nonZeroBandIds + extra
     }
+}
+
+private fun buildColdScopeSnapshot(
+    comparisons: List<com.grayvines.roche.data.local.ComparisonEntity>,
+    redirects: MergeRedirectIndex,
+): ScopeOrderingsSnapshot {
+    if (comparisons.isEmpty()) return ScopeOrderingsSnapshot.EMPTY
+    val orderings = decodeCanonicalOrderings(comparisons, redirects)
+    if (orderings.isEmpty()) return ScopeOrderingsSnapshot.EMPTY
+    val comparedIds = orderings.asSequence().flatten().flatten().distinct().toList()
+    return ScopeOrderingsSnapshot(
+        orderings = orderings,
+        comparedIds = comparedIds,
+        components = emptyList(),
+        itemToComponent = emptyMap(),
+    )
 }
 
 internal suspend fun loadManualKindCounts(

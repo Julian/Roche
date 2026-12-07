@@ -642,16 +642,48 @@ pub struct CollectionRankableIds {
     pub member_ids: Vec<String>,
 }
 
+/// Minimal compared-member projection needed for ranking, tier/band splitting, and filtering
+/// without loading `summary`, `metadata_json`, `entry_identifiers`, or `added_at` for off-page rows.
+#[derive(Debug, Clone)]
+pub struct ComparedMemberStub {
+    pub id: String,
+    pub kind: EntryKind,
+    pub title: String,
+    pub creators: Vec<String>,
+    pub release_year: Option<i32>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(super) struct RawComparedStubRow {
+    pub id: String,
+    pub kind: EntryKind,
+    pub title: String,
+    pub creators_json: String,
+    pub release_year: Option<i32>,
+}
+
+impl RawComparedStubRow {
+    pub(super) fn into_stub(self) -> ComparedMemberStub {
+        let creators: Vec<String> = serde_json::from_str(&self.creators_json).unwrap_or_default();
+        ComparedMemberStub {
+            id: self.id,
+            kind: self.kind,
+            title: self.title,
+            creators,
+            release_year: self.release_year,
+        }
+    }
+}
+
 /// Lightweight paginated metadata snapshot for a collection: full counts, per-kind counts, and
-/// hydrated records ONLY for compared members (never hydrating thousands of uncompared rows).
+/// minimal stub records ONLY for compared members (never hydrating off-page or uncompared rows).
 #[derive(Debug, Clone)]
 pub struct CollectionPageMeta {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
     pub total_count: usize,
     pub kind_counts: Vec<(EntryKind, usize)>,
-    pub compared_members: Vec<CatalogEntry>,
-    pub added_at_by_id: HashMap<String, DateTime<Utc>>,
+    pub compared_members: Vec<ComparedMemberStub>,
     pub present_member_ids: HashSet<String>,
 }
 

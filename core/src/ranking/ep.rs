@@ -2,10 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     MAX_COMPARISON_WIDTH, MIN_K, PRIOR_ALPHA, Score,
-    math::{cholesky_invert, mat_vec_mul, match_moments_logit, max_finite_site_delta},
+    math::{CholeskyWorkspace, match_moments_logit, max_finite_site_delta},
 };
 
 const THRESHOLD: f64 = 1e-6;
+const PARALLEL_OSCILLATION_RATIO: f64 = 0.99;
+const PARALLEL_DAMPING_DECAY: f64 = 0.7;
+const PARALLEL_MIN_DAMPING: f64 = 0.2;
+const PARALLEL_MAX_FLOOR_STAGNATION: usize = 6;
 
 /// Validates a k-way comparison ordering (list of non-empty tie groups with distinct IDs,
 /// `MIN_K <= total <= MAX_COMPARISON_WIDTH`).
@@ -246,10 +250,192 @@ fn ep_pairwise_component(
     alpha: f64,
     max_iter: usize,
 ) -> Option<(Vec<f64>, Vec<f64>)> {
+    if let Some(res) = ep_pairwise_component_parallel(n_items, pairs, alpha, max_iter) {
+        return Some(res);
+    }
+    tracing::debug!(
+        n_items,
+        n_pairs = pairs.len(),
+        "Parallel EP did not converge; falling back to sequential EP"
+    );
+    ep_pairwise_component_sequential(n_items, pairs, alpha, max_iter)
+}
+
+fn max_finite_vec_delta(cur: &[f64], prev: &[f64]) -> Option<f64> {
+    let mut max_delta = 0.0_f64;
+    for (&x, &y) in cur.iter().zip(prev) {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let diff = (x - y).abs();
+        if !diff.is_finite() {
+            return None;
+        }
+        if diff > max_delta {
+            max_delta = diff;
+        }
+    }
+    Some(max_delta)
+}
+
+/// Synchronous (parallel-site) Expectation Propagation over a single connected component.
+///
+/// Updates all `M` pairwise sites in `O(M)` per sweep against the current joint Gaussian and
+/// refreshes `(diag_cov, edge_cov, mean)` once per sweep via Cholesky factorization, evaluating
+/// covariance entries only along the diagonal and unique undirected edges `U`. Uses adaptive
+/// damping when oscillation is detected and bails out early to sequential EP if stalled at the
+/// damping floor.
+#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+fn ep_pairwise_component_parallel(
+    n_items: usize,
+    pairs: &[(usize, usize)],
+    alpha: f64,
+    max_iter: usize,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let m = pairs.len();
+    let mut unique_edges: Vec<(usize, usize)> = Vec::new();
+    let mut edge_lookup: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut pair_edge_idx = Vec::with_capacity(m);
+    for &(a, b) in pairs {
+        let edge = if a <= b { (a, b) } else { (b, a) };
+        let idx = *edge_lookup.entry(edge).or_insert_with(|| {
+            let next = unique_edges.len();
+            unique_edges.push(edge);
+            next
+        });
+        pair_edge_idx.push(idx);
+    }
+
+    let mut mean = vec![0.0; n_items];
+    let mut prev_mean = vec![0.0; n_items];
+    let mut diag_cov = vec![1.0 / alpha; n_items];
+    let mut prev_diag_cov = vec![1.0 / alpha; n_items];
+    let mut edge_cov = vec![0.0; unique_edges.len()];
+    let mut tau = vec![0.0; m];
+    let mut nu = vec![0.0; m];
+    let mut xs = vec![0.0; n_items];
+    let mut ws = CholeskyWorkspace::new(n_items);
+    let mut damping = 1.0_f64;
+    let mut prev_residual = f64::INFINITY;
+    let mut stagnant_at_floor = 0usize;
+
+    for iter in 0..max_iter {
+        let sys = ws.sys_mut();
+        sys.fill(0.0);
+        for d in 0..n_items {
+            sys[d * n_items + d] = alpha;
+        }
+        xs.fill(0.0);
+
+        let mut max_residual = 0.0_f64;
+        for (i, &(a, b)) in pairs.iter().enumerate() {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            let f_var = diag_cov[a] + diag_cov[b] - 2.0 * edge_cov[pair_edge_idx[i]];
+            let f_mean = mean[a] - mean[b];
+            if f_var <= 0.0 || !f_var.is_finite() {
+                return None;
+            }
+            let tau_tot = 1.0 / f_var;
+            let nu_tot = tau_tot * f_mean;
+            let tau_cav = tau_tot - tau[i];
+            if tau_cav <= 0.0 || !tau_cav.is_finite() {
+                return None;
+            }
+            let nu_cav = nu_tot - nu[i];
+            let cov_cav = 1.0 / tau_cav;
+            let mean_cav = cov_cav * nu_cav;
+
+            let (_, dlogpart, d2logpart) = match_moments_logit(mean_cav, cov_cav);
+            if !dlogpart.is_finite() || !d2logpart.is_finite() {
+                return None;
+            }
+            let denom = 1.0 + d2logpart / tau_cav;
+            if !denom.is_finite() || denom.abs() <= f64::EPSILON {
+                return None;
+            }
+            let t_hat = -d2logpart / denom;
+            let n_hat = (dlogpart - (nu_cav / tau_cav) * d2logpart) / denom;
+            if !t_hat.is_finite() || !n_hat.is_finite() {
+                return None;
+            }
+
+            let res_t = (t_hat - tau[i]).abs();
+            let res_n = (n_hat - nu[i]).abs();
+            if !res_t.is_finite() || !res_n.is_finite() {
+                return None;
+            }
+            if res_t > max_residual {
+                max_residual = res_t;
+            }
+            if res_n > max_residual {
+                max_residual = res_n;
+            }
+
+            let next_t =
+                if damping >= 1.0 { t_hat } else { (1.0 - damping) * tau[i] + damping * t_hat };
+            let next_n =
+                if damping >= 1.0 { n_hat } else { (1.0 - damping) * nu[i] + damping * n_hat };
+            if !next_t.is_finite() || !next_n.is_finite() {
+                return None;
+            }
+            tau[i] = next_t;
+            nu[i] = next_n;
+
+            // `factor_solve_and_invert_l` only reads the lower triangle (`row >= col`) of `sys`.
+            sys[a * n_items + a] += next_t;
+            sys[b * n_items + b] += next_t;
+            sys[hi * n_items + lo] -= next_t;
+            xs[a] += next_n;
+            xs[b] -= next_n;
+        }
+
+        prev_mean.copy_from_slice(&mean);
+        prev_diag_cov.copy_from_slice(&diag_cov);
+        if !ws.factor_solve_and_invert_l(&xs, &mut mean) {
+            return None;
+        }
+        ws.write_diag_cov(&mut diag_cov);
+
+        let max_mean_delta = max_finite_vec_delta(&mean, &prev_mean)?;
+        let max_var_delta = max_finite_vec_delta(&diag_cov, &prev_diag_cov)?;
+        if max_residual <= THRESHOLD && max_mean_delta <= THRESHOLD && max_var_delta <= THRESHOLD {
+            if diag_cov.iter().all(|v| *v >= 0.0) {
+                return Some((mean, diag_cov));
+            }
+            return None;
+        }
+
+        ws.write_edge_covs(&unique_edges, &mut edge_cov);
+
+        if iter > 0 && max_residual > prev_residual * PARALLEL_OSCILLATION_RATIO {
+            if damping <= PARALLEL_MIN_DAMPING {
+                stagnant_at_floor += 1;
+                if stagnant_at_floor >= PARALLEL_MAX_FLOOR_STAGNATION {
+                    return None;
+                }
+            } else {
+                damping = (damping * PARALLEL_DAMPING_DECAY).max(PARALLEL_MIN_DAMPING);
+                stagnant_at_floor = 0;
+            }
+        } else {
+            stagnant_at_floor = 0;
+        }
+        prev_residual = max_residual;
+    }
+    None
+}
+
+#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+fn ep_pairwise_component_sequential(
+    n_items: usize,
+    pairs: &[(usize, usize)],
+    alpha: f64,
+    max_iter: usize,
+) -> Option<(Vec<f64>, Vec<f64>)> {
     let m = pairs.len();
     let mut mean = vec![0.0; n_items];
     // During each inner sweep we maintain only the upper triangle (`r <= c`) of the symmetric
-    // covariance matrix `cov`; `cholesky_invert` refreshes the full symmetric matrix after each sweep.
+    // covariance matrix `cov`; Cholesky inversion refreshes it after each sweep.
     let mut cov = vec![0.0; n_items * n_items];
     for i in 0..n_items {
         cov[i * n_items + i] = 1.0 / alpha;
@@ -259,6 +445,7 @@ fn ep_pairwise_component(
     let mut prec = vec![0.0; n_items * n_items];
     let mut xs = vec![0.0; n_items];
     let mut diff_col = vec![0.0; n_items];
+    let mut ws = CholeskyWorkspace::new(n_items);
 
     for _ in 0..max_iter {
         let tau_old = tau.clone();
@@ -354,17 +541,17 @@ fn ep_pairwise_component(
                 }
 
                 let scale = if delta_tau.abs() > 0.0 {
-                    let scale_denom = (1.0 / delta_tau) + f_var;
-                    if !scale_denom.is_finite() || scale_denom.abs() <= f64::EPSILON {
+                    let denom = 1.0 + delta_tau * f_var;
+                    if !denom.is_finite() || denom <= f64::EPSILON {
                         tracing::warn!(
                             n_items,
                             n_pairs = pairs.len(),
-                            scale_denom,
+                            denom,
                             "EP pairwise inference aborted due to degenerate rank-1 covariance update"
                         );
                         return None;
                     }
-                    let s = -1.0 / scale_denom;
+                    let s = -delta_tau / denom;
                     for r in 0..n_items {
                         let dr = diff_col[r];
                         if dr == 0.0 {
@@ -396,20 +583,19 @@ fn ep_pairwise_component(
             }
         }
 
-        let mut sys_mat = prec.clone();
+        let sys = ws.sys_mut();
+        sys.copy_from_slice(&prec);
         for d in 0..n_items {
-            sys_mat[d * n_items + d] += alpha;
+            sys[d * n_items + d] += alpha;
         }
-        let Some(inv_cov) = cholesky_invert(&sys_mat, n_items) else {
+        if !ws.factor_invert_and_solve(&mut cov, &xs, &mut mean) {
             tracing::warn!(
                 n_items,
                 n_pairs = pairs.len(),
                 "EP pairwise inference aborted due to non-positive-definite precision matrix"
             );
             return None;
-        };
-        cov = inv_cov;
-        mat_vec_mul(&cov, &xs, &mut mean, n_items);
+        }
 
         let Some(max_delta) = max_finite_site_delta(&tau, &tau_old, &nu, &nu_old) else {
             tracing::warn!(
@@ -441,4 +627,146 @@ fn ep_pairwise_component(
         "EP pairwise inference did not converge within max_iter; falling back to prior scores"
     );
     None
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_ep_matches_sequential_ep_on_dense_cyclic_graph() {
+        let item_count = 60usize;
+        let mut pairs = Vec::new();
+        let mut state: u64 = 0x5EED_CAFE_BABE_1234;
+        for _ in 0..450 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let left = usize::try_from((state >> 32) % (item_count as u64)).unwrap();
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let right = usize::try_from((state >> 32) % (item_count as u64)).unwrap();
+            if left == right {
+                continue;
+            }
+            // Mostly respect ground truth (`left < right` wins) with ~6% upsets and occasional ties.
+            let upset = state.trailing_zeros() >= 4;
+            let tie = (state & 0x1F) == 1;
+            let (winner, loser) =
+                if (left < right) ^ upset { (left, right) } else { (right, left) };
+            pairs.push((winner, loser));
+            if tie {
+                pairs.push((loser, winner));
+            }
+        }
+
+        let (p_mean, p_var) =
+            ep_pairwise_component_parallel(item_count, &pairs, PRIOR_ALPHA, 100).unwrap();
+        let (s_mean, s_var) =
+            ep_pairwise_component_sequential(item_count, &pairs, PRIOR_ALPHA, 100).unwrap();
+
+        for idx in 0..item_count {
+            assert!(
+                (p_mean[idx] - s_mean[idx]).abs() <= 1e-6,
+                "item {idx} mean diverged: parallel={} sequential={}",
+                p_mean[idx],
+                s_mean[idx]
+            );
+            assert!(
+                (p_var[idx] - s_var[idx]).abs() <= 1e-6,
+                "item {idx} variance diverged: parallel={} sequential={}",
+                p_var[idx],
+                s_var[idx]
+            );
+        }
+    }
+
+    fn assert_parallel_matches_sequential(
+        label: &str,
+        item_count: usize,
+        pairs: &[(usize, usize)],
+        tol: f64,
+    ) {
+        let (p_mean, p_var) = ep_pairwise_component(item_count, pairs, PRIOR_ALPHA, 100).unwrap();
+        let (s_mean, s_var) =
+            ep_pairwise_component_sequential(item_count, pairs, PRIOR_ALPHA, 100).unwrap();
+        for idx in 0..item_count {
+            assert!(
+                (p_mean[idx] - s_mean[idx]).abs() <= tol,
+                "{label}: item {idx} mean diverged: combined={} sequential={}",
+                p_mean[idx],
+                s_mean[idx]
+            );
+            assert!(
+                (p_var[idx] - s_var[idx]).abs() <= tol,
+                "{label}: item {idx} var diverged: combined={} sequential={}",
+                p_var[idx],
+                s_var[idx]
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_ep_handles_edge_cases_damping_and_fallback() {
+        // Single edge and single tie.
+        assert_parallel_matches_sequential("single_edge", 2, &[(0, 1)], 1e-6);
+        assert_parallel_matches_sequential("single_tie", 2, &[(0, 1), (1, 0)], 1e-6);
+
+        // Heavy duplicates (triggers damping decay and posterior delta convergence check).
+        let dup_100 = vec![(0, 1); 100];
+        assert_parallel_matches_sequential("dup_100", 2, &dup_100, 2e-6);
+        assert!(ep_pairwise_component_parallel(2, &dup_100, PRIOR_ALPHA, 100).is_some());
+
+        // Extreme multiplicity (period-2 limit cycle at damping floor -> early bailout to sequential).
+        let dup_1000 = vec![(0, 1); 1000];
+        assert_parallel_matches_sequential("dup_1000", 2, &dup_1000, 1e-6);
+
+        // Strong upset chain exercising signed probit mixture (negative site precision updates).
+        let mut upset_chain = Vec::new();
+        for _ in 0..10 {
+            for idx in 0..15 {
+                upset_chain.push((idx, idx + 1));
+            }
+        }
+        upset_chain.push((15, 0));
+        assert_parallel_matches_sequential("upset_chain_16", 16, &upset_chain, 1e-6);
+
+        // Max comparison width (64): strict ordering and all-tie.
+        let mut width64_strict = Vec::new();
+        let mut width64_tie = Vec::new();
+        for winner in 0..MAX_COMPARISON_WIDTH {
+            for loser in (winner + 1)..MAX_COMPARISON_WIDTH {
+                width64_strict.push((winner, loser));
+                width64_tie.push((winner, loser));
+                width64_tie.push((loser, winner));
+            }
+        }
+        assert_parallel_matches_sequential(
+            "width64_strict",
+            MAX_COMPARISON_WIDTH,
+            &width64_strict,
+            1e-6,
+        );
+        assert_parallel_matches_sequential("width64_tie", MAX_COMPARISON_WIDTH, &width64_tie, 1e-6);
+    }
+
+    #[test]
+    fn cholesky_workspace_reuses_cleanly_after_non_spd_failure() {
+        let mut ws = CholeskyWorkspace::new(2);
+        let mut mean = vec![0.0; 2];
+        let mut cov = vec![0.0; 4];
+
+        // Non-SPD matrix: [[1, 2], [2, 1]].
+        let sys = ws.sys_mut();
+        sys.copy_from_slice(&[1.0, 2.0, 2.0, 1.0]);
+        assert!(!ws.factor_invert_and_solve(&mut cov, &[1.0, 1.0], &mut mean));
+
+        // Valid SPD matrix: [[4, 1], [1, 3]], inverse = (1/11) * [[3, -1], [-1, 4]].
+        let sys = ws.sys_mut();
+        sys.copy_from_slice(&[4.0, 1.0, 1.0, 3.0]);
+        assert!(ws.factor_invert_and_solve(&mut cov, &[5.0, 4.0], &mut mean));
+        assert!((mean[0] - 1.0).abs() < 1e-12);
+        assert!((mean[1] - 1.0).abs() < 1e-12);
+        assert!((cov[0] - 3.0 / 11.0).abs() < 1e-12);
+        assert!((cov[1] + 1.0 / 11.0).abs() < 1e-12);
+        assert!((cov[3] - 4.0 / 11.0).abs() < 1e-12);
+    }
 }

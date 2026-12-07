@@ -3,6 +3,7 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.local.CatalogEntryDao
 import com.grayvines.roche.data.local.CollectionAggregateRow
@@ -114,10 +115,9 @@ private suspend fun loadOverviewContext(
     val mergeRedirects = MergeRedirectIndex.load(dao)
     val specIds = specs.map { it.collectionId }.distinct()
     val titlesByEntryId = loadTitlesByIdsChunked(dao, specIds)
-    val globalComparisons = dao.getGlobalComparisons()
     val globalEp =
-        epScoreCache?.resolveGlobal(globalComparisons, mergeRedirects)
-            ?: computeEpScoresCold(globalComparisons, mergeRedirects)
+        epScoreCache?.resolveGlobalFromDao(dao, mergeRedirects, persistToSqlite = false)
+            ?: computeEpScoresCold(dao.getGlobalComparisons(), mergeRedirects)
     val consumedCountByKind = buildMap {
         for (row in dao.getConsumedEntryCountsByKind()) {
             val kind = EntryKind.fromWireValue(row.kind)
@@ -172,7 +172,7 @@ private suspend fun loadComparedConsumedByKind(
 private suspend fun buildOverviewSummaries(ctx: OverviewLoadContext): OverviewSpecBucketResult {
     val listSummaries = ArrayList<CatalogListSummary>()
     val wantSummaries = ArrayList<CatalogListSummary>()
-    val activeWantScopeIds = HashSet<String>()
+    val activeWantScopeIds = hashSetOf(UP_NEXT_COLLECTION_ID)
     val positiveThumbsById = loadPositiveComparedThumbnails(ctx.dao, ctx.globalEp.scores)
 
     for (spec in ctx.specs) {
@@ -412,6 +412,7 @@ private suspend fun loadWantToReadHomePreview(
             WANT_TO_READ_COLLECTION_ID,
             ctx.mergeRedirects,
             ctx.epScoreCache,
+            persistToSqlite = false,
         )
     val rankedById =
         rankEntriesByOrderings(
@@ -537,27 +538,13 @@ internal suspend fun resolveScopedEpScores(
     collectionId: String,
     mergeRedirects: MergeRedirectIndex,
     epScoreCache: EpScoreCache?,
-): CachedEpScores {
-    val aliasIds = buildList {
-        add(collectionId)
-        for ((src, dst) in mergeRedirects.redirects) {
-            if (mergeRedirects.resolve(dst) == collectionId) {
-                add(src)
-            }
-        }
-    }
-    val scopedComparisons =
-        if (aliasIds.size <= CATALOG_SQL_BIND_CHUNK_SIZE) {
-            dao.getScopedComparisonsIn(aliasIds)
-        } else {
-            aliasIds
-                .chunked(CATALOG_SQL_BIND_CHUNK_SIZE)
-                .flatMap { dao.getScopedComparisonsIn(it) }
-                .sortedBy { it.ts }
-        }
-    return epScoreCache?.resolveLocal(collectionId, scopedComparisons, mergeRedirects)
-        ?: computeEpScoresCold(scopedComparisons, mergeRedirects)
-}
+    persistToSqlite: Boolean = true,
+): CachedEpScores =
+    epScoreCache?.resolveLocalFromDao(dao, collectionId, mergeRedirects, persistToSqlite)
+        ?: computeEpScoresCold(
+            loadScopedComparisons(dao, collectionId, mergeRedirects),
+            mergeRedirects,
+        )
 
 internal suspend fun loadCustomDynamicEntries(
     dao: RocheDao,

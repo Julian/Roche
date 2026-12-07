@@ -224,6 +224,7 @@ internal fun CollectionSpecEntity.immutableReason(): String? =
     indices =
         [
             Index(value = ["entryId", "addedAt", "collectionId"]),
+            Index(value = ["collectionId", "addedAt", "entryId"]),
             Index(value = ["addedAt"]),
             Index(value = ["isLocalDirty"]),
         ],
@@ -344,6 +345,34 @@ data class TableRevisionEntity(
     @PrimaryKey val tableName: String,
     val revision: Long = 0L,
 )
+
+@Entity(
+    tableName = "ep_component_cache",
+    indices = [Index(value = ["updatedAt", "digest"])],
+)
+data class EpComponentCacheEntity(
+    @PrimaryKey val digest: ByteArray,
+    val itemCount: Int,
+    val scoresBlob: ByteArray,
+    val updatedAt: Long,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EpComponentCacheEntity) return false
+        return digest.contentEquals(other.digest) &&
+            itemCount == other.itemCount &&
+            scoresBlob.contentEquals(other.scoresBlob) &&
+            updatedAt == other.updatedAt
+    }
+
+    override fun hashCode(): Int {
+        var result = digest.contentHashCode()
+        result = 31 * result + itemCount
+        result = 31 * result + scoresBlob.contentHashCode()
+        result = 31 * result + updatedAt.hashCode()
+        return result
+    }
+}
 
 @Entity(
     tableName = "boards",
@@ -569,6 +598,12 @@ data class KindCountRow(
 data class EntryKindRow(
     val id: String,
     val kind: String,
+)
+
+data class ComparedMemberStubRow(
+    val id: String,
+    val kind: String,
+    val title: String,
 )
 
 data class MergeRedirectRow(

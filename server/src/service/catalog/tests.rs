@@ -1698,3 +1698,170 @@ async fn test_catalog_service_quick_log_and_complete_want_queue() {
     assert_eq!(completed_log.entry.id, w2.entry.id);
     assert_eq!(rank_slug.as_deref(), Some("movies"));
 }
+
+#[tokio::test]
+async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let cache1 = EpScoreCache::new();
+    let svc1 = CatalogService::with_cache(&db, &cache1);
+
+    let mut ids = Vec::new();
+    for (kind, title) in [
+        (EntryKind::Movie, "Movie A"),
+        (EntryKind::Movie, "Movie B"),
+        (EntryKind::Book, "Book A"),
+        (EntryKind::Book, "Book B"),
+    ] {
+        let e = svc1
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(kind),
+                title: title.to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc1.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc1.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e.id, None).await.unwrap();
+        ids.push(e.id);
+    }
+
+    svc1.append_comparison(None, &[vec![ids[0].clone()], vec![ids[1].clone()]], None)
+        .await
+        .unwrap();
+    svc1.append_comparison(None, &[vec![ids[2].clone()], vec![ids[3].clone()]], None)
+        .await
+        .unwrap();
+
+    // Pre-warming solves both global components once and persists them to SQLite.
+    let warmed = svc1.warm_global_ep_cache().await.unwrap();
+    assert_eq!(warmed, 2);
+    assert_eq!(cache1.component_solve_count(), 2);
+
+    // Loading Starred on the warm cache performs zero solves.
+    let page1 = svc1
+        .get_ranked_collection_page(
+            "starred",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cache1.component_solve_count(), 2);
+    assert_eq!(page1.view.rows.len(), 4);
+
+    // Simulating a server restart with a brand-new in-memory `EpScoreCache` must hydrate
+    // both components from SQLite with ZERO EP solves and identical scores.
+    let restarted_cache = EpScoreCache::new();
+    let restarted_svc = CatalogService::with_cache(&db, &restarted_cache);
+    let page2 = restarted_svc
+        .get_ranked_collection_page(
+            "starred",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(restarted_cache.component_solve_count(), 0);
+    assert_eq!(page2.view.rows.len(), page1.view.rows.len());
+    for (r1, r2) in page1.view.rows.iter().zip(page2.view.rows.iter()) {
+        assert_eq!(r1.entry.id, r2.entry.id);
+        assert!((r1.score.mean - r2.score.mean).abs() <= 1e-12);
+        assert!((r1.score.variance - r2.score.variance).abs() <= 1e-12);
+    }
+}
+
+#[tokio::test]
+async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_guard() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let repo = db.catalog();
+    let timeout = std::time::Duration::from_secs(1);
+
+    let d1 = [1u8; 32];
+    let d2 = [2u8; 32];
+    let d3 = [3u8; 32];
+    let d4 = [4u8; 32];
+    let blob = vec![1u8, 1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f];
+
+    // Insert 3 entries and manually age d1 & d2 so pruning order is deterministic.
+    repo.save_ep_component_cache_entries(
+        &[(d1, 1, blob.clone()), (d2, 1, blob.clone()), (d3, 1, blob.clone())],
+        10,
+        timeout,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE ep_component_cache SET updated_at = 100 WHERE digest = ?")
+        .bind(d1.as_slice())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ep_component_cache SET updated_at = 200 WHERE digest = ?")
+        .bind(d2.as_slice())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ep_component_cache SET updated_at = 300 WHERE digest = ?")
+        .bind(d3.as_slice())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Touch d1 so it becomes newest; then insert d4 with cap=3 -> d2 (oldest) must be pruned.
+    repo.touch_ep_component_cache_entries(&[d1], timeout).await.unwrap();
+    repo.save_ep_component_cache_entries(&[(d4, 1, blob)], 3, timeout).await.unwrap();
+    let loaded = repo.load_ep_component_cache_entries(&[d1, d2, d3, d4]).await.unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert!(loaded.contains_key(&d1), "touched entry must survive LRU pruning");
+    assert!(!loaded.contains_key(&d2), "oldest untouched entry must be evicted");
+    assert!(loaded.contains_key(&d3));
+    assert!(loaded.contains_key(&d4));
+
+    // Verify `load_entries_with_added_at_by_ids` filters out merged tombstones and non-members.
+    let svc = CatalogService::new(&db);
+    let e_keep = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Keep Book".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let e_dup = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dup Book".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let e_unstarred = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Unstarred Book".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e_keep.id, None).await.unwrap();
+    svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e_dup.id, None).await.unwrap();
+    svc.merge_entries(&e_dup.id, &e_keep.id).await.unwrap();
+
+    let (hydrated, added) = repo
+        .load_entries_with_added_at_by_ids(
+            Some(crate::db::STARRED_COLLECTION_ID),
+            &[e_keep.id.clone(), e_dup.id.clone(), e_unstarred.id.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(hydrated.len(), 1);
+    assert!(hydrated.contains_key(&e_keep.id));
+    assert!(!hydrated.contains_key(&e_dup.id), "merged tombstone must not be hydrated");
+    assert!(!hydrated.contains_key(&e_unstarred.id), "non-member must not be hydrated");
+    assert!(added.contains_key(&e_keep.id));
+}

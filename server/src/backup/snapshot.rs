@@ -170,6 +170,7 @@ where
         if cancel.load(Ordering::Acquire) {
             anyhow::bail!("Backup cancelled during shutdown");
         }
+        strip_derived_caches_from_snapshot(&staging_db).await?;
         tighten_private_file_if_exists(&staging_db).await;
         let uncompressed_bytes = tokio::fs::metadata(&staging_db).await?.len();
         verify_sqlite_snapshot(&staging_db, false).await?;
@@ -279,4 +280,33 @@ async fn validate_output_against_database(target_path: &Path, database_path: &Pa
         anyhow::bail!("Refusing to write backup over live database: {}", target_path.display());
     }
     Ok(())
+}
+
+/// Clears local-only derived caches (like `ep_component_cache`) from the staged backup snapshot
+/// before compression so backups do not bloat with uncompressible floating-point blobs that are
+/// transparently rebuilt on restore.
+async fn strip_derived_caches_from_snapshot(staging_db: &Path) -> Result<()> {
+    let connect_opts = SqliteConnectOptions::new()
+        .filename(staging_db)
+        .create_if_missing(false)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete)
+        .busy_timeout(Duration::from_secs(10));
+    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(connect_opts).await?;
+    let res: Result<()> = async {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ep_component_cache'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if exists > 0 {
+            let deleted = sqlx::query("DELETE FROM ep_component_cache").execute(&pool).await?;
+            if deleted.rows_affected() > 0 {
+                sqlx::query("VACUUM").execute(&pool).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    pool.close().await;
+    res
 }
