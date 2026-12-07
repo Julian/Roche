@@ -238,7 +238,7 @@ private fun SettingsCastHubRow(onClick: () -> Unit) {
         if (connectedSummary != null) {
             "Connected · $connectedSummary"
         } else {
-            "Chromecast speakers & SmartTube TVs"
+            "Chromecast speakers & linked TVs"
         }
     val isConnected = castHeader?.isConnected == true
     SettingsDrilldownRow(

@@ -347,7 +347,7 @@ private fun SmartTubeSection(
     var pendingRemoveDevice by remember { mutableStateOf<PairedSmartTubeDevice?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RocheSectionHeader(
-            label = "YouTube TVs (SmartTube)",
+            label = "Linked TVs",
             actionLabel = if (smartTubeState.isRefreshingAvailability) "Checking…" else "Refresh",
             onActionClick =
                 if (
@@ -402,7 +402,7 @@ private fun RemoveSmartTubeConfirmDialog(
         onDismissRequest = onDismiss,
         text = {
             Text(
-                text = "You will need a new 12-digit SmartTube TV code to pair this TV again.",
+                text = "You will need a new 12-digit TV code to link this TV again.",
                 color = colors.textSecondary,
             )
         },
@@ -541,7 +541,7 @@ private fun SmartTubePairFormCard(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 HeaderActionButton(
-                    label = if (smartTubeState.isPairing) "Pairing…" else "Pair TV",
+                    label = if (smartTubeState.isPairing) "Linking…" else "Link TV",
                     style = RocheButtonStyle.PRIMARY,
                     enabled = isCodeValid && !smartTubeState.isPairing,
                     onClick = {
@@ -568,13 +568,13 @@ private fun SmartTubePairFormFields(
 ) {
     val colors = LocalRocheColors.current
     Text(
-        text = "Pair SmartTube TV",
+        text = "Link with TV code",
         color = colors.textPrimary,
         fontSize = 14.sp,
         fontWeight = FontWeight.Medium,
     )
     Text(
-        text = "In SmartTube open Settings → Remote control → Link with TV code.",
+        text = "Open Settings → Link with TV code in your TV video app.",
         color = colors.textMuted,
         fontSize = 12.sp,
         lineHeight = 17.sp,

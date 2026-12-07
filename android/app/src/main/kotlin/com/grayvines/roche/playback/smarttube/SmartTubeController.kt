@@ -23,7 +23,7 @@ private const val MAX_VIDEO_PROGRESS_FRACTION = 0.97
 private const val MIN_VOLUME = 0
 private const val MAX_VOLUME = 100
 private const val MAX_CONSECUTIVE_POLL_FAILURES = 3
-private const val NO_CONNECTED_TV_ERROR = "No SmartTube TV connected"
+private const val NO_CONNECTED_TV_ERROR = "No TV connected"
 private const val DEFAULT_VIDEO_TITLE = "YouTube Video"
 
 /**
@@ -121,7 +121,7 @@ internal constructor(
                 isPairing = false,
                 lastError =
                     result.exceptionOrNull()?.let {
-                        sanitizeSmartTubeError(it, "Could not pair with SmartTube TV")
+                        sanitizeSmartTubeError(it, "Could not link TV")
                     },
             )
         }
@@ -152,7 +152,7 @@ internal constructor(
     suspend fun connect(deviceId: String): Result<PairedSmartTubeDevice> {
         val device =
             _state.value.devices.firstOrNull { it.id == deviceId }
-                ?: return Result.failure(SmartTubeUserException("SmartTube TV not found"))
+                ?: return Result.failure(SmartTubeUserException("Linked TV not found"))
         _state.update { it.copy(isConnecting = true, lastError = null) }
         val result = runSuspendCatching {
             val refreshed = ensureValidTokenForDevice(device)
@@ -173,7 +173,7 @@ internal constructor(
                 isConnecting = false,
                 lastError =
                     result.exceptionOrNull()?.let {
-                        sanitizeSmartTubeError(it, "Could not connect to SmartTube TV")
+                        sanitizeSmartTubeError(it, "Could not connect to TV")
                     },
             )
         }
@@ -247,9 +247,7 @@ internal constructor(
         }
         result.exceptionOrNull()?.let { err ->
             _state.update {
-                it.copy(
-                    lastError = sanitizeSmartTubeError(err, "Could not cast video to SmartTube")
-                )
+                it.copy(lastError = sanitizeSmartTubeError(err, "Could not cast video to TV"))
             }
         }
         return result
@@ -368,7 +366,7 @@ internal constructor(
         }
         result.exceptionOrNull()?.let { err ->
             _state.update {
-                it.copy(lastError = sanitizeSmartTubeError(err, "SmartTube command failed"))
+                it.copy(lastError = sanitizeSmartTubeError(err, "TV command failed"))
             }
         }
         return result

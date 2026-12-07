@@ -53,7 +53,7 @@
 </script>
 
 {#if playback}
-  <aside id="roche-tv-bar" class="player-bar tv-bar" aria-label="SmartTube playback">
+  <aside id="roche-tv-bar" class="player-bar tv-bar" aria-label="TV playback">
     <div class="player-inner">
       <div class="player-meta">
         <div class="player-title" title={playback.title}>
@@ -85,7 +85,7 @@
           onclick={() => void smartTube.control(isPlaying ? 'pause' : 'play')}
         >
           <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
-          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> SmartTube playback</span>
+          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> TV playback</span>
         </button>
 
         <button
@@ -101,7 +101,7 @@
           <input
             type="range"
             class="tv-scrubber"
-            aria-label="Seek SmartTube playback"
+            aria-label="Seek TV playback"
             aria-valuetext={scrubValueText}
             min="0"
             max={Math.max(1, Math.floor(duration || displayTime || 1))}
@@ -128,8 +128,8 @@
         <button
           type="button"
           class="btn btn-small btn-ghost player-icon-btn"
-          aria-label="Stop and close SmartTube bar"
-          title="Stop SmartTube playback"
+          aria-label="Stop and close TV bar"
+          title="Stop TV playback"
           onclick={() => void smartTube.control('stop')}
         >
           ×

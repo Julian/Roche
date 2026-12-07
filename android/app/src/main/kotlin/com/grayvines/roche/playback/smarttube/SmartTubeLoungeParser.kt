@@ -14,7 +14,7 @@ import kotlinx.serialization.json.longOrNull
 
 private const val MIN_PAIRING_CODE_DIGITS = 9
 private const val MAX_PAIRING_CODE_DIGITS = 16
-private const val DEFAULT_TV_NAME = "SmartTube TV"
+private const val DEFAULT_TV_NAME = "Linked TV"
 private const val DEFAULT_TOKEN_TTL_MS = 12L * 60L * 60L * 1_000L
 private const val MIN_RESUME_PROGRESS = 0.01
 private const val MAX_RESUME_PROGRESS = 0.98

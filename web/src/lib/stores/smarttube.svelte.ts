@@ -137,7 +137,7 @@ class SmartTubeStore {
     this.activeDeviceId = device.id;
     this.#persistActiveDeviceId(device.id);
     this.deviceOnline = { ...this.deviceOnline, [device.id]: true };
-    toast.show(`Paired with ${device.name}`);
+    toast.show(`Linked ${device.name}`);
     return device;
   }
 
@@ -212,7 +212,7 @@ class SmartTubeStore {
   }): Promise<boolean> {
     const device = this.activeDevice;
     if (!device) {
-      toast.show('No SmartTube TV connected.', { isError: true });
+      toast.show('No TV connected.', { isError: true });
       return false;
     }
     this.busyAction = true;
@@ -265,7 +265,7 @@ class SmartTubeStore {
       toast.show(`Casting to ${device.name}`);
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to cast video to SmartTube.', {
+      toast.show(err instanceof ApiError ? err.message : 'Unable to cast video to TV.', {
         isError: true,
       });
       return false;
@@ -282,7 +282,7 @@ class SmartTubeStore {
   }): Promise<boolean> {
     const device = this.activeDevice;
     if (!device) {
-      toast.show('No SmartTube TV connected.', { isError: true });
+      toast.show('No TV connected.', { isError: true });
       return false;
     }
     this.busyAction = true;
@@ -303,7 +303,7 @@ class SmartTubeStore {
       toast.show(`Queued on ${device.name}`);
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to queue video on SmartTube.', {
+      toast.show(err instanceof ApiError ? err.message : 'Unable to queue video on TV.', {
         isError: true,
       });
       return false;
@@ -330,7 +330,7 @@ class SmartTubeStore {
           { action: 'stop' },
         );
       } catch (err) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to stop SmartTube playback.', {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to stop TV playback.', {
           isError: true,
         });
       }
@@ -362,7 +362,7 @@ class SmartTubeStore {
       if (this.activePlayback && this.activePlayback.deviceId === deviceId) {
         this.activePlayback = prevPlayback;
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to control SmartTube playback.', {
+      toast.show(err instanceof ApiError ? err.message : 'Unable to control TV playback.', {
         isError: true,
       });
     }
@@ -511,7 +511,7 @@ class SmartTubeStore {
       const queued = this.#queuedItemsByVideoId.get(playback.video_id);
       nextVideoId = playback.video_id;
       nextItemId = queued?.itemId ?? null;
-      nextTitle = queued?.title ?? 'Playing on SmartTube';
+      nextTitle = queued?.title ?? 'Playing on TV';
       nextChannel = queued?.channel ?? null;
       fallbackDuration = 0;
       this.#lastPostedProgress = 0;
