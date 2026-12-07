@@ -25,6 +25,7 @@ import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
+import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
@@ -178,6 +179,7 @@ internal constructor(
         catalogStore: CatalogStore? = null,
         publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
         maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
+        clockMs: () -> Long = System::currentTimeMillis,
     ) : this(
         buildRepositoryComponents(
             database = database,
@@ -191,6 +193,7 @@ internal constructor(
             catalogStore = catalogStore,
             publicWebFetcher = publicWebFetcher,
             maxOfflineCacheBytes = maxOfflineCacheBytes,
+            clockMs = clockMs,
         )
     )
 
@@ -454,6 +457,17 @@ internal constructor(
 
     suspend fun syncWithServer(): Result<Int> = sync.syncWithServer()
 
+    suspend fun syncWithLocalFallback(
+        requirePairedWhenServerConfigured: Boolean = false,
+        forceServerAttempt: Boolean = true,
+    ): Result<SyncFallbackOutcome> =
+        sync.syncWithLocalFallback(
+            requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
+            forceServerAttempt = forceServerAttempt,
+        )
+
+    fun resetServerBackoff() = sync.resetServerBackoff()
+
     suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = sync.pollDueFeedsOnDeviceNow()
 
     suspend fun runBackgroundPeerSyncAndPoll(): Result<Int> = sync.runBackgroundPeerSyncAndPoll()
@@ -596,10 +610,12 @@ internal fun buildRepositoryComponents(
     catalogStore: CatalogStore?,
     publicWebFetcher: PublicWebFetcher,
     maxOfflineCacheBytes: Long,
+    clockMs: () -> Long = System::currentTimeMillis,
 ): RocheRepositoryComponents {
     require(catalogStore == null || catalogStore.writeLock === database.writeLock) {
         "CatalogStore must share database.writeLock"
     }
+    val syncManagerRef = AtomicReference<SyncManager?>(null)
     val offlineCacheManager =
         OfflineCacheManager(
             dao = database.dao(),
@@ -610,6 +626,13 @@ internal fun buildRepositoryComponents(
             thumbnailDiskCache = thumbnailDiskCache,
             maxOfflineCacheBytes = maxOfflineCacheBytes,
             writeLock = database.writeLock,
+            isServerReachable = { serverUrl ->
+                PublicUrlValidator.isServerEndpointAllowed(
+                    rawServerUrl = serverUrl,
+                    isVpnActive = networkTierProvider::isVpnTransportActive,
+                ) && !(syncManagerRef.get()?.isServerInBackoff() ?: false)
+            },
+            onServerTransportFailure = { syncManagerRef.get()?.recordServerTransportFailure() },
         )
     val boardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher)
     val (syncManager, resolvedCatalog) =
@@ -623,7 +646,9 @@ internal fun buildRepositoryComponents(
             offlineCacheManager = offlineCacheManager,
             catalogStore = catalogStore,
             backgroundScope = backgroundScope,
+            clockMs = clockMs,
         )
+    syncManagerRef.set(syncManager)
     return buildDomainRepositories(
         database = database,
         serverApi = serverApi,
@@ -714,6 +739,7 @@ private fun buildSyncAndCatalog(
     offlineCacheManager: OfflineCacheManager,
     catalogStore: CatalogStore?,
     backgroundScope: CoroutineScope?,
+    clockMs: () -> Long = System::currentTimeMillis,
 ): Pair<SyncManager, CatalogStore> {
     val catalogRef = AtomicReference<CatalogStore?>(null)
     val syncManager =
@@ -727,6 +753,7 @@ private fun buildSyncAndCatalog(
             offlineCacheManager = offlineCacheManager,
             catalogProvider = { checkNotNull(catalogRef.get()) { "CatalogStore not initialized" } },
             backgroundScope = backgroundScope,
+            clockMs = clockMs,
         )
     val resolvedCatalog =
         catalogStore

@@ -29,6 +29,7 @@ class ThumbnailLoader(
     clockMs: () -> Long = System::currentTimeMillis,
     diskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir, clockMs = clockMs),
     publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
+    isServerReachable: (String) -> Boolean = { true },
 ) :
     BitmapLoader<Bitmap>(
         serverApi = serverApi,
@@ -37,6 +38,7 @@ class ThumbnailLoader(
         decoders = createBitmapDecoders(decoder),
         clockMs = clockMs,
         diskCache = diskCache,
+        isServerReachable = isServerReachable,
     ) {
     suspend fun loadBitmap(url: String): Bitmap? = loadThumbnail(url)
 
@@ -77,6 +79,7 @@ internal constructor(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val diskCache: ThumbnailDiskCache = ThumbnailDiskCache(null, clockMs = clockMs),
     private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
+    private val isServerReachable: (String) -> Boolean = { true },
 ) {
     private val imageCache: LruCache<String, T> =
         createImageLruCache(MAX_IMAGE_CACHE_KIB, decoders.sizeOfKiB)
@@ -311,7 +314,11 @@ internal constructor(
                         val currentSettings = settings.settings.first()
                         val serverUrl = currentSettings.serverUrl
                         val token = currentSettings.bearerToken
-                        if (serverUrl.isNotBlank() && token.isNotBlank()) {
+                        if (
+                            serverUrl.isNotBlank() &&
+                                token.isNotBlank() &&
+                                isServerReachable(serverUrl)
+                        ) {
                             attempted = true
                             serverApi.fetchMediaBytes(serverUrl, token, mediaId)
                         } else {
@@ -346,6 +353,7 @@ internal constructor(
                                 mediaId = mediaId,
                                 policy = policy,
                                 stagingFile = stagingFile,
+                                isServerReachable = isServerReachable,
                             )
                         } else {
                             false to false
@@ -407,6 +415,7 @@ internal suspend fun streamRemoteSourceToFile(
     mediaId: String,
     policy: ImageSourcePolicy,
     stagingFile: File,
+    isServerReachable: (String) -> Boolean = { true },
 ): Pair<Boolean, Boolean> =
     when {
         isHttpsUrl(mediaId) -> {
@@ -423,7 +432,7 @@ internal suspend fun streamRemoteSourceToFile(
             val currentSettings = settings.settings.first()
             val serverUrl = currentSettings.serverUrl
             val token = currentSettings.bearerToken
-            if (serverUrl.isNotBlank() && token.isNotBlank()) {
+            if (serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)) {
                 serverApi.streamMediaToFile(
                     serverUrl = serverUrl,
                     token = token,

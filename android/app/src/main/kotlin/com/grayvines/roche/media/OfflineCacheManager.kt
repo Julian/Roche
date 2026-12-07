@@ -12,6 +12,7 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.isServerUnreachableFailure
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
@@ -27,6 +28,7 @@ import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.SettingsRepository
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -53,6 +55,8 @@ internal class OfflineCacheManager(
     private val cacheDir: File? = null,
     private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     private val maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
+    private val isServerReachable: (String) -> Boolean = { true },
+    private val onServerTransportFailure: () -> Unit = {},
 ) {
     private val layout = MediaStorageLayout(cacheDir)
     private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
@@ -147,25 +151,41 @@ internal class OfflineCacheManager(
         return outcome
     }
 
+    private fun canUseServer(serverUrl: String, token: String): Boolean =
+        serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)
+
     internal suspend fun hydrateItemForReader(itemId: String) {
         val existing = dao.getItemById(itemId) ?: return
         if (!existing.contentHtml.isNullOrBlank()) return
         val currentSettings = settings.settings.first()
         val serverUrl = currentSettings.serverUrl
         val token = currentSettings.bearerToken
-        if (serverUrl.isBlank() || token.isBlank()) return
-        runSuspendCatching {
-            val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-            writeLock.withWriteTx(dao) {
-                val latest = dao.getItemById(itemId)
-                if (latest != null) {
-                    dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
+        if (canUseServer(serverUrl, token)) {
+            runSuspendCatching {
+                val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
+                writeLock.withWriteTx(dao) {
+                    val latest = dao.getItemById(itemId)
+                    if (latest != null) {
+                        dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
+                    }
                 }
             }
+                .onFailure { err ->
+                    if (isServerUnreachableFailure(err)) {
+                        onServerTransportFailure()
+                    }
+                    RocheLog.warn(LOG_TAG, "Failed to hydrate reader item $itemId", err)
+                }
         }
-            .onFailure { err ->
-                RocheLog.warn(LOG_TAG, "Failed to hydrate reader item $itemId", err)
-            }
+        val afterServer = dao.getItemById(itemId)
+        if (afterServer != null && afterServer.contentHtml.isNullOrBlank()) {
+            hydrateArticleHtmlOnDevice(
+                dao = dao,
+                writeLock = writeLock,
+                publicWebFetcher = publicWebFetcher,
+                item = afterServer,
+            )
+        }
     }
 
     private fun isFlightActive(itemId: String, flight: DownloadFlight): Boolean =
@@ -176,13 +196,7 @@ internal class OfflineCacheManager(
         val currentSettings = settings.settings.first()
         val serverUrl = currentSettings.serverUrl
         val token = currentSettings.bearerToken
-        val hydrated =
-            if (serverUrl.isNotBlank() && token.isNotBlank()) {
-                hydrateItemDetailBestEffort(serverUrl, token, itemId, flight)
-            } else {
-                null
-            }
-        val latest = dao.getItemById(itemId)
+        val (hydrated, latest) = hydrateForOfflineCache(serverUrl, token, itemId, flight)
         if (!isFlightActive(itemId, flight) || latest == null) {
             return abortOfflineCacheAttempt(itemId, flight)
         }
@@ -198,14 +212,57 @@ internal class OfflineCacheManager(
                 externalImageUrls = collectExternalImageUrls(hydrated, latest),
                 flight = flight,
             )
+        val normalizedType = (hydrated?.contentType ?: latest.contentType).lowercase(Locale.ROOT)
+        val directPdfCached =
+            cachedPrimaryMediaCount == 0 &&
+                isDirectPdfFallbackType(normalizedType) &&
+                cacheDirectPublicPdfBestEffort(
+                    item = hydrated ?: latest,
+                    normalizedType = normalizedType,
+                    layout = layout,
+                    publicWebFetcher = publicWebFetcher,
+                    isFlightActive = { isFlightActive(itemId, flight) },
+                )
+        val effectivePrimaryMediaCount = if (directPdfCached) 1 else cachedPrimaryMediaCount
         val mediaReady =
             isRequiredMediaCached(
-                contentType = (hydrated?.contentType ?: latest.contentType).lowercase(),
+                contentType = normalizedType,
                 hasAudioUrl = !audioUrl.isNullOrBlank(),
                 audioEnclosureCached = audioEnclosureCached,
-                cachedPrimaryMediaCount = cachedPrimaryMediaCount,
+                cachedPrimaryMediaCount = effectivePrimaryMediaCount,
             )
         return finalizeOfflineCacheAttempt(itemId, flight, mediaReady)
+    }
+
+    private suspend fun hydrateForOfflineCache(
+        serverUrl: String,
+        token: String,
+        itemId: String,
+        flight: DownloadFlight,
+    ): Pair<InboxItemRow?, InboxItemRow?> {
+        val serverHydrated =
+            if (canUseServer(serverUrl, token)) {
+                hydrateItemDetailBestEffort(serverUrl, token, itemId, flight)
+            } else {
+                null
+            }
+        val latestAfterServer = dao.getItemById(itemId)
+        if (!isFlightActive(itemId, flight) || latestAfterServer == null) {
+            return serverHydrated to latestAfterServer
+        }
+        val onDeviceHydrated =
+            if (latestAfterServer.contentHtml.isNullOrBlank()) {
+                hydrateArticleHtmlOnDevice(
+                    dao = dao,
+                    writeLock = writeLock,
+                    publicWebFetcher = publicWebFetcher,
+                    item = latestAfterServer,
+                    shouldPersist = { isFlightActive(itemId, flight) },
+                )
+            } else {
+                null
+            }
+        return (onDeviceHydrated ?: serverHydrated) to (onDeviceHydrated ?: latestAfterServer)
     }
 
     private suspend fun finalizeOfflineCacheAttempt(
@@ -291,6 +348,11 @@ internal class OfflineCacheManager(
         if (!isFlightActive(itemId, flight)) return null
         applyHydratedDetail(itemId, detail)
     }
+        .onFailure { err ->
+            if (isServerUnreachableFailure(err)) {
+                onServerTransportFailure()
+            }
+        }
         .getOrNull()
 
     private suspend fun applyHydratedDetail(
@@ -327,6 +389,26 @@ internal class OfflineCacheManager(
             }
         }
 
+    private suspend fun fetchRemoteMediaIfReachable(
+        serverUrl: String,
+        token: String,
+        itemId: String,
+    ): Pair<List<RemoteMediaDto>, Boolean> {
+        if (!canUseServer(serverUrl, token)) return emptyList<RemoteMediaDto>() to false
+        var serverMediaFailedUnreachable = false
+        val remoteMedia = runSuspendCatching {
+            serverApi.fetchItemMedia(serverUrl, token, itemId)
+        }
+            .onFailure { err ->
+                if (isServerUnreachableFailure(err)) {
+                    serverMediaFailedUnreachable = true
+                    onServerTransportFailure()
+                }
+            }
+            .getOrDefault(emptyList())
+        return remoteMedia to !serverMediaFailedUnreachable
+    }
+
     @Suppress("LongParameterList")
     private suspend fun cacheItemMediaBestEffort(
         serverUrl: String,
@@ -337,16 +419,10 @@ internal class OfflineCacheManager(
         flight: DownloadFlight,
     ): Int {
         if (cacheDir == null) return 0
-        val hasServerAuth = serverUrl.isNotBlank() && token.isNotBlank()
-        val remoteMedia =
-            if (hasServerAuth) {
-                runSuspendCatching { serverApi.fetchItemMedia(serverUrl, token, itemId) }
-                    .getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
+        val (remoteMedia, canDownloadServerMedia) =
+            fetchRemoteMediaIfReachable(serverUrl, token, itemId)
         val eligibleIds =
-            if (hasServerAuth) {
+            if (canDownloadServerMedia) {
                 collectEligibleMediaIds(remoteMedia, thumbnailMediaId)
             } else {
                 emptyList()
@@ -360,7 +436,7 @@ internal class OfflineCacheManager(
 
         var cachedPrimaryCount = 0
         for (mediaId in eligibleIds) {
-            if (!isFlightActive(itemId, flight)) break
+            if (!isFlightActive(itemId, flight) || !canUseServer(serverUrl, token)) break
             val isThumbnail = mediaId in thumbnailIds
             val cached =
                 downloadAndCacheSingleMedia(
@@ -703,7 +779,7 @@ private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_PODCAST = "podcast"
 private const val AUTO_DOWNLOAD_FEED_CHUNK_SIZE = 500
 private const val LOCAL_PDF_LOOKUP_CHUNK_SIZE = 450
-private const val MAX_OFFLINE_MEDIA_BYTES = 50L * 1024L * 1024L
+internal const val MAX_OFFLINE_MEDIA_BYTES = 50L * 1024L * 1024L
 private const val MAX_OFFLINE_THUMBNAIL_BYTES = 10L * 1024L * 1024L
 private const val MAX_OFFLINE_EXTERNAL_IMAGES = 16
 internal const val DEFAULT_MAX_OFFLINE_CACHE_BYTES = 512L * 1024L * 1024L

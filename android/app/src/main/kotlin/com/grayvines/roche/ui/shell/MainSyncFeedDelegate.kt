@@ -2,9 +2,11 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.YoutubeBackfillResult
+import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.RocheProblemTypes
 import com.grayvines.roche.data.remote.formatProblemDetailsMessage
@@ -60,7 +62,11 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
 
     private suspend fun executeSyncTriggerAction(action: MainAction.SyncTriggerAction) {
         when (action) {
-            MainAction.SyncNow -> performSync(errorPolicy = SyncErrorPolicy.SHOW_BANNER)
+            MainAction.SyncNow ->
+                performSync(
+                    errorPolicy = SyncErrorPolicy.SHOW_BANNER,
+                    requirePairedWhenServerConfigured = true,
+                )
             MainAction.ManualRefresh -> performManualRefresh()
             MainAction.PollFeedsOnDeviceNow -> performPollFeedsOnDevice()
             is MainAction.SyncWithServerConfig -> performSyncWithServerConfig(action)
@@ -355,7 +361,10 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             host.showStatusMessage("Configure Server URL in Settings")
             return
         }
-        performSync(errorPolicy = SyncErrorPolicy.SHOW_BANNER)
+        performSync(
+            errorPolicy = SyncErrorPolicy.SHOW_BANNER,
+            requirePairedWhenServerConfigured = true,
+        )
         host.refreshLocalNetworkTier()
     }
 
@@ -378,6 +387,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             }
             current.copy(serverUrl = action.serverUrl, bearerToken = nextToken)
         }
+        host.repository.sync.clearServerConfigState(clearLastSyncedAt = false)
         if (action.feedback == ConfigSaveFeedback.SHOW_BANNER) {
             val msg =
                 if (clearedTokenOnHostChange) {
@@ -391,6 +401,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
 
     private suspend fun performDisconnectServer() {
         host.settingsRepository.update { current -> current.copy(serverUrl = "", bearerToken = "") }
+        host.repository.sync.clearServerConfigState(clearLastSyncedAt = true)
         host.showStatusMessage("Disconnected from server")
     }
 
@@ -435,8 +446,13 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.refreshLocalNetworkTier()
         host.awaitInitialLoad()
         val currentSettings = host.settingsRepository.settings.first()
-        if (currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()) {
-            performSync(errorPolicy = SyncErrorPolicy.SILENT)
+        val isConfigured =
+            currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()
+        if (isConfigured && host.repository.currentNetworkTier() != NetworkTier.OFFLINE) {
+            performSync(
+                errorPolicy = SyncErrorPolicy.SILENT,
+                requirePairedWhenServerConfigured = false,
+            )
         }
         host.refreshLocalNetworkTier()
     }
@@ -485,7 +501,10 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         }
         host.setManualRefreshing(true)
         try {
-            executeLockedSync(errorPolicy = SyncErrorPolicy.SHOW_BANNER)
+            executeLockedSync(
+                errorPolicy = SyncErrorPolicy.SHOW_BANNER,
+                requirePairedWhenServerConfigured = false,
+            )
         } finally {
             host.setManualRefreshing(false)
             host.refreshLocalNetworkTier()
@@ -493,33 +512,47 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         }
     }
 
-    private suspend fun performSync(errorPolicy: SyncErrorPolicy) {
+    private suspend fun performSync(
+        errorPolicy: SyncErrorPolicy,
+        requirePairedWhenServerConfigured: Boolean = true,
+    ) {
         host.refreshLocalNetworkTier()
         if (!host.tryAcquireSyncLock()) return
         try {
-            executeLockedSync(errorPolicy = errorPolicy)
+            executeLockedSync(
+                errorPolicy = errorPolicy,
+                requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
+            )
         } finally {
             host.refreshLocalNetworkTier()
             host.updateTransient { it.copy(isSyncing = false) }
         }
     }
 
-    private suspend fun executeLockedSync(errorPolicy: SyncErrorPolicy) {
+    private suspend fun executeLockedSync(
+        errorPolicy: SyncErrorPolicy,
+        requirePairedWhenServerConfigured: Boolean,
+    ) {
         host.refreshLocalNetworkTier()
-        val hasServer = host.settingsRepository.settings.first().serverUrl.isNotBlank()
-        val syncResult = host.repository.syncWithServer()
+        val syncResult =
+            host.repository.sync.syncWithLocalFallback(
+                requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
+                forceServerAttempt = true,
+            )
         host.refreshLocalNetworkTier()
         syncResult
-            .onSuccess { count ->
+            .onSuccess { outcome ->
                 val hasActiveBoards =
                     host.repository.latestSnapshot?.boards?.any { it.isActive } == true
                 val message =
-                    formatLocalSyncSuccessMessage(
-                        hasServer = hasServer,
+                    formatSyncFallbackBanner(
+                        outcome = outcome,
                         hasActiveBoards = hasActiveBoards,
-                        count = count,
+                        errorPolicy = errorPolicy,
                     )
-                host.showStatusMessage(message)
+                if (message != null) {
+                    host.showStatusMessage(message)
+                }
             }
             .onFailure { error ->
                 if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
@@ -642,6 +675,54 @@ internal fun applyBackfillFailure(
         }
     }
 }
+
+internal fun formatSyncFallbackBanner(
+    outcome: SyncFallbackOutcome,
+    hasActiveBoards: Boolean,
+    errorPolicy: SyncErrorPolicy,
+): String? =
+    when (outcome) {
+        is SyncFallbackOutcome.SyncedWithServer ->
+            formatLocalSyncSuccessMessage(
+                hasServer = true,
+                hasActiveBoards = hasActiveBoards,
+                count = outcome.syncedEntryCount,
+            )
+        is SyncFallbackOutcome.PolledLocally ->
+            if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
+                formatLocalSyncSuccessMessage(
+                    hasServer = false,
+                    hasActiveBoards = hasActiveBoards,
+                    count = outcome.polledSourceCount,
+                )
+            } else {
+                null
+            }
+        is SyncFallbackOutcome.UnpairedPolledLocally ->
+            if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
+                val localDetail =
+                    formatLocalSyncSuccessMessage(
+                        hasServer = false,
+                        hasActiveBoards = hasActiveBoards,
+                        count = outcome.polledSourceCount,
+                    )
+                "Not paired · $localDetail"
+            } else {
+                null
+            }
+        is SyncFallbackOutcome.ServerUnreachablePolledLocally ->
+            if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
+                val localDetail =
+                    formatLocalSyncSuccessMessage(
+                        hasServer = false,
+                        hasActiveBoards = hasActiveBoards,
+                        count = outcome.polledSourceCount,
+                    )
+                "Server unreachable · $localDetail"
+            } else {
+                null
+            }
+    }
 
 internal fun formatLocalSyncSuccessMessage(
     hasServer: Boolean,

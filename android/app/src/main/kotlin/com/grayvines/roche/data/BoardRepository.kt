@@ -166,13 +166,15 @@ internal constructor(
                         adapterRegistry = boardAdapterRegistry,
                         writeLock = database.writeLock,
                     )
-                if (syncManager.resolveAuthorizedServer(currentSettings) != null) {
-                    val syncOutcome = syncManager.syncWithServer()
-                    if (localPoll.isFailure && syncOutcome.isFailure) {
+                if (localPoll.isSuccess) {
+                    mutationNotifier.notifyLocalMutation()
+                } else {
+                    val synced =
+                        syncManager.canAttemptServerAutoRequest(currentSettings) &&
+                            syncManager.syncWithServer().isSuccess
+                    if (!synced) {
                         localPoll.getOrThrow()
                     }
-                } else {
-                    localPoll.getOrThrow()
                 }
                 localPoll.getOrDefault(dao.countBoardItems(boardId))
             }
@@ -204,7 +206,12 @@ internal constructor(
                         polledCount++
                     }
                 }
-                if (syncManager.resolveAuthorizedServer(currentSettings) != null) {
+                if (polledCount > 0) {
+                    mutationNotifier.notifyLocalMutation()
+                } else if (
+                    activeBoards.isNotEmpty() &&
+                        syncManager.canAttemptServerAutoRequest(currentSettings)
+                ) {
                     syncManager.syncWithServer()
                 }
                 polledCount
