@@ -350,7 +350,7 @@ internal class YoutubeBackfillCoordinator(
     }
 }
 
-private fun promoteBackfillDefaultAuthor(
+internal fun promoteBackfillDefaultAuthor(
     target: YoutubeBrowseTarget,
     feedUrl: String,
     page: YoutubeBrowsePage,
