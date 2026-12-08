@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, ApiError } from '../lib/api/client';
   import type { Item } from '../lib/api/types';
+  import { router } from '../lib/router.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -19,6 +20,7 @@
     removeItemFromQueue,
     videoExternalHref,
   } from '../lib/utils/video';
+  import type { FinishedRowTarget } from '../lib/utils/queueState';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
 
@@ -33,8 +35,13 @@
     showExcerpt?: boolean;
     tagIdByLowerName?: Record<string, string>;
     primaryMode?: 'auto' | 'dismiss' | 'done';
+    queueMode?: boolean;
+    finishedRankTarget?: FinishedRowTarget | null;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
+    onFinished?: (id: string) => void;
+    onFinishedRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
+    onDismissFinished?: (id: string) => void;
     onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
     onTriageRestored?: () => void;
   }
@@ -50,8 +57,13 @@
     showExcerpt = true,
     tagIdByLowerName = {},
     primaryMode = 'auto',
+    queueMode = false,
+    finishedRankTarget = null,
     onStarChanged,
     onQueueChanged,
+    onFinished,
+    onFinishedRankTarget,
+    onDismissFinished,
     onTriageRemoved,
     onTriageRestored,
   }: Props = $props();
@@ -247,8 +259,16 @@
     busyTriage = true;
     try {
       const shortTitle = clampExcerpt(item.title, 48);
-      await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/finish`, {});
-      onTriageRemoved?.(item.id, 'finish');
+      const res = await api.post<{ rank_slug?: string | null }>(
+        `/api/v1/items/${encodeURIComponent(item.id)}/finish`,
+        {},
+      );
+      onFinished?.(item.id);
+      if (queueMode && res.rank_slug) {
+        onFinishedRankTarget?.(item.id, { rankSlug: res.rank_slug, focusId: item.id });
+      } else {
+        onTriageRemoved?.(item.id, 'finish');
+      }
       toast.show(
         isVideo
           ? `Marked '${shortTitle}' watched & logged to Diary`
@@ -256,6 +276,7 @@
         {
           onUndo: async () => {
             await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
+            onFinishedRankTarget?.(item.id, null);
             onTriageRestored?.();
           },
         },
@@ -294,7 +315,13 @@
   }
 </script>
 
-<li class="inbox-row js-kbd-row" class:is-selected={selected} class:is-compact={compact} data-item-id={item.id}>
+<li
+  class="inbox-row js-kbd-row"
+  class:is-selected={selected}
+  class:is-compact={compact}
+  class:is-finished={Boolean(finishedRankTarget)}
+  data-item-id={item.id}
+>
   {#if !compact}
     <button
       type="button"
@@ -350,7 +377,22 @@
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}
       </a>
-      {#if isFinished}
+      {#if !compact && item.feed_id && !finishedRankTarget}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost title-queue-btn"
+          class:is-in-queue={inQueue}
+          data-item-action="queue"
+          title={inQueue ? 'In Queue (click to remove)' : 'Add to Queue'}
+          aria-label={inQueue ? `Remove ${item.title} from Queue` : `Add ${item.title} to Queue`}
+          aria-pressed={inQueue}
+          disabled={busyQueue}
+          onclick={toggleQueue}
+        >
+          <span aria-hidden="true">{inQueue ? '✓' : '+'}</span>
+        </button>
+      {/if}
+      {#if isFinished || finishedRankTarget}
         <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
       {:else if isDismissed}
         <span class="badge badge-dismissed">Dismissed</span>
@@ -390,6 +432,16 @@
       {#if item.published_at || item.created_at}
         <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
       {/if}
+      {#if queueMode && opensExternally}
+        <a
+          class="byline-discussion-link"
+          href={readerHref}
+          data-item-action="details"
+          aria-label={`Details for ${item.title}`}
+        >
+          Details
+        </a>
+      {/if}
       {#each discussionLinks as disc (disc.href)}
         <a
           class="byline-discussion-link"
@@ -423,7 +475,7 @@
     {/if}
   </div>
 
-  <div class="inbox-controls inbox-controls-subtle">
+  <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
     {#if hasAudio}
       <button
         type="button"
@@ -435,7 +487,7 @@
       </button>
     {/if}
 
-    {#if !compact && canCastYouTube && youtubeVideoId}
+    {#if !compact && canCastYouTube && youtubeVideoId && !finishedRankTarget}
       <button
         type="button"
         class="btn btn-small btn-ghost"
@@ -452,78 +504,110 @@
       </button>
     {/if}
 
-    {#if !compact && item.feed_id}
+    {#if queueMode}
+      {#if finishedRankTarget || !isFinished}
+        <button
+          type="button"
+          class="btn btn-small"
+          class:btn-primary={Boolean(finishedRankTarget)}
+          class:btn-ghost={!finishedRankTarget}
+          data-item-action={finishedRankTarget ? 'rank' : 'done'}
+          data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
+          title={finishedRankTarget ? 'Rank now' : isVideo ? 'Mark watched' : 'Mark finished'}
+          aria-disabled={busyTriage ? 'true' : undefined}
+          onclick={() => {
+            if (busyTriage) return;
+            if (finishedRankTarget) {
+              router.navigate(
+                `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
+              );
+            } else {
+              void handleFinish();
+            }
+          }}
+        >
+          {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {item.title}</span>
+        </button>
+      {/if}
       <button
         type="button"
-        class="btn btn-small btn-ghost"
-        class:is-in-queue={inQueue}
-        data-item-action="queue"
-        disabled={busyQueue}
-        onclick={toggleQueue}
-      >
-        {inQueue ? '✓ In Queue' : '+ Queue'}
-      </button>
-    {/if}
-
-    {#if opensExternally}
-      <a
-        class="btn btn-small btn-ghost btn-quiet"
-        href={readerHref}
-        data-item-action="details"
-        aria-label={`Details for ${item.title}`}
-      >
-        Details
-      </a>
-    {/if}
-
-    {#if isDismissed}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        data-item-action="restore"
-        title="Put back to Inbox"
-        aria-label={`Put ${item.title} back to Inbox`}
+        class="btn btn-small btn-ghost btn-danger-quiet"
+        data-item-action="dismiss"
+        data-queue-action="dismiss"
+        title={finishedRankTarget ? 'Dismiss from list' : 'Dismiss from In Progress'}
+        aria-label={`Dismiss ${item.title}`}
         disabled={busyTriage}
-        onclick={handleMarkNew}
+        onclick={() => {
+          if (finishedRankTarget) {
+            onDismissFinished?.(item.id);
+          } else {
+            void handleDismiss();
+          }
+        }}
       >
-        <Icons name="restore" />
-        <span>Inbox</span>
+        <Icons name="dismiss" />
       </button>
-    {:else if !isFinished && effectivePrimary === 'done'}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost btn-quiet"
-        data-item-action="done"
-        title={isVideo ? 'Mark watched' : 'Mark finished'}
-        disabled={busyTriage}
-        onclick={handleFinish}
-      >
-        <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
-      </button>
-    {:else if !isFinished}
+    {:else}
       {#if opensExternally}
+        <a
+          class="btn btn-small btn-ghost btn-quiet"
+          href={readerHref}
+          data-item-action="details"
+          aria-label={`Details for ${item.title}`}
+        >
+          Details
+        </a>
+      {/if}
+
+      {#if isDismissed}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          data-item-action="restore"
+          title="Put back to Inbox"
+          aria-label={`Put ${item.title} back to Inbox`}
+          disabled={busyTriage}
+          onclick={handleMarkNew}
+        >
+          <Icons name="restore" />
+          <span>Inbox</span>
+        </button>
+      {:else if !isFinished && effectivePrimary === 'done'}
         <button
           type="button"
           class="btn btn-small btn-ghost btn-quiet"
           data-item-action="done"
-          title="Mark watched"
+          title={isVideo ? 'Mark watched' : 'Mark finished'}
           disabled={busyTriage}
           onclick={handleFinish}
         >
           <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
         </button>
+      {:else if !isFinished}
+        {#if opensExternally}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost btn-quiet"
+            data-item-action="done"
+            title="Mark watched"
+            disabled={busyTriage}
+            onclick={handleFinish}
+          >
+            <span aria-hidden="true">✓</span> Done<span class="sr-only">: {item.title}</span>
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost btn-quiet"
+          data-item-action="dismiss"
+          title="Dismiss from Inbox"
+          aria-label={`Dismiss ${item.title}`}
+          disabled={busyTriage}
+          onclick={handleDismiss}
+        >
+          <Icons name="dismiss" />
+        </button>
       {/if}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost btn-quiet"
-        data-item-action="dismiss"
-        title="Dismiss from Inbox"
-        aria-label={`Dismiss ${item.title}`}
-        disabled={busyTriage}
-        onclick={handleDismiss}
-      >
-        <Icons name="dismiss" />
-      </button>
     {/if}
   </div>
 </li>
@@ -600,10 +684,13 @@
   }
 
   .inbox-title-line {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.45rem;
+    display: block;
+    line-height: 1.38;
+  }
+
+  .inbox-title-line .badge {
+    margin-left: 0.35rem;
+    vertical-align: middle;
   }
 
   .inbox-title {
@@ -612,6 +699,11 @@
     color: var(--ink);
     text-decoration: none;
     line-height: 1.3;
+    padding-block: 0.125rem;
+  }
+
+  li.inbox-row.is-finished .inbox-title {
+    color: var(--ink-soft);
   }
 
   .inbox-title:hover {

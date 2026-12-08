@@ -202,8 +202,42 @@
   border-color: var(--status-started);
 }
 
+.btn.title-queue-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 0.34rem;
+  margin-left: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1;
+  border-color: var(--control-border);
+  color: var(--ink-soft);
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.btn.title-queue-btn:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+  background: var(--paper-deep);
+}
+
+.btn.title-queue-btn.is-in-queue {
+  color: var(--status-started);
+  border-color: var(--status-started);
+  background: var(--paper-deep);
+}
+
+@media (pointer: coarse) {
+  .btn.title-queue-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 button:disabled,
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled="true"] {
   opacity: 0.6;
   cursor: not-allowed;
 }

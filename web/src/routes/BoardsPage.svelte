@@ -1106,6 +1106,21 @@
                   >
                     {story.title}
                   </a>
+                  <button
+                    type="button"
+                    class="btn btn-small btn-ghost title-queue-btn"
+                    class:is-in-queue={story.in_want_to_read}
+                    data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
+                    title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
+                    aria-label={story.in_want_to_read
+                      ? `Remove ${story.title} from Queue`
+                      : `Add ${story.title} to Queue`}
+                    aria-pressed={story.in_want_to_read}
+                    disabled={storyBusy}
+                    onclick={() => void handleQueue(story)}
+                  >
+                    <span aria-hidden="true">{story.in_want_to_read ? '✓' : '+'}</span>
+                  </button>
                   {#if story.linked_feed_id}
                     <a
                       class="board-feed-pill"
@@ -1159,17 +1174,6 @@
               </div>
 
               <div class="inbox-controls inbox-controls-subtle">
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost"
-                  class:is-in-queue={story.in_want_to_read}
-                  data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
-                  disabled={storyBusy}
-                  onclick={() => void handleQueue(story)}
-                >
-                  {story.in_want_to_read ? '✓ In Queue' : '+ Queue'}
-                </button>
-
                 {#if viewMode === 'dismissed'}
                   <button
                     type="button"
@@ -1408,10 +1412,14 @@
   }
 
   .board-title-line {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.45rem;
+    display: block;
+    line-height: 1.38;
+  }
+
+  .board-title-line .badge,
+  .board-title-line .board-feed-pill {
+    margin-left: 0.35rem;
+    vertical-align: middle;
   }
 
   .board-title {
@@ -1420,6 +1428,7 @@
     color: var(--ink);
     text-decoration: none;
     line-height: 1.3;
+    padding-block: 0.125rem;
   }
 
   .board-title:hover {

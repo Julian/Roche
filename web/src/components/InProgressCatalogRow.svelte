@@ -5,6 +5,7 @@
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
+  import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
@@ -18,7 +19,11 @@
     artistLinks?: Record<string, string>;
     isReader?: boolean;
     returnTo?: string;
-    onResolved?: (entryId: string) => void | Promise<void>;
+    queueMode?: boolean;
+    finishedRankTarget?: FinishedRowTarget | null;
+    onFinishedRankTarget?: (entryId: string, target: FinishedRowTarget) => void;
+    onDismissFinished?: (entryId: string) => void;
+    onResolved?: (entryId: string, outcome: 'consumed' | 'abandoned') => void | Promise<void>;
   }
 
   let {
@@ -29,6 +34,10 @@
     artistLinks = {},
     isReader = false,
     returnTo = '/queue',
+    queueMode = false,
+    finishedRankTarget = null,
+    onFinishedRankTarget,
+    onDismissFinished,
     onResolved,
   }: Props = $props();
 
@@ -67,28 +76,44 @@
     });
   }
 
-  async function logStatus(status: 'consumed' | 'abandoned', rankAfter: boolean): Promise<void> {
+  async function handleFinish(): Promise<void> {
     if (busy) return;
     busy = true;
     try {
       const res = await api.post<EntryLogResponse>(
         `/api/v1/catalog/entries/${encodeURIComponent(entry.id)}/log`,
-        { status, rank_after: rankAfter },
+        { status: 'consumed', rank_after: queueMode },
       );
-      if (status === 'consumed' && rankAfter && res.rank_slug) {
+      toast.show(`Finished '${entry.title}' & logged to Diary`);
+      if (queueMode && res.rank_slug) {
         const focusId = res.logged.entry.id || entry.id;
-        toast.show(`Finished '${entry.title}' — rank globally`);
-        router.navigate(
-          `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(focusId)}`,
-        );
+        onFinishedRankTarget?.(entry.id, { rankSlug: res.rank_slug, focusId });
       } else {
-        if (status === 'consumed') {
-          toast.show(`Finished '${entry.title}' & logged to Diary`);
-        } else {
-          toast.show(`Skipped '${entry.title}'`);
-        }
-        await onResolved?.(entry.id);
+        await onResolved?.(entry.id, 'consumed');
       }
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
+        isError: true,
+      });
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleDismiss(): Promise<void> {
+    if (busy) return;
+    if (finishedRankTarget) {
+      onDismissFinished?.(entry.id);
+      return;
+    }
+    busy = true;
+    try {
+      await api.post<EntryLogResponse>(
+        `/api/v1/catalog/entries/${encodeURIComponent(entry.id)}/log`,
+        { status: 'abandoned', rank_after: false },
+      );
+      toast.show(`Skipped '${entry.title}'`);
+      await onResolved?.(entry.id, 'abandoned');
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
         isError: true,
@@ -99,7 +124,11 @@
   }
 </script>
 
-<li class="inbox-row catalog-progress-row" data-entry-id={entry.id}>
+<li
+  class="inbox-row catalog-progress-row"
+  class:is-finished={Boolean(finishedRankTarget)}
+  data-entry-id={entry.id}
+>
   {#if entry.thumbnail_url}
     <a
       {href}
@@ -132,8 +161,14 @@
       >
         <MathTitle html={titleHtml} text={entry.title} />{#if canCastYouTube}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
       </a>
-      <span class="badge badge-started">Started</span>
-      <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
+      {#if finishedRankTarget}
+        <span class="badge badge-finished">{isVideo ? '✓ Watched' : '✓ Finished'}</span>
+      {:else}
+        <span class="badge badge-started">Started</span>
+      {/if}
+      {#if !isVideo}
+        <span class="badge badge-kind">{entryKindLabel(entry.kind)}</span>
+      {/if}
     </div>
 
     <div class="item-byline">
@@ -146,6 +181,15 @@
         <span class="byline-item">{entry.release_year}</span>
       {/if}
       <span class="byline-item">Started {formatShortDate(ts)}</span>
+      {#if opensExternally}
+        <a
+          class="catalog-meta-link"
+          href={detailsHref}
+          aria-label={`Details for ${entry.title}`}
+        >
+          Details
+        </a>
+      {/if}
     </div>
 
     {#if notes}
@@ -153,8 +197,8 @@
     {/if}
   </div>
 
-  <div class="inbox-controls inbox-controls-subtle">
-    {#if canCastYouTube && youtubeVideoId}
+  <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
+    {#if canCastYouTube && youtubeVideoId && !finishedRankTarget}
       <button
         type="button"
         class="btn btn-small btn-ghost"
@@ -170,42 +214,37 @@
         + TV Queue
       </button>
     {/if}
-    {#if opensExternally}
-      <a
-        class="btn btn-small btn-ghost btn-quiet"
-        href={detailsHref}
-        aria-label={`Details for ${entry.title}`}
-      >
-        Details
-      </a>
-    {/if}
     <button
       type="button"
-      class="btn btn-small btn-ghost btn-quiet"
-      title={isVideo ? 'Mark watched without ranking' : 'Mark finished without ranking'}
-      disabled={busy}
-      onclick={() => void logStatus('consumed', false)}
+      class="btn btn-small"
+      class:btn-primary={Boolean(finishedRankTarget)}
+      class:btn-ghost={!finishedRankTarget}
+      data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
+      title={finishedRankTarget ? 'Rank now' : isVideo ? 'Mark watched' : 'Mark finished'}
+      aria-disabled={busy ? 'true' : undefined}
+      onclick={() => {
+        if (busy) return;
+        if (finishedRankTarget) {
+          router.navigate(
+            `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
+          );
+        } else {
+          void handleFinish();
+        }
+      }}
     >
-      <span aria-hidden="true">✓</span> Done<span class="sr-only">: {entry.title}</span>
-    </button>
-    <button
-      type="button"
-      class="btn btn-small btn-primary"
-      title="Mark finished and rank"
-      disabled={busy}
-      onclick={() => void logStatus('consumed', true)}
-    >
-      Finish &amp; Rank
+      {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {entry.title}</span>
     </button>
     <button
       type="button"
       class="btn btn-small btn-ghost btn-danger-quiet"
-      title="Skip and clear from In Progress"
-      aria-label={`Skip ${entry.title}`}
+      data-queue-action="dismiss"
+      title={finishedRankTarget ? 'Dismiss from list' : 'Skip and clear from In Progress'}
+      aria-label={finishedRankTarget ? `Dismiss ${entry.title}` : `Skip ${entry.title}`}
       disabled={busy}
-      onclick={() => void logStatus('abandoned', false)}
+      onclick={() => void handleDismiss()}
     >
-      Skip
+      <Icons name="dismiss" />
     </button>
   </div>
 </li>
@@ -267,6 +306,21 @@
 
   .catalog-title:hover {
     color: var(--accent);
+    text-decoration: underline;
+  }
+
+  li.catalog-progress-row.is-finished .catalog-title {
+    color: var(--ink-soft);
+  }
+
+  .catalog-meta-link {
+    font-size: 0.76rem;
+    color: var(--link);
+    text-decoration: none;
+  }
+
+  .catalog-meta-link:hover {
+    color: var(--link-hover);
     text-decoration: underline;
   }
 

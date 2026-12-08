@@ -456,7 +456,7 @@
         e.preventDefault();
         const item = visibleStreamItems[selectedIdx]!;
         const btn = document.querySelector<HTMLButtonElement>(
-          `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] .inbox-controls button[data-item-action="queue"]`,
+          `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] button[data-item-action="queue"]`,
         );
         btn?.click();
       } else if (e.key === 'd' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {

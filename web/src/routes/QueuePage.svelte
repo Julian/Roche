@@ -24,6 +24,13 @@
     formatQueuedRelativeTime,
     sortQueueRows,
   } from '../lib/utils/queueFilter';
+  import {
+    type FinishedRowTarget,
+    type QueuePruneScope,
+    deduplicateFinishedInProgressRow,
+    deduplicateFinishedWantRow,
+    pruneQueuePayload,
+  } from '../lib/utils/queueState';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
@@ -34,6 +41,8 @@
   let loading = $state(true);
   let errorMsg = $state<string | null>(null);
   let busy = $state(false);
+  let busyEntryIds = $state<Record<string, boolean>>({});
+  let finishedRows = $state<Record<string, FinishedRowTarget>>({});
   let loadController: AbortController | null = null;
 
   function parseSortParam(raw: string | null): QueueSortOption {
@@ -250,6 +259,7 @@
       );
       if (controller.signal.aborted) return;
       data = payload;
+      finishedRows = {};
       loadedSort = sortMode;
       errorMsg = null;
     } catch (err) {
@@ -277,33 +287,87 @@
   onMount(() => {
     router.setTitle('Queue');
     void loadQueues(sort);
-    const unsub = refresh.onRefreshComplete(() => void loadQueues(sort, true));
+    const unsub = refresh.onRefreshComplete(() => {
+      if (Object.keys(finishedRows).length === 0) {
+        void loadQueues(sort, true);
+      }
+    });
     return () => {
       unsub();
       loadController?.abort();
     };
   });
 
+  function hasPendingRankRows(): boolean {
+    return Object.keys(finishedRows).length > 0;
+  }
+
+  function clearFinishedEntry(entryId: string): void {
+    if (!(entryId in finishedRows)) return;
+    const next = { ...finishedRows };
+    delete next[entryId];
+    finishedRows = next;
+  }
+
+  function setEntryBusy(entryId: string, nextBusy: boolean): void {
+    if (nextBusy) {
+      busyEntryIds = { ...busyEntryIds, [entryId]: true };
+    } else if (entryId in busyEntryIds) {
+      const next = { ...busyEntryIds };
+      delete next[entryId];
+      busyEntryIds = next;
+    }
+  }
+
+  function pruneRowLocally(entryId: string, scope: QueuePruneScope): void {
+    if (scope === 'all') {
+      clearFinishedEntry(entryId);
+    }
+    if (!data) return;
+    data = pruneQueuePayload(data, entryId, scope);
+  }
+
+  function handleInProgressRankTarget(entryId: string, target: FinishedRowTarget | null): void {
+    if (target) {
+      finishedRows = { ...finishedRows, [entryId]: target };
+      if (data) {
+        data = deduplicateFinishedInProgressRow(data, entryId);
+      }
+    } else {
+      clearFinishedEntry(entryId);
+    }
+  }
+
+  function handleDismissFinishedRow(entryId: string): void {
+    pruneRowLocally(entryId, 'all');
+  }
+
   async function handleComplete(
+    queueId: string,
     queueSlug: string,
     entryId: string,
     title: string,
-    rankAfter: boolean,
   ): Promise<void> {
-    if (busy) return;
-    busy = true;
+    if (busyEntryIds[entryId]) return;
+    setEntryBusy(entryId, true);
     try {
-      const res = await api.post<{ rank_slug: string | null }>(
+      const res = await api.post<{ logged?: { entry?: { id?: string } }; rank_slug: string | null }>(
         `/api/v1/catalog/want/${encodeURIComponent(queueSlug)}/complete/${encodeURIComponent(entryId)}`,
-        { rank_after: rankAfter },
+        { rank_after: true },
       );
-      if (rankAfter && res.rank_slug) {
-        toast.show('Completed from queue — rank globally');
-        router.navigate(
-          `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(entryId)}`,
-        );
+      toast.show(`Finished '${title}' & logged to Diary`);
+      if (res.rank_slug) {
+        const focusId = res.logged?.entry?.id || entryId;
+        finishedRows = {
+          ...finishedRows,
+          [entryId]: { rankSlug: res.rank_slug, focusId },
+        };
+        if (data) {
+          data = deduplicateFinishedWantRow(data, entryId, queueId);
+        }
+      } else if (hasPendingRankRows()) {
+        pruneRowLocally(entryId, 'all');
       } else {
-        toast.show(`Completed '${title}' & logged to Diary`);
         await loadQueues(sort, true);
       }
     } catch (err) {
@@ -311,13 +375,22 @@
         isError: true,
       });
     } finally {
-      busy = false;
+      setEntryBusy(entryId, false);
     }
   }
 
-  async function handleRemove(queueSlug: string, entryId: string, title: string): Promise<void> {
-    if (busy) return;
-    busy = true;
+  async function handleRemove(
+    queueId: string,
+    queueSlug: string,
+    entryId: string,
+    title: string,
+  ): Promise<void> {
+    if (busyEntryIds[entryId]) return;
+    if (entryId in finishedRows) {
+      handleDismissFinishedRow(entryId);
+      return;
+    }
+    setEntryBusy(entryId, true);
     try {
       await api.delete(
         `/api/v1/catalog/want/${encodeURIComponent(queueSlug)}/${encodeURIComponent(entryId)}`,
@@ -331,13 +404,17 @@
           await loadQueues(sort, true);
         },
       });
-      await loadQueues(sort, true);
+      if (hasPendingRankRows()) {
+        pruneRowLocally(entryId, { queueId });
+      } else {
+        await loadQueues(sort, true);
+      }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to remove from queue.', {
         isError: true,
       });
     } finally {
-      busy = false;
+      setEntryBusy(entryId, false);
     }
   }
 
@@ -571,15 +648,33 @@
                     returnTo={router.fullPath}
                     showProgress
                     showExcerpt={false}
-                    onTriageRemoved={() => {
+                    queueMode
+                    finishedRankTarget={finishedRows[row.item.id] ?? null}
+                    onFinished={() => {
                       if (row.item.feed_id) refresh.adjustUnread(-1);
-                      void loadQueues(sort, true);
+                    }}
+                    onFinishedRankTarget={handleInProgressRankTarget}
+                    onDismissFinished={handleDismissFinishedRow}
+                    onTriageRemoved={(id, action) => {
+                      if (action === 'dismiss' && row.item.feed_id) refresh.adjustUnread(-1);
+                      if (hasPendingRankRows()) {
+                        pruneRowLocally(
+                          id,
+                          action === 'finish' || !row.item.feed_id ? 'all' : 'in_progress_only',
+                        );
+                      } else {
+                        void loadQueues(sort, true);
+                      }
                     }}
                     onTriageRestored={() => {
                       if (row.item.feed_id) refresh.adjustUnread(1);
                       void loadQueues(sort, true);
                     }}
-                    onQueueChanged={() => void loadQueues(sort, true)}
+                    onQueueChanged={() => {
+                      if (!hasPendingRankRows()) {
+                        void loadQueues(sort, true);
+                      }
+                    }}
                   />
                 {:else}
                   <InProgressCatalogRow
@@ -590,7 +685,20 @@
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
                     returnTo={router.fullPath}
-                    onResolved={() => loadQueues(sort, true)}
+                    queueMode
+                    finishedRankTarget={finishedRows[row.entry.id] ?? null}
+                    onFinishedRankTarget={handleInProgressRankTarget}
+                    onDismissFinished={handleDismissFinishedRow}
+                    onResolved={(resolvedId, outcome) => {
+                      if (hasPendingRankRows()) {
+                        pruneRowLocally(
+                          resolvedId,
+                          outcome === 'consumed' ? 'all' : 'in_progress_only',
+                        );
+                      } else {
+                        void loadQueues(sort, true);
+                      }
+                    }}
                   />
                 {/if}
               {/each}
@@ -657,7 +765,9 @@
                 {@const publishedLabel =
                   formatShortDate(row.entry.published_at) ||
                   (row.entry.release_year !== null ? String(row.entry.release_year) : '')}
-                <li class="queue-item-row">
+                {@const finishedTarget = finishedRows[row.entry.id] ?? null}
+                {@const isRowBusy = Boolean(busyEntryIds[row.entry.id])}
+                <li class="queue-item-row" class:is-finished={Boolean(finishedTarget)}>
                   <div class="queue-item-left">
                     {#if sort === 'priority' && loadedSort === 'priority'}
                       <span class="queue-rank-num">{row.rank > 0 ? row.rank : idx + 1}</span>
@@ -713,24 +823,28 @@
                         {#if queuedTime && (sort === 'priority' || (sort === 'published_desc' && publishedLabel))}
                           <span>{queuedTime}</span>
                         {/if}
-                        {#if inProgressBadgeById[row.entry.id]}
+                        {#if finishedTarget}
+                          <span class="badge badge-finished">
+                            {opensExternally ? '✓ Watched' : '✓ Finished'}
+                          </span>
+                        {:else if inProgressBadgeById[row.entry.id]}
                           <span class="badge badge-started">{inProgressBadgeById[row.entry.id]}</span>
+                        {/if}
+                        {#if opensExternally}
+                          <a
+                            class="queue-meta-link"
+                            href={detailsHref}
+                            aria-label={`Details for ${row.entry.title}`}
+                          >
+                            Details
+                          </a>
                         {/if}
                       </div>
                     </div>
                   </div>
 
                   <div class="inbox-controls">
-                    {#if canCastTv && ytVideoId}
-                      <button
-                        type="button"
-                        class="btn btn-small btn-ghost"
-                        title={`Cast to ${smartTube.activeDevice?.name ?? 'TV'}`}
-                        onclick={() => smartTube.tryPlayUrl(tvCastTarget)}
-                      >
-                        <Icons name="tv" />
-                        <span>Cast</span>
-                      </button>
+                    {#if canCastTv && ytVideoId && !finishedTarget}
                       <button
                         type="button"
                         class="btn btn-small btn-ghost"
@@ -745,65 +859,44 @@
                       >
                         + TV Queue
                       </button>
-                      <a
-                        class="btn btn-small btn-ghost btn-quiet"
-                        href={detailsHref}
-                        aria-label={`Details for ${row.entry.title}`}
-                      >
-                        Details
-                      </a>
-                    {:else if opensExternally && extVideoHref}
-                      <a
-                        class="btn btn-small btn-ghost"
-                        href={extVideoHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        Watch ↗<span class="sr-only"> {row.entry.title} (opens in new tab)</span>
-                      </a>
-                      <a
-                        class="btn btn-small btn-ghost btn-quiet"
-                        href={detailsHref}
-                        aria-label={`Details for ${row.entry.title}`}
-                      >
-                        Details
-                      </a>
-                    {:else if isReader}
-                      <a
-                        class="btn btn-small btn-ghost"
-                        href={`/reader/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`}
-                      >
-                        Read
-                      </a>
                     {/if}
                     <button
                       type="button"
-                      class="btn btn-small btn-ghost btn-quiet"
-                      title={opensExternally ? 'Mark watched without ranking' : 'Mark finished without ranking'}
-                      disabled={busy}
-                      onclick={() => void handleComplete(qSlug, row.entry.id, row.entry.title, false)}
+                      class="btn btn-small"
+                      class:btn-primary={Boolean(finishedTarget)}
+                      class:btn-ghost={!finishedTarget}
+                      data-queue-action={finishedTarget ? 'rank' : 'finish'}
+                      title={finishedTarget
+                        ? 'Rank now'
+                        : opensExternally
+                          ? 'Mark watched'
+                          : 'Mark finished'}
+                      aria-disabled={isRowBusy ? 'true' : undefined}
+                      onclick={() => {
+                        if (isRowBusy) return;
+                        if (finishedTarget) {
+                          router.navigate(
+                            `/rank/${encodeURIComponent(finishedTarget.rankSlug)}?focus=${encodeURIComponent(finishedTarget.focusId)}`,
+                          );
+                        } else {
+                          void handleComplete(qview.collection.id, qSlug, row.entry.id, row.entry.title);
+                        }
+                      }}
                     >
-                      <span aria-hidden="true">✓</span> Done<span class="sr-only">: {row.entry.title}</span>
+                      {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {row.entry.title}</span>
                     </button>
-                    <button
-                      type="button"
-                      class="btn btn-small btn-primary"
-                      title="Mark finished and rank"
-                      disabled={busy}
-                      onclick={() => void handleComplete(qSlug, row.entry.id, row.entry.title, true)}
-                    >
-                      Finish &amp; Rank
-                    </button>
-                    <span class="controls-sep" aria-hidden="true"></span>
                     <button
                       type="button"
                       class="btn btn-small btn-ghost btn-danger-quiet"
-                      aria-label={`Remove ${row.entry.title} from queue`}
-                      title="Remove from queue"
-                      disabled={busy}
-                      onclick={() => void handleRemove(qSlug, row.entry.id, row.entry.title)}
+                      data-queue-action="dismiss"
+                      aria-label={finishedTarget
+                        ? `Dismiss ${row.entry.title}`
+                        : `Remove ${row.entry.title} from queue`}
+                      title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
+                      disabled={isRowBusy}
+                      onclick={() => void handleRemove(qview.collection.id, qSlug, row.entry.id, row.entry.title)}
                     >
-                      ×
+                      <Icons name="dismiss" />
                     </button>
                   </div>
                 </li>
@@ -1036,6 +1129,21 @@
   .queue-added-time {
     color: var(--ink-soft);
     font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .queue-meta-link {
+    font-size: 0.76rem;
+    color: var(--link);
+    text-decoration: none;
+  }
+
+  .queue-meta-link:hover {
+    color: var(--link-hover);
+    text-decoration: underline;
+  }
+
+  li.queue-item-row.is-finished .queue-item-title a {
+    color: var(--ink-soft);
   }
 
   .inbox-controls {

@@ -385,7 +385,7 @@ export function contentTypeBadge(
   entryKind?: EntryKind | null,
 ): string | null {
   if (entryKind === 'podcast_episode') return 'Podcast Episode';
-  if (contentType === 'video') return 'Video';
+  if (contentType === 'video' || entryKind === 'video') return null;
   if (contentType === 'paper') return 'Paper';
   if (contentType === 'pdf') return 'PDF';
   if (contentType === 'audio' || hasAudio) return 'Audio';
