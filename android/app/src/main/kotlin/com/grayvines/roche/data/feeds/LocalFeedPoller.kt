@@ -9,7 +9,6 @@ import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.decodeHtmlEntities
 import com.grayvines.roche.core.extractArxivIdentifier
-import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
@@ -19,7 +18,9 @@ import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseDurationToSecondsLong
@@ -253,11 +254,17 @@ internal object LocalFeedPoller {
             if (freshFeed == null) {
                 PolledUpsertResult(newCount = 0, insertedVideoItems = emptyList())
             } else {
+                val existingSource = dao.getFeedSourceById(freshFeed.id)
                 val updatedFeed =
                     buildUpdatedPolledFeed(freshFeed, batch, nowIso, localPeerId, syncableFeed)
+                val expectedSourceTitle =
+                    updatedFeed.title.trim().takeUnless {
+                        isUrlPlaceholderFeedTitle(it, updatedFeed.url)
+                    }
                 val configChanged =
                     updatedFeed.title != freshFeed.title ||
-                        updatedFeed.feedType != freshFeed.feedType
+                        updatedFeed.feedType != freshFeed.feedType ||
+                        existingSource?.feedTitle != expectedSourceTitle
                 dao.upsertFeed(
                     feed = updatedFeed,
                     markDirty = configChanged && syncableFeed,
@@ -336,13 +343,16 @@ internal object LocalFeedPoller {
         localPeerId: String,
         syncableFeed: Boolean,
     ): FeedRow {
+        val batchTitle =
+            batch.title?.trim()?.takeIf {
+                it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, feed.url)
+            }
         val resolvedTitle =
-            feed.title.takeIf {
-                it.isNotBlank() &&
-                    !it.equals(extractHostTitle(feed.url), ignoreCase = true) &&
-                    it != "YouTube Channel" &&
-                    it != "YouTube Playlist"
-            } ?: batch.title?.takeIf { it.isNotBlank() } ?: feed.title
+            if (isPlaceholderFeedTitle(feed.title, feed.url)) {
+                batchTitle ?: feed.title
+            } else {
+                feed.title
+            }
         return feed.copy(
             title = resolvedTitle,
             siteUrl = feed.siteUrl ?: batch.siteUrl,

@@ -41,8 +41,10 @@ import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
@@ -329,7 +331,7 @@ internal suspend fun RocheDao.upsertFeed(
             } else {
                 feed
             }
-        val cleanTitle = resolvedFeed.title.ifBlank { resolvedFeed.url }
+        val cleanTitle = resolveUpsertFeedTitle(resolvedFeed, existingSource)
         upsertEntry(
             buildUpsertFeedEntry(
                 resolvedFeed,
@@ -364,6 +366,19 @@ internal suspend fun RocheDao.upsertFeed(
             )
         }
         clearFallbackFeedTitleForFeed(resolvedFeed.id)
+    }
+}
+
+private fun resolveUpsertFeedTitle(feed: FeedRow, existingSource: FeedSourceEntity?): String {
+    val rawClean = feed.title.trim().ifBlank { feed.url }
+    val existingValid =
+        existingSource?.feedTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, feed.url)
+        }
+    return if (existingValid != null && isUrlPlaceholderFeedTitle(rawClean, feed.url)) {
+        existingValid
+    } else {
+        rawClean
     }
 }
 
@@ -424,7 +439,7 @@ private fun buildUpsertFeedSource(
         feedUrl = feed.url,
         siteUrl = feed.siteUrl ?: existingSource?.siteUrl,
         sourceType = feed.feedType,
-        feedTitle = cleanTitle,
+        feedTitle = cleanTitle.takeUnless { isUrlPlaceholderFeedTitle(it, feed.url) },
         language = feed.language ?: existingSource?.language,
         pollInterval = feed.pollInterval,
         isActive = feed.isActive,
@@ -1321,22 +1336,26 @@ internal suspend fun RocheDao.copyItemTombstonesForFeedUrl(
     return migrated
 }
 
+@Suppress("LongParameterList")
 internal suspend fun RocheDao.updateFeedUrlGraph(
     feedId: String,
     newFeedUrl: String,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     thumbnailUrl: String? = null,
+    discoveredTitle: String? = null,
 ): Boolean = executeInTransaction {
-    applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId, thumbnailUrl)
+    applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId, thumbnailUrl, discoveredTitle)
 }
 
+@Suppress("LongParameterList")
 private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     feedId: String,
     newFeedUrl: String,
     markDirty: Boolean,
     nodeId: String,
     discoveredThumbnailUrl: String?,
+    discoveredTitle: String?,
 ): Boolean {
     val source = getFeedSourceById(feedId) ?: return false
     if (source.feedUrl == newFeedUrl) return false
@@ -1347,10 +1366,7 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     deleteTombstone(TOMBSTONE_ENTITY_FEED, feedNaturalKey(newFeedUrl))
     deleteTombstone(TOMBSTONE_ENTITY_FEED, feedId)
 
-    val wasHostFallbackTitle =
-        source.feedTitle != null &&
-            source.feedTitle.equals(extractHostTitle(source.feedUrl), ignoreCase = true)
-    val nextFeedTitle = if (wasHostFallbackTitle) extractHostTitle(newFeedUrl) else source.feedTitle
+    val nextFeedTitle = resolveFeedTitleAfterUrlChange(source, newFeedUrl, discoveredTitle)
     val isYoutubeFeed = source.sourceType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)
     val oldYoutubeChannelId =
         if (isYoutubeFeed) extractYoutubeFeedChannelId(source.feedUrl) else null
@@ -1442,19 +1458,37 @@ private suspend fun RocheDao.updateFeedEntryAfterUrlChange(
     )
 }
 
+private fun resolveFeedTitleAfterUrlChange(
+    source: FeedSourceEntity,
+    newFeedUrl: String,
+    discoveredTitle: String?,
+): String? {
+    if (!isPlaceholderFeedTitle(source.feedTitle, source.feedUrl)) return source.feedTitle
+    val cleanDiscovered =
+        discoveredTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !isPlaceholderFeedTitle(it, newFeedUrl)
+        }
+    return cleanDiscovered
+        ?: extractHostTitle(newFeedUrl).takeUnless { isUrlPlaceholderFeedTitle(it, newFeedUrl) }
+}
+
 private fun resolveFeedEntryTitleAfterUrl(
     entry: EntryEntity,
     source: FeedSourceEntity,
     newFeedUrl: String,
     nextFeedTitle: String?,
 ): String {
-    val useFallbackTitle =
-        source.feedTitle.isNullOrBlank() && (entry.title.isBlank() || entry.title == source.feedUrl)
-    return when {
-        nextFeedTitle != source.feedTitle && !nextFeedTitle.isNullOrBlank() -> nextFeedTitle
-        useFallbackTitle -> newFeedUrl
-        else -> entry.title
+    val shouldUseNextFeedTitle =
+        !nextFeedTitle.isNullOrBlank() &&
+            (nextFeedTitle != source.feedTitle ||
+                isPlaceholderFeedTitle(entry.title, source.feedUrl))
+    if (shouldUseNextFeedTitle) {
+        return nextFeedTitle
     }
+    val useFallbackTitle =
+        isPlaceholderFeedTitle(source.feedTitle, source.feedUrl) &&
+            isPlaceholderFeedTitle(entry.title, source.feedUrl)
+    return if (useFallbackTitle) newFeedUrl else entry.title
 }
 
 internal suspend fun RocheDao.updateFeedTitleGraph(
@@ -1519,6 +1553,61 @@ internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
         )
     )
     return true
+}
+
+@Suppress("FunctionNameMaxLength")
+internal suspend fun RocheDao.updateFeedTitleIfPlaceholderInTx(
+    feedId: String,
+    title: String,
+    nowIso: String,
+    markDirty: Boolean,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean {
+    val clean = title.trim().takeIf { it.isNotEmpty() } ?: return false
+    val source = getFeedSourceById(feedId) ?: return false
+    val entry = getEntryById(feedId)?.takeIf { it.mergedIntoId == null } ?: return false
+    val resolvedTitle = resolveHealedFeedTitle(source, entry, clean) ?: return false
+    val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+    if (source.feedTitle != resolvedTitle) {
+        upsertFeedSource(
+            source.copy(
+                feedTitle = resolvedTitle,
+                hlc = hlc,
+                isLocalDirty = markDirty || source.isLocalDirty,
+            )
+        )
+    }
+    if (entry.title != resolvedTitle) {
+        upsertEntry(
+            entry.copy(
+                title = resolvedTitle,
+                updatedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = markDirty || entry.isLocalDirty,
+            )
+        )
+    }
+    clearFallbackFeedTitleForFeed(feedId)
+    return true
+}
+
+private fun resolveHealedFeedTitle(
+    source: FeedSourceEntity,
+    entry: EntryEntity,
+    cleanCandidate: String,
+): String? {
+    if (isPlaceholderFeedTitle(cleanCandidate, source.feedUrl)) return null
+    val feedTitlePlaceholder = isPlaceholderFeedTitle(source.feedTitle, source.feedUrl)
+    val entryTitlePlaceholder = isPlaceholderFeedTitle(entry.title, source.feedUrl)
+    val resolved =
+        when {
+            feedTitlePlaceholder && entryTitlePlaceholder -> cleanCandidate
+            feedTitlePlaceholder -> entry.title.trim()
+            entryTitlePlaceholder ->
+                source.feedTitle?.trim()?.takeIf { it.isNotEmpty() } ?: cleanCandidate
+            else -> return null
+        }
+    return resolved.takeIf { it.isNotEmpty() && (source.feedTitle != it || entry.title != it) }
 }
 
 internal suspend fun RocheDao.updateFeedIncludeShortsGraph(

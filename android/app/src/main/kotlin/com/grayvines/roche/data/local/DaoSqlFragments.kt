@@ -56,7 +56,7 @@ internal const val FEED_URL_SUBQUERY =
 
 internal const val FEED_TITLE_EXPR =
     "COALESCE((" +
-        "SELECT COALESCE(NULLIF(fe.title, ''), NULLIF(fs_f.feedTitle, ''), fs_f.feedUrl) " +
+        "SELECT COALESCE(NULLIF(fs_f.feedTitle, ''), NULLIF(fe.title, ''), fs_f.feedUrl) " +
         "FROM collection_entries ce_f " +
         "INNER JOIN feed_sources fs_f ON fs_f.collectionId = ce_f.collectionId " +
         "INNER JOIN entries fe ON fe.id = fs_f.collectionId " +
@@ -270,7 +270,7 @@ internal const val DIARY_LOG_ROW_ENTRIES_CROSS_SELECT =
 
 internal const val FEED_ROW_SELECT =
     "SELECT fs.collectionId AS id, " +
-        "COALESCE(NULLIF(e.title, ''), NULLIF(fs.feedTitle, ''), fs.feedUrl) AS title, " +
+        "COALESCE(NULLIF(fs.feedTitle, ''), NULLIF(e.title, ''), fs.feedUrl) AS title, " +
         "fs.feedUrl AS url, " +
         "fs.siteUrl AS siteUrl, " +
         "fs.sourceType AS feedType, " +

@@ -98,6 +98,7 @@ internal data class YoutubeBrowsePage(
     val continuation: String?,
     val apiKey: String?,
     val clientVersion: String?,
+    val channelTitle: String? = null,
 )
 
 private data class OverlayBadgeInfo(
@@ -204,7 +205,7 @@ internal fun extractYtInitialDataJson(html: String): String? {
     return null
 }
 
-private fun scanBalancedJsonObject(source: String, startIdx: Int): String? {
+internal fun scanBalancedJsonObject(source: String, startIdx: Int): String? {
     var depth = 0
     var inString = false
     var escaped = false
@@ -238,16 +239,50 @@ internal fun parseYoutubeBrowseHtml(
     val root =
         coreJson.parseToJsonElement(initialJson) as? JsonObject
             ?: error("Invalid ytInitialData JSON")
+    val channelTitle = extractBrowsePageTitle(root, isPlaylist)
     val tabContent = findSelectedTabContent(root) ?: error("Missing YouTube video list content")
+    val effectiveDefaultAuthor = defaultAuthor ?: if (isPlaylist) null else channelTitle
     val collector =
-        BrowseCollector(now = now, isPlaylist = isPlaylist, defaultAuthor = defaultAuthor)
+        BrowseCollector(now = now, isPlaylist = isPlaylist, defaultAuthor = effectiveDefaultAuthor)
     collectBrowseItems(tabContent, collector, depth = 0)
     return YoutubeBrowsePage(
         videos = collector.videos,
         continuation = collector.continuation,
         apiKey = extractInnertubeApiKey(html),
         clientVersion = extractInnertubeClientVersion(html) ?: DEFAULT_YT_CLIENT_VERSION,
+        channelTitle = channelTitle,
     )
+}
+
+private fun extractBrowsePageTitle(root: JsonObject, isPlaylist: Boolean): String? {
+    val metadata = root["metadata"] as? JsonObject
+    val header = root["header"] as? JsonObject
+    val microformat = root["microformat"] as? JsonObject
+    val candidates =
+        if (isPlaylist) {
+            listOf(
+                jsonStringAt(metadata, "playlistMetadataRenderer", KEY_TITLE),
+                jsonStringAt(header, "playlistHeaderRenderer", KEY_TITLE, "simpleText"),
+                jsonStringAt(header, "pageHeaderRenderer", "pageTitle"),
+                jsonStringAt(microformat, "microformatDataRenderer", KEY_TITLE),
+            )
+        } else {
+            listOf(
+                jsonStringAt(metadata, "channelMetadataRenderer", KEY_TITLE),
+                jsonStringAt(header, "pageHeaderRenderer", "pageTitle"),
+                jsonStringAt(header, "c4TabbedHeaderRenderer", KEY_TITLE),
+                jsonStringAt(microformat, "microformatDataRenderer", KEY_TITLE),
+            )
+        }
+    return candidates.firstNotNullOfOrNull { raw -> raw?.let(::cleanYoutubeChannelTitle) }
+}
+
+private fun jsonStringAt(root: JsonObject?, vararg path: String): String? {
+    var current: JsonElement? = root
+    for (segment in path) {
+        current = (current as? JsonObject)?.get(segment) ?: return null
+    }
+    return (current as? JsonPrimitive)?.contentOrNull
 }
 
 internal fun parseYoutubeContinuationJson(

@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, SubsecRound, Utc};
-use roche_core::crdt::{lww_incoming_wins, tombstone_beats_record};
+use roche_core::{
+    crdt::{lww_incoming_wins, tombstone_beats_record},
+    feeds::{
+        is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
+    },
+};
 use sqlx::SqliteConnection;
 
 use super::super::{
@@ -37,6 +42,7 @@ struct ExistingFeedRow {
     source_type: FeedType,
     entry_kind: EntryKind,
     feed_title: Option<String>,
+    entry_title: String,
     last_polled_at: Option<DateTime<Utc>>,
     is_active: bool,
     include_shorts: bool,
@@ -359,7 +365,8 @@ impl SyncRepo<'_> {
         let det_id = deterministic_feed_id(feed_url);
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
-                    fs.feed_title, fs.last_polled_at, fs.is_active, fs.include_shorts, fs.hlc
+                    fs.feed_title, e.title AS entry_title, fs.last_polled_at, fs.is_active,
+                    fs.include_shorts, fs.hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -381,10 +388,14 @@ impl SyncRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let clean_feed_title =
-            fs.feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
+        let clean_feed_title = fs
+            .feed_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_url_placeholder_feed_title(s, feed_url))
+            .or_else(|| {
                 let t = rec.title.trim();
-                (!t.is_empty() && t != feed_url).then_some(t)
+                (!t.is_empty() && !is_url_placeholder_feed_title(t, feed_url)).then_some(t)
             });
         let clean_err = fs.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let fields = NormalizedFeedFields {
@@ -408,7 +419,7 @@ impl SyncRepo<'_> {
         };
 
         let outcome = if let Some(existing_feed) = existing {
-            Self::update_existing_feed_in_tx(tx.conn(), existing_feed, fs, &fields, ctx.now).await?
+            Self::update_existing_feed_in_tx(tx, existing_feed, fs, &fields, ctx.now).await?
         } else {
             Self::insert_new_feed_in_tx(tx, incoming_id, rec.created_at, fs, &fields, ctx.now)
                 .await?
@@ -418,7 +429,7 @@ impl SyncRepo<'_> {
     }
 
     async fn update_existing_feed_in_tx(
-        tx: &mut SqliteConnection,
+        tx: &mut WriteTx<'_>,
         existing: ExistingFeedRow,
         fs: &SyncFeedSource,
         fields: &NormalizedFeedFields<'_>,
@@ -461,7 +472,7 @@ impl SyncRepo<'_> {
             .bind(fields.clean_err_by)
             .bind(fields.clean_consecutive_failures)
             .bind(&existing.collection_id)
-            .execute(&mut *tx)
+            .execute(tx.conn())
             .await?;
         }
 
@@ -508,7 +519,7 @@ impl SyncRepo<'_> {
 
     #[allow(clippy::too_many_lines)]
     async fn maybe_update_existing_feed_config_in_tx(
-        tx: &mut SqliteConnection,
+        tx: &mut WriteTx<'_>,
         existing: &ExistingFeedRow,
         fs: &SyncFeedSource,
         fields: &NormalizedFeedFields<'_>,
@@ -522,21 +533,62 @@ impl SyncRepo<'_> {
 
         let wants_url_change = config_newer && fields.feed_url != existing.feed_url;
         let apply_url_change = wants_url_change
-            && Self::can_apply_synced_feed_url_change_in_tx(tx, existing, fields.feed_url).await?;
+            && Self::can_apply_synced_feed_url_change_in_tx(tx.conn(), existing, fields.feed_url)
+                .await?;
         let deferred_url_collision = wants_url_change && !apply_url_change;
         let target_feed_url =
             if apply_url_change { fields.feed_url } else { existing.feed_url.as_str() };
 
-        let target_feed_title = if config_newer {
-            fields.clean_feed_title.or(existing.feed_title.as_deref())
+        let existing_clean_title = existing.feed_title.as_deref().map(str::trim).filter(|s| {
+            !s.is_empty()
+                && !is_url_placeholder_feed_title(s, &existing.feed_url)
+                && !is_url_placeholder_feed_title(s, target_feed_url)
+        });
+        let incoming_clean_title = fields.clean_feed_title.filter(|s| {
+            !is_url_placeholder_feed_title(s, target_feed_url)
+                && !is_url_placeholder_feed_title(s, fields.feed_url)
+        });
+        let existing_is_placeholder =
+            is_sync_placeholder_feed_title(existing_clean_title, &existing.feed_url)
+                || is_sync_placeholder_feed_title(existing_clean_title, target_feed_url);
+        let incoming_is_placeholder =
+            is_sync_placeholder_feed_title(incoming_clean_title, target_feed_url);
+        let target_feed_title = if apply_url_change
+            && is_placeholder_feed_title(existing_clean_title, &existing.feed_url)
+        {
+            incoming_clean_title
         } else {
-            existing.feed_title.as_deref().or(fields.clean_feed_title)
+            match (existing_clean_title, incoming_clean_title) {
+                (Some(ex), Some(inc)) => {
+                    if existing_is_placeholder && !incoming_is_placeholder {
+                        Some(inc)
+                    } else if !existing_is_placeholder && incoming_is_placeholder {
+                        Some(ex)
+                    } else if config_newer {
+                        Some(inc)
+                    } else {
+                        Some(ex)
+                    }
+                }
+                (Some(ex), None) => {
+                    if config_newer && existing_is_placeholder {
+                        None
+                    } else {
+                        Some(ex)
+                    }
+                }
+                (None, Some(inc)) => Some(inc),
+                (None, None) => None,
+            }
         };
+        let entry_title = target_feed_title.unwrap_or(target_feed_url);
+        let entry_title_diverged = existing.entry_title != entry_title;
 
         if !config_newer
             && !kind_mismatch
             && !apply_url_change
             && target_feed_title == existing.feed_title.as_deref()
+            && !entry_title_diverged
             && merged_type == existing.source_type
         {
             return Ok(FeedConfigMergeOutcome {
@@ -549,13 +601,37 @@ impl SyncRepo<'_> {
         let target_active = if config_newer { fs.is_active } else { existing.is_active };
         let target_include_shorts =
             if config_newer { fs.include_shorts } else { existing.include_shorts };
-        // Do not advance `feed_sources.hlc` when a URL move was blocked by a collision so
-        // convergence succeeds once the colliding feed moves or is deleted.
-        let target_hlc = if config_newer && !deferred_url_collision {
+        let raw_incoming_feed_title =
+            fs.feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let title_healed_from_older = !config_newer
+            && (target_feed_title != existing.feed_title.as_deref() || entry_title_diverged);
+        let target_is_real_title = target_feed_title
+            .is_some_and(|t| !is_sync_placeholder_feed_title(Some(t), target_feed_url));
+        let preserved_real_over_newer_placeholder = config_newer
+            && target_is_real_title
+            && (incoming_clean_title != target_feed_title
+                || raw_incoming_feed_title
+                    .is_some_and(|r| is_sync_placeholder_feed_title(Some(r), target_feed_url)));
+        // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
+        // (including legacy peers holding the poisoned URL at `existing.hlc` or `fields.fs_hlc`)
+        // converges to the healed title. Do not advance on a deferred URL collision.
+        let minted_hlc = if !deferred_url_collision
+            && (title_healed_from_older || preserved_real_over_newer_placeholder)
+        {
+            let now_ms = now.timestamp_millis();
+            tx.witness_hlc(&existing.hlc, now_ms).await?;
+            tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
+            tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
+            Some(tx.next_hlc_at(now_ms).await?)
+        } else {
+            None
+        };
+        let fallback_hlc = if config_newer && !deferred_url_collision {
             fields.fs_hlc.as_str()
         } else {
             existing.hlc.as_str()
         };
+        let target_hlc = minted_hlc.as_deref().unwrap_or(fallback_hlc);
         let clear_stale_errors = apply_url_change
             || (config_newer
                 && !existing.is_active
@@ -568,7 +644,7 @@ impl SyncRepo<'_> {
              SET feed_url = ?,
                  source_type = ?,
                  feed_title = ?,
-                 language = COALESCE(?, language),
+                 language = CASE WHEN ? THEN COALESCE(?, language) ELSE COALESCE(language, ?) END,
                  poll_interval = CASE WHEN ? THEN ? ELSE poll_interval END,
                  is_active = ?,
                  include_shorts = ?,
@@ -583,6 +659,8 @@ impl SyncRepo<'_> {
         .bind(target_feed_url)
         .bind(merged_type)
         .bind(target_feed_title)
+        .bind(config_newer)
+        .bind(fields.clean_lang)
         .bind(fields.clean_lang)
         .bind(config_newer)
         .bind(fields.interval)
@@ -595,7 +673,7 @@ impl SyncRepo<'_> {
         .bind(clear_stale_errors)
         .bind(target_hlc)
         .bind(&existing.collection_id)
-        .execute(&mut *tx)
+        .execute(tx.conn())
         .await?;
 
         let yt_channel_id = (merged_type == FeedType::Youtube)
@@ -611,7 +689,7 @@ impl SyncRepo<'_> {
         if apply_url_change {
             let new_nat_key = feed_natural_key(target_feed_url);
             entries_core::replace_entry_identifier_in_tx(
-                &mut *tx,
+                tx.conn(),
                 &existing.collection_id,
                 "feed_url",
                 &new_nat_key,
@@ -619,7 +697,7 @@ impl SyncRepo<'_> {
             .await?;
             if let Some(ref cid) = yt_channel_id {
                 entries_core::replace_entry_identifier_in_tx(
-                    &mut *tx,
+                    tx.conn(),
                     &existing.collection_id,
                     "youtube",
                     cid,
@@ -630,18 +708,18 @@ impl SyncRepo<'_> {
                     "DELETE FROM entry_identifiers WHERE scheme = 'youtube' AND entry_id = ?",
                 )
                 .bind(&existing.collection_id)
-                .execute(&mut *tx)
+                .execute(tx.conn())
                 .await?;
             }
             SyncRepo::copy_item_tombstones_for_feed_url_change(
-                &mut *tx,
+                tx.conn(),
                 &existing.feed_url,
                 target_feed_url,
             )
             .await?;
         } else if let Some(ref cid) = yt_channel_id {
             entries_core::upsert_entry_identifier_in_tx(
-                &mut *tx,
+                tx.conn(),
                 &existing.collection_id,
                 "youtube",
                 cid,
@@ -649,10 +727,9 @@ impl SyncRepo<'_> {
             .await?;
         }
 
-        let entry_title = target_feed_title.unwrap_or(target_feed_url);
         let target_entry_hlc = if deferred_url_collision {
             existing.hlc.as_str()
-        } else if config_newer || kind_mismatch {
+        } else if minted_hlc.is_some() || config_newer || kind_mismatch {
             fields.entry_hlc.as_str().max(target_hlc)
         } else {
             fields.entry_hlc.as_str()
@@ -663,8 +740,12 @@ impl SyncRepo<'_> {
                  title = ?,
                  url = CASE WHEN ? THEN NULL ELSE COALESCE(?, url) END,
                  url_match_key = CASE WHEN ? THEN NULL ELSE COALESCE(?, url_match_key) END,
-                 summary = COALESCE(?, summary),
-                 thumbnail_url = CASE WHEN ? THEN ? ELSE COALESCE(?, thumbnail_url) END,
+                 summary = CASE WHEN ? THEN COALESCE(?, summary) ELSE COALESCE(summary, ?) END,
+                 thumbnail_url = CASE
+                     WHEN ? THEN ?
+                     WHEN ? THEN COALESCE(?, thumbnail_url)
+                     ELSE COALESCE(thumbnail_url, ?)
+                 END,
                  updated_at = ?,
                  hlc = CASE WHEN ? > hlc THEN ? ELSE hlc END
              WHERE id = ?",
@@ -675,15 +756,19 @@ impl SyncRepo<'_> {
         .bind(yt_channel_url.as_deref())
         .bind(clear_yt_channel_fields)
         .bind(yt_url_match_key.as_deref())
+        .bind(config_newer)
+        .bind(fields.clean_desc)
         .bind(fields.clean_desc)
         .bind(apply_url_change)
+        .bind(fields.clean_thumb)
+        .bind(config_newer)
         .bind(fields.clean_thumb)
         .bind(fields.clean_thumb)
         .bind(now)
         .bind(target_entry_hlc)
         .bind(target_entry_hlc)
         .bind(&existing.collection_id)
-        .execute(&mut *tx)
+        .execute(tx.conn())
         .await?;
         Ok(FeedConfigMergeOutcome {
             effective_url: target_feed_url.to_owned(),

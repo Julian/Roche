@@ -35,7 +35,7 @@ private val YOUTUBE_WEB_HOSTS =
         "www.youtube-nocookie.com",
     )
 private val YOUTUBE_SHORT_HOSTS = setOf("youtu.be", "www.youtu.be")
-private val YOUTUBE_HOSTS = YOUTUBE_WEB_HOSTS + YOUTUBE_SHORT_HOSTS
+internal val YOUTUBE_HOSTS = YOUTUBE_WEB_HOSTS + YOUTUBE_SHORT_HOSTS
 private val YOUTUBE_VIDEO_PREFIX_SEGMENTS = setOf("shorts", "embed", "v", "live")
 private val YOUTUBE_CHANNEL_PREFIX_SEGMENTS = setOf("c", "user")
 private val FEED_PATH_SUFFIXES = listOf(".xml", ".rss", ".atom", "/rss", "/feed", "/atom")
@@ -45,7 +45,7 @@ private val YOUTUBE_CHANNEL_ID_REGEX = Regex("""^UC[A-Za-z0-9_-]{22}$""")
 private val YOUTUBE_BARE_HANDLE_REGEX = Regex("""^@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$""")
 private val YOUTUBE_CHANNEL_URL_REGEX =
     Regex(
-        """^https?://(?:www\.|m\.)?youtube\.com/channel/([A-Za-z0-9_-]{24})(?:[/?#].*)?$""",
+        """^https?://(?:www\.|m\.|music\.)?youtube\.com\.?/channel/([A-Za-z0-9_-]{24})(?:[/?#].*)?$""",
         RegexOption.IGNORE_CASE,
     )
 private val YOUTUBE_CHANNEL_PATH_REGEX =
@@ -262,6 +262,8 @@ internal fun extractHostTitle(url: String): String {
                 ?.removePrefix("www.")
     return if (!parsedHost.isNullOrBlank()) parsedHost else DEFAULT_SAVED_HOST
 }
+
+internal fun extractNormalizedUrlHost(rawUrl: String): String? = parseUrlParts(rawUrl)?.first
 
 private fun parseUrlParts(rawUrl: String): Pair<String, String>? {
     val trimmed = rawUrl.trim()

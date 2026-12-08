@@ -34,6 +34,9 @@ import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.isPlaceholderEntryTitle
+import com.grayvines.roche.core.isPlaceholderFeedTitle
+import com.grayvines.roche.core.isSyncPlaceholderFeedTitle
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.mergeEntryMetadataJson
@@ -1039,6 +1042,7 @@ private suspend fun mergeIncomingEntrySubtables(
             dao = dao,
             targetId = targetId,
             fsDto = fsDto,
+            entryTitle = rec.title.trim(),
             entryHlc = entryHlc,
             ctx = ctx,
         )
@@ -1459,7 +1463,14 @@ private fun mergePassiveEntryFields(
     metadataJson: String,
     mergedInto: String?,
 ): EntryEntity {
-    val nextTitle = resolveUneditedMergedTitle(existing.title, existing.url, cleanTitle, rec.url)
+    val nextTitle =
+        resolveUneditedMergedTitle(
+            existingTitle = existing.title,
+            existingUrl = existing.url,
+            incomingTitle = cleanTitle,
+            incomingUrl = rec.url,
+            feedUrl = rec.feedSource?.feedUrl,
+        )
     val creatorsJson =
         when {
             existing.creatorsJson != "[]" -> existing.creatorsJson
@@ -1481,15 +1492,24 @@ private fun mergePassiveEntryFields(
     )
 }
 
+private fun isPlaceholderSyncedTitle(title: String, entryUrl: String?, feedUrl: String?): Boolean =
+    if (feedUrl != null) {
+        isSyncPlaceholderFeedTitle(title, feedUrl)
+    } else {
+        isPlaceholderEntryTitle(title, entryUrl)
+    }
+
 private fun resolveUneditedMergedTitle(
     existingTitle: String,
     existingUrl: String?,
     incomingTitle: String,
     incomingUrl: String?,
+    feedUrl: String? = null,
 ): String {
     if (incomingTitle.isEmpty()) return existingTitle
-    val existingIsPlaceholder = isPlaceholderEntryTitle(existingTitle, existingUrl)
-    val incomingIsPlaceholder = isPlaceholderEntryTitle(incomingTitle, incomingUrl ?: existingUrl)
+    val existingIsPlaceholder = isPlaceholderSyncedTitle(existingTitle, existingUrl, feedUrl)
+    val incomingIsPlaceholder =
+        isPlaceholderSyncedTitle(incomingTitle, incomingUrl ?: existingUrl, feedUrl)
     return if (existingIsPlaceholder && !incomingIsPlaceholder) incomingTitle else existingTitle
 }
 
@@ -1539,15 +1559,16 @@ private fun resolveWinningEntryTitle(
     rec: SyncEntryRecordDto,
     targetId: String,
 ): String {
+    val feedUrl = rec.feedSource?.feedUrl
     val keepExistingNonPlaceholder =
         existing != null &&
             cleanTitle.isNotEmpty() &&
-            isPlaceholderEntryTitle(cleanTitle, rec.url ?: existing.url) &&
-            !isPlaceholderEntryTitle(existing.title, existing.url)
+            isPlaceholderSyncedTitle(cleanTitle, rec.url ?: existing.url, feedUrl) &&
+            !isPlaceholderSyncedTitle(existing.title, existing.url, feedUrl)
     return if (keepExistingNonPlaceholder) {
         existing.title
     } else {
-        cleanTitle.ifEmpty { existing?.title ?: rec.feedSource?.feedUrl ?: targetId }
+        cleanTitle.ifEmpty { existing?.title ?: feedUrl ?: targetId }
     }
 }
 
@@ -1645,12 +1666,15 @@ private suspend fun mergeProtectedSystemSpecInDao(
 private data class FeedSourceMergeResult(
     val entity: FeedSourceEntity,
     val deferredUrlCollision: Boolean,
+    val configWins: Boolean,
 )
 
+@Suppress("LongParameterList")
 private suspend fun mergeIncomingFeedSourceInDao(
     dao: RocheDao,
     targetId: String,
     fsDto: SyncFeedSourceDto,
+    entryTitle: String,
     entryHlc: String,
     ctx: IncomingEntriesMergeCtx,
 ) {
@@ -1660,7 +1684,14 @@ private suspend fun mergeIncomingFeedSourceInDao(
         canAcceptSyncedFeedUrl(targetId, existing, fsDto.feedUrl, ctx.txCtx.feedIdByCanonUrl())
     if (existing == null && !allowIncomingFeedUrl) return
     val mergeResult =
-        buildMergedFeedSourceEntity(targetId, fsDto, existing, fsHlc, allowIncomingFeedUrl)
+        buildMergedFeedSourceEntity(
+            targetId = targetId,
+            fsDto = fsDto,
+            entryTitle = entryTitle,
+            existing = existing,
+            fsHlc = fsHlc,
+            allowIncomingFeedUrl = allowIncomingFeedUrl,
+        )
     if (mergeResult.deferredUrlCollision) {
         ctx.deferredFeedUrlIds.add(targetId)
     }
@@ -1668,7 +1699,14 @@ private suspend fun mergeIncomingFeedSourceInDao(
     ensureFeedCollectionSpec(ctx.txCtx, targetId)
     val urlChanged = existing != null && merged.feedUrl != existing.feedUrl
     dao.upsertFeedSource(merged)
-    syncFeedEntryAfterSourceMerge(dao, targetId, existing, merged, urlChanged)
+    syncFeedEntryAfterSourceMerge(
+        dao = dao,
+        targetId = targetId,
+        existing = existing,
+        merged = merged,
+        urlChanged = urlChanged,
+        configWins = mergeResult.configWins,
+    )
     updateFeedUrlIndexesAfterMerge(dao, targetId, existing, merged, urlChanged, ctx)
     dao.clearFallbackFeedTitleForFeed(targetId)
 }
@@ -1743,16 +1781,19 @@ private fun canAcceptSyncedFeedUrl(
     return indexedOwner == null || indexedOwner == targetId
 }
 
+@Suppress("LongParameterList")
 private suspend fun syncFeedEntryAfterSourceMerge(
     dao: RocheDao,
     targetId: String,
     existing: FeedSourceEntity?,
     merged: FeedSourceEntity,
     urlChanged: Boolean,
+    configWins: Boolean,
 ) {
     val expectedFeedKind = entryKindForFeedTypeWire(merged.sourceType)
     val currentEntry = dao.getEntryById(targetId) ?: return
-    val nextTitle = resolveMergedFeedEntryTitle(currentEntry, existing, merged, urlChanged)
+    val nextTitle =
+        resolveMergedFeedEntryTitle(currentEntry, existing, merged, urlChanged, configWins)
     val nextUrl = resolveMergedFeedEntryUrl(currentEntry, existing, merged, urlChanged)
     val entryChanged =
         currentEntry.kind != expectedFeedKind ||
@@ -1776,11 +1817,23 @@ private fun resolveMergedFeedEntryTitle(
     existing: FeedSourceEntity?,
     merged: FeedSourceEntity,
     urlChanged: Boolean,
+    configWins: Boolean,
 ): String {
-    if (!urlChanged || existing == null || !merged.feedTitle.isNullOrBlank()) {
+    val mergedFeedTitle = merged.feedTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val hasRealMergedFeedTitle =
+        mergedFeedTitle != null && !isSyncPlaceholderFeedTitle(mergedFeedTitle, merged.feedUrl)
+    val currentEntryIsPlaceholder =
+        isSyncPlaceholderFeedTitle(currentEntry.title, merged.feedUrl) ||
+            existing != null && isSyncPlaceholderFeedTitle(currentEntry.title, existing.feedUrl)
+    val feedConfigSupersedesEntry = configWins && compareHlc(merged.hlc, currentEntry.hlc) >= 0
+    if (hasRealMergedFeedTitle && (currentEntryIsPlaceholder || feedConfigSupersedesEntry)) {
+        return mergedFeedTitle
+    }
+    if (!urlChanged || existing == null || mergedFeedTitle != null) {
         return currentEntry.title
     }
-    val wasFallbackTitle = currentEntry.title.isBlank() || currentEntry.title == existing.feedUrl
+    val wasFallbackTitle =
+        currentEntry.title.isBlank() || isPlaceholderFeedTitle(currentEntry.title, existing.feedUrl)
     return if (wasFallbackTitle) merged.feedUrl else currentEntry.title
 }
 
@@ -1846,15 +1899,23 @@ private fun resolveMergedFeedPollTelemetry(
 private fun buildNewFeedSourceEntity(
     targetId: String,
     fsDto: SyncFeedSourceDto,
+    entryTitle: String,
     fsHlc: String,
 ): FeedSourceEntity {
     val telemetry = feedIncomingTelemetry(fsDto)
+    val trimmedUrl = fsDto.feedUrl.trim()
+    val cleanFsTitle =
+        fsDto.feedTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, trimmedUrl)
+        }
+    val cleanEntryTitle =
+        entryTitle.trim().takeIf { it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, trimmedUrl) }
     return FeedSourceEntity(
         collectionId = targetId,
-        feedUrl = fsDto.feedUrl.trim(),
+        feedUrl = trimmedUrl,
         siteUrl = null,
         sourceType = fsDto.sourceType.ifBlank { "rss" },
-        feedTitle = fsDto.feedTitle?.takeIf { it.isNotBlank() },
+        feedTitle = cleanFsTitle ?: cleanEntryTitle,
         language = fsDto.language?.takeIf { it.isNotBlank() },
         pollInterval = fsDto.pollInterval,
         isActive = fsDto.isActive,
@@ -1871,15 +1932,21 @@ private fun buildNewFeedSourceEntity(
     )
 }
 
+@Suppress("LongParameterList")
 private fun buildMergedFeedSourceEntity(
     targetId: String,
     fsDto: SyncFeedSourceDto,
+    entryTitle: String,
     existing: FeedSourceEntity?,
     fsHlc: String,
     allowIncomingFeedUrl: Boolean = true,
 ): FeedSourceMergeResult {
     if (existing == null) {
-        return FeedSourceMergeResult(buildNewFeedSourceEntity(targetId, fsDto, fsHlc), false)
+        return FeedSourceMergeResult(
+            entity = buildNewFeedSourceEntity(targetId, fsDto, entryTitle, fsHlc),
+            deferredUrlCollision = false,
+            configWins = true,
+        )
     }
     val configWins = shouldIncomingWinHlc(fsHlc, existing.hlc, existing.isLocalDirty)
     val trimmedUrl = fsDto.feedUrl.trim()
@@ -1895,6 +1962,7 @@ private fun buildMergedFeedSourceEntity(
             targetId = targetId,
             existing = existing,
             fsDto = fsDto,
+            entryTitle = entryTitle,
             fsHlc = fsHlc,
             resolvedFeedUrl = resolvedFeedUrl,
             urlChanged = urlChanged,
@@ -1902,7 +1970,7 @@ private fun buildMergedFeedSourceEntity(
             deferredUrlCollision = deferredUrlCollision,
             telemetry = telemetry,
         )
-    return FeedSourceMergeResult(merged, deferredUrlCollision)
+    return FeedSourceMergeResult(merged, deferredUrlCollision, configWins)
 }
 
 @Suppress("LongParameterList")
@@ -1910,6 +1978,7 @@ private fun assembleMergedFeedSource(
     targetId: String,
     existing: FeedSourceEntity,
     fsDto: SyncFeedSourceDto,
+    entryTitle: String,
     fsHlc: String,
     resolvedFeedUrl: String,
     urlChanged: Boolean,
@@ -1917,8 +1986,19 @@ private fun assembleMergedFeedSource(
     deferredUrlCollision: Boolean,
     telemetry: PollTelemetrySnapshot,
 ): FeedSourceEntity {
-    val incomingTitle = fsDto.feedTitle?.takeIf { it.isNotBlank() }
-    val resolvedTitle = if (configWins) incomingTitle ?: existing.feedTitle else existing.feedTitle
+    val existingTitle = cleanNonUrlFeedTitle(existing.feedTitle, existing.feedUrl, resolvedFeedUrl)
+    val incomingTitle =
+        cleanNonUrlFeedTitle(fsDto.feedTitle, resolvedFeedUrl, fsDto.feedUrl)
+            ?: cleanNonUrlFeedTitle(entryTitle, resolvedFeedUrl, fsDto.feedUrl)
+    val resolvedTitle =
+        resolveMergedFeedSourceTitle(
+            existingTitle = existingTitle,
+            incomingTitle = incomingTitle,
+            existingFeedUrl = existing.feedUrl,
+            resolvedFeedUrl = resolvedFeedUrl,
+            urlChanged = urlChanged,
+            configWins = configWins,
+        )
     return FeedSourceEntity(
         collectionId = targetId,
         feedUrl = resolvedFeedUrl,
@@ -1944,6 +2024,64 @@ private fun assembleMergedFeedSource(
             },
         includeShorts = if (configWins) fsDto.includeShorts else existing.includeShorts,
     )
+}
+
+private fun cleanNonUrlFeedTitle(
+    rawTitle: String?,
+    primaryUrl: String,
+    secondaryUrl: String,
+): String? =
+    rawTitle?.trim()?.takeIf {
+        it.isNotEmpty() &&
+            !isUrlPlaceholderFeedTitle(it, primaryUrl) &&
+            !isUrlPlaceholderFeedTitle(it, secondaryUrl)
+    }
+
+@Suppress("LongParameterList")
+private fun resolveMergedFeedSourceTitle(
+    existingTitle: String?,
+    incomingTitle: String?,
+    existingFeedUrl: String,
+    resolvedFeedUrl: String,
+    urlChanged: Boolean,
+    configWins: Boolean,
+): String? {
+    if (urlChanged && configWins && isPlaceholderFeedTitle(existingTitle, existingFeedUrl)) {
+        return incomingTitle
+    }
+    if (existingTitle == null || incomingTitle == null) {
+        val clearExistingSyncPlaceholder =
+            incomingTitle == null &&
+                configWins &&
+                isSyncPlaceholderFeedTitle(existingTitle, resolvedFeedUrl)
+        return if (clearExistingSyncPlaceholder) null else existingTitle ?: incomingTitle
+    }
+    return pickWinningFeedSourceTitle(
+        existingTitle = existingTitle,
+        incomingTitle = incomingTitle,
+        existingFeedUrl = existingFeedUrl,
+        resolvedFeedUrl = resolvedFeedUrl,
+        configWins = configWins,
+    )
+}
+
+private fun pickWinningFeedSourceTitle(
+    existingTitle: String,
+    incomingTitle: String,
+    existingFeedUrl: String,
+    resolvedFeedUrl: String,
+    configWins: Boolean,
+): String {
+    val existingIsPlaceholder =
+        isSyncPlaceholderFeedTitle(existingTitle, existingFeedUrl) ||
+            isSyncPlaceholderFeedTitle(existingTitle, resolvedFeedUrl)
+    val incomingIsPlaceholder = isSyncPlaceholderFeedTitle(incomingTitle, resolvedFeedUrl)
+    return when {
+        existingIsPlaceholder && !incomingIsPlaceholder -> incomingTitle
+        !existingIsPlaceholder && incomingIsPlaceholder -> existingTitle
+        configWins -> incomingTitle
+        else -> existingTitle
+    }
 }
 
 private fun resolveMergedFeedSourceType(

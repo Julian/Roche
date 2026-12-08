@@ -8,6 +8,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.cleanNonPlaceholderTitle
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicTagId
@@ -28,6 +29,7 @@ import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseTagCsv
+import com.grayvines.roche.core.resolveSubscribedFeedTitle
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
@@ -268,6 +270,7 @@ internal constructor(
                             markDirty = isSyncablePublicUrl(normalized),
                             nodeId = nodeId,
                             thumbnailUrl = resolvedTarget.thumbnailUrl,
+                            discoveredTitle = resolvedTarget.title,
                         )
                     normalized to didUpdate
                 }
@@ -676,12 +679,12 @@ internal constructor(
         discoveredThumbnailUrl: String? = null,
         requestedFeedType: FeedType? = null,
     ): String {
-        val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
         val canonicalUrl = canonicalizeFeedUrl(url)
+        val cleanTitleOverride = cleanNonPlaceholderTitle(titleOverride, url, canonicalUrl)
         val fallbackTitle =
             cleanTitleOverride
-                ?: prefetchedBatch?.title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: discoveredSiteTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cleanNonPlaceholderTitle(prefetchedBatch?.title, canonicalUrl)
+                ?: cleanNonPlaceholderTitle(discoveredSiteTitle, canonicalUrl)
                 ?: extractHostTitle(url)
         val currentSettings = settings.settings.first()
         val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
@@ -873,6 +876,7 @@ internal suspend fun tryServerCatalogEnrichment(
 internal data class EditedFeedUrlTarget(
     val url: String,
     val thumbnailUrl: String? = null,
+    val title: String? = null,
 )
 
 internal fun isYoutubeFeedInput(rawInput: String): Boolean {
@@ -902,7 +906,11 @@ internal suspend fun resolveEditedFeedUrlInput(
                 requestedFeedType = FeedType.YOUTUBE.wireValue,
             )
             .getOrThrow()
-    return EditedFeedUrlTarget(url = discovered.feedUrl, thumbnailUrl = discovered.thumbnailUrl)
+    return EditedFeedUrlTarget(
+        url = discovered.feedUrl,
+        thumbnailUrl = discovered.thumbnailUrl,
+        title = discovered.siteTitle,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -1105,6 +1113,7 @@ internal suspend fun upsertOrUnarchiveFeedLocked(
             dao = dao,
             existingLocal = existingLocal,
             cleanTitleOverride = cleanTitleOverride,
+            fallbackTitle = fallbackTitle,
             requestedFeedType = requestedFeedType,
             nodeId = nodeId,
             hasPrefetchedBatch = hasPrefetchedBatch,
@@ -1250,8 +1259,15 @@ private suspend fun buildActiveSubscriptionFeedRow(
             markDirty = isPublic,
             nodeId = nodeId,
         )
+    val resolvedTitle =
+        resolveSubscribedFeedTitle(
+            existingTitle = existingLocal.title,
+            existingUrl = existingLocal.url,
+            cleanTitleOverride = cleanTitleOverride,
+            fallbackTitle = fallbackTitle,
+        )
     return existingLocal.copy(
-        title = cleanTitleOverride ?: existingLocal.title,
+        title = resolvedTitle,
         feedType = nextFeedType,
         isActive = true,
         thumbnailUrl = existingLocal.thumbnailUrl ?: discoveredThumbnailUrl,
@@ -1272,6 +1288,7 @@ private suspend fun reactivateArchivedFeedLocked(
     dao: RocheDao,
     existingLocal: FeedRow,
     cleanTitleOverride: String?,
+    fallbackTitle: String,
     requestedFeedType: FeedType?,
     nodeId: String,
     hasPrefetchedBatch: Boolean,
@@ -1283,10 +1300,17 @@ private suspend fun reactivateArchivedFeedLocked(
         markDirty = syncable,
         nodeId = nodeId,
     )
-    if (cleanTitleOverride != null && cleanTitleOverride != existingLocal.title) {
+    val nextTitle =
+        resolveSubscribedFeedTitle(
+            existingTitle = existingLocal.title,
+            existingUrl = existingLocal.url,
+            cleanTitleOverride = cleanTitleOverride,
+            fallbackTitle = fallbackTitle,
+        )
+    if (nextTitle != existingLocal.title) {
         dao.updateFeedTitleGraph(
             feedId = existingLocal.id,
-            cleanTitle = cleanTitleOverride,
+            cleanTitle = nextTitle,
             markDirty = syncable,
             nodeId = nodeId,
         )
@@ -1299,7 +1323,6 @@ private suspend fun reactivateArchivedFeedLocked(
             markDirty = syncable,
             nodeId = nodeId,
         )
-    val nextTitle = cleanTitleOverride ?: existingLocal.title
     val entityToPoll =
         if (hasPrefetchedBatch) {
             existingLocal.copy(title = nextTitle, feedType = nextFeedType, isActive = true)

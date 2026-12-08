@@ -11,7 +11,9 @@ import com.grayvines.roche.core.decodePercentUtf8
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.feedNaturalKey
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.isValidYoutubePlaylistId
 import com.grayvines.roche.core.isYoutubeChannelId
 import com.grayvines.roche.core.splitHierarchicalUrl
@@ -292,9 +294,12 @@ private suspend fun reactivateArchivedOpmlFeed(
     )
     val existingFeedTitle = dao.getFeedSourceById(existing.id)?.feedTitle
     val hasOnlyPlaceholderTitle =
-        (existingFeedTitle.isNullOrBlank() || existingFeedTitle == existing.url) &&
-            (existing.title.isBlank() || existing.title == existing.url)
-    val titleToFill = cleanTitle?.takeIf { hasOnlyPlaceholderTitle }
+        isPlaceholderFeedTitle(existingFeedTitle, existing.url) &&
+            isPlaceholderFeedTitle(existing.title, existing.url)
+    val titleToFill =
+        cleanTitle
+            ?.takeUnless { isUrlPlaceholderFeedTitle(it, existing.url) }
+            ?.takeIf { hasOnlyPlaceholderTitle }
     if (titleToFill != null) {
         dao.updateFeedTitleGraph(
             feedId = existing.id,
@@ -329,7 +334,10 @@ private suspend fun insertNewOpmlFeed(
     existingIds: Set<String>,
 ): FeedRow {
     val canonicalUrl = canonicalizeSyncUrl(outline.xmlUrl)
-    val cleanTitle = outline.title?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanTitle =
+        outline.title?.trim()?.takeIf {
+            it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, canonicalUrl)
+        }
     val feedId =
         if (detId in existingIds || dao.getFeedById(detId) != null) {
             UUID.randomUUID().toString()

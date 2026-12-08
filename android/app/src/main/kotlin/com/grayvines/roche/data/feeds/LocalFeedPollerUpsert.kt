@@ -7,9 +7,9 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractArxivIdentifier
-import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isEntryUserEdited
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.parseDurationToSecondsLong
@@ -464,11 +464,7 @@ private fun mergePolledCandidate(
 
 private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String =
     existingTitle.takeIf {
-        it.isNotBlank() &&
-            it != DEFAULT_SAVED_HOST &&
-            !it.equals(extractHostTitle(feed.url), ignoreCase = true) &&
-            it != "YouTube Channel" &&
-            it != "YouTube Playlist"
+        it.isNotBlank() && it != DEFAULT_SAVED_HOST && !isPlaceholderFeedTitle(it, feed.url)
     } ?: feed.title
 
 private fun resolveMergedDuration(existingDuration: String?, candidateDuration: String?): String? =
