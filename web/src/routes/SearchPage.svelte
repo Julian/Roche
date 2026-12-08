@@ -6,6 +6,7 @@
     consumptionStatusLabel,
     entryKindLabel,
     formatShortDate,
+    statusBadgeClass,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -85,14 +86,19 @@
   </div>
 
   <form class="search-form" onsubmit={handleSubmit}>
-    <label for="page-search-input" class="sr-only">Search across Roche</label>
-    <input
-      id="page-search-input"
-      type="search"
-      class="search-input"
-      placeholder="Search works, lists, queue, inbox, diary…"
-      bind:value={draft}
-    />
+    <div class="search-kbd-wrap search-input-shell">
+      <label for="page-search-input" class="sr-only">Search across Roche</label>
+      <input
+        id="page-search-input"
+        type="search"
+        class="search-input"
+        placeholder="Search works, lists, queue, inbox, diary…"
+        bind:value={draft}
+      />
+      {#if !draft}
+        <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+      {/if}
+    </div>
     <button type="submit" class="btn btn-primary">Search</button>
     {#if qParam}
       <a class="btn btn-ghost" href="/search">Clear</a>
@@ -109,6 +115,7 @@
     <p class="empty">No results found for “{qParam}”.</p>
   {:else if data}
     {@const r = data.results}
+    <div class:is-reloading={loading} aria-busy={loading}>
     <div class="pill-bar" aria-label="Jump to result group">
       {#if r.catalog_entries.length > 0}
         <a class="pill" href="#search-catalog">Catalog ({r.catalog_entries.length})</a>
@@ -175,7 +182,7 @@
 
     {#if r.want_entries.length > 0}
       <section id="search-queue">
-        <h3>Queue &amp; Want ({r.want_entries.length})</h3>
+        <h3>Queue ({r.want_entries.length})</h3>
         <ul class="search-results-list">
           {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
             {@const href = readerIds.has(item.entry.id)
@@ -232,7 +239,7 @@
               <a class="result-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
                 <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
               </a>
-              <span class="badge">{consumptionStatusLabel(log.status)}</span>
+              <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
               <div class="result-meta">
                 {formatShortDate(log.ts)}
                 {#if log.entry.creators.length > 0}
@@ -247,11 +254,21 @@
         </ul>
       </section>
     {/if}
+    </div>
   {/if}
 </section>
 
 <style>
   .search-page {
+    width: 100%;
+  }
+
+  .search-input-shell {
+    flex: 1;
+    min-width: 12rem;
+  }
+
+  .search-input-shell .search-input {
     width: 100%;
   }
 

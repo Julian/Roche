@@ -156,7 +156,7 @@
       draggedId = null;
       dropTargetId = null;
       dropZone = null;
-      router.setTitle(`Rank: ${payload.collection.title}`);
+      router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
       errorMsg = err instanceof ApiError ? err.message : 'Unable to load ranking session.';

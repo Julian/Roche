@@ -367,9 +367,15 @@ private fun TopHeaderTitleCluster(
 }
 
 @Composable
+internal fun TopHeaderCountPill(count: Int) {
+    TopHeaderCountPill(text = formatIntegerCount(count))
+}
+
+@Composable
 internal fun TopHeaderCountPill(text: String) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Pill
+    val formattedText = text.toIntOrNull()?.let(::formatIntegerCount) ?: text
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -379,7 +385,7 @@ internal fun TopHeaderCountPill(text: String) {
                 .padding(horizontal = 7.dp, vertical = 1.dp),
     ) {
         Text(
-            text = text,
+            text = formattedText,
             color = colors.textSecondary,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Normal,

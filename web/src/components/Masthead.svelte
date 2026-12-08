@@ -17,16 +17,30 @@
     { section: 'diary', href: '/diary', label: 'Diary' },
   ];
 
+  const LOCAL_SEARCH_SELECTOR =
+    '#page-search-input, #roche-inbox-search, #roche-board-search, #queue-filter-input';
+
   let searchOpen = $state(false);
   let searchValue = $state('');
   let navEl = $state<HTMLElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
-  let hasLocalSearch = $derived(
-    router.route.name === 'home' ||
-      router.route.name === 'boards' ||
-      router.route.name === 'queue' ||
-      router.route.name === 'rank',
-  );
+  let hasMountedLocalSearch = $state(false);
+  let hideGlobalSearchKbd = $derived(router.route.name === 'rank' || hasMountedLocalSearch);
+
+  $effect(() => {
+    void router.route.name;
+    void router.navVersion;
+    if (typeof document === 'undefined') return;
+    const syncLocalSearchPresence = () => {
+      hasMountedLocalSearch = Boolean(document.querySelector(LOCAL_SEARCH_SELECTOR));
+    };
+    syncLocalSearchPresence();
+    const mainEl = document.getElementById('roche-main');
+    if (!mainEl || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(syncLocalSearchPresence);
+    observer.observe(mainEl, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
   let castActive = $derived(smartTube.isConnected || chromecast.isConnected);
   let castLabel = $derived.by(() => {
     const tvName = smartTube.activeDevice?.name ?? null;
@@ -93,7 +107,7 @@
         placeholder="Search…"
         autocomplete="off"
       />
-      {#if !hasLocalSearch}
+      {#if !hideGlobalSearchKbd}
         <kbd class="search-kbd" aria-hidden="true">/</kbd>
       {/if}
     </form>

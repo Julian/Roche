@@ -6,6 +6,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
@@ -73,6 +74,7 @@ internal data class CoreEntriesDerived(
     val snapshot: RepositorySnapshot,
     val optimisticFavorites: Map<String, Boolean>,
     val activeFilter: InboxFilter,
+    val activeFormatFilter: InboxFormatFilter,
     val queueItemIds: List<String>,
     val entryProjections: EntryProjections,
     val scopeBuckets: InboxScopeBuckets,
@@ -86,6 +88,7 @@ internal data class CoreEntriesInput(
     val snapshot: RepositorySnapshot,
     val optimisticFavorites: Map<String, Boolean>,
     val activeFilter: InboxFilter,
+    val activeFormatFilter: InboxFormatFilter,
     val queueItemIds: List<String>,
 )
 
@@ -117,7 +120,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
         combine(
                 deps.sharedSnapshotFlow,
                 deps.transientState
-                    .map { it.optimisticFavorites to it.activeFilter }
+                    .map { Triple(it.optimisticFavorites, it.activeFilter, it.activeFormatFilter) }
                     .distinctUntilChanged(),
                 deps.settingsFeature.settingsForUi.map { it.queueItemIds }.distinctUntilChanged(),
             ) { snapshot, _, queueItemIds ->
@@ -126,6 +129,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
                     snapshot = snapshot,
                     optimisticFavorites = local.optimisticFavorites,
                     activeFilter = local.activeFilter,
+                    activeFormatFilter = local.activeFormatFilter,
                     queueItemIds = queueItemIds,
                 )
             }
@@ -260,6 +264,7 @@ internal fun reduceCoreEntries(
         snapshot = input.snapshot,
         optimisticFavorites = input.optimisticFavorites,
         activeFilter = input.activeFilter,
+        activeFormatFilter = input.activeFormatFilter,
         queueItemIds = input.queueItemIds,
         entryProjections = entryProj,
         scopeBuckets = buckets,
@@ -293,12 +298,17 @@ private fun resolveCoreScopeBuckets(
     input: CoreEntriesInput,
     entries: List<InboxEntry>,
     entriesChanged: Boolean,
-): InboxScopeBuckets =
-    if (entriesChanged || prev == null || input.activeFilter != prev.activeFilter) {
-        buildInboxScopeBuckets(entries, input.activeFilter)
+): InboxScopeBuckets {
+    val filterChanged =
+        prev == null ||
+            input.activeFilter != prev.activeFilter ||
+            input.activeFormatFilter != prev.activeFormatFilter
+    return if (entriesChanged || filterChanged) {
+        buildInboxScopeBuckets(entries, input.activeFilter, input.activeFormatFilter)
     } else {
         prev.scopeBuckets
     }
+}
 
 private fun resolveCoreQueueEntries(
     prev: CoreEntriesDerived?,
@@ -385,6 +395,7 @@ internal fun reduceDerivedUiStateSlice(
                     snapshot = input.snapshot,
                     optimisticFavorites = input.local.optimisticFavorites,
                     activeFilter = input.local.activeFilter,
+                    activeFormatFilter = input.local.activeFormatFilter,
                     queueItemIds = input.settings.queueItemIds,
                 ),
         )

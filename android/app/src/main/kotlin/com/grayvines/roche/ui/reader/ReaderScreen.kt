@@ -129,6 +129,8 @@ private data class ReaderArticleCallbacks(
     val onSelectTag: (String) -> Unit,
     val onToggleArchive: () -> Unit,
     val onMarkFinished: () -> Unit,
+    val onFinishAndRank: () -> Unit,
+    val onRankFinished: () -> Unit,
     val onUnfinish: () -> Unit,
     val onDownloadPdf: () -> Unit,
     val onToggleAudio: () -> Unit,
@@ -319,6 +321,15 @@ private fun buildReaderArticleCallbacks(
         onSelectTag = { onAction(MainAction.FilterByTag(it)) },
         onToggleArchive = { onAction(MainAction.ToggleArchive(entry = entry)) },
         onMarkFinished = { onAction(MainAction.MarkFeedEntryFinished(entry.id, false)) },
+        onFinishAndRank = { onAction(MainAction.MarkFeedEntryFinished(entry.id, true)) },
+        onRankFinished = {
+            onAction(
+                MainAction.StartRankingSession(
+                    collectionIdOrSlug = entry.entryKind.systemListSlug,
+                    focusEntryId = entry.id,
+                )
+            )
+        },
         onUnfinish = onUnfinishEntry,
         onDownloadPdf = { onAction(MainAction.CacheEntryOffline(entry.id)) },
         onToggleAudio = { onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false)) },
@@ -546,6 +557,8 @@ private fun LazyListScope.readerFooterItem(
                 isLocalPdf = isLocalPdf,
                 onToggleArchive = callbacks.onToggleArchive,
                 onMarkFinished = callbacks.onMarkFinished,
+                onFinishAndRank = callbacks.onFinishAndRank,
+                onRankFinished = callbacks.onRankFinished,
                 onUnfinish = callbacks.onUnfinish,
                 onShare = callbacks.onShare,
                 onEditDetails = callbacks.onEditDetails,
@@ -812,6 +825,8 @@ private fun ReaderEndCard(
     isLocalPdf: Boolean,
     onToggleArchive: () -> Unit,
     onMarkFinished: () -> Unit,
+    onFinishAndRank: () -> Unit,
+    onRankFinished: () -> Unit,
     onUnfinish: () -> Unit,
     onShare: () -> Unit,
     onEditDetails: () -> Unit,
@@ -827,6 +842,8 @@ private fun ReaderEndCard(
             presentation = presentation,
             onToggleArchive = onToggleArchive,
             onMarkFinished = onMarkFinished,
+            onFinishAndRank = onFinishAndRank,
+            onRankFinished = onRankFinished,
             onUnfinish = onUnfinish,
             onShare = onShare,
             onEditDetails = onEditDetails,
@@ -842,6 +859,8 @@ private fun ReaderEndCardActionsRow(
     presentation: ReaderEndCardPresentation,
     onToggleArchive: () -> Unit,
     onMarkFinished: () -> Unit,
+    onFinishAndRank: () -> Unit,
+    onRankFinished: () -> Unit,
     onUnfinish: () -> Unit,
     onShare: () -> Unit,
     onEditDetails: () -> Unit,
@@ -851,22 +870,13 @@ private fun ReaderEndCardActionsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (presentation.showFinishCta) {
-            HeaderActionButton(
-                label = LABEL_FINISHED,
-                style = RocheButtonStyle.PRIMARY,
-                onClick = onMarkFinished,
-                modifier = Modifier.testTag("reader_end_finished_btn"),
-            )
-        }
-        if (presentation.showUnfinishCta) {
-            HeaderActionButton(
-                label = "Undo Finished",
-                style = RocheButtonStyle.SECONDARY,
-                onClick = onUnfinish,
-                modifier = Modifier.testTag("reader_end_unfinish_btn"),
-            )
-        }
+        ReaderEndCardFinishButtons(
+            presentation = presentation,
+            onMarkFinished = onMarkFinished,
+            onFinishAndRank = onFinishAndRank,
+            onRankFinished = onRankFinished,
+            onUnfinish = onUnfinish,
+        )
         presentation.dismissLabel?.let { label ->
             HeaderActionButton(
                 label = label,
@@ -895,6 +905,44 @@ private fun ReaderEndCardActionsRow(
                 modifier = Modifier.testTag("reader_end_discussion_btn_$idx"),
             )
         }
+    }
+}
+
+@Composable
+private fun ReaderEndCardFinishButtons(
+    presentation: ReaderEndCardPresentation,
+    onMarkFinished: () -> Unit,
+    onFinishAndRank: () -> Unit,
+    onRankFinished: () -> Unit,
+    onUnfinish: () -> Unit,
+) {
+    if (presentation.showFinishCta) {
+        HeaderActionButton(
+            label = LABEL_FINISHED,
+            style = RocheButtonStyle.PRIMARY,
+            onClick = onMarkFinished,
+            modifier = Modifier.testTag("reader_end_finished_btn"),
+        )
+        HeaderActionButton(
+            label = "Finish & Rank",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onFinishAndRank,
+            modifier = Modifier.testTag("reader_end_finish_rank_btn"),
+        )
+    }
+    if (presentation.showUnfinishCta) {
+        HeaderActionButton(
+            label = "Rank",
+            style = RocheButtonStyle.PRIMARY,
+            onClick = onRankFinished,
+            modifier = Modifier.testTag("reader_end_rank_btn"),
+        )
+        HeaderActionButton(
+            label = "Undo Finished",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onUnfinish,
+            modifier = Modifier.testTag("reader_end_unfinish_btn"),
+        )
     }
 }
 

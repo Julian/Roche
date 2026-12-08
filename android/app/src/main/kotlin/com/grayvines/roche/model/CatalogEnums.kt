@@ -16,7 +16,7 @@ enum class EntryKind(
     ARTIST("artist", "Artist", "artists", "Artists"),
     SONG("song", "Song", "songs", "Songs"),
     BOOK("book", "Book", "books", "Books"),
-    PODCAST("podcast", "Podcast", "podcasts", "Podcasts"),
+    PODCAST("podcast", "Podcast Show", "podcasts", "Podcasts"),
     PODCAST_EPISODE(
         "podcast_episode",
         "Podcast Episode",
@@ -36,9 +36,9 @@ enum class EntryKind(
 
     companion object {
         val quickLogKinds: List<EntryKind> =
-            listOf(ALBUM, MOVIE, BOOK, TV, GAME, SONG, ARTICLE, PAPER, VIDEO)
+            listOf(ALBUM, MOVIE, BOOK, TV, GAME, SONG, ARTICLE, PAPER, VIDEO, PODCAST_EPISODE)
 
-        val loggableKinds: List<EntryKind> = quickLogKinds + listOf(PODCAST_EPISODE, PODCAST)
+        val loggableKinds: List<EntryKind> = quickLogKinds + listOf(PODCAST)
 
         val systemDynamicKinds: List<EntryKind> =
             listOf(
@@ -176,7 +176,7 @@ enum class BoardOrderMode(
     val displayLabel: String,
 ) {
     RANKED("ranked", "Ranked"),
-    CHRONOLOGICAL("chronological", "Newest");
+    CHRONOLOGICAL("chronological", "Chronological");
 
     companion object {
         fun fromWireValue(raw: String?): BoardOrderMode =

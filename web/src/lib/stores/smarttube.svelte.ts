@@ -117,7 +117,11 @@ class SmartTubeStore {
     }
   }
 
-  async pairDevice(pairingCode: string, name?: string): Promise<TvDevice> {
+  async pairDevice(
+    pairingCode: string,
+    name?: string,
+    opts?: { silent?: boolean },
+  ): Promise<TvDevice> {
     const cleanCode = pairingCode.trim();
     const cleanName = name?.trim();
     const res = await api.post<TvPairResponse>('/api/v1/tv/devices/pair', {
@@ -137,11 +141,13 @@ class SmartTubeStore {
     this.activeDeviceId = device.id;
     this.#persistActiveDeviceId(device.id);
     this.deviceOnline = { ...this.deviceOnline, [device.id]: true };
-    toast.show(`Linked ${device.name}`);
+    if (!opts?.silent) {
+      toast.show(`Linked ${device.name}`);
+    }
     return device;
   }
 
-  async removeDevice(id: string): Promise<void> {
+  async removeDevice(id: string, opts?: { silent?: boolean }): Promise<void> {
     const existing = this.devices.find((d) => d.id === id);
     await api.delete(`/api/v1/tv/devices/${encodeURIComponent(id)}`);
     this.devices = this.devices.filter((d) => d.id !== id);
@@ -157,7 +163,9 @@ class SmartTubeStore {
     if (this.activePlayback?.deviceId === id) {
       this.closeBar();
     }
-    toast.show(existing ? `Removed ${existing.name}` : 'Removed TV');
+    if (!opts?.silent) {
+      toast.show(existing ? `Removed ${existing.name}` : 'Removed TV');
+    }
   }
 
   async refreshStatus(id: string): Promise<TvStatusResponse> {

@@ -299,9 +299,8 @@ private fun DisconnectServerConfirmDialog(
 ) {
     val colors = LocalRocheColors.current
     RocheAlertDialog(
-        title = "Disconnect Server?",
+        title = "Disconnect server?",
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
         text = {
             Text(
                 "This clears your saved server URL ($serverUrl) and bearer token on this device. " +

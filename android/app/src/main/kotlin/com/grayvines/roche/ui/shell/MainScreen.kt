@@ -1136,7 +1136,10 @@ internal fun MainTabDestinationContent(
             InboxTabContent(
                 state = state,
                 onAction = onAction,
-                listState = scrollStates.lazyListState("inbox:filter:${state.activeFilter.name}"),
+                listState =
+                    scrollStates.lazyListState(
+                        "inbox:filter:${state.activeFilter.name}:${state.activeFormatFilter.name}"
+                    ),
                 activeAudioEntryId = activeAudioEntryId,
                 entries = state.unscopedInboxEntries,
                 selectedFeedId = null,
@@ -1262,7 +1265,7 @@ internal fun readerBackLabel(state: MainUiState): String =
         state.activeTab == AppTab.HOME -> "← Home"
         state.activeTab == AppTab.BOARDS -> "← Boards"
         state.activeTab == AppTab.QUEUE -> "← Queue"
-        state.activeTab == AppTab.STARRED -> "← Stars"
+        state.activeTab == AppTab.STARRED -> "← Starred"
         state.activeTab == AppTab.OFFLINE -> "← Offline"
         state.activeTab == AppTab.LISTS -> "← Lists"
         state.activeTab == AppTab.DIARY -> "← Diary"
@@ -1306,7 +1309,10 @@ internal class MainScrollStateHolder(
         when (tab) {
             AppTab.HOME -> scrollState("home").animateScrollTo(0)
             AppTab.INBOX ->
-                lazyListState("inbox:filter:${state.activeFilter.name}").animateScrollToItem(0)
+                lazyListState(
+                        "inbox:filter:${state.activeFilter.name}:${state.activeFormatFilter.name}"
+                    )
+                    .animateScrollToItem(0)
             AppTab.QUEUE -> lazyListState("queue").animateScrollToItem(0)
             AppTab.STARRED -> lazyListState("starred").animateScrollToItem(0)
             AppTab.FEEDS -> scrollState("feeds").animateScrollTo(0)

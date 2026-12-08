@@ -71,6 +71,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.reader.extractInboxSnippet
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
@@ -79,6 +80,7 @@ import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -116,11 +118,14 @@ internal data class InboxRowLayout(
 internal fun resolveInboxRowLayout(
     isCompactWidth: Boolean,
     swipeToArchiveEnabled: Boolean,
+    alwaysShowLeadingStarButton: Boolean = false,
+    showArchiveButtonOverride: Boolean? = null,
 ): InboxRowLayout =
     InboxRowLayout(
-        showLeadingStarButton = !isCompactWidth,
-        showCompactStarDot = isCompactWidth,
-        showTrailingArchiveButton = !isCompactWidth || !swipeToArchiveEnabled,
+        showLeadingStarButton = alwaysShowLeadingStarButton || !isCompactWidth,
+        showCompactStarDot = !alwaysShowLeadingStarButton && isCompactWidth,
+        showTrailingArchiveButton =
+            showArchiveButtonOverride ?: (!isCompactWidth || !swipeToArchiveEnabled),
     )
 
 @Composable
@@ -222,6 +227,7 @@ internal fun InboxEntryListBody(
         listState = listState,
         selectedFeed = selectedFeed,
         activeFilter = state.activeFilter,
+        activeFormatFilter = state.activeFormatFilter,
         selectedTag = selectedTag,
         isInitialLoading = state.isInitialLoading,
         loadedCount = entries.size,
@@ -341,12 +347,15 @@ internal fun canBackfillYoutubeScope(
     activeFilter: InboxFilter,
     selectedTag: String?,
     isInitialLoading: Boolean,
+    activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): Boolean =
     selectedFeed != null &&
         selectedFeed.feedType == FeedType.YOUTUBE &&
         !isInitialLoading &&
         selectedTag == null &&
-        activeFilter in YOUTUBE_BACKFILL_FILTERS
+        activeFilter in YOUTUBE_BACKFILL_FILTERS &&
+        (activeFormatFilter == InboxFormatFilter.ALL ||
+            activeFormatFilter == InboxFormatFilter.VIDEOS)
 
 @Suppress("LongParameterList")
 internal fun shouldAutoBackfillYoutube(
@@ -358,8 +367,17 @@ internal fun shouldAutoBackfillYoutube(
     activeFilter: InboxFilter = InboxFilter.UNREAD,
     selectedTag: String? = null,
     isInitialLoading: Boolean = false,
+    activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): Boolean {
-    if (!canBackfillYoutubeScope(selectedFeed, activeFilter, selectedTag, isInitialLoading)) {
+    if (
+        !canBackfillYoutubeScope(
+            selectedFeed,
+            activeFilter,
+            selectedTag,
+            isInitialLoading,
+            activeFormatFilter,
+        )
+    ) {
         return false
     }
     if (totalItemsCount <= 0 || lastVisibleIndex < 0) return false
@@ -376,6 +394,7 @@ private fun YoutubeAutoBackfillEffect(
     listState: LazyListState,
     selectedFeed: FeedItem?,
     activeFilter: InboxFilter,
+    activeFormatFilter: InboxFormatFilter,
     selectedTag: String?,
     isInitialLoading: Boolean,
     loadedCount: Int,
@@ -387,14 +406,18 @@ private fun YoutubeAutoBackfillEffect(
     val currentBackfillingId by rememberUpdatedState(backfillingFeedId)
     val currentCursor by rememberUpdatedState(cursor)
     val canAutoLoad =
-        canBackfillYoutubeScope(selectedFeed, activeFilter, selectedTag, isInitialLoading) &&
-            cursor?.hasMore != false &&
-            cursor?.lastFailed != true &&
-            cursor?.autoPaused != true
+        canBackfillYoutubeScope(
+            selectedFeed,
+            activeFilter,
+            selectedTag,
+            isInitialLoading,
+            activeFormatFilter,
+        ) && cursor?.hasMore != false && cursor?.lastFailed != true && cursor?.autoPaused != true
     LaunchedEffect(
         listState,
         selectedFeed?.id,
         activeFilter,
+        activeFormatFilter,
         selectedTag,
         isInitialLoading,
         loadedCount,
@@ -414,6 +437,7 @@ private fun YoutubeAutoBackfillEffect(
                     activeFilter = activeFilter,
                     selectedTag = selectedTag,
                     isInitialLoading = isInitialLoading,
+                    activeFormatFilter = activeFormatFilter,
                 )
             }
                 .distinctUntilChanged()
@@ -435,6 +459,7 @@ private fun LazyListScope.youtubeBackfillFooterItem(
             activeFilter = state.activeFilter,
             selectedTag = selectedTag,
             isInitialLoading = state.isInitialLoading,
+            activeFormatFilter = state.activeFormatFilter,
         )
     ) {
         return
@@ -480,6 +505,7 @@ private fun InboxEmptyOrLoadingPane(
                 activeFilter = state.activeFilter,
                 selectedTag = selectedTag,
                 isInitialLoading = state.isInitialLoading,
+                activeFormatFilter = state.activeFormatFilter,
             )
         }
         val isBackfilling = youtubeFeed != null && state.backfillingFeedId == youtubeFeed.id
@@ -488,8 +514,13 @@ private fun InboxEmptyOrLoadingPane(
         val lastFailed = cursor?.lastFailed == true
         InboxEmptyState(
             hasEntriesAtAll = state.allEntries.any { it.inFeedInbox },
-            canResetFilter = state.activeFilter != InboxFilter.ALL,
-            onShowAllClick = { onAction(MainAction.SelectFilter(InboxFilter.ALL)) },
+            canResetFilter =
+                state.activeFilter != InboxFilter.ALL ||
+                    state.activeFormatFilter != InboxFormatFilter.ALL,
+            onShowAllClick = {
+                onAction(MainAction.SelectFilter(InboxFilter.ALL))
+                onAction(MainAction.SelectInboxFormatFilter(InboxFormatFilter.ALL))
+            },
             onManageFeedsClick = { onAction(MainAction.SelectTab(AppTab.FEEDS)) },
             onSyncClick = { onAction(MainAction.SyncNow) },
             content =
@@ -752,12 +783,7 @@ internal fun InboxHeaderActions(
             onClick = onOpenFeedSettings,
             modifier = Modifier.testTag("inbox_scoped_feed_settings_btn"),
         ) {
-            Text(
-                text = "⋯",
-                color = colors.textSecondary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
         }
     }
     if (state.tags.isNotEmpty()) {
@@ -935,29 +961,102 @@ internal fun resolveInboxStripFilters(
     return if (state.activeFilter in base) base else base + state.activeFilter
 }
 
+internal fun resolveInboxFormatFilters(
+    state: MainUiState,
+    selectedFeedId: String? = state.selectedFeedId,
+): List<InboxFormatFilter> {
+    val feedId = selectedFeedId ?: return InboxFormatFilter.chipFilters
+    val distinctShapes =
+        state.allEntries
+            .asSequence()
+            .filter { it.feedId == feedId }
+            .map { it.contentType to it.isPlayableAudio }
+            .distinct()
+            .take(2)
+            .count()
+    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(state.activeFilter)
+    return if (
+        distinctShapes > 1 ||
+            state.activeFormatFilter != InboxFormatFilter.ALL ||
+            legacyFormat != null
+    ) {
+        InboxFormatFilter.chipFilters
+    } else {
+        emptyList()
+    }
+}
+
 @Composable
 private fun InboxFilterStrip(
     state: MainUiState,
     selectedFeedId: String?,
     onAction: (MainAction) -> Unit,
 ) {
-    val stripFilters =
-        remember(selectedFeedId, state.activeFilter, state.allEntries) {
-            resolveInboxStripFilters(state, selectedFeedId)
+    val formatFilters =
+        remember(selectedFeedId, state.activeFilter, state.activeFormatFilter, state.allEntries) {
+            resolveInboxFormatFilters(state, selectedFeedId)
         }
+    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(state.activeFilter)
+    val effectiveStatus = if (legacyFormat != null) InboxFilter.UNREAD else state.activeFilter
+    val effectiveFormat =
+        if (state.activeFormatFilter != InboxFormatFilter.ALL) {
+            state.activeFormatFilter
+        } else {
+            legacyFormat ?: InboxFormatFilter.ALL
+        }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            InboxFilter.statusStripFilters.forEach { filter ->
+                RocheStripTab(
+                    label = filter.label,
+                    selected = effectiveStatus == filter,
+                    onClick = { onAction(MainAction.SelectFilter(filter)) },
+                    modifier = Modifier.testTag("inbox_status_${filter.name.lowercase()}"),
+                )
+            }
+        }
+        if (formatFilters.isNotEmpty()) {
+            InboxFormatFilterRow(
+                formatFilters = formatFilters,
+                selectedFormat = effectiveFormat,
+                onSelectFormat = { next ->
+                    if (legacyFormat != null) {
+                        onAction(MainAction.SelectFilter(InboxFilter.UNREAD))
+                    }
+                    onAction(MainAction.SelectInboxFormatFilter(next))
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun InboxFormatFilterRow(
+    formatFilters: List<InboxFormatFilter>,
+    selectedFormat: InboxFormatFilter,
+    onSelectFormat: (InboxFormatFilter) -> Unit,
+) {
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        stripFilters.forEach { filter ->
+        formatFilters.forEach { format ->
             RocheStripTab(
-                label = filter.label,
-                selected = state.activeFilter == filter,
-                onClick = { onAction(MainAction.SelectFilter(filter)) },
+                label = format.label,
+                selected = selectedFormat == format,
+                onClick = { onSelectFormat(format) },
+                modifier = Modifier.testTag("inbox_format_${format.name.lowercase()}"),
             )
         }
     }
@@ -974,13 +1073,21 @@ internal fun InboxEntryRowItem(
     onToggleStar: () -> Unit,
     onToggleArchive: () -> Unit,
     isCompactWidth: Boolean = true,
+    alwaysShowLeadingStarButton: Boolean = false,
+    showArchiveButtonOverride: Boolean? = null,
     isPlayingAudio: Boolean = false,
     isQueuedNextAudio: Boolean = false,
     isDownloadingOffline: Boolean = false,
     onPlayAudio: (() -> Unit)? = null,
     onDownloadOffline: (() -> Unit)? = null,
 ) {
-    val layout = resolveInboxRowLayout(isCompactWidth, swipeToArchiveEnabled)
+    val layout =
+        resolveInboxRowLayout(
+            isCompactWidth = isCompactWidth,
+            swipeToArchiveEnabled = swipeToArchiveEnabled,
+            alwaysShowLeadingStarButton = alwaysShowLeadingStarButton,
+            showArchiveButtonOverride = showArchiveButtonOverride,
+        )
     val rowContent: @Composable () -> Unit = {
         InboxEntryRowSurface(
             entry = entry,

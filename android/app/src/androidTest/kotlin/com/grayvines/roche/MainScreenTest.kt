@@ -516,7 +516,7 @@ class MainScreenTest {
         composeRule.onNodeWithTag("home_widget_queue_want").assertExists()
         composeRule.onNodeWithTag("home_widget_collection_draw").assertExists()
         composeRule.onNodeWithTag("home_open_offline_btn").assertExists()
-        composeRule.onNodeWithText("Daily Draw").assertExists()
+        composeRule.onNodeWithText("Collection Draw").assertExists()
         composeRule.onNodeWithTag("home_widget_recent_diary").assertDoesNotExist()
 
         val inboxBounds = composeRule.onNodeWithTag("home_widget_inbox").getUnclippedBoundsInRoot()

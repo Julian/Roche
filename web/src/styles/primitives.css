@@ -65,7 +65,7 @@
 /* Notices & Empty States */
 .notice {
   background: var(--paper-deep);
-  border-left: 3px solid var(--tier-A);
+  border-left: 3px solid var(--status-success);
   padding: 0.65rem 0.95rem;
   margin: 0 0 1.5rem;
   font-size: 0.9rem;
@@ -73,7 +73,7 @@
 }
 
 .notice-error {
-  border-left-color: var(--accent);
+  border-left-color: var(--status-danger);
 }
 
 .empty {
@@ -92,7 +92,7 @@
   flex-wrap: wrap;
   background: var(--paper-deep);
   border: 1px solid var(--rule);
-  border-left: 3px solid var(--tier-A);
+  border-left: 3px solid var(--status-success);
   border-radius: 2px;
   padding: 0.5rem 0.85rem;
   margin-bottom: 1rem;
@@ -167,29 +167,39 @@
   border-color: var(--rule);
 }
 
-.btn-icon.is-starred {
-  color: var(--accent);
+.btn:not(.btn-icon).is-starred {
+  color: var(--star-color);
+  border-color: var(--star-color);
+}
+
+.btn-icon.is-starred,
+.star-btn.is-starred {
+  color: var(--star-color);
+}
+
+.btn-icon.is-starred:hover {
+  border-color: var(--rule);
 }
 
 .btn-danger-quiet {
   border-color: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-soft);
 }
 
 .btn-danger-quiet:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--status-danger);
+  border-color: var(--status-danger);
   background: var(--paper-deep);
 }
 
 .btn.is-done {
-  color: var(--tier-A);
-  border-color: var(--tier-A);
+  color: var(--status-success);
+  border-color: var(--status-success);
 }
 
 .btn.is-in-queue {
-  color: var(--tier-B);
-  border-color: var(--tier-B);
+  color: var(--status-started);
+  border-color: var(--status-started);
 }
 
 button:disabled,
@@ -428,13 +438,13 @@ details.editorial-panel[open] > summary {
 }
 
 .badge-finished {
-  color: var(--tier-A);
-  border-color: var(--tier-A);
+  color: var(--status-success);
+  border-color: var(--status-success);
 }
 
 .badge-started {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--status-started);
+  border-color: var(--status-started);
 }
 
 .badge-dismissed {
@@ -442,8 +452,8 @@ details.editorial-panel[open] > summary {
 }
 
 .badge-queue {
-  color: var(--tier-B);
-  border-color: var(--tier-B);
+  color: var(--status-started);
+  border-color: var(--status-started);
 }
 
 .badge-kind {
@@ -534,11 +544,90 @@ details.editorial-panel[open] > summary {
 .fav-tone-3 { background: var(--fav-tone-3-bg); color: var(--fav-tone-3-fg); border-color: var(--fav-tone-3-bd); }
 .fav-tone-4 { background: var(--fav-tone-4-bg); color: var(--fav-tone-4-fg); border-color: var(--fav-tone-4-bd); }
 
-/* Shared Stream List Reset */
+/* Shared Stream List Reset & Row Primitives */
 ul.inbox-list {
   list-style: none;
   padding: 0;
   margin: 0;
+}
+
+.item-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.5rem;
+  font-size: 0.8rem;
+  color: var(--ink-faint);
+  margin-top: 0.22rem;
+}
+
+.item-byline > * + .byline-item::before {
+  content: "·";
+  margin-right: 0.5rem;
+  color: var(--control-border);
+  pointer-events: none;
+}
+
+.inbox-controls-subtle {
+  opacity: 0.85;
+  transition: opacity 120ms ease;
+}
+
+li.inbox-row:hover .inbox-controls-subtle,
+li.inbox-row:focus-within .inbox-controls-subtle,
+li.board-row:hover .inbox-controls-subtle,
+li.board-row:focus-within .inbox-controls-subtle {
+  opacity: 1;
+}
+
+@media (max-width: 600px) {
+  .inbox-controls-subtle {
+    opacity: 1;
+  }
+}
+
+.is-reloading {
+  opacity: 0.55;
+  transition: opacity 120ms ease;
+}
+
+/* Shared Local Search Input with `/` Shortcut Hint */
+.search-kbd-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.search-kbd-wrap input[type="search"] {
+  padding-right: 1.75rem;
+}
+
+.search-kbd-hint {
+  position: absolute;
+  right: 0.42rem;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  line-height: 1;
+  color: var(--ink-faint);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  padding: 0.12rem 0.28rem;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.search-kbd-wrap:focus-within .search-kbd-hint {
+  opacity: 0;
+}
+
+@media (max-width: 600px) {
+  .search-kbd-wrap input[type="search"] {
+    padding-right: 0.6rem;
+  }
+  .search-kbd-hint {
+    display: none;
+  }
 }
 
 /* Shared Layout & Spacing Utilities */

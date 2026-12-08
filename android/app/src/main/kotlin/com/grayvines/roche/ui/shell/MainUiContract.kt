@@ -38,6 +38,7 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
@@ -179,6 +180,12 @@ sealed interface UndoActionKind {
         val externalId: String,
         val itemUrl: String? = null,
     ) : UndoActionKind
+
+    data class RestoreEntryStar(val entryId: String) : UndoActionKind
+
+    data class UndoQuickSkip(val logId: String) : UndoActionKind
+
+    data class RestoreBottomNavTabs(val previousTabs: List<AppTab>) : UndoActionKind
 }
 
 data class UndoActionEvent(
@@ -195,12 +202,16 @@ data class UndoActionEvent(
                 is UndoActionKind.RestoreQueueItem -> kind.entryId
                 is UndoActionKind.RestoreOfflineCache -> kind.entryId
                 is UndoActionKind.RestoreBoardDismiss -> kind.externalId
+                is UndoActionKind.RestoreEntryStar -> kind.entryId
+                is UndoActionKind.UndoQuickSkip -> kind.logId
+                is UndoActionKind.RestoreBottomNavTabs -> null
             }
 }
 
 data class MainUiState(
     val activeTab: AppTab = AppTab.HOME,
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val selectedTag: String? = null,
@@ -383,7 +394,9 @@ private fun MainUiState.resolveScopedTagEntries(tag: String): List<InboxEntry> {
         ?: if (selectedTag?.equals(tag, ignoreCase = true) == true) {
             visibleEntries
         } else {
-            buildInboxScopeBuckets(allEntries, activeFilter).entriesByTag[normalized].orEmpty()
+            buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter)
+                .entriesByTag[normalized]
+                .orEmpty()
         }
 }
 
@@ -393,7 +406,9 @@ private fun MainUiState.resolveScopedFeedEntries(feedId: String): List<InboxEntr
         ?: if (selectedFeedId == feedId) {
             visibleEntries
         } else {
-            buildInboxScopeBuckets(allEntries, activeFilter).entriesByFeedId[feedId].orEmpty()
+            buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter)
+                .entriesByFeedId[feedId]
+                .orEmpty()
         }
 }
 
@@ -403,7 +418,7 @@ private fun MainUiState.resolveUnscopedFallbackEntries(): List<InboxEntry> {
     return if (selectedFeedId == null && selectedTag == null && visibleEntries.isNotEmpty()) {
         visibleEntries
     } else {
-        buildInboxScopeBuckets(allEntries, activeFilter).unscopedEntries
+        buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter).unscopedEntries
     }
 }
 
@@ -490,6 +505,8 @@ sealed interface MainAction {
     data object ResetSettingsToHub : NavigationUi
 
     data class SelectFilter(val filter: InboxFilter) : NavigationUi
+
+    data class SelectInboxFormatFilter(val formatFilter: InboxFormatFilter) : NavigationUi
 
     data class FilterByTag(val tagName: String?) : NavigationUi
 
@@ -1005,6 +1022,7 @@ sealed interface MainAction {
         val item: BoardItemView? = null,
         val extractedHtml: String? = null,
         val silent: Boolean = false,
+        val rankImmediately: Boolean = false,
     ) : BoardMutation
 
     data class UnfinishBoardItem(
@@ -1077,6 +1095,7 @@ sealed interface MainAction {
 
 internal data class TransientUiState(
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
@@ -1122,6 +1141,7 @@ internal data class MissingRestoredSelection(
 internal data class SavedNavigationUiState(
     val backStack: List<RocheNavKey> = emptyList(),
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val searchQuery: String = "",
     val selectedCatalogCollectionId: String? = null,
     val selectedWantCollectionId: String? = null,
@@ -1164,6 +1184,7 @@ internal fun toSavedNavigationUiState(
         backStack =
             normalizeRocheBackStack(navBackStack.filterNot { it is RocheNavKey.FullscreenPlayer }),
         activeFilter = local.activeFilter,
+        activeFormatFilter = local.activeFormatFilter,
         searchQuery = search.searchQuery,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedWantCollectionId = local.selectedWantCollectionId,
@@ -1173,13 +1194,23 @@ internal fun toSavedNavigationUiState(
 
 internal fun SavedNavigationUiState.toInitialTransientUiState(
     localNetworkTier: NetworkTier
-): TransientUiState =
-    TransientUiState(
-        activeFilter = activeFilter,
+): TransientUiState {
+    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(activeFilter)
+    val normalizedFilter = if (legacyFormat != null) InboxFilter.UNREAD else activeFilter
+    val normalizedFormat =
+        if (activeFormatFilter != InboxFormatFilter.ALL) {
+            activeFormatFilter
+        } else {
+            legacyFormat ?: InboxFormatFilter.ALL
+        }
+    return TransientUiState(
+        activeFilter = normalizedFilter,
+        activeFormatFilter = normalizedFormat,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         localNetworkTier = localNetworkTier,
     )
+}
 
 internal fun SavedNavigationUiState.toInitialSearchState(
     stack: List<RocheNavKey> = resolveInitialBackStack()
@@ -1319,6 +1350,7 @@ internal fun assembleMainUiState(
     return MainUiState(
         activeTab = navBackStack.activeTab,
         activeFilter = local.activeFilter,
+        activeFormatFilter = local.activeFormatFilter,
         isSearchOpen = navBackStack.isSearchOpen,
         searchQuery = search.searchQuery,
         selectedTag = selectedTag,
@@ -1434,7 +1466,8 @@ internal fun buildMainUiState(
 ): MainUiState {
     val effectiveEntries = applyOptimisticFavorites(snapshot.entries, local.optimisticFavorites)
     val entryProjections = buildEntryProjections(effectiveEntries)
-    val scopeBuckets = buildInboxScopeBuckets(effectiveEntries, local.activeFilter)
+    val scopeBuckets =
+        buildInboxScopeBuckets(effectiveEntries, local.activeFilter, local.activeFormatFilter)
     val feedProjections = buildFeedProjections(snapshot.feeds)
     val search = features.search
     val normalizedQuery = search.searchQuery.trim().lowercase()

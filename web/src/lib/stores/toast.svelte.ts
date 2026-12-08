@@ -7,6 +7,7 @@ export interface ToastItem {
 }
 
 const DEFAULT_DURATION_MS = 7_000;
+const MAX_TOASTS = 3;
 
 class ToastStore {
   items = $state<ToastItem[]>([]);
@@ -30,17 +31,42 @@ class ToastStore {
       undoLabel: opts.undoLabel ?? 'Undo',
       onUndo: opts.onUndo,
     };
-    // Keep a single crisp active toast in the live region (replacing any prior toast & timer).
-    for (const old of this.items) {
-      this.pause(old.id);
+
+    // Keep a small stack of up to MAX_TOASTS active toasts. Only deduplicate identical
+    // non-undo messages so consecutive undoable actions never wipe out a prior Undo button.
+    const retained: ToastItem[] = [];
+    for (const existing of this.items) {
+      if (!existing.onUndo && !item.onUndo && existing.message === item.message) {
+        this.pause(existing.id);
+      } else {
+        retained.push(existing);
+      }
     }
-    this.items = [item];
+
+    let next = [...retained, item];
+    if (next.length > MAX_TOASTS) {
+      const evicted = next.slice(0, next.length - MAX_TOASTS);
+      for (const old of evicted) {
+        this.pause(old.id);
+      }
+      next = next.slice(-MAX_TOASTS);
+    }
+
+    this.items = next;
     this.scheduleDismiss(id, opts.durationMs ?? DEFAULT_DURATION_MS);
     return id;
   }
 
+  clear(): void {
+    for (const existing of this.items) {
+      this.pause(existing.id);
+    }
+    this.items = [];
+  }
+
   scheduleDismiss(id: number, delayMs = DEFAULT_DURATION_MS): void {
     this.pause(id);
+    if (!this.items.some((t) => t.id === id)) return;
     const t = setTimeout(() => {
       this.dismiss(id);
     }, delayMs);

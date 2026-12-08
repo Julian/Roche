@@ -303,9 +303,25 @@ internal class MainCatalogActionsDelegate(
 
     private suspend fun performSkipStartedEntry(entryId: String) {
         runSuspendCatching {
-            host.repository.catalog.logExistingEntry(entryId, ConsumptionStatus.ABANDONED, null)
+            host.repository.catalog.logExistingEntryWithLogId(
+                entryId,
+                ConsumptionStatus.ABANDONED,
+                null,
+            )
         }
-            .onSuccess { host.showStatusMessage("Marked skipped") }
+            .onSuccess { result ->
+                val logId = result?.second?.takeIf { it.isNotBlank() }
+                if (logId != null) {
+                    host.showUndoAction(
+                        UndoActionEvent(
+                            message = "Marked skipped",
+                            kind = UndoActionKind.UndoQuickSkip(logId),
+                        )
+                    )
+                } else {
+                    host.showStatusMessage("Marked skipped")
+                }
+            }
             .onFailure { err ->
                 host.showStatusMessage("Could not skip item (${err.message ?: "error"})")
             }
@@ -457,8 +473,8 @@ internal class MainCatalogActionsDelegate(
             val verb =
                 when {
                     action.addToListOnly -> "Added to ${listLabel ?: "list"}"
-                    action.addToWant && listLabel != null -> "Added to Want Queue & $listLabel"
-                    action.addToWant -> "Added to Want Queue"
+                    action.addToWant && listLabel != null -> "Added to Queue & $listLabel"
+                    action.addToWant -> "Added to Queue"
                     action.status == ConsumptionStatus.STARTED -> "Started (In Progress)"
                     else -> "Logged to Diary"
                 }
@@ -540,8 +556,8 @@ internal class MainCatalogActionsDelegate(
             )
         val label =
             when {
-                collectionId == STARRED_COLLECTION_ID -> "Stars"
-                meta?.scopeCollectionId != null -> "Want Queue"
+                collectionId == STARRED_COLLECTION_ID -> "Starred"
+                meta?.scopeCollectionId != null -> DEFAULT_QUEUE_LABEL
                 else -> meta?.title ?: "list"
             }
         runSuspendCatching {
@@ -584,7 +600,16 @@ internal suspend fun toggleCatalogStarWithHost(
                         optimisticFavorites = cur.optimisticFavorites - entryId,
                     )
                 }
-                host.showStatusMessage(if (starred) "Added to Stars" else "Removed from Stars")
+                if (starred) {
+                    host.showStatusMessage("Added to Starred")
+                } else {
+                    host.showUndoAction(
+                        UndoActionEvent(
+                            message = "Removed from Starred",
+                            kind = UndoActionKind.RestoreEntryStar(entryId),
+                        )
+                    )
+                }
             }
             .onFailure { err ->
                 host.updateTransient { cur ->
@@ -608,7 +633,7 @@ internal suspend fun toggleCatalogStarWithHost(
                     optimisticFavorites = cur.optimisticFavorites - entryId,
                 )
             }
-            host.showStatusMessage("Added to Stars")
+            host.showStatusMessage("Added to Starred")
         }
         .onFailure { err ->
             host.updateTransient { cur ->

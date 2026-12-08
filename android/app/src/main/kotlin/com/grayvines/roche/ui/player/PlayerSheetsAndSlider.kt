@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +78,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
@@ -233,15 +233,15 @@ fun PlaybackSpeedAndPodcastSheet(
             }
 
             SettingToggleRow(
-                title = "Smart rewind",
-                subtitle = "Rewind a few seconds when resuming after a pause",
+                title = "Smart Rewind",
+                subtitle = "Rewind a few seconds automatically after pausing",
                 checked = playerState.smartRewindEnabled,
                 onCheckedChange = { enabled -> onAction(MainAction.SetSmartRewind(enabled)) },
             )
 
             SettingToggleRow(
-                title = "Skip silence",
-                subtitle = "Trim silent pauses during speech playback",
+                title = "Skip Silence",
+                subtitle = "Shorten long silent pauses during podcast playback",
                 checked = playerState.skipSilenceEnabled,
                 onCheckedChange = { enabled -> onAction(MainAction.SetSkipSilence(enabled)) },
             )
@@ -617,7 +617,7 @@ private fun PlayerUpNextEpisodeRow(
             ) {
                 MoreDotsIcon(tint = colors.textSecondary, size = 16.dp)
             }
-            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+            RocheDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                 DropdownMenuItem(
                     text = { Text("Play Now") },
                     onClick = {

@@ -243,6 +243,7 @@ internal fun buildInitialMainUiState(
         return MainUiState(
             activeTab = navBackStack.activeTab,
             activeFilter = local.activeFilter,
+            activeFormatFilter = local.activeFormatFilter,
             isSearchOpen = navBackStack.isSearchOpen,
             searchQuery = features.search.searchQuery,
             selectedTag = navBackStack.selectedTag,

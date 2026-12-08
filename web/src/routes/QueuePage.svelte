@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api, ApiError } from '../lib/api/client';
   import type { EntryKind, ItemDetail, QueuesPayload, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -36,13 +36,35 @@
   let busy = $state(false);
   let loadController: AbortController | null = null;
 
-  // Queue sort & filter state (defaults to Recently added)
-  let sort = $state<QueueSortOption>('added_desc');
-  let loadedSort = $state<QueueSortOption>('added_desc');
+  function parseSortParam(raw: string | null): QueueSortOption {
+    if (
+      raw === 'added_desc' ||
+      raw === 'priority' ||
+      raw === 'published_desc' ||
+      raw === 'title_asc'
+    ) {
+      return raw;
+    }
+    return 'added_desc';
+  }
+
+  // Queue sort & filter state (defaults to Recently added, hydrated from URL)
+  const initialQuery = router.route.query;
+  let sort = $state<QueueSortOption>(parseSortParam(initialQuery.get('sort')));
+  let loadedSort = $state<QueueSortOption>(parseSortParam(initialQuery.get('sort')));
   let loadingSort = $state(false);
-  let filterQuery = $state('');
-  let selectedQueue = $state<string>('all');
-  let selectedKind = $state<string>('all');
+  let filterQuery = $state(initialQuery.get('q') ?? '');
+  let selectedQueue = $state<string>(initialQuery.get('queue') || 'all');
+  let selectedKind = $state<string>(initialQuery.get('kind') || 'all');
+
+  function syncUrl(): void {
+    const sp = new URLSearchParams();
+    if (sort !== 'added_desc') sp.set('sort', sort);
+    if (filterQuery.trim()) sp.set('q', filterQuery.trim());
+    if (selectedQueue !== 'all') sp.set('queue', selectedQueue);
+    if (selectedKind !== 'all') sp.set('kind', selectedKind);
+    router.replaceSearch(sp);
+  }
 
   // Quick Save URL form
   let saveUrl = $state('');
@@ -157,12 +179,37 @@
   );
 
   $effect(() => {
+    const q = router.route.query;
+    const nextSort = parseSortParam(q.get('sort'));
+    const nextQ = q.get('q') ?? '';
+    const nextQueue = q.get('queue') || 'all';
+    const nextKind = q.get('kind') || 'all';
+
+    if (untrack(() => sort) !== nextSort) {
+      sort = nextSort;
+      if (untrack(() => data !== null && loadedSort !== nextSort)) {
+        void loadQueues(nextSort, true);
+      }
+    }
+    if (untrack(() => filterQuery).trim() !== nextQ) {
+      filterQuery = nextQ;
+    }
+    if (untrack(() => selectedQueue) !== nextQueue) {
+      selectedQueue = nextQueue;
+    }
+    if (untrack(() => selectedKind) !== nextKind) {
+      selectedKind = nextKind;
+    }
+  });
+
+  $effect(() => {
     if (
       selectedQueue !== 'all' &&
       data &&
       !data.queues.some((q) => q.collection.id === selectedQueue)
     ) {
       selectedQueue = 'all';
+      syncUrl();
     }
   });
 
@@ -173,6 +220,7 @@
       !availableKinds.some((k) => k.kind === selectedKind)
     ) {
       selectedKind = 'all';
+      syncUrl();
     }
   });
 
@@ -180,6 +228,7 @@
     filterQuery = '';
     selectedQueue = 'all';
     selectedKind = 'all';
+    syncUrl();
   }
 
   async function loadQueues(sortMode: QueueSortOption = sort, background = false): Promise<void> {
@@ -211,6 +260,7 @@
       if (data) {
         if (isSortSwitch) {
           sort = loadedSort;
+          syncUrl();
         }
         toast.show(msg, { isError: true });
       } else {
@@ -354,14 +404,14 @@
 </script>
 
 <div class="layout-rail">
-  <section class="queue-main" aria-label="Want queues" aria-busy={loadingSort}>
+  <section class="queue-main" aria-label="Want queues">
     <div class="list-detail-head">
       <div class="list-detail-title-group">
         <h2>Queue</h2>
         {#if data}
           <span class="list-count-badge">
             {#if hasActiveFilters}
-              {matchingUniqueCount} / {data.total_items}
+              {matchingUniqueCount} of {data.total_items}
             {:else}
               {data.total_items}
             {/if}
@@ -381,13 +431,19 @@
         <div class="queue-controls">
           <div class="queue-controls-bar">
             <div class="queue-filter-search">
-              <label for="queue-filter-input" class="sr-only">Filter queued items</label>
-              <input
-                id="queue-filter-input"
-                type="search"
-                placeholder="Filter queue by title, author, or site…"
-                bind:value={filterQuery}
-              />
+              <div class="search-kbd-wrap queue-filter-input-wrap">
+                <label for="queue-filter-input" class="sr-only">Filter queued items</label>
+                <input
+                  id="queue-filter-input"
+                  type="search"
+                  placeholder="Filter queue by title, author, or site…"
+                  bind:value={filterQuery}
+                  oninput={syncUrl}
+                />
+                {#if !filterQuery}
+                  <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+                {/if}
+              </div>
               {#if filterQuery.trim().length > 0}
                 <button
                   type="button"
@@ -395,6 +451,7 @@
                   aria-label="Clear search filter"
                   onclick={() => {
                     filterQuery = '';
+                    syncUrl();
                   }}
                 >
                   Clear
@@ -411,6 +468,7 @@
                   onchange={(e) => {
                     const next = (e.currentTarget as HTMLSelectElement).value as QueueSortOption;
                     sort = next;
+                    syncUrl();
                     void loadQueues(next, true);
                   }}
                 >
@@ -431,6 +489,7 @@
                 aria-pressed={selectedQueue === 'all'}
                 onclick={() => {
                   selectedQueue = 'all';
+                  syncUrl();
                 }}
               >
                 All ({totalQueuedItems})
@@ -443,6 +502,7 @@
                   aria-pressed={selectedQueue === qview.collection.id}
                   onclick={() => {
                     selectedQueue = selectedQueue === qview.collection.id ? 'all' : qview.collection.id;
+                    syncUrl();
                   }}
                 >
                   {qview.collection.title} ({qview.rows.length})
@@ -460,6 +520,7 @@
                 aria-pressed={selectedKind === 'all'}
                 onclick={() => {
                   selectedKind = 'all';
+                  syncUrl();
                 }}
               >
                 All types
@@ -472,6 +533,7 @@
                   aria-pressed={selectedKind === kindOpt.kind}
                   onclick={() => {
                     selectedKind = selectedKind === kindOpt.kind ? 'all' : kindOpt.kind;
+                    syncUrl();
                   }}
                 >
                   {kindOpt.label} ({kindOpt.count})
@@ -482,6 +544,7 @@
         </div>
       {/if}
 
+      <div class:is-reloading={loadingSort || loading} aria-busy={loadingSort || loading}>
       {#if hasActiveFilters && visibleQueues.length === 0 && visibleInProgress.length === 0}
         <div class="queue-empty-filter">
           <p class="empty mt-0 mb-sm">No queued items match your current filters.</p>
@@ -505,7 +568,7 @@
                   <ItemRow
                     item={row.item}
                     titleHtml={data.title_html[row.item.id]}
-                    returnTo="/queue"
+                    returnTo={router.fullPath}
                     showProgress
                     showExcerpt={false}
                     onTriageRemoved={() => {
@@ -526,7 +589,7 @@
                     titleHtml={data.title_html[row.entry.id]}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
-                    returnTo="/queue"
+                    returnTo={router.fullPath}
                     onResolved={() => loadQueues(sort, true)}
                   />
                 {/if}
@@ -544,7 +607,7 @@
                 {qview.collection.title}
                 <span class="list-count-badge">
                   {#if qview.rows.length !== qview.totalCount}
-                    {qview.rows.length} / {qview.totalCount}
+                    {qview.rows.length} of {qview.totalCount}
                   {:else}
                     {qview.rows.length}
                   {/if}
@@ -563,9 +626,10 @@
             <ol class="queue-list">
               {#each qview.rows as row, idx (row.entry.id)}
                 {@const isReader = readerIds.has(row.entry.id)}
+                {@const encodedReturn = encodeURIComponent(router.fullPath)}
                 {@const detailsHref = isReader
-                  ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=%2Fqueue`
-                  : `/entries/${encodeURIComponent(row.entry.id)}`}
+                  ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`
+                  : `/entries/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`}
                 {@const extVideoHref = videoExternalHref(row.entry)}
                 {@const ytVideoId = extractYouTubeVideoId(row.entry.url)}
                 {@const canCastTv = Boolean(smartTube.activeDevice && ytVideoId)}
@@ -707,7 +771,7 @@
                     {:else if isReader}
                       <a
                         class="btn btn-small btn-ghost"
-                        href={`/reader/${encodeURIComponent(row.entry.id)}?return_to=%2Fqueue`}
+                        href={`/reader/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`}
                       >
                         Read
                       </a>
@@ -748,6 +812,7 @@
           </section>
         {/each}
       {/if}
+      </div>
     {/if}
   </section>
 
@@ -792,7 +857,7 @@
           <div class="field">
             <label for="queue-add-action">Action</label>
             <select id="queue-add-action" bind:value={addAction}>
-              <option value="want">Want Queue</option>
+              <option value="want">Queue</option>
               <option value="started">Started (In Progress)</option>
               <option value="consumed">Finished (Diary)</option>
             </select>
@@ -840,11 +905,16 @@
     min-width: 0;
   }
 
+  .queue-filter-input-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
   .queue-filter-search input {
     flex: 1 1 auto;
     min-width: 0;
     width: 100%;
-    padding: 0.32rem 0.6rem;
+    padding: 0.32rem 1.75rem 0.32rem 0.6rem;
     font-size: 0.86rem;
   }
 

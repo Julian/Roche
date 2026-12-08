@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,7 +71,9 @@ import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RewindIcon
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.SkipNextIcon
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.shell.MainAction
@@ -590,7 +591,7 @@ private fun PlayerSleepTimerMenuButton(
                 MoonSleepIcon(tint = colors.textSecondary, size = 17.dp)
             }
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = showSleepMenu,
             onDismissRequest = { showSleepMenu = false },
         ) {
@@ -602,25 +603,9 @@ private fun PlayerSleepTimerMenuButton(
                     60 to "60 minutes",
                 )
                 .forEach { (mins, label) ->
-                    val isSelected = mins == activeRemaining
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = label,
-                                color =
-                                    if (isSelected) {
-                                        colors.accentBlue
-                                    } else {
-                                        colors.textPrimary
-                                    },
-                                fontWeight =
-                                    if (isSelected) {
-                                        FontWeight.Medium
-                                    } else {
-                                        FontWeight.Normal
-                                    },
-                            )
-                        },
+                    RocheSelectMenuItem(
+                        label = label,
+                        selected = mins == activeRemaining,
                         onClick = {
                             showSleepMenu = false
                             onSelectMinutes(mins)
@@ -656,7 +641,7 @@ private fun PlayerOverflowMenuButton(
         ) {
             MoreDotsIcon(tint = colors.textSecondary, size = 17.dp)
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = showOverflowMenu,
             onDismissRequest = { showOverflowMenu = false },
         ) {
@@ -757,7 +742,7 @@ private fun PlayerOverflowMenuButton(
             )
             DropdownMenuItem(
                 text = {
-                    Text(if (upNextCount > 0) "Up Next Queue ($upNextCount)" else "Up Next Queue")
+                    Text(if (upNextCount > 0) "Up Next ($upNextCount)" else "Up Next")
                 },
                 onClick = {
                     showOverflowMenu = false
@@ -1117,7 +1102,7 @@ private fun FullscreenPlayerTransportRow(
 
         val skipTint = if (hasNextQueuedAudio) colors.textPrimary else colors.textMuted
         RocheIconActionButton(
-            contentDescription = "Skip to next episode in Queue",
+            contentDescription = "Skip to next episode in Up Next",
             outlined = false,
             onClick = { onAction(MainAction.SkipToNextQueuedAudio) },
             modifier = Modifier.testTag("player_skip_next_btn"),

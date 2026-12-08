@@ -21,11 +21,16 @@
   --badge-bg: #f1ead8;
   --shadow-art: rgba(26, 22, 17, 0.14);
 
-  --tier-S: #8f1d18;
-  --tier-A: #345c2c;
+  --tier-S: #7a5308;
+  --tier-A: #185a57;
   --tier-B: #244f7a;
-  --tier-C: #5c5852;
-  --tier-D: #865239;
+  --tier-C: #634c26;
+  --tier-D: #8f1d18;
+
+  --star-color: #7a5308;
+  --status-started: #244f7a;
+  --status-success: #185a57;
+  --status-danger: #8f1d18;
 
   --fav-tone-0-bg: #efe0d6;
   --fav-tone-0-fg: #7c3512;
@@ -81,11 +86,16 @@
     --badge-bg: #2a241d;
     --shadow-art: rgba(0, 0, 0, 0.45);
 
-    --tier-S: #eb7870;
-    --tier-A: #86ba7a;
+    --tier-S: #e3b852;
+    --tier-A: #5cc0bd;
     --tier-B: #78abd8;
-    --tier-C: #b0aba2;
-    --tier-D: #cf9c80;
+    --tier-C: #d4b483;
+    --tier-D: #e57f82;
+
+    --star-color: #e3b852;
+    --status-started: #78abd8;
+    --status-success: #5cc0bd;
+    --status-danger: #e57f82;
 
     --fav-tone-0-bg: #36251c;
     --fav-tone-0-fg: #e8a472;
@@ -125,11 +135,16 @@
   --badge-bg: #2a241d;
   --shadow-art: rgba(0, 0, 0, 0.45);
 
-  --tier-S: #eb7870;
-  --tier-A: #86ba7a;
+  --tier-S: #e3b852;
+  --tier-A: #5cc0bd;
   --tier-B: #78abd8;
-  --tier-C: #b0aba2;
-  --tier-D: #cf9c80;
+  --tier-C: #d4b483;
+  --tier-D: #e57f82;
+
+  --star-color: #e3b852;
+  --status-started: #78abd8;
+  --status-success: #5cc0bd;
+  --status-danger: #e57f82;
 
   --fav-tone-0-bg: #36251c;
   --fav-tone-0-fg: #e8a472;

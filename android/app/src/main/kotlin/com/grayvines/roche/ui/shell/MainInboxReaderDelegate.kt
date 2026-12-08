@@ -10,12 +10,15 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Suppress("TooManyFunctions")
 internal class MainInboxReaderDelegate(
@@ -25,7 +28,69 @@ internal class MainInboxReaderDelegate(
     private val searchFeature: SearchFeatureModel,
     private val boardsFeature: BoardsFeatureModel,
 ) {
-    internal val inFlightStarCounts = mutableMapOf<String, Int>()
+    private val starCoordinator = OptimisticStarCoordinator(host)
+
+    internal fun prepareOptimisticToggleStar(
+        entryId: String,
+        currentFavorite: Boolean,
+    ): suspend () -> Unit {
+        val targetFav = !currentFavorite
+        starCoordinator.begin(entryId, targetFav)
+        host.updateTransient { current ->
+            val undo =
+                if (!targetFav) {
+                    UndoActionEvent(
+                        message = "Removed from Starred",
+                        kind = UndoActionKind.RestoreEntryStar(entryId),
+                    )
+                } else {
+                    null
+                }
+            current.copy(
+                optimisticFavorites = current.optimisticFavorites + (entryId to targetFav),
+                undoEvent = undo,
+                statusBanner = if (targetFav) "Added to Starred" else null,
+                messageSequence = current.messageSequence + 1,
+            )
+        }
+        return {
+            performToggleStar(
+                entryId = entryId,
+                targetFavorite = targetFav,
+                bannerAlreadyShown = true,
+            )
+        }
+    }
+
+    internal fun prepareOptimisticStarUndo(): (suspend () -> Unit)? {
+        val pending =
+            host.currentTransientState().undoEvent?.kind as? UndoActionKind.RestoreEntryStar
+                ?: return null
+        starCoordinator.begin(pending.entryId, targetFavorite = true)
+        var claimed = false
+        host.updateTransient { current ->
+            if (current.undoEvent?.kind == pending) {
+                claimed = true
+                current.copy(
+                    undoEvent = null,
+                    optimisticFavorites = current.optimisticFavorites + (pending.entryId to true),
+                )
+            } else {
+                current
+            }
+        }
+        if (!claimed) {
+            starCoordinator.finish(pending.entryId)
+            return null
+        }
+        return {
+            performRestoreEntryStar(
+                entryId = pending.entryId,
+                alreadyBegun = true,
+                reportFailureBanner = true,
+            )
+        }
+    }
 
     internal suspend fun execute(action: MainAction.InboxReaderMutation) {
         when (action) {
@@ -175,11 +240,24 @@ internal class MainInboxReaderDelegate(
         var failed = false
         try {
             runSuspendCatching {
-                host.repository.toggleStar(itemId = entryId, targetFavorite = targetFavorite)
+                starCoordinator.withEntryLock(entryId) { latestTarget ->
+                    val desired =
+                        if (bannerAlreadyShown) latestTarget ?: targetFavorite else targetFavorite
+                    host.repository.toggleStar(itemId = entryId, targetFavorite = desired)
+                }
             }
                 .onSuccess { starred ->
                     if (!bannerAlreadyShown) {
-                        host.showStatusMessage(if (starred) "Starred" else "Removed star")
+                        if (starred) {
+                            host.showStatusMessage("Added to Starred")
+                        } else {
+                            host.showUndoAction(
+                                UndoActionEvent(
+                                    message = "Removed from Starred",
+                                    kind = UndoActionKind.RestoreEntryStar(entryId),
+                                )
+                            )
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -188,53 +266,48 @@ internal class MainInboxReaderDelegate(
                 }
         } finally {
             if (bannerAlreadyShown) {
-                clearSettledOptimisticStar(entryId, forceClear = failed)
+                starCoordinator.finish(entryId, forceClear = failed)
             }
         }
     }
 
-    private fun clearSettledOptimisticStar(entryId: String, forceClear: Boolean = false) {
-        val remaining =
-            synchronized(inFlightStarCounts) {
-                val next = ((inFlightStarCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
-                if (next == 0) {
-                    inFlightStarCounts.remove(entryId)
-                } else {
-                    inFlightStarCounts[entryId] = next
-                }
-                next
+    internal suspend fun performRestoreEntryStar(
+        entryId: String,
+        alreadyBegun: Boolean = false,
+        reportFailureBanner: Boolean = false,
+    ) {
+        if (!alreadyBegun) {
+            starCoordinator.begin(entryId, targetFavorite = true)
+            host.updateTransient { current ->
+                current.copy(optimisticFavorites = current.optimisticFavorites + (entryId to true))
             }
-        if (remaining == 0) {
-            val persistedFav =
-                host.repository.latestSnapshot
-                    ?.entries
-                    ?.firstOrNull { it.id == entryId }
-                    ?.isFavorite
-            val settled =
-                persistedFav != null &&
-                    host.currentTransientState().optimisticFavorites[entryId] == persistedFav
-            if (forceClear || settled) {
-                host.updateTransient { current ->
-                    current.copy(optimisticFavorites = current.optimisticFavorites - entryId)
+        }
+        var failed = false
+        try {
+            runSuspendCatching {
+                starCoordinator.withEntryLock(entryId) { latestTarget ->
+                    host.repository.toggleStar(
+                        itemId = entryId,
+                        targetFavorite = latestTarget ?: true,
+                    )
                 }
             }
+                .onSuccess { host.showStatusMessage("Restored to Starred") }
+                .onFailure { err ->
+                    failed = true
+                    if (reportFailureBanner) {
+                        host.showStatusMessage("Could not undo (${err.message ?: "error"})")
+                    } else {
+                        throw err
+                    }
+                }
+        } finally {
+            starCoordinator.finish(entryId, forceClear = failed)
         }
     }
 
     internal fun reconcileOptimisticStars(persistedById: Map<String, Boolean>) {
-        val currentOpt = host.currentTransientState().optimisticFavorites
-        if (currentOpt.isEmpty()) return
-        val settledIds =
-            synchronized(inFlightStarCounts) {
-                currentOpt.keys.filter { id ->
-                    inFlightStarCounts[id] ?: 0 == 0 && persistedById[id] == currentOpt[id]
-                }
-            }
-        if (settledIds.isNotEmpty()) {
-            host.updateTransient { current ->
-                current.copy(optimisticFavorites = current.optimisticFavorites - settledIds.toSet())
-            }
-        }
+        starCoordinator.reconcile(persistedById)
     }
 
     private suspend fun performToggleReadState(entryId: String) {
@@ -364,67 +437,18 @@ internal class MainInboxReaderDelegate(
             if (current.undoEvent != null) current.copy(undoEvent = null) else current
         }
         val event = pending ?: return
-        runSuspendCatching { executeUndoKind(event.kind) }
+        runSuspendCatching {
+            executeUndoKind(
+                host = host,
+                queueFeature = queueFeature,
+                boardsFeature = boardsFeature,
+                kind = event.kind,
+                onRestoreEntryStar = { entryId -> performRestoreEntryStar(entryId) },
+            )
+        }
             .onFailure { err ->
                 host.showStatusMessage("Could not undo (${err.message ?: "error"})")
             }
-    }
-
-    private suspend fun executeUndoKind(kind: UndoActionKind) {
-        when (kind) {
-            is UndoActionKind.RestoreEntryArchive -> {
-                host.repository.restoreStatus(
-                    itemId = kind.itemId,
-                    status = kind.previousStatus,
-                    readAt = kind.previousReadAt,
-                    wasFinished = kind.wasFinished,
-                    previousProgress = kind.previousProgress,
-                )
-                host.showStatusMessage("Restored entry")
-            }
-            is UndoActionKind.RestoreBatchArchive -> {
-                host.repository.restoreArchiveSnapshots(kind.batchSnapshots)
-                host.showStatusMessage("Restored ${kind.batchSnapshots.size} entries")
-            }
-            is UndoActionKind.RestoreCollectionEntry -> {
-                val targetCols = kind.collectionIds.ifEmpty { listOf(kind.collectionId) }
-                val restored =
-                    host.repository.catalog.addEntryToCollections(
-                        collectionIds = targetCols,
-                        entryId = kind.entryId,
-                        ignoreMissingCollections = true,
-                    )
-                val msg =
-                    if (restored.isNotEmpty()) {
-                        "Restored to ${kind.label}"
-                    } else {
-                        "Could not restore to ${kind.label}"
-                    }
-                host.showStatusMessage(msg)
-            }
-            is UndoActionKind.UndoMoveCollectionEntry -> {
-                executeUndoMoveCollectionEntry(host, kind)
-            }
-            is UndoActionKind.RestoreQueueItem -> {
-                queueFeature.restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
-                host.showStatusMessage("Restored to Audio Up Next")
-            }
-            is UndoActionKind.RestoreOfflineCache -> {
-                val restored = host.repository.cacheEntryOffline(kind.entryId)
-                host.refreshOfflineSizes()
-                val msg = if (restored) "Restored local offline copy" else "Could not restore copy"
-                host.showStatusMessage(msg)
-            }
-            is UndoActionKind.RestoreBoardDismiss -> {
-                host.repository.undismissBoardItem(
-                    boardId = kind.boardId,
-                    externalId = kind.externalId,
-                    itemUrl = kind.itemUrl,
-                )
-                boardsFeature.restoreDismissedBoardItem(kind.boardId, kind.externalId)
-                host.showStatusMessage("Restored story")
-            }
-        }
     }
 
     private suspend fun performArchiveVisibleEntries() {
@@ -441,6 +465,7 @@ internal class MainInboxReaderDelegate(
                 searchQuery = searchQuery,
                 selectedTag = selectedTag,
                 selectedFeedId = selectedFeedId,
+                formatFilter = local.activeFormatFilter,
             )
         val newIds = visible.filter { it.isNew }.map { it.id }
         if (newIds.isEmpty()) return
@@ -452,7 +477,8 @@ internal class MainInboxReaderDelegate(
                     selectedFeedId == null &&
                         selectedTag == null &&
                         searchQuery.isBlank() &&
-                        local.activeFilter == InboxFilter.UNREAD,
+                        local.activeFilter == InboxFilter.UNREAD &&
+                        local.activeFormatFilter == InboxFormatFilter.ALL,
             )
         if (snapshots.isEmpty()) return
         val dismissedIds = snapshots.map { it.itemId }.toSet()
@@ -617,6 +643,165 @@ internal class MainInboxReaderDelegate(
             host.playerController.setPlaybackSpeed(clamped)
         }
     }
+}
+
+internal class OptimisticStarCoordinator(private val host: InboxReaderHost) {
+    private val inFlightCounts = mutableMapOf<String, Int>()
+    private val latestTargets = mutableMapOf<String, Boolean>()
+    private val entryMutexes = mutableMapOf<String, Mutex>()
+
+    fun begin(entryId: String, targetFavorite: Boolean) {
+        synchronized(inFlightCounts) {
+            inFlightCounts[entryId] = (inFlightCounts[entryId] ?: 0) + 1
+            latestTargets[entryId] = targetFavorite
+        }
+    }
+
+    suspend fun <T> withEntryLock(entryId: String, block: suspend (Boolean?) -> T): T {
+        val mutex = synchronized(entryMutexes) { entryMutexes.getOrPut(entryId) { Mutex() } }
+        return mutex.withLock {
+            val latest = synchronized(inFlightCounts) { latestTargets[entryId] }
+            block(latest)
+        }
+    }
+
+    fun finish(entryId: String, forceClear: Boolean = false) {
+        val remaining =
+            synchronized(inFlightCounts) {
+                val next = ((inFlightCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
+                if (next == 0) {
+                    inFlightCounts.remove(entryId)
+                    latestTargets.remove(entryId)
+                } else {
+                    inFlightCounts[entryId] = next
+                }
+                next
+            }
+        if (remaining == 0) {
+            val persistedFav =
+                host.repository.latestSnapshot
+                    ?.entries
+                    ?.firstOrNull { it.id == entryId }
+                    ?.isFavorite
+            val settled =
+                persistedFav != null &&
+                    host.currentTransientState().optimisticFavorites[entryId] == persistedFav
+            if (forceClear || settled) {
+                host.updateTransient { current ->
+                    current.copy(optimisticFavorites = current.optimisticFavorites - entryId)
+                }
+            }
+        }
+    }
+
+    fun reconcile(persistedById: Map<String, Boolean>) {
+        val currentOpt = host.currentTransientState().optimisticFavorites
+        if (currentOpt.isEmpty()) return
+        val settledIds =
+            synchronized(inFlightCounts) {
+                currentOpt.keys.filter { id ->
+                    inFlightCounts[id] ?: 0 == 0 && persistedById[id] == currentOpt[id]
+                }
+            }
+        if (settledIds.isNotEmpty()) {
+            host.updateTransient { current ->
+                current.copy(optimisticFavorites = current.optimisticFavorites - settledIds.toSet())
+            }
+        }
+    }
+}
+
+internal suspend fun executeUndoKind(
+    host: InboxReaderHost,
+    queueFeature: QueueFeatureModel,
+    boardsFeature: BoardsFeatureModel,
+    kind: UndoActionKind,
+    onRestoreEntryStar: suspend (String) -> Unit,
+) {
+    when (kind) {
+        is UndoActionKind.RestoreEntryArchive -> {
+            host.repository.restoreStatus(
+                itemId = kind.itemId,
+                status = kind.previousStatus,
+                readAt = kind.previousReadAt,
+                wasFinished = kind.wasFinished,
+                previousProgress = kind.previousProgress,
+            )
+            host.showStatusMessage("Restored entry")
+        }
+        is UndoActionKind.RestoreBatchArchive -> {
+            host.repository.restoreArchiveSnapshots(kind.batchSnapshots)
+            host.showStatusMessage("Restored ${kind.batchSnapshots.size} entries")
+        }
+        is UndoActionKind.RestoreCollectionEntry -> {
+            restoreCollectionEntry(host, kind)
+        }
+        is UndoActionKind.UndoMoveCollectionEntry -> {
+            executeUndoMoveCollectionEntry(host, kind)
+        }
+        is UndoActionKind.RestoreQueueItem -> {
+            queueFeature.restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
+            host.showStatusMessage("Restored to Audio Up Next")
+        }
+        is UndoActionKind.RestoreOfflineCache -> {
+            restoreOfflineCache(host, kind.entryId)
+        }
+        is UndoActionKind.RestoreBoardDismiss -> {
+            restoreBoardDismiss(host, boardsFeature, kind)
+        }
+        is UndoActionKind.RestoreEntryStar -> {
+            onRestoreEntryStar(kind.entryId)
+        }
+        is UndoActionKind.UndoQuickSkip -> {
+            host.repository.catalog.deleteConsumptionLog(kind.logId)
+            host.showStatusMessage("Undid skip")
+        }
+        is UndoActionKind.RestoreBottomNavTabs -> {
+            host.settingsRepository.update { it.copy(bottomNavTabs = kind.previousTabs) }
+            host.showStatusMessage("Restored navigation bar")
+        }
+    }
+}
+
+private suspend fun restoreCollectionEntry(
+    host: InboxReaderHost,
+    kind: UndoActionKind.RestoreCollectionEntry,
+) {
+    val targetCols = kind.collectionIds.ifEmpty { listOf(kind.collectionId) }
+    val restored =
+        host.repository.catalog.addEntryToCollections(
+            collectionIds = targetCols,
+            entryId = kind.entryId,
+            ignoreMissingCollections = true,
+        )
+    val msg =
+        if (restored.isNotEmpty()) {
+            "Restored to ${kind.label}"
+        } else {
+            "Could not restore to ${kind.label}"
+        }
+    host.showStatusMessage(msg)
+}
+
+private suspend fun restoreOfflineCache(host: InboxReaderHost, entryId: String) {
+    val restored = host.repository.cacheEntryOffline(entryId)
+    host.refreshOfflineSizes()
+    val msg = if (restored) "Restored local offline copy" else "Could not restore copy"
+    host.showStatusMessage(msg)
+}
+
+private suspend fun restoreBoardDismiss(
+    host: InboxReaderHost,
+    boardsFeature: BoardsFeatureModel,
+    kind: UndoActionKind.RestoreBoardDismiss,
+) {
+    host.repository.undismissBoardItem(
+        boardId = kind.boardId,
+        externalId = kind.externalId,
+        itemUrl = kind.itemUrl,
+    )
+    boardsFeature.restoreDismissedBoardItem(kind.boardId, kind.externalId)
+    host.showStatusMessage("Restored story")
 }
 
 internal suspend fun executeUndoMoveCollectionEntry(

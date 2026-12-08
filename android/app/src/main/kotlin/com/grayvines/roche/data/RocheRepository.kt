@@ -41,6 +41,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import java.io.File
@@ -580,12 +581,14 @@ internal constructor(
         )
 
     companion object {
+        @Suppress("LongParameterList")
         fun filterEntries(
             entries: List<InboxEntry>,
             filter: InboxFilter,
             searchQuery: String = "",
             selectedTag: String? = null,
             selectedFeedId: String? = null,
+            formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
         ): List<InboxEntry> =
             filterInboxEntries(
                 entries = entries,
@@ -593,6 +596,7 @@ internal constructor(
                 searchQuery = searchQuery,
                 selectedTag = selectedTag,
                 selectedFeedId = selectedFeedId,
+                formatFilter = formatFilter,
             )
     }
 }

@@ -62,6 +62,16 @@
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
   let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
   let errorCount = $derived(feeds.filter((f) => f.is_active && Boolean(f.last_error)).length);
+  let hasActiveFilters = $derived(
+    statusFilter !== 'all' || kindFilter !== 'all' || searchQuery.trim().length > 0,
+  );
+
+  function clearFilters(): void {
+    statusFilter = 'all';
+    kindFilter = 'all';
+    searchQuery = '';
+    syncUrl();
+  }
 
   let filteredFeeds = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -445,8 +455,19 @@
 
     {#if loading && feeds.length === 0}
       <p class="empty">Loading feeds…</p>
+    {:else if feeds.length === 0}
+      <p class="empty">
+        No feeds subscribed yet. Add an RSS feed, podcast, or YouTube channel on the right.
+      </p>
     {:else if filteredFeeds.length === 0}
-      <p class="empty">No feeds match the current filters.</p>
+      <div class="feeds-empty-filter">
+        <p class="empty mt-0 mb-sm">No feeds match the current filters.</p>
+        {#if hasActiveFilters}
+          <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
+            Clear filters
+          </button>
+        {/if}
+      </div>
     {:else}
       <ul class="feeds-list">
         {#each filteredFeeds as feed (feed.id)}
@@ -557,9 +578,9 @@
                     </div>
                     {#if feed.feed_type === 'rss' || feed.feed_type === 'podcast'}
                       <div class="field">
-                        <label for={`feed-type-${feed.id}`}>Feed Format</label>
+                        <label for={`feed-type-${feed.id}`}>Feed Type</label>
                         <select id={`feed-type-${feed.id}`} bind:value={draft.feed_type}>
-                          <option value="rss">RSS / Blog</option>
+                          <option value="rss">RSS / Atom</option>
                           <option value="podcast">Podcast</option>
                         </select>
                       </div>
@@ -630,7 +651,7 @@
           </p>
         </div>
         <div class="field">
-          <label for="sub-type">Type</label>
+          <label for="sub-type">Feed Type</label>
           <select
             id="sub-type"
             bind:value={subType}
@@ -755,6 +776,14 @@
   .feeds-toolbar-right select {
     padding: 0.28rem 0.55rem;
     font-size: 0.84rem;
+  }
+
+  .feeds-empty-filter {
+    padding: 1.25rem;
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    margin: 0.5rem 0 1.25rem;
   }
 
   ul.feeds-list {

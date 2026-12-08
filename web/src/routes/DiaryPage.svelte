@@ -18,6 +18,7 @@
     formatMonthDay,
     formatMonthYear,
     parseCsvList,
+    statusBadgeClass,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -56,6 +57,16 @@
   });
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let hasActiveFilters = $derived(
+    Boolean(yearParam || kindParam || localFilter.trim() || statusParam !== 'consumed'),
+  );
+
+  function clearFilters(): void {
+    localFilter = '';
+    if (yearParam || kindParam || statusParam !== 'consumed' || pageParam > 1) {
+      router.navigate('/diary');
+    }
+  }
 
   let monthGroups = $derived.by(() => {
     if (!data) return [];
@@ -312,6 +323,7 @@
     {:else if loading && !data}
       <p class="empty">Loading diary…</p>
     {:else if data}
+      <div class:is-reloading={loading} aria-busy={loading}>
       <Pagination
         page={data.page_num}
         totalPages={data.total_pages}
@@ -319,8 +331,19 @@
         hrefForPage={(p) => buildDiaryHref({ page: p })}
       />
 
-      {#if monthGroups.length === 0}
-        <p class="empty">No diary logs match the current filters.</p>
+      {#if data.total_all_years === 0 && !hasActiveFilters}
+        <p class="empty">
+          No diary entries yet. Log a book, movie, album, or finished item using Quick Log.
+        </p>
+      {:else if monthGroups.length === 0}
+        <div class="diary-empty-filter">
+          <p class="empty mt-0 mb-sm">No diary logs match the current filters.</p>
+          {#if hasActiveFilters}
+            <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
+              Clear filters
+            </button>
+          {/if}
+        </div>
       {:else}
         {#each monthGroups as group, idx (`${idx}-${group.label}`)}
           <h3>{group.label}</h3>
@@ -343,11 +366,14 @@
 
                 <div class="diary-body">
                   <div class="diary-title-line">
-                    <a class="diary-title" href={`/entries/${encodeURIComponent(log.entry.id)}`}>
+                    <a
+                      class="diary-title"
+                      href={`/entries/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
+                    >
                       <MathTitle html={data.title_html[log.entry.id]} text={log.entry.title} />
                     </a>
                     {#if log.status !== 'consumed'}
-                      <span class="badge">{consumptionStatusLabel(log.status)}</span>
+                      <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
                     {:else if tier}
                       <span class="tier-pill tier-{tier}">{tier}</span>
                     {/if}
@@ -412,6 +438,7 @@
         ariaLabel="Diary pagination (bottom)"
         hrefForPage={(p) => buildDiaryHref({ page: p })}
       />
+      </div>
     {/if}
   </section>
 
@@ -464,7 +491,7 @@
           <input id="diary-ql-title" type="text" required placeholder="e.g. Kind of Blue" bind:value={qlTitle} />
         </div>
         <div class="field">
-          <label for="diary-ql-kind">Kind</label>
+          <label for="diary-ql-kind">Type</label>
           <select id="diary-ql-kind" bind:value={qlKind}>
             {#each LOGGABLE_KINDS as k (k.value)}
               <option value={k.value}>{k.label}</option>
@@ -507,6 +534,14 @@
     width: 12rem;
     padding: 0.28rem 0.55rem;
     font-size: 0.84rem;
+  }
+
+  .diary-empty-filter {
+    padding: 1.25rem;
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    margin: 0.5rem 0 1.25rem;
   }
 
   ul.diary-list {

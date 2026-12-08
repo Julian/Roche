@@ -20,6 +20,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.boards.BoardPaginationState
@@ -34,6 +35,7 @@ import com.grayvines.roche.ui.diary.DiaryUiState
 data class ShellUiState(
     val activeTab: AppTab = AppTab.HOME,
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val selectedTag: String? = null,
     val selectedFeedId: String? = null,
     val scopeOriginTab: AppTab? = null,
@@ -82,6 +84,7 @@ data class HomeUiState(
 data class InboxUiState(
     val isInitialLoading: Boolean = true,
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
+    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val selectedTag: String? = null,
     val selectedFeedId: String? = null,
     val scopeOriginTab: AppTab? = null,

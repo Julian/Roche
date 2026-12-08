@@ -117,6 +117,8 @@ fun MediaCompanionScreen(
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
                 onOpenCreateList = { overlays.showCreateListDialog = true },
+                onRenameList = { overlays.renameListId = it.collectionId },
+                onDeleteList = { overlays.deleteListId = it.collectionId },
                 onAction = onAction,
             )
         },
@@ -197,6 +199,8 @@ private fun ListsTopHeaderBar(
     onBackToHome: () -> Unit,
     onBackToOverview: () -> Unit,
     onOpenCreateList: () -> Unit,
+    onRenameList: (CatalogListSummary) -> Unit,
+    onDeleteList: (CatalogListSummary) -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -232,6 +236,8 @@ private fun ListsTopHeaderBar(
                 list = activeList,
                 canRank = canRankActiveList,
                 canEditManualList = isEditableManualUserList(activeList),
+                onRenameList = { onRenameList(activeList) },
+                onDeleteList = { onDeleteList(activeList) },
                 onAction = onAction,
             )
         }
@@ -555,10 +561,8 @@ private fun OverviewDrawPill() {
 private fun resolveOverviewSubtitle(summary: CatalogListSummary): String =
     when {
         summary.generatorEnabled ->
-            "Daily draw active · ${formatIntegerCount(summary.poolRemainingCount)} left"
+            "Collection draw active · ${formatIntegerCount(summary.poolRemainingCount)} left"
         summary.collectionId == STARRED_COLLECTION_ID -> "Saved favorites from Inbox & catalog"
-        summary.entryCount == 1 -> "1 item"
-        summary.entryCount > 1 -> "${formatIntegerCount(summary.entryCount)} items"
         else -> ""
     }
 
@@ -762,6 +766,7 @@ private fun RenameCustomListDialog(
     onDismiss: () -> Unit,
     onRename: (String) -> Unit,
 ) {
+    val colors = LocalRocheColors.current
     var title by rememberSaveable(currentTitle) { mutableStateOf(currentTitle) }
     val trimmed = title.trim()
     val canSave = trimmed.isNotEmpty() && trimmed != currentTitle.trim()
@@ -786,7 +791,11 @@ private fun RenameCustomListDialog(
                 Text("Save")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(CANCEL_BUTTON_LABEL) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(CANCEL_BUTTON_LABEL, color = colors.textSecondary)
+            }
+        },
     )
 }
 
@@ -828,6 +837,7 @@ private fun CreateCustomListDialog(
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
 ) {
+    val colors = LocalRocheColors.current
     var title by rememberSaveable { mutableStateOf("") }
     RocheAlertDialog(
         title = "Create Custom List",
@@ -850,7 +860,11 @@ private fun CreateCustomListDialog(
                 Text("Create")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(CANCEL_BUTTON_LABEL) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(CANCEL_BUTTON_LABEL, color = colors.textSecondary)
+            }
+        },
     )
 }
 

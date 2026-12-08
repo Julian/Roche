@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LOGGABLE_KINDS,
+  contentTypeBadge,
+  entryKindLabel,
+  entryKindListTitle,
   formatClockDuration,
+  formatDayGroupHeading,
   formatDuration,
+  formatIsoDateInput,
+  formatMonthDay,
+  formatMonthYear,
+  formatRelativeAge,
+  formatShortDate,
   formatTrackDuration,
   isDynamicCollection,
   isPublicFaviconHost,
   normalizeUrlInput,
+  parseDisplayDate,
   safeHttpHref,
   safeLocalReturnTo,
+  statusBadgeClass,
 } from './format';
 
 describe('format utilities', () => {
@@ -85,5 +97,84 @@ describe('format utilities', () => {
     expect(safeLocalReturnTo('/web')).toBe('/');
     expect(safeLocalReturnTo('/web/foo')).toBe('/');
     expect(safeLocalReturnTo(null)).toBe('/');
+  });
+
+  it('parses date-only strings at local midnight without UTC off-by-one shift', () => {
+    const parsed = parseDisplayDate('2026-04-15');
+    expect(parsed).not.toBeNull();
+    expect(parsed?.getFullYear()).toBe(2026);
+    expect(parsed?.getMonth()).toBe(3);
+    expect(parsed?.getDate()).toBe(15);
+    expect(parsed?.getHours()).toBe(0);
+    expect(parsed?.getMinutes()).toBe(0);
+
+    expect(formatShortDate('2026-04-15')).toBe('Apr 15, 2026');
+    expect(formatMonthDay('2026-04-15')).toBe('Apr 15');
+    expect(formatMonthYear('2026-04-15')).toBe('April 2026');
+    expect(formatIsoDateInput('2026-04-15')).toBe('2026-04-15');
+    expect(formatIsoDateInput(new Date(2026, 3, 15, 23, 30, 0).toISOString())).toBe('2026-04-15');
+    expect(formatIsoDateInput('invalid')).toBe('');
+    expect(formatIsoDateInput(null)).toBe('');
+
+    const twoHoursAfterLocalMidnight = new Date(2026, 3, 15, 2, 0, 0).getTime();
+    expect(formatRelativeAge('2026-04-15', twoHoursAfterLocalMidnight)).toBe('2h ago');
+    expect(formatRelativeAge('2026-01-01', twoHoursAfterLocalMidnight)).toBe('Jan 1, 2026');
+    expect(formatRelativeAge('invalid', twoHoursAfterLocalMidnight)).toBe('');
+
+    expect(parseDisplayDate('2026-02-31')).toBeNull();
+    expect(parseDisplayDate('not-a-date')).toBeNull();
+    expect(parseDisplayDate('')).toBeNull();
+  });
+
+  it('formats local day-group headings for date-only strings and ISO timestamps', () => {
+    const now = new Date(2026, 4, 15, 22, 30, 0); // May 15, 2026 22:30 local
+    const sameLocalDayIso = new Date(2026, 4, 15, 21, 15, 0).toISOString();
+    const yesterdayLocalIso = new Date(2026, 4, 14, 23, 45, 0).toISOString();
+    const threeDaysAgo = new Date(2026, 4, 12, 12, 0, 0);
+    const expectedWeekday = threeDaysAgo.toLocaleDateString('en-US', { weekday: 'long' });
+
+    expect(formatDayGroupHeading('2026-05-15', now)).toBe('Today · May 15');
+    expect(formatDayGroupHeading(sameLocalDayIso, now)).toBe('Today · May 15');
+    expect(formatDayGroupHeading('2026-05-14', now)).toBe('Yesterday · May 14');
+    expect(formatDayGroupHeading(yesterdayLocalIso, now)).toBe('Yesterday · May 14');
+    expect(formatDayGroupHeading('2026-05-12', now)).toBe(`${expectedWeekday} · May 12`);
+    expect(formatDayGroupHeading('2026-04-01', now)).toBe('Apr 1, 2026');
+    expect(formatDayGroupHeading(null, now)).toBe('Earlier');
+  });
+
+  it('returns canonical labels and plural list titles for all entry kinds', () => {
+    expect(entryKindLabel('podcast_episode')).toBe('Podcast Episode');
+    expect(entryKindLabel('podcast')).toBe('Podcast Show');
+    expect(entryKindLabel('tv')).toBe('TV');
+    expect(contentTypeBadge('audio', true, 'podcast_episode')).toBe('Podcast Episode');
+    expect(contentTypeBadge('audio', true, 'article')).toBe('Audio');
+    for (const k of LOGGABLE_KINDS) {
+      expect(k.label).toBe(entryKindLabel(k.value));
+    }
+
+    expect(entryKindListTitle('movie')).toBe('Movies');
+    expect(entryKindListTitle('tv')).toBe('TV');
+    expect(entryKindListTitle('album')).toBe('Albums');
+    expect(entryKindListTitle('artist')).toBe('Artists');
+    expect(entryKindListTitle('song')).toBe('Songs');
+    expect(entryKindListTitle('book')).toBe('Books');
+    expect(entryKindListTitle('podcast')).toBe('Podcast Shows');
+    expect(entryKindListTitle('podcast_episode')).toBe('Podcast Episodes');
+    expect(entryKindListTitle('game')).toBe('Games');
+    expect(entryKindListTitle('article')).toBe('Articles');
+    expect(entryKindListTitle('paper')).toBe('Papers');
+    expect(entryKindListTitle('video')).toBe('Videos');
+    expect(entryKindListTitle('channel')).toBe('Channels');
+    expect(entryKindListTitle('publication')).toBe('Publications');
+    expect(entryKindListTitle('collection')).toBe('Lists');
+  });
+
+  it('maps consumption statuses to semantic badge classes', () => {
+    expect(statusBadgeClass('consumed')).toBe('badge-finished');
+    expect(statusBadgeClass('finished')).toBe('badge-finished');
+    expect(statusBadgeClass('started')).toBe('badge-started');
+    expect(statusBadgeClass('abandoned')).toBe('badge-dismissed');
+    expect(statusBadgeClass('skipped')).toBe('badge-dismissed');
+    expect(statusBadgeClass('unknown')).toBe('');
   });
 });

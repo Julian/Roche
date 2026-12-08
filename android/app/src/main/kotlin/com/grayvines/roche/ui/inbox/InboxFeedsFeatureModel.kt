@@ -9,6 +9,7 @@ import com.grayvines.roche.data.matchesInboxFilter
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.shell.computeActiveFeeds
 import com.grayvines.roche.ui.shell.computeArchivedFeeds
 import com.grayvines.roche.ui.shell.computeOfflineEntries
@@ -157,13 +158,14 @@ internal fun buildEntryProjections(effectiveEntries: List<InboxEntry>): EntryPro
 internal fun buildInboxScopeBuckets(
     effectiveEntries: List<InboxEntry>,
     activeFilter: InboxFilter,
+    activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): InboxScopeBuckets {
     if (effectiveEntries.isEmpty()) return InboxScopeBuckets()
     val unscoped = ArrayList<InboxEntry>()
     val byFeed = LinkedHashMap<String, MutableList<InboxEntry>>()
     val byTag = LinkedHashMap<String, MutableList<InboxEntry>>()
     for (entry in effectiveEntries) {
-        if (!matchesInboxFilter(entry, activeFilter)) continue
+        if (!matchesInboxFilter(entry, activeFilter, activeFormatFilter)) continue
         if (entry.inFeedInbox) {
             unscoped.add(entry)
         }

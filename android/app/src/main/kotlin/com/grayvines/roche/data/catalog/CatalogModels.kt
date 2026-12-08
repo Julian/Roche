@@ -128,6 +128,7 @@ data class CatalogListAppearance(
     val totalCount: Int,
     val tier: Char?,
     val isDynamic: Boolean,
+    val scoreOutOfTen: Double? = null,
 )
 
 data class ArtistLibraryAlbum(
@@ -298,6 +299,7 @@ data class RankSettlementSummary(
     val rank: Int,
     val totalCount: Int,
     val tier: Char?,
+    val scoreOutOfTen: Double? = null,
     val subtitle: String = "",
     val thumbnailUrl: String? = null,
     val neighbors: List<RankedCatalogEntry> = emptyList(),

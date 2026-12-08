@@ -403,7 +403,7 @@
           />
         </div>
         <div class="field">
-          <label for="catalog-search-kind">Media Type</label>
+          <label for="catalog-search-kind">Type</label>
           <select id="catalog-search-kind" bind:value={searchKind}>
             <option value="">All types</option>
             {#each ALL_SEARCHABLE_KINDS as k (k.value)}

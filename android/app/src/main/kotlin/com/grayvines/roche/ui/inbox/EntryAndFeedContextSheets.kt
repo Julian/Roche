@@ -346,7 +346,7 @@ private fun buildEntryPrimaryActions(
     addEntryTriageActions(entry, accentVerdigris, onAction)
     add(
         RocheSheetActionSpec(
-            label = if (isInQueue) "Remove from Queue" else "Add to Queue",
+            label = if (isInQueue) "Remove from Queue" else LABEL_ADD_TO_QUEUE,
             onClick = { onAction(MainAction.ToggleWantToRead(entry.id)) },
             modifier = Modifier.testTag("context_toggle_queue_btn"),
         )
@@ -728,6 +728,7 @@ private fun FeedUrlHeaderRow(
 }
 
 private const val COPIED_FEED_URL_DURATION_MS = 1_800L
+private const val LABEL_ADD_TO_QUEUE = "Add to Queue"
 
 @Composable
 internal fun FeedTypeSelectorSection(
@@ -869,6 +870,7 @@ internal fun FeedContextActionsList(
 ) {
     val colors = LocalRocheColors.current
     var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
+    var confirmArchiveUnread by rememberSaveable(feed.id) { mutableStateOf(false) }
     val feedActions =
         buildFeedPrimaryActions(
             feed = feed,
@@ -876,6 +878,7 @@ internal fun FeedContextActionsList(
             hasMoreBackfill = hasMoreBackfill,
             isBackfillEnabled = isBackfillEnabled,
             disabledTextColor = colors.textSecondary,
+            onRequestArchiveUnread = { confirmArchiveUnread = true },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -890,6 +893,21 @@ internal fun FeedContextActionsList(
                     modifier = Modifier.testTag("delete_feed_${feed.id}"),
                 )
             )
+        )
+    }
+    if (confirmArchiveUnread) {
+        val noun = if (feed.unreadCount == 1) "entry" else "entries"
+        DestructiveConfirmDialog(
+            title = "Dismiss ${feed.unreadCount} new $noun?",
+            message =
+                "This clears ${feed.unreadCount} new $noun in \"${feed.title}\" from New without logging them as Finished.",
+            confirmLabel = "Dismiss All",
+            confirmTestTag = "confirm_archive_feed_unread_${feed.id}",
+            onDismiss = { confirmArchiveUnread = false },
+            onConfirm = {
+                confirmArchiveUnread = false
+                onAction(MainAction.ArchiveFeedUnread(feed.id))
+            },
         )
     }
     if (confirmDeleteFeed) {
@@ -914,6 +932,7 @@ private fun buildFeedPrimaryActions(
     hasMoreBackfill: Boolean,
     isBackfillEnabled: Boolean,
     disabledTextColor: Color,
+    onRequestArchiveUnread: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
@@ -927,7 +946,7 @@ private fun buildFeedPrimaryActions(
         add(
             RocheSheetActionSpec(
                 label = "Dismiss All New in Feed (${feed.unreadCount})",
-                onClick = { onAction(MainAction.ArchiveFeedUnread(feed.id)) },
+                onClick = onRequestArchiveUnread,
                 modifier = Modifier.testTag("feed_archive_unread_btn"),
             )
         )
@@ -1253,7 +1272,7 @@ private fun AddSheetFormBody(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = if (isFeedMode) "Subscribe to Feed" else "Add to Want to Read",
+            text = if (isFeedMode) "Subscribe to Feed" else LABEL_ADD_TO_QUEUE,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 18.sp,
@@ -1295,8 +1314,9 @@ private fun AddSheetFormBody(
             )
         }
         HeaderActionButton(
-            label = if (isFeedMode) "Find & Subscribe Feed" else "Add to Want to Read",
+            label = if (isFeedMode) "Find & Subscribe Feed" else LABEL_ADD_TO_QUEUE,
             style = RocheButtonStyle.PRIMARY,
+            enabled = url.isNotBlank(),
             onClick = onSubmit,
             modifier = Modifier.fillMaxWidth().testTag("add_sheet_submit_btn"),
         )
@@ -1344,7 +1364,7 @@ private fun AddSheetModeSelectorRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilterChipPill(
-            label = "Want to Read",
+            label = "Queue",
             selected = selectedMode == AddSheetMode.WANT_TO_READ,
             onClick = { onSelectMode(AddSheetMode.WANT_TO_READ) },
             modifier = Modifier.testTag("add_mode_want_to_read"),

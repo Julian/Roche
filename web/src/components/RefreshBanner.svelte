@@ -21,7 +21,7 @@
     </span>
   </div>
 {:else if refresh.pendingReloadDelta !== null}
-  <div id="roche-refresh-banner" class="refresh-banner" role="status" aria-live="polite" data-active="0">
+  <div id="roche-refresh-banner" class="refresh-banner is-complete" role="status" aria-live="polite" data-active="0">
     <span>
       {refresh.pendingReloadDelta > 0
         ? `+${refresh.pendingReloadDelta} new item${refresh.pendingReloadDelta === 1 ? '' : 's'} fetched.`
@@ -44,6 +44,10 @@
     font-size: 0.86rem;
     color: var(--ink-soft);
     border-radius: 2px;
+  }
+
+  .refresh-banner.is-complete {
+    border-left-color: var(--status-success);
   }
 
   .refresh-spinner {

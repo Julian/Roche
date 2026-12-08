@@ -4,7 +4,6 @@
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
-  import { toast } from '../lib/stores/toast.svelte';
   import Icons from './Icons.svelte';
 
   let dialogEl = $state<HTMLDialogElement | null>(null);
@@ -12,12 +11,16 @@
   let deviceName = $state('');
   let pairing = $state(false);
   let removingId = $state<string | null>(null);
+  let confirmingRemoveId = $state<string | null>(null);
+  let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
   $effect(() => {
     if (!dialogEl) return;
     if (modals.castModalOpen) {
       errorMsg = null;
+      statusMsg = null;
+      confirmingRemoveId = null;
       if (!dialogEl.open) {
         dialogEl.showModal();
       }
@@ -43,17 +46,21 @@
 
   async function handlePairSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
+    confirmingRemoveId = null;
     const cleaned = pairingCode.replace(/\s+/g, '').trim();
     if (!cleaned) {
       errorMsg = 'Enter the 12-digit TV code shown on your TV.';
+      statusMsg = null;
       return;
     }
     pairing = true;
     errorMsg = null;
+    statusMsg = null;
     try {
-      await smartTube.pairDevice(cleaned, deviceName);
+      const linked = await smartTube.pairDevice(cleaned, deviceName, { silent: true });
       pairingCode = '';
       deviceName = '';
+      statusMsg = `Linked ${linked.name}.`;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Unable to link TV.';
     } finally {
@@ -62,21 +69,26 @@
   }
 
   async function handleCheckStatus(deviceId: string, name: string): Promise<void> {
+    confirmingRemoveId = null;
     errorMsg = null;
+    statusMsg = null;
     try {
       const status = await smartTube.refreshStatus(deviceId);
-      toast.show(status.online ? `${name} is online` : `${name} is offline`);
+      statusMsg = status.online ? `${name} is online.` : `${name} is offline.`;
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : `Unable to reach ${name}.`;
       errorMsg = msg;
     }
   }
 
-  async function handleRemove(deviceId: string): Promise<void> {
+  async function handleRemove(deviceId: string, name: string): Promise<void> {
     removingId = deviceId;
     errorMsg = null;
+    statusMsg = null;
     try {
-      await smartTube.removeDevice(deviceId);
+      await smartTube.removeDevice(deviceId, { silent: true });
+      confirmingRemoveId = null;
+      statusMsg = `Removed ${name}.`;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Unable to remove TV.';
     } finally {
@@ -108,6 +120,9 @@
   <div class="roche-modal-body cast-modal-body">
     {#if errorMsg}
       <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>
+    {/if}
+    {#if statusMsg}
+      <div class="notice cast-modal-status" role="status">{statusMsg}</div>
     {/if}
 
     <section class="cast-section" aria-labelledby="cast-tv-heading">
@@ -147,7 +162,10 @@
                   class="btn btn-small"
                   class:btn-primary={!isSelected}
                   class:btn-ghost={isSelected}
-                  onclick={() => smartTube.selectDevice(isSelected ? null : device.id)}
+                  onclick={() => {
+                    confirmingRemoveId = null;
+                    smartTube.selectDevice(isSelected ? null : device.id);
+                  }}
                 >
                   {isSelected ? 'Disconnect' : 'Connect'}<span class="sr-only"> {device.name}</span>
                 </button>
@@ -159,15 +177,39 @@
                 >
                   {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}<span class="sr-only"> for {device.name}</span>
                 </button>
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet"
-                  aria-label={`Remove ${device.name}`}
-                  disabled={removingId === device.id}
-                  onclick={() => void handleRemove(device.id)}
-                >
-                  Remove
-                </button>
+                {#if confirmingRemoveId === device.id}
+                  <button
+                    type="button"
+                    class="btn btn-small btn-primary"
+                    disabled={removingId === device.id}
+                    onclick={() => void handleRemove(device.id, device.name)}
+                  >
+                    {removingId === device.id ? 'Removing…' : 'Confirm Remove'}<span class="sr-only"> {device.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-small btn-ghost"
+                    aria-label={`Cancel removing ${device.name}`}
+                    disabled={removingId === device.id}
+                    onclick={() => {
+                      confirmingRemoveId = null;
+                    }}
+                  >
+                    Cancel
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="btn btn-small btn-ghost btn-danger-quiet"
+                    aria-label={`Remove ${device.name}`}
+                    disabled={removingId === device.id}
+                    onclick={() => {
+                      confirmingRemoveId = device.id;
+                    }}
+                  >
+                    Remove
+                  </button>
+                {/if}
               </div>
             </li>
           {/each}
@@ -254,7 +296,8 @@
     gap: 1.15rem;
   }
 
-  .cast-modal-notice {
+  .cast-modal-notice,
+  .cast-modal-status {
     margin-bottom: 0;
   }
 

@@ -446,9 +446,11 @@
         e.preventDefault();
         const item = visibleStreamItems[selectedIdx]!;
         const sel = `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] .inbox-controls`;
-        const btn = document.querySelector<HTMLButtonElement>(
-          `${sel} button[data-item-action="dismiss"], ${sel} button[data-item-action="restore"]`,
-        );
+        const btn =
+          document.querySelector<HTMLButtonElement>(
+            `${sel} button[data-item-action="dismiss"], ${sel} button[data-item-action="restore"]`,
+          ) ??
+          document.querySelector<HTMLButtonElement>(`${sel} button[data-item-action="done"]`);
         btn?.click();
       } else if (e.key === 'q' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {
         e.preventDefault();
@@ -498,9 +500,20 @@
 
   async function handleBatchDismiss(): Promise<void> {
     if (batchBusy) return;
-    const isAllUnread = !hasNarrowingFilters && !feedParam;
-    if (isAllUnread && !window.confirm(`Dismiss all ${totalUnread} unread items in Inbox?`)) {
-      return;
+    const dismissCount = hasNarrowingFilters
+      ? shownNewIds.length
+      : feedParam
+        ? (activeFeed?.unread_count ?? shownNewIds.length)
+        : totalUnread;
+    if (dismissCount > 1) {
+      const confirmMsg = hasNarrowingFilters
+        ? `Dismiss ${dismissCount} shown new items?`
+        : feedParam && activeFeed
+          ? `Dismiss ${dismissCount} new items in ${feedLabel(activeFeed)}?`
+          : `Dismiss all ${dismissCount} new items in Inbox?`;
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
     }
     batchBusy = true;
     try {
@@ -1160,10 +1173,6 @@
 
   .home-stream-region {
     transition: opacity 120ms ease;
-  }
-
-  .home-stream-region.is-reloading {
-    opacity: 0.55;
   }
 
   .day-heading {

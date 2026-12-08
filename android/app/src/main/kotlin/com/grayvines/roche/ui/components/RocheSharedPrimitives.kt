@@ -59,6 +59,8 @@ import com.grayvines.roche.ui.theme.RocheShapes
 import java.text.NumberFormat
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -530,6 +532,7 @@ internal fun formatRelativeTimeAgo(
     isoTimestamp: String?,
     fallback: String,
     now: Instant = Instant.now(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
     val parsed = parseIsoInstant(isoTimestamp) ?: return fallback
     val elapsedSecs = Duration.between(parsed, now).seconds.coerceAtLeast(0L)
@@ -537,10 +540,32 @@ internal fun formatRelativeTimeAgo(
         elapsedSecs < SECONDS_PER_MINUTE -> "just now"
         elapsedSecs < SECONDS_PER_HOUR -> "${elapsedSecs / SECONDS_PER_MINUTE}m ago"
         elapsedSecs < SECONDS_PER_DAY -> "${elapsedSecs / SECONDS_PER_HOUR}h ago"
-        else -> "${elapsedSecs / SECONDS_PER_DAY}d ago"
+        elapsedSecs < SECONDS_PER_THIRTY_DAYS -> "${elapsedSecs / SECONDS_PER_DAY}d ago"
+        else -> formatCalendarCutoffDate(parsed, now, zoneId)
     }
+}
+
+private fun formatCalendarCutoffDate(
+    parsed: Instant,
+    now: Instant,
+    zoneId: ZoneId,
+): String {
+    val zoned = parsed.atZone(zoneId)
+    val nowZoned = now.atZone(zoneId)
+    val formatter =
+        if (zoned.year == nowZoned.year) {
+            SAME_YEAR_DATE_FORMATTER
+        } else {
+            PRIOR_YEAR_DATE_FORMATTER
+        }
+    return formatter.format(zoned)
 }
 
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3_600L
 private const val SECONDS_PER_DAY = 86_400L
+private const val SECONDS_PER_THIRTY_DAYS = 30L * SECONDS_PER_DAY
+private val SAME_YEAR_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val PRIOR_YEAR_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)

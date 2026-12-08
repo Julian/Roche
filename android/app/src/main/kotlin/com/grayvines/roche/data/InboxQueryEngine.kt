@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 
 internal fun filterInboxEntries(
     entries: List<InboxEntry>,
@@ -10,10 +11,11 @@ internal fun filterInboxEntries(
     searchQuery: String = "",
     selectedTag: String? = null,
     selectedFeedId: String? = null,
+    formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): List<InboxEntry> {
     val normalizedQuery = searchQuery.trim().lowercase()
     return entries.filter { entry ->
-        matchesScope(entry, filter, selectedTag, selectedFeedId) &&
+        matchesScope(entry, filter, selectedTag, selectedFeedId, formatFilter) &&
             matchesSearchQuery(entry, normalizedQuery)
     }
 }
@@ -23,34 +25,53 @@ internal fun matchesScope(
     filter: InboxFilter,
     selectedTag: String?,
     selectedFeedId: String?,
+    formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): Boolean =
     when {
         selectedTag != null ->
             entry.tags.any { it.equals(selectedTag, ignoreCase = true) } &&
-                matchesInboxFilter(entry, filter)
+                matchesInboxFilter(entry, filter, formatFilter)
         selectedFeedId != null ->
-            entry.feedId == selectedFeedId && matchesInboxFilter(entry, filter)
-        else -> entry.inFeedInbox && matchesInboxFilter(entry, filter)
+            entry.feedId == selectedFeedId && matchesInboxFilter(entry, filter, formatFilter)
+        else -> entry.inFeedInbox && matchesInboxFilter(entry, filter, formatFilter)
     }
 
-internal fun matchesInboxFilter(entry: InboxEntry, filter: InboxFilter): Boolean =
-    when (filter) {
-        InboxFilter.UNREAD -> entry.isNew
-        InboxFilter.FINISHED -> entry.isFinished
-        InboxFilter.ARCHIVED -> entry.isDismissed
-        InboxFilter.ALL -> true
-        InboxFilter.STARRED -> entry.isFavorite
-        else -> entry.isNew && matchesActiveMediaFilter(entry, filter)
-    }
+internal fun matchesInboxFilter(
+    entry: InboxEntry,
+    filter: InboxFilter,
+    formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
+): Boolean {
+    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(filter)
+    val effectiveFormat =
+        if (formatFilter != InboxFormatFilter.ALL) {
+            formatFilter
+        } else {
+            legacyFormat ?: InboxFormatFilter.ALL
+        }
+    val matchesStatus =
+        when {
+            legacyFormat != null -> entry.isNew
+            filter == InboxFilter.UNREAD -> entry.isNew
+            filter == InboxFilter.FINISHED -> entry.isFinished
+            filter == InboxFilter.ARCHIVED -> entry.isDismissed
+            filter == InboxFilter.ALL -> true
+            filter == InboxFilter.STARRED -> entry.isFavorite
+            else -> entry.isNew
+        }
+    return matchesStatus && matchesInboxFormatFilter(entry, effectiveFormat)
+}
 
-private fun matchesActiveMediaFilter(entry: InboxEntry, filter: InboxFilter): Boolean =
-    when (filter) {
-        InboxFilter.ARTICLES -> entry.contentType == ContentType.ARTICLE
-        InboxFilter.PAPERS -> entry.contentType == ContentType.PDF
-        InboxFilter.VIDEOS -> entry.contentType == ContentType.VIDEO
-        InboxFilter.PODCASTS -> entry.isPodcastEpisode
-        InboxFilter.AUDIO -> entry.isPlayableAudio
-        else -> false
+internal fun matchesInboxFormatFilter(
+    entry: InboxEntry,
+    formatFilter: InboxFormatFilter,
+): Boolean =
+    when (formatFilter) {
+        InboxFormatFilter.ALL -> true
+        InboxFormatFilter.ARTICLES -> entry.contentType == ContentType.ARTICLE
+        InboxFormatFilter.PAPERS -> entry.contentType == ContentType.PDF
+        InboxFormatFilter.VIDEOS -> entry.contentType == ContentType.VIDEO
+        InboxFormatFilter.PODCASTS -> entry.isPodcastEpisode
+        InboxFormatFilter.AUDIO -> entry.isPlayableAudio
     }
 
 internal enum class SearchScopeFilter(val label: String) {

@@ -14,6 +14,7 @@
     formatRelativeAge,
     safeHttpHref,
     safeLocalReturnTo,
+    stripMathDelimiters,
   } from '../lib/utils/format';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
@@ -128,7 +129,7 @@
       );
       if (activeSignal.aborted) return;
       data = payload;
-      router.setTitle(payload.view.item.title);
+      router.setTitle(stripMathDelimiters(payload.view.item.title));
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       errorMsg = err instanceof ApiError ? err.message : 'Unable to load board story.';
@@ -285,7 +286,7 @@
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
-        target?.closest('input, textarea, select, dialog[open]')
+        target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
       ) {
         return;
       }
@@ -378,13 +379,28 @@
     busy = true;
     try {
       if (isInQueue && linkedEntryId) {
+        const snapBoardId = boardId;
+        const snapExternalId = externalId;
         await removeItemFromQueue(linkedEntryId, {
           url: item.url,
           content_type: data.view.linked_entry?.content_type,
           entry_kind: data.view.linked_entry?.entry_kind,
         });
         data = { ...data, view: { ...data.view, item: { ...item, in_want_to_read: false } } };
-        toast.show('Removed from Queue');
+        toast.show('Removed from Queue', {
+          onUndo: async () => {
+            await api.post<BoardPromoteViewResponse>(
+              `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/promote-view`,
+              { action: 'queue' },
+            );
+            if (data && data.view.item.external_id === snapExternalId) {
+              data = {
+                ...data,
+                view: { ...data.view, item: { ...data.view.item, in_want_to_read: true } },
+              };
+            }
+          },
+        });
       } else {
         const res = await api.post<BoardPromoteViewResponse>(
           `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/promote-view`,
@@ -489,12 +505,26 @@
         };
         toast.show('Restored to board');
       } else {
+        const snapBoardId = boardId;
+        const snapExternalId = externalId;
+        const snapUrl = item.url;
+        const snapReturnTo = returnTo;
         await api.post(
-          `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/dismiss-view`,
-          { url: item.url },
+          `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/dismiss-view`,
+          { url: snapUrl },
         );
-        toast.show('Dismissed story');
-        router.navigate(returnTo);
+        router.navigate(snapReturnTo);
+        toast.show('Dismissed story', {
+          onUndo: async () => {
+            await api.post(
+              `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/undismiss-view`,
+              { url: snapUrl },
+            );
+            router.navigate(
+              `/boards/${encodeURIComponent(snapBoardId)}/read/${encodeURIComponent(snapExternalId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
+            );
+          },
+        });
       }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update story.', { isError: true });
@@ -979,7 +1009,7 @@
   }
 
   .reader-star-btn.is-starred {
-    color: var(--accent);
+    color: var(--star-color);
   }
 
   .reader-header h2 {
@@ -1181,7 +1211,7 @@
   }
 
   .rail-icon-btn.is-starred {
-    color: var(--accent);
+    color: var(--star-color);
   }
 
   .reader-rail-link {

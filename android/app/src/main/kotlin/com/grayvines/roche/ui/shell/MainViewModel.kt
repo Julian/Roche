@@ -149,6 +149,15 @@ class MainViewModel(
             initialState =
                 restoredNavState?.toInitialSearchState(restoredBackStack) ?: SearchFeatureState(),
         )
+    private val rankSessionFeature =
+        RankSessionFeatureModel(
+            catalog = repository.catalog,
+            settingsRepository = settingsRepository,
+            onShowStatusMessage = ::showStatusMessage,
+            onSessionOpened = {
+                updateActiveModal { it.closeCatalogDetail().clearCatalogEntryContext() }
+            },
+        )
     internal val boardsFeature =
         BoardsFeatureModel(
             scope = viewModelScope,
@@ -169,17 +178,9 @@ class MainViewModel(
             onCloseBoardReaderIfBoardMatches = navController::closeBoardReaderIfMatches,
             onShowStatusMessage = ::showStatusMessage,
             onShowUndoAction = ::showUndoAction,
+            onOpenRankSession = rankSessionFeature::openSession,
             initialState =
                 restoredNavState?.toInitialBoardsState(restoredBackStack) ?: BoardsFeatureState(),
-        )
-    private val rankSessionFeature =
-        RankSessionFeatureModel(
-            catalog = repository.catalog,
-            settingsRepository = settingsRepository,
-            onShowStatusMessage = ::showStatusMessage,
-            onSessionOpened = {
-                updateActiveModal { it.closeCatalogDetail().clearCatalogEntryContext() }
-            },
         )
     private val queueFeature =
         QueueFeatureModel(
@@ -550,32 +551,18 @@ class MainViewModel(
     }
 
     private fun handleMutationAction(action: MainAction.Mutation) {
-        if (action is MainAction.ToggleStar) {
-            val currentFav = resolveCurrentFavoriteState(action.entryId)
-            if (currentFav != null) {
-                val targetFav = !currentFav
-                val inFlight = inboxReaderDelegate.inFlightStarCounts
-                synchronized(inFlight) {
-                    inFlight[action.entryId] = (inFlight[action.entryId] ?: 0) + 1
-                }
-                transientState.update { current ->
-                    current.copy(
-                        optimisticFavorites =
-                            current.optimisticFavorites + (action.entryId to targetFav),
-                        undoEvent = null,
-                        statusBanner = if (targetFav) "Starred" else "Removed star",
-                        messageSequence = current.messageSequence + 1,
-                    )
-                }
-                viewModelScope.launch {
-                    inboxReaderDelegate.performToggleStar(
-                        entryId = action.entryId,
-                        targetFavorite = targetFav,
-                        bannerAlreadyShown = true,
-                    )
-                }
-                return
+        val optimisticStarOp =
+            when (action) {
+                is MainAction.ToggleStar ->
+                    resolveCurrentFavoriteState(action.entryId)?.let { currentFav ->
+                        inboxReaderDelegate.prepareOptimisticToggleStar(action.entryId, currentFav)
+                    }
+                is MainAction.UndoLastArchive -> inboxReaderDelegate.prepareOptimisticStarUndo()
+                else -> null
             }
+        if (optimisticStarOp != null) {
+            viewModelScope.launch { optimisticStarOp() }
+            return
         }
         viewModelScope.launch { executeMutation(action) }
     }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,8 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
@@ -48,6 +49,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
@@ -158,9 +160,17 @@ private fun InProgressStartedRowForItem(
             readProgress = matchedEntry?.readProgress ?: 0.0,
             onOpenVideo = onOpenVideo,
         ) ?: { onAction(MainAction.OpenCatalogDetailSheet(item.entryId)) }
+    val openContextSheet = {
+        onAction(
+            MainAction.OpenCatalogEntryContextSheet(
+                CatalogEntryContextTarget(entry = item.toCatalogEntryStub())
+            )
+        )
+    }
     InProgressStartedCatalogRow(
         item = item,
         onOpen = onOpen,
+        onOpenContextSheet = openContextSheet,
         onFinish = {
             onAction(MainAction.CompleteWantEntry(item.entryId, rankImmediately = false))
         },
@@ -171,6 +181,20 @@ private fun InProgressStartedRowForItem(
         testTagPrefix = testTagPrefix,
     )
 }
+
+private fun DiaryEntryItem.toCatalogEntryStub(): CatalogEntryItem =
+    CatalogEntryItem(
+        id = entryId,
+        kind = kind,
+        title = title,
+        creators = creators,
+        url = url,
+        publishedAt = null,
+        releaseYear = releaseYear,
+        summary = null,
+        thumbnailUrl = thumbnailUrl,
+        identifiers = emptyList(),
+    )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -333,10 +357,9 @@ private fun InProgressReaderOverflowMenu(
         ) {
             MoreDotsIcon(tint = colors.textSecondary, size = 16.dp)
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { onMenuExpandedChange(false) },
-            containerColor = colors.surfaceElevated,
         ) {
             DropdownMenuItem(
                 text = { Text("✓ Mark Finished", color = colors.accentVerdigris) },
@@ -375,6 +398,7 @@ private fun InProgressReaderOverflowMenu(
 internal fun InProgressStartedCatalogRow(
     item: DiaryEntryItem,
     onOpen: () -> Unit,
+    onOpenContextSheet: () -> Unit = {},
     onFinish: () -> Unit,
     onFinishAndRank: () -> Unit,
     onSkip: () -> Unit,
@@ -387,8 +411,8 @@ internal fun InProgressStartedCatalogRow(
     RocheCatalogEntryRow(
         title = item.title,
         onClick = onOpen,
-        onLongClick = { menuExpanded = true },
-        onLongClickLabel = "More options",
+        onLongClick = onOpenContextSheet,
+        onLongClickLabel = "More entry actions",
         formatTitleMath = true,
         titleMaxLines = 2,
         titleLineHeight = 19.sp,
@@ -417,6 +441,7 @@ internal fun InProgressStartedCatalogRow(
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it },
                 onFinishAndRank = onFinishAndRank,
+                onOpenContextSheet = onOpenContextSheet,
                 onSkip = onSkip,
                 testTagPrefix = testTagPrefix,
             )
@@ -476,6 +501,7 @@ private fun StartedCatalogOverflowMenu(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onFinishAndRank: () -> Unit,
+    onOpenContextSheet: () -> Unit,
     onSkip: () -> Unit,
     testTagPrefix: String,
 ) {
@@ -489,10 +515,9 @@ private fun StartedCatalogOverflowMenu(
         ) {
             MoreDotsIcon(tint = colors.textSecondary, size = 16.dp)
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { onExpandedChange(false) },
-            containerColor = colors.surfaceElevated,
         ) {
             DropdownMenuItem(
                 text = { Text("Finish & Rank", color = colors.textPrimary) },
@@ -500,6 +525,14 @@ private fun StartedCatalogOverflowMenu(
                     onExpandedChange(false)
                     onFinishAndRank()
                 },
+            )
+            DropdownMenuItem(
+                text = { Text("Details & Options…", color = colors.textPrimary) },
+                onClick = {
+                    onExpandedChange(false)
+                    onOpenContextSheet()
+                },
+                modifier = Modifier.testTag("${testTagPrefix}_details_$entryId"),
             )
             DropdownMenuItem(
                 text = { Text("Skip", color = colors.accentIndianRed) },
