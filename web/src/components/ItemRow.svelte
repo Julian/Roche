@@ -685,7 +685,7 @@
 
   .inbox-title-line {
     display: block;
-    line-height: 1.38;
+    line-height: 1.5;
   }
 
   .inbox-title-line .badge {
@@ -698,8 +698,8 @@
     font-size: 1.03rem;
     color: var(--ink);
     text-decoration: none;
-    line-height: 1.3;
-    padding-block: 0.125rem;
+    line-height: 1.5;
+    padding-block: 0.25rem;
   }
 
   li.inbox-row.is-finished .inbox-title {
@@ -714,6 +714,7 @@
   .feed-byline-link {
     display: inline-flex;
     align-items: center;
+    min-height: 24px;
     gap: 0.32rem;
     color: var(--ink-soft);
     font-weight: 500;
@@ -726,6 +727,9 @@
   }
 
   .byline-discussion-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
     font-size: 0.76rem;
     color: var(--link);
     text-decoration: none;
@@ -737,6 +741,9 @@
   }
 
   .tag-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
     font-size: 0.74rem;
     color: var(--link);
     text-decoration: none;
