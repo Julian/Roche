@@ -172,12 +172,17 @@ class StarUndoAndUnrankedScoreTest {
             viewModel.dispatch(MainAction.FinishBoardItem("board-single", story.externalId, story))
             val finishedState =
                 viewModel.uiState.first { state ->
-                    state.boardItemsByBoardId["board-single"]
-                        ?.firstOrNull { it.externalId == "hn-1" }
-                        ?.isFinished == true
+                    val finished =
+                        state.boardItemsByBoardId["board-single"]?.firstOrNull {
+                            it.externalId == "hn-1"
+                        }
+                    finished?.isFinished == true &&
+                        finished.linkedEntryId != null &&
+                        state.statusBanner == "Marked finished · Saved to Diary"
                 }
             val finishedStory = finishedState.boardItemsByBoardId["board-single"]!!.first()
             viewModel.dispatch(MainAction.DismissMessages)
+            viewModel.uiState.first { state -> state.statusBanner == null }
 
             viewModel.dispatch(
                 MainAction.FinishBoardItem(
