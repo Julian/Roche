@@ -148,6 +148,10 @@ describe('format utilities', () => {
     expect(entryKindLabel('tv')).toBe('TV');
     expect(contentTypeBadge('audio', true, 'podcast_episode')).toBe('Podcast Episode');
     expect(contentTypeBadge('audio', true, 'article')).toBe('Audio');
+    expect(contentTypeBadge('video', false, 'video')).toBeNull();
+    expect(contentTypeBadge('video', true, 'video')).toBeNull();
+    expect(contentTypeBadge('video', false, null)).toBeNull();
+    expect(contentTypeBadge('video', false, 'article')).toBeNull();
     for (const k of LOGGABLE_KINDS) {
       expect(k.label).toBe(entryKindLabel(k.value));
     }
