@@ -6,6 +6,7 @@
     consumptionStatusLabel,
     formatMonthDay,
     normalizeUrlInput,
+    statusBadgeClass,
   } from '../lib/utils/format';
   import { isVideoItem, videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -47,7 +48,7 @@
       quickSaveUrl = '';
       toast.show(
         isVideoItem(saved)
-          ? `Saved "${saved.title}" to Want: Videos`
+          ? `Saved '${saved.title}' to Video Queue`
           : `Saved '${saved.title}' to Queue`,
       );
       await onWidgetsChanged?.();
@@ -103,7 +104,7 @@
         </p>
       {:else if data.other_want_total > 0}
         <p class="empty">
-          No saved articles. <a href="/queue">View {data.other_want_total} in other Want queues →</a>
+          No saved articles. <a href="/queue">View {data.other_want_total} in other queues →</a>
         </p>
       {:else}
         <p class="empty">No saved articles in your reading queue.</p>
@@ -182,7 +183,7 @@
             </div>
             <div class="home-diary-badge">
               {#if log.status !== 'consumed'}
-                <span class="badge">{consumptionStatusLabel(log.status)}</span>
+                <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
               {:else if tier}
                 <span class="tier-pill tier-{tier}">{tier}</span>
               {/if}

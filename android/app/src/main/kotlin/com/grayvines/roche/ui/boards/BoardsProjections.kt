@@ -5,7 +5,6 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.isArxivPaperUrl
-import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardItemView
@@ -19,10 +18,11 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
+import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
-import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -331,17 +331,18 @@ internal fun resolveBoardStoryKindBadge(item: BoardItemView): String? =
 internal fun formatBoardFreshnessLabel(
     board: BoardSummary,
     now: Instant = Instant.now(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
     if (board.isPaused) return "Paused"
     val raw = board.snapshotFetchedAt ?: board.lastPolledAt ?: return "Not polled yet"
-    val instant = parseIsoInstant(raw) ?: return "Updated recently"
-    val elapsed = Duration.between(instant, now).seconds.coerceAtLeast(0L)
-    return when {
-        elapsed < BOARD_SECONDS_PER_MIN -> "Updated just now"
-        elapsed < BOARD_SECONDS_PER_HOUR -> "Updated ${elapsed / BOARD_SECONDS_PER_MIN}m ago"
-        elapsed < BOARD_SECONDS_PER_DAY -> "Updated ${elapsed / BOARD_SECONDS_PER_HOUR}h ago"
-        else -> "Updated ${elapsed / BOARD_SECONDS_PER_DAY}d ago"
-    }
+    val relative =
+        formatRelativeTimeAgo(
+            isoTimestamp = raw,
+            fallback = "recently",
+            now = now,
+            zoneId = zoneId,
+        )
+    return "Updated $relative"
 }
 
 internal fun formatBoardStoryMetadata(item: BoardItemView): String = buildList {
@@ -374,6 +375,3 @@ internal fun visibleExternalDiscussions(entry: InboxEntry): List<DiscussionLink>
 }
 
 private const val HN_HOST = "news.ycombinator.com"
-private const val BOARD_SECONDS_PER_MIN = 60L
-private const val BOARD_SECONDS_PER_HOUR = 3_600L
-private const val BOARD_SECONDS_PER_DAY = 86_400L

@@ -1760,7 +1760,7 @@ class MainViewModelTest {
                     it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite ==
                         true
                 }
-            assertEquals("Starred", starredState.statusBanner)
+            assertEquals("Added to Starred", starredState.statusBanner)
 
             viewModel.dispatch(MainAction.ToggleStar("item-fast-star"))
             val unstarredState =
@@ -1768,7 +1768,7 @@ class MainViewModelTest {
                     it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite ==
                         false
                 }
-            assertEquals("Removed star", unstarredState.statusBanner)
+            assertEquals("Removed from Starred", unstarredState.undoEvent?.message)
 
             // OpenSearch -> UpdateSearchQuery finds deep text beyond 2KB list preview ->
             // CloseSearch

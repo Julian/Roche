@@ -237,7 +237,7 @@ class FeatureModelsAndShellStateTest {
                 albumId !in it.catalog.starredEntryIds &&
                     it.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
             }
-        assertTrue(afterRemove.undoEvent?.message?.contains("Stars") == true)
+        assertTrue(afterRemove.undoEvent?.message?.contains("Starred") == true)
 
         val isRestored: (MainUiState) -> Boolean = { st -> albumId in st.catalog.starredEntryIds }
         val postUndoStates = CopyOnWriteArrayList<MainUiState>()

@@ -217,9 +217,11 @@
   {@const canonicalSlug = col.slug ?? col.id}
   <div class="layout-rail">
     <section class="lists-main" aria-label="List entries">
-      <div class="list-detail-crumb">
-        <a class="reader-back-link" href="/lists">← All Lists</a>
-      </div>
+      {#if canonicalSlug !== 'starred'}
+        <div class="list-detail-crumb">
+          <a class="reader-back-link" href="/lists">← All Lists</a>
+        </div>
+      {/if}
 
       <div class="list-detail-head">
         <div class="list-detail-title-group">
@@ -239,13 +241,15 @@
         {/if}
       </div>
 
-      <p class="lede">
-        {#if col.summary}{col.summary}{/if}
-        {#if col.summary && data.view.comparison_count > 0} · {/if}
-        {#if data.view.comparison_count > 0}
-          {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}
-        {/if}
-      </p>
+      {#if col.summary || data.view.comparison_count > 0}
+        <p class="lede">
+          {#if col.summary}{col.summary}{/if}
+          {#if col.summary && data.view.comparison_count > 0} · {/if}
+          {#if data.view.comparison_count > 0}
+            {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}
+          {/if}
+        </p>
+      {/if}
 
       <div class="list-toolbar">
         {#if rankedMode}
@@ -303,6 +307,7 @@
         </div>
       {/if}
 
+      <div class:is-reloading={loading} aria-busy={loading}>
       <Pagination
         page={data.page_num}
         totalPages={data.total_pages}
@@ -311,11 +316,27 @@
       />
 
       {#if displayedRows.length === 0}
-        <p class="empty">
-          {data.full_total === 0
-            ? 'No works in this list yet.'
-            : 'No entries match the current filter.'}
-        </p>
+        {#if data.full_total === 0}
+          <p class="empty">No works in this list yet.</p>
+        {:else}
+          <div class="list-empty-filter">
+            <p class="empty mt-0 mb-sm">No entries match the current filter.</p>
+            {#if isFiltered || localFilter.trim().length > 0}
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                onclick={() => {
+                  localFilter = '';
+                  if (isFiltered) {
+                    router.navigate(buildListHref({ tier: null, kind: null, q: null, page: 1 }));
+                  }
+                }}
+              >
+                Clear filters
+              </button>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <RankedTable
           rows={displayedRows}
@@ -334,6 +355,7 @@
         ariaLabel="Pagination (bottom)"
         hrefForPage={(p) => buildListHref({ page: p })}
       />
+      </div>
     </section>
 
     <aside class="lists-rail" aria-label="List summary and actions">
@@ -422,7 +444,7 @@
                 />
               </div>
               <div class="field">
-                <label for="add-kind">Kind (Auto matches existing)</label>
+                <label for="add-kind">Type (Auto matches existing)</label>
                 <select id="add-kind" name="kind" bind:value={addKind}>
                   <option value="">Auto</option>
                   {#each ALL_SEARCHABLE_KINDS as k (k.value)}
@@ -481,6 +503,14 @@
     width: 12.5rem;
     padding: 0.28rem 0.55rem;
     font-size: 0.84rem;
+  }
+
+  .list-empty-filter {
+    padding: 1.25rem;
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    margin: 0.5rem 0 1.25rem;
   }
 
   .tier-bars {

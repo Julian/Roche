@@ -170,18 +170,22 @@
     inQueue = next;
     busyQueue = true;
     try {
+      const shortTitle = clampExcerpt(item.title, 48);
       if (next) {
         await addItemToQueue(item.id, item);
-        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue', {
-          onUndo: async () => {
-            await removeItemFromQueue(item.id, item);
-            inQueue = false;
-            onQueueChanged?.(item.id, false);
+        toast.show(
+          isVideo ? `Added '${shortTitle}' to Video Queue` : `Added '${shortTitle}' to Queue`,
+          {
+            onUndo: async () => {
+              await removeItemFromQueue(item.id, item);
+              inQueue = false;
+              onQueueChanged?.(item.id, false);
+            },
           },
-        });
+        );
       } else {
         await removeItemFromQueue(item.id, item);
-        toast.show('Removed from Queue', {
+        toast.show(`Removed '${shortTitle}' from Queue`, {
           onUndo: async () => {
             await addItemToQueue(item.id, item);
             inQueue = true;
@@ -204,9 +208,10 @@
     if (busyTriage) return;
     busyTriage = true;
     try {
+      const shortTitle = clampExcerpt(item.title, 48);
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/dismiss`);
       onTriageRemoved?.(item.id, 'dismiss');
-      toast.show('Dismissed', {
+      toast.show(`Dismissed '${shortTitle}'`, {
         onUndo: async () => {
           await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
           onTriageRestored?.();
@@ -241,10 +246,13 @@
     if (busyTriage) return;
     busyTriage = true;
     try {
+      const shortTitle = clampExcerpt(item.title, 48);
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/finish`, {});
       onTriageRemoved?.(item.id, 'finish');
       toast.show(
-        isVideo ? 'Marked watched & logged to Diary' : 'Marked finished & logged to Diary',
+        isVideo
+          ? `Marked '${shortTitle}' watched & logged to Diary`
+          : `Marked '${shortTitle}' finished & logged to Diary`,
         {
           onUndo: async () => {
             await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
@@ -573,8 +581,8 @@
   }
 
   .inbox-thumb {
-    width: 3.4rem;
-    height: 3.4rem;
+    width: 3.2rem;
+    height: 3.2rem;
     object-fit: cover;
     border-radius: 2px;
     border: 1px solid var(--rule);
@@ -582,8 +590,8 @@
   }
 
   .inbox-thumb-video {
-    width: 5.2rem;
-    height: 2.95rem;
+    width: 5rem;
+    height: 2.85rem;
   }
 
   .inbox-body {
@@ -609,23 +617,6 @@
   .inbox-title:hover {
     color: var(--accent);
     text-decoration: underline;
-  }
-
-  .item-byline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.2rem 0.5rem;
-    font-size: 0.8rem;
-    color: var(--ink-faint);
-    margin-top: 0.22rem;
-  }
-
-  .item-byline > * + .byline-item::before {
-    content: "·";
-    margin-right: 0.5rem;
-    color: var(--control-border);
-    pointer-events: none;
   }
 
   .feed-byline-link {
@@ -699,16 +690,6 @@
     margin-left: auto;
   }
 
-  .inbox-controls-subtle {
-    opacity: 0.85;
-    transition: opacity 120ms ease;
-  }
-
-  li.inbox-row:hover .inbox-controls-subtle,
-  li.inbox-row:focus-within .inbox-controls-subtle {
-    opacity: 1;
-  }
-
   @media (max-width: 600px) {
     li.inbox-row {
       flex-wrap: wrap;
@@ -725,9 +706,6 @@
     }
     li.inbox-row.is-compact .inbox-controls {
       padding-left: 0;
-    }
-    .inbox-controls-subtle {
-      opacity: 1;
     }
   }
 </style>

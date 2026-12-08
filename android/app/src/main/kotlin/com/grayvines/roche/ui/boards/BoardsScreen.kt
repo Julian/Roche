@@ -413,7 +413,6 @@ private fun BoardInlineFilterBar(
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -434,7 +433,6 @@ private fun BoardInlineFilterBar(
             )
         }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable

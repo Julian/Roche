@@ -27,9 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,16 +60,20 @@ import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RefreshIcon
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.inbox.MAX_FILTER_DRAWER_HEIGHT
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
@@ -81,27 +84,58 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 private data class FeedsListDerived(
     val failingCount: Int,
-    val availableFilters: List<FeedListFilter>,
-    val effectiveFilter: FeedListFilter,
+    val availableStatusFilters: List<FeedStatusFilter>,
+    val effectiveStatusFilter: FeedStatusFilter,
+    val availableTypeFilters: List<FeedTypeFilter>,
+    val effectiveTypeFilter: FeedTypeFilter,
     val visibleFeeds: List<FeedItem>,
 )
 
 @Composable
+@Suppress("LongParameterList")
 private fun rememberFeedsListDerived(
     activeFeeds: List<FeedItem>,
     archivedFeeds: List<FeedItem>,
-    activeFilter: FeedListFilter,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String,
     sortOrder: FeedSortOrder,
     showArchived: Boolean,
 ): FeedsListDerived =
-    remember(activeFeeds, archivedFeeds, activeFilter, sortOrder, showArchived) {
+    remember(
+        activeFeeds,
+        archivedFeeds,
+        statusFilter,
+        typeFilter,
+        searchQuery,
+        sortOrder,
+        showArchived,
+    ) {
         val failingCount = activeFeeds.count { it.hasPollError }
         val pool = if (showArchived) activeFeeds + archivedFeeds else activeFeeds
-        val available = resolveAvailableFeedFilters(feeds = pool, failingCount = failingCount)
-        val effective = if (activeFilter in available) activeFilter else FeedListFilter.ALL
+        val availableStatuses = resolveFeedStatusFilters(failingCount = failingCount)
+        val effectiveStatus =
+            if (statusFilter in availableStatuses) statusFilter else FeedStatusFilter.ALL
+        val availableTypes = resolveFeedTypeFilters(feeds = pool)
+        val effectiveType = if (typeFilter in availableTypes) typeFilter else FeedTypeFilter.ALL
         val visible =
-            filterAndSortFeeds(activeFeeds, archivedFeeds, effective, sortOrder, showArchived)
-        FeedsListDerived(failingCount, available, effective, visible)
+            filterAndSortFeeds(
+                activeFeeds = activeFeeds,
+                archivedFeeds = archivedFeeds,
+                statusFilter = effectiveStatus,
+                typeFilter = effectiveType,
+                searchQuery = searchQuery,
+                sortOrder = sortOrder,
+                showArchived = showArchived,
+            )
+        FeedsListDerived(
+            failingCount = failingCount,
+            availableStatusFilters = availableStatuses,
+            effectiveStatusFilter = effectiveStatus,
+            availableTypeFilters = availableTypes,
+            effectiveTypeFilter = effectiveType,
+            visibleFeeds = visible,
+        )
     }
 
 @Composable
@@ -112,31 +146,93 @@ fun FeedsAndTagsTabContent(
 ) {
     var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
     var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.ALPHABETICAL) }
-    var activeFilter by rememberSaveable { mutableStateOf(FeedListFilter.ALL) }
+    var statusFilter by rememberSaveable { mutableStateOf(FeedStatusFilter.ALL) }
+    var typeFilter by rememberSaveable { mutableStateOf(FeedTypeFilter.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     val derived =
         rememberFeedsListDerived(
-            state.activeFeeds,
-            state.archivedFeeds,
-            activeFilter,
-            sortOrder,
-            showArchived,
+            activeFeeds = state.activeFeeds,
+            archivedFeeds = state.archivedFeeds,
+            statusFilter = statusFilter,
+            typeFilter = typeFilter,
+            searchQuery = searchQuery,
+            sortOrder = sortOrder,
+            showArchived = showArchived,
         )
-    val hasActiveDrawer = showFilterDrawer || showArchived || state.selectedTag != null
+    val hasActiveDrawer =
+        showFilterDrawer || showArchived || searchQuery.isNotBlank() || state.selectedTag != null
 
+    FeedsTabScaffold(
+        state = state,
+        derived = derived,
+        sortOrder = sortOrder,
+        showFilterDrawer = showFilterDrawer,
+        hasActiveDrawer = hasActiveDrawer,
+        showArchived = showArchived,
+        searchQuery = searchQuery,
+        scrollState = scrollState,
+        onSelectStatusFilter = { statusFilter = it },
+        onSelectTypeFilter = { typeFilter = it },
+        onSelectSortOrder = { sortOrder = it },
+        onSearchQueryChange = { searchQuery = it },
+        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+        onDismissFilterDrawer = { showFilterDrawer = false },
+        onToggleShowArchived = { showArchived = !showArchived },
+        onShowArchived = { showArchived = true },
+        onClearFilters = {
+            statusFilter = FeedStatusFilter.ALL
+            typeFilter = FeedTypeFilter.ALL
+            searchQuery = ""
+        },
+        onAction = onAction,
+    )
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun FeedsTabScaffold(
+    state: MainUiState,
+    derived: FeedsListDerived,
+    sortOrder: FeedSortOrder,
+    showFilterDrawer: Boolean,
+    hasActiveDrawer: Boolean,
+    showArchived: Boolean,
+    searchQuery: String,
+    scrollState: ScrollState,
+    onSelectStatusFilter: (FeedStatusFilter) -> Unit,
+    onSelectTypeFilter: (FeedTypeFilter) -> Unit,
+    onSelectSortOrder: (FeedSortOrder) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleFilterDrawer: () -> Unit,
+    onDismissFilterDrawer: () -> Unit,
+    onToggleShowArchived: () -> Unit,
+    onShowArchived: () -> Unit,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "feeds_pull_to_refresh",
         header = {
+            val totalCount =
+                state.activeFeeds.size + if (showArchived) state.archivedFeeds.size else 0
+            val isFiltered =
+                derived.effectiveStatusFilter != FeedStatusFilter.ALL ||
+                    derived.effectiveTypeFilter != FeedTypeFilter.ALL ||
+                    searchQuery.isNotBlank()
             FeedsTabHeaderBlock(
                 state = state,
                 derived = derived,
+                headerCountText =
+                    formatFeedsHeaderCount(derived.visibleFeeds.size, totalCount, isFiltered),
                 sortOrder = sortOrder,
                 hasActiveDrawer = hasActiveDrawer,
-                onSelectFilter = { activeFilter = it },
-                onSelectSortOrder = { sortOrder = it },
-                onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+                onSelectStatusFilter = onSelectStatusFilter,
+                onSelectTypeFilter = onSelectTypeFilter,
+                onSelectSortOrder = onSelectSortOrder,
+                onToggleFilterDrawer = onToggleFilterDrawer,
                 onAction = onAction,
             )
         },
@@ -146,10 +242,12 @@ fun FeedsAndTagsTabContent(
                 state = state,
                 archivedCount = state.archivedFeeds.size,
                 showArchived = showArchived,
-                onDismiss = { showFilterDrawer = false },
-                onToggleShowArchived = { showArchived = !showArchived },
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onDismiss = onDismissFilterDrawer,
+                onToggleShowArchived = onToggleShowArchived,
                 onSelectTag = { tagName ->
-                    showFilterDrawer = false
+                    onDismissFilterDrawer()
                     onAction(MainAction.FilterByTag(tagName))
                 },
             )
@@ -161,8 +259,11 @@ fun FeedsAndTagsTabContent(
             hasActiveFeeds = state.activeFeeds.isNotEmpty(),
             archivedCount = state.archivedFeeds.size,
             showArchived = showArchived,
-            activeFilter = derived.effectiveFilter,
-            onShowArchived = { showArchived = true },
+            statusFilter = derived.effectiveStatusFilter,
+            typeFilter = derived.effectiveTypeFilter,
+            searchQuery = searchQuery,
+            onShowArchived = onShowArchived,
+            onClearFilters = onClearFilters,
             onAction = onAction,
             scrollState = scrollState,
         )
@@ -174,15 +275,17 @@ fun FeedsAndTagsTabContent(
 private fun FeedsTabHeaderBlock(
     state: MainUiState,
     derived: FeedsListDerived,
+    headerCountText: String,
     sortOrder: FeedSortOrder,
     hasActiveDrawer: Boolean,
-    onSelectFilter: (FeedListFilter) -> Unit,
+    onSelectStatusFilter: (FeedStatusFilter) -> Unit,
+    onSelectTypeFilter: (FeedTypeFilter) -> Unit,
     onSelectSortOrder: (FeedSortOrder) -> Unit,
     onToggleFilterDrawer: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     FeedsTopHeaderBar(
-        activeFeedCount = state.activeFeeds.size,
+        countBadgeText = headerCountText,
         sortOrder = sortOrder,
         hasActiveDrawerFilter = hasActiveDrawer,
         showBackToHome = state.isUnpinnedDestination(AppTab.FEEDS),
@@ -191,16 +294,30 @@ private fun FeedsTabHeaderBlock(
         onToggleFilterDrawer = onToggleFilterDrawer,
     )
     FeedsFilterControlBar(
-        availableFilters = derived.availableFilters,
-        selectedFilter = derived.effectiveFilter,
+        availableStatuses = derived.availableStatusFilters,
+        selectedStatus = derived.effectiveStatusFilter,
         failingCount = derived.failingCount,
-        onSelectFilter = onSelectFilter,
+        availableTypes = derived.availableTypeFilters,
+        selectedType = derived.effectiveTypeFilter,
+        onSelectStatus = onSelectStatusFilter,
+        onSelectType = onSelectTypeFilter,
     )
 }
 
+internal fun formatFeedsHeaderCount(
+    visibleCount: Int,
+    totalCount: Int,
+    isFiltered: Boolean,
+): String =
+    if (isFiltered) {
+        "${formatIntegerCount(visibleCount)} / ${formatIntegerCount(totalCount)}"
+    } else {
+        formatIntegerCount(totalCount)
+    }
+
 @Composable
 internal fun FeedsTopHeaderBar(
-    activeFeedCount: Int,
+    countBadgeText: String,
     sortOrder: FeedSortOrder,
     hasActiveDrawerFilter: Boolean,
     showBackToHome: Boolean = false,
@@ -211,7 +328,7 @@ internal fun FeedsTopHeaderBar(
     val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Feeds",
-        badgeText = activeFeedCount.toString(),
+        badgeText = countBadgeText,
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
         FeedsSortMenuButton(sortOrder = sortOrder, onSelectSortOrder = onSelectSortOrder)
@@ -230,13 +347,16 @@ internal fun FeedsTopHeaderBar(
 }
 
 @Composable
+@Suppress("LongParameterList")
 private fun FeedsFilterControlBar(
-    availableFilters: List<FeedListFilter>,
-    selectedFilter: FeedListFilter,
+    availableStatuses: List<FeedStatusFilter>,
+    selectedStatus: FeedStatusFilter,
     failingCount: Int,
-    onSelectFilter: (FeedListFilter) -> Unit,
+    availableTypes: List<FeedTypeFilter>,
+    selectedType: FeedTypeFilter,
+    onSelectStatus: (FeedStatusFilter) -> Unit,
+    onSelectType: (FeedTypeFilter) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -245,23 +365,41 @@ private fun FeedsFilterControlBar(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        availableFilters.forEach { filter ->
+        availableStatuses.forEach { filter ->
             val label =
-                if (filter == FeedListFilter.ERRORS) {
+                if (filter == FeedStatusFilter.ERRORS) {
                     "${filter.label} ($failingCount)"
                 } else {
                     filter.label
                 }
             RocheStripTab(
                 label = label,
-                selected = selectedFilter == filter,
-                warning = filter == FeedListFilter.ERRORS,
-                onClick = { onSelectFilter(filter) },
+                selected = selectedStatus == filter,
+                warning = filter == FeedStatusFilter.ERRORS,
+                onClick = { onSelectStatus(filter) },
                 modifier = Modifier.testTag("feeds_filter_tab_${filter.name.lowercase()}"),
             )
         }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    if (availableTypes.size > 2) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            availableTypes.forEach { typeFilter ->
+                RocheStripTab(
+                    label = typeFilter.label,
+                    selected = selectedType == typeFilter,
+                    onClick = { onSelectType(typeFilter) },
+                    modifier = Modifier.testTag("feeds_type_tab_${typeFilter.name.lowercase()}"),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -285,53 +423,32 @@ private fun FeedsSortMenuButton(
                 size = 16.dp,
             )
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = colors.surfaceElevated,
         ) {
-            FeedSortMenuOption(
+            RocheSelectMenuItem(
                 label = "A–Z",
                 selected = sortOrder == FeedSortOrder.ALPHABETICAL,
-                testTag = "feeds_sort_alpha",
+                fontSize = 13.sp,
                 onClick = {
                     expanded = false
                     onSelectSortOrder(FeedSortOrder.ALPHABETICAL)
                 },
+                modifier = Modifier.testTag("feeds_sort_alpha"),
             )
-            FeedSortMenuOption(
+            RocheSelectMenuItem(
                 label = "New first",
                 selected = sortOrder == FeedSortOrder.UNREAD_FIRST,
-                testTag = "feeds_sort_unread",
+                fontSize = 13.sp,
                 onClick = {
                     expanded = false
                     onSelectSortOrder(FeedSortOrder.UNREAD_FIRST)
                 },
+                modifier = Modifier.testTag("feeds_sort_unread"),
             )
         }
     }
-}
-
-@Composable
-private fun FeedSortMenuOption(
-    label: String,
-    selected: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = label,
-                color = if (selected) colors.accentBlue else colors.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            )
-        },
-        onClick = onClick,
-        modifier = Modifier.testTag(testTag),
-    )
 }
 
 @Composable
@@ -368,11 +485,14 @@ private fun FeedsBarToolButton(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun FeedsFilterDrawerSection(
     visible: Boolean,
     state: MainUiState,
     archivedCount: Int,
     showArchived: Boolean,
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onToggleShowArchived: () -> Unit,
     onSelectTag: (String?) -> Unit,
@@ -383,6 +503,8 @@ internal fun FeedsFilterDrawerSection(
             selectedTag = state.selectedTag,
             archivedCount = archivedCount,
             showArchived = showArchived,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
             onToggleShowArchived = onToggleShowArchived,
             onSelectTag = onSelectTag,
             modifier = drawerModifier,
@@ -392,11 +514,14 @@ internal fun FeedsFilterDrawerSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+@Suppress("LongParameterList")
 private fun FeedsFilterDrawer(
     tags: List<TagItem>,
     selectedTag: String?,
     archivedCount: Int,
     showArchived: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
     onToggleShowArchived: () -> Unit,
     onSelectTag: (String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -413,6 +538,11 @@ private fun FeedsFilterDrawer(
                 .testTag("feeds_filter_drawer"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        FeedsDrawerSearchBar(
+            query = searchQuery,
+            onQueryChange = onSearchQueryChange,
+            onClear = { onSearchQueryChange("") },
+        )
         if (archivedCount > 0) {
             Text(
                 text = "VISIBILITY",
@@ -442,15 +572,37 @@ private fun FeedsFilterDrawer(
                 onSelectTag = onSelectTag,
             )
         }
-        if (archivedCount == 0 && tags.isEmpty()) {
-            Text(
-                text = "No paused feeds or tags yet.",
-                color = colors.textMuted,
-                fontSize = 12.5.sp,
+    }
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Composable
+private fun FeedsDrawerSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Filter feeds by title or URL…", fontSize = 13.sp) },
+            singleLine = true,
+            shape = RocheShapes.Control,
+            modifier = Modifier.weight(1f).testTag("feeds_search_input"),
+        )
+        if (query.isNotEmpty()) {
+            HeaderActionButton(
+                label = "Clear",
+                onClick = onClear,
+                modifier = Modifier.testTag("feeds_search_clear_btn"),
             )
         }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -485,6 +637,21 @@ private fun FeedsDrawerTagFilterSection(
     }
 }
 
+internal fun resolveFeedStatusFilters(failingCount: Int): List<FeedStatusFilter> = buildList {
+    add(FeedStatusFilter.ALL)
+    add(FeedStatusFilter.UNREAD)
+    if (failingCount > 0) add(FeedStatusFilter.ERRORS)
+}
+
+internal fun resolveFeedTypeFilters(feeds: List<FeedItem>): List<FeedTypeFilter> = buildList {
+    add(FeedTypeFilter.ALL)
+    val types = feeds.mapTo(mutableSetOf()) { it.feedType }
+    if (FeedType.RSS in types) add(FeedTypeFilter.RSS)
+    if (FeedType.PODCAST in types) add(FeedTypeFilter.PODCAST)
+    if (FeedType.YOUTUBE in types) add(FeedTypeFilter.YOUTUBE)
+    if (FeedType.ARXIV in types) add(FeedTypeFilter.ARXIV)
+}
+
 internal fun resolveAvailableFeedFilters(
     feeds: List<FeedItem>,
     failingCount: Int,
@@ -515,22 +682,92 @@ internal fun filterAndSortFeeds(
     sortOrder: FeedSortOrder,
     showArchived: Boolean,
 ): List<FeedItem> {
-    val filteredActive = sortFeeds(activeFeeds.filter { it.matchesFilter(filter) }, sortOrder)
+    val status =
+        when (filter) {
+            FeedListFilter.UNREAD -> FeedStatusFilter.UNREAD
+            FeedListFilter.ERRORS -> FeedStatusFilter.ERRORS
+            else -> FeedStatusFilter.ALL
+        }
+    val type =
+        when (filter) {
+            FeedListFilter.RSS -> FeedTypeFilter.RSS
+            FeedListFilter.PODCAST -> FeedTypeFilter.PODCAST
+            FeedListFilter.YOUTUBE -> FeedTypeFilter.YOUTUBE
+            FeedListFilter.ARXIV -> FeedTypeFilter.ARXIV
+            else -> FeedTypeFilter.ALL
+        }
+    return filterAndSortFeeds(
+        activeFeeds = activeFeeds,
+        archivedFeeds = archivedFeeds,
+        statusFilter = status,
+        typeFilter = type,
+        searchQuery = "",
+        sortOrder = sortOrder,
+        showArchived = showArchived,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun filterAndSortFeeds(
+    activeFeeds: List<FeedItem>,
+    archivedFeeds: List<FeedItem>,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String = "",
+    sortOrder: FeedSortOrder = FeedSortOrder.ALPHABETICAL,
+    showArchived: Boolean = false,
+): List<FeedItem> {
+    val normalizedQuery = searchQuery.trim()
+    val filteredActive =
+        sortFeeds(
+            activeFeeds.filter {
+                it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
+            },
+            sortOrder,
+        )
     if (!showArchived) return filteredActive
-    val filteredArchived = sortFeeds(archivedFeeds.filter { it.matchesFilter(filter) }, sortOrder)
+    val filteredArchived =
+        sortFeeds(
+            archivedFeeds.filter {
+                it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
+            },
+            sortOrder,
+        )
     return filteredActive + filteredArchived
 }
 
-private fun FeedItem.matchesFilter(filter: FeedListFilter): Boolean =
-    when (filter) {
-        FeedListFilter.ALL -> true
-        FeedListFilter.UNREAD -> unreadCount > 0
-        FeedListFilter.ERRORS -> isActive && hasPollError
-        FeedListFilter.RSS -> feedType == FeedType.RSS
-        FeedListFilter.PODCAST -> feedType == FeedType.PODCAST
-        FeedListFilter.YOUTUBE -> feedType == FeedType.YOUTUBE
-        FeedListFilter.ARXIV -> feedType == FeedType.ARXIV
+private fun FeedItem.matchesComposableFilters(
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    normalizedQuery: String,
+): Boolean =
+    matchesFeedStatus(statusFilter) &&
+        matchesFeedType(typeFilter) &&
+        matchesFeedSearch(normalizedQuery)
+
+private fun FeedItem.matchesFeedStatus(statusFilter: FeedStatusFilter): Boolean =
+    when (statusFilter) {
+        FeedStatusFilter.ALL -> true
+        FeedStatusFilter.UNREAD -> unreadCount > 0
+        FeedStatusFilter.ERRORS -> isActive && hasPollError
     }
+
+private fun FeedItem.matchesFeedType(typeFilter: FeedTypeFilter): Boolean =
+    when (typeFilter) {
+        FeedTypeFilter.ALL -> true
+        FeedTypeFilter.RSS -> feedType == FeedType.RSS
+        FeedTypeFilter.PODCAST -> feedType == FeedType.PODCAST
+        FeedTypeFilter.YOUTUBE -> feedType == FeedType.YOUTUBE
+        FeedTypeFilter.ARXIV -> feedType == FeedType.ARXIV
+    }
+
+private fun FeedItem.matchesFeedSearch(normalizedQuery: String): Boolean {
+    if (normalizedQuery.isEmpty()) return true
+    return title.contains(normalizedQuery, ignoreCase = true) ||
+        url.contains(normalizedQuery, ignoreCase = true) ||
+        siteUrl?.contains(normalizedQuery, ignoreCase = true) == true ||
+        displayDomain.contains(normalizedQuery, ignoreCase = true)
+}
 
 private fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<FeedItem> {
     val alphaComparator =
@@ -550,8 +787,11 @@ private fun SubscribedFeedsCardList(
     hasActiveFeeds: Boolean,
     archivedCount: Int,
     showArchived: Boolean,
-    activeFilter: FeedListFilter,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String,
     onShowArchived: () -> Unit,
+    onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     scrollState: ScrollState = rememberScrollState(),
 ) {
@@ -574,8 +814,11 @@ private fun SubscribedFeedsCardList(
                 hasActiveFeeds = hasActiveFeeds,
                 archivedCount = archivedCount,
                 showArchived = showArchived,
-                activeFilter = activeFilter,
+                statusFilter = statusFilter,
+                typeFilter = typeFilter,
+                searchQuery = searchQuery,
                 onShowArchived = onShowArchived,
+                onClearFilters = onClearFilters,
             )
         } else {
             if (activeRows.isNotEmpty()) {
@@ -657,25 +900,65 @@ private fun ArchivedFeedsCardSection(
     }
 }
 
+@Suppress("LongParameterList")
+internal fun resolveFeedsEmptyMessage(
+    hasActiveFeeds: Boolean,
+    archivedCount: Int,
+    showArchived: Boolean,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String,
+): String {
+    val archivedOnly = !hasActiveFeeds && archivedCount > 0 && !showArchived
+    return when {
+        archivedOnly -> "No active feeds. Enable Show paused in Filter to view paused feeds."
+        !hasActiveFeeds && archivedCount == 0 ->
+            "No subscribed feeds yet. Tap + to subscribe to RSS, arXiv, or YouTube."
+        searchQuery.isNotBlank() -> "No feeds matched \"${searchQuery.trim()}\"."
+        statusFilter == FeedStatusFilter.UNREAD ->
+            if (typeFilter == FeedTypeFilter.ALL) {
+                "No feeds with new items."
+            } else {
+                "No ${typeFilter.emptyStateNoun} feeds with new items."
+            }
+        statusFilter == FeedStatusFilter.ERRORS ->
+            if (typeFilter == FeedTypeFilter.ALL) {
+                "All active feeds are healthy."
+            } else {
+                "No ${typeFilter.emptyStateNoun} feeds with errors."
+            }
+        typeFilter != FeedTypeFilter.ALL -> "No ${typeFilter.emptyStateNoun} feeds."
+        else -> "No matching feeds."
+    }
+}
+
+@Suppress("LongParameterList")
 @Composable
 private fun FeedsEmptyState(
     hasActiveFeeds: Boolean,
     archivedCount: Int,
     showArchived: Boolean,
-    activeFilter: FeedListFilter,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String,
     onShowArchived: () -> Unit,
+    onClearFilters: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val archivedOnly = !hasActiveFeeds && archivedCount > 0 && !showArchived
+    val hasActiveFilter =
+        statusFilter != FeedStatusFilter.ALL ||
+            typeFilter != FeedTypeFilter.ALL ||
+            searchQuery.isNotBlank()
     val emptyMessage =
-        when {
-            archivedOnly -> "No active feeds. Enable Show paused in Filter to view paused feeds."
-            !hasActiveFeeds && archivedCount == 0 ->
-                "No subscribed feeds yet. Tap + to subscribe to RSS, arXiv, or YouTube."
-            activeFilter == FeedListFilter.UNREAD -> "No feeds with new items."
-            activeFilter == FeedListFilter.ERRORS -> "All active feeds are healthy."
-            else -> "No matching feeds."
-        }
+        resolveFeedsEmptyMessage(
+            hasActiveFeeds = hasActiveFeeds,
+            archivedCount = archivedCount,
+            showArchived = showArchived,
+            statusFilter = statusFilter,
+            typeFilter = typeFilter,
+            searchQuery = searchQuery,
+        )
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -687,12 +970,26 @@ private fun FeedsEmptyState(
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
         )
-        if (archivedOnly) {
-            HeaderActionButton(
-                label = "Show paused ($archivedCount)",
-                onClick = onShowArchived,
-                modifier = Modifier.testTag("empty_show_archived_btn"),
-            )
+        if (archivedOnly || hasActiveFilter) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (archivedOnly) {
+                    HeaderActionButton(
+                        label = "Show paused ($archivedCount)",
+                        onClick = onShowArchived,
+                        modifier = Modifier.testTag("empty_show_archived_btn"),
+                    )
+                }
+                if (hasActiveFilter) {
+                    HeaderActionButton(
+                        label = "Clear filters",
+                        onClick = onClearFilters,
+                        modifier = Modifier.testTag("feeds_empty_clear_filters_btn"),
+                    )
+                }
+            }
         }
     }
 }
@@ -746,7 +1043,7 @@ private fun ArchivedFeedRow(
                 outlined = false,
                 modifier = Modifier.testTag("feed_more_${feed.id}"),
             ) {
-                Text(text = "⋯", color = colors.textSecondary, fontSize = 18.sp)
+                MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
             }
         }
     }
@@ -961,7 +1258,7 @@ internal fun SubscribedFeedTrailingActions(
                 outlined = false,
                 modifier = Modifier.testTag("feed_more_${feed.id}"),
             ) {
-                Text(text = "⋯", color = colors.textSecondary, fontSize = 18.sp)
+                MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
             }
         }
     }

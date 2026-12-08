@@ -1,6 +1,8 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 
 internal fun reduceUiAction(
@@ -35,11 +37,25 @@ private fun reduceNavigationUiAction(
         is MainAction.OpenSettingsSubpage -> state.copy(activeModal = null)
         MainAction.CloseSettingsSubpage,
         MainAction.ResetSettingsToHub -> state
-        is MainAction.SelectFilter -> state.copy(activeFilter = action.filter)
+        is MainAction.SelectFilter -> reduceSelectFilter(state, action.filter)
+        is MainAction.SelectInboxFormatFilter ->
+            state.copy(activeFormatFilter = action.formatFilter)
         is MainAction.FilterByTag,
         is MainAction.FilterByFeed,
         MainAction.NavigateBackFromScope -> state.copy(activeModal = null)
     }
+
+private fun reduceSelectFilter(
+    state: TransientUiState,
+    filter: InboxFilter,
+): TransientUiState {
+    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(filter)
+    return if (legacyFormat != null) {
+        state.copy(activeFilter = InboxFilter.UNREAD, activeFormatFilter = legacyFormat)
+    } else {
+        state.copy(activeFilter = filter)
+    }
+}
 
 private fun reduceOverlayUiAction(
     state: TransientUiState,

@@ -221,7 +221,7 @@ private fun StarredListHeaderBar(
     onAction: (MainAction) -> Unit,
 ) {
     RocheTabTopHeader(
-        title = "Stars",
+        title = "Starred",
         badgeText = totalCount.toString(),
         onBackToHome =
             if (showBackToHome) {
@@ -248,7 +248,6 @@ private fun StarredTypeFilterStrip(
     selectedKey: String,
     onSelectChip: (StarredFilterChipSpec) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -266,7 +265,6 @@ private fun StarredTypeFilterStrip(
             )
         }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Suppress("LongMethod", "LongParameterList")
@@ -306,8 +304,10 @@ private fun StarredEntriesList(
                         InboxEntryRowItem(
                             entry = entry,
                             ultraDense = state.settings.ultraDenseRows,
-                            swipeToArchiveEnabled = state.settings.swipeToArchive,
+                            swipeToArchiveEnabled = false,
                             isCompactWidth = isCompactWidth,
+                            alwaysShowLeadingStarButton = true,
+                            showArchiveButtonOverride = false,
                             isPlayingAudio = entry.id == activeAudioEntryId,
                             isQueuedNextAudio = entry.id == nextQueuedAudioId,
                             isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
@@ -372,7 +372,7 @@ private fun StarredEntriesList(
                                         CatalogEntryContextTarget(
                                             entry = catItem.entry,
                                             sourceCollectionId = STARRED_COLLECTION_ID,
-                                            sourceCollectionTitle = "Stars",
+                                            sourceCollectionTitle = "Starred",
                                             canModifySourceList = false,
                                             canRankInSourceList = canRankInStars,
                                             tier = catItem.tier,

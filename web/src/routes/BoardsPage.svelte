@@ -262,17 +262,28 @@
     });
     const onKeyDown = (e: KeyboardEvent) => {
       if (modals.anyOpen) return;
-      if (e.key === 'Escape' && settingsDetailsEl?.open) {
-        e.preventDefault();
-        settingsDetailsEl.open = false;
-        return;
+      if (e.key === 'Escape') {
+        if (settingsDetailsEl?.open) {
+          e.preventDefault();
+          settingsDetailsEl.open = false;
+          return;
+        }
+        const target = e.target as HTMLElement | null;
+        if (
+          selectedIdx >= 0 &&
+          !target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
+        ) {
+          e.preventDefault();
+          selectedIdx = -1;
+          return;
+        }
       }
       const target = e.target as HTMLElement | null;
       if (
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
-        target?.closest('input, textarea, select, dialog[open]')
+        target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
       ) {
         return;
       }
@@ -290,6 +301,9 @@
           scrollRowIntoView(list[selectedIdx]?.external_id);
         }
       } else if ((e.key === 'o' || e.key === 'Enter') && selectedIdx >= 0 && list[selectedIdx] && selectedBoard) {
+        if (e.key === 'Enter' && target?.closest('a, button, summary')) {
+          return;
+        }
         e.preventDefault();
         const story = list[selectedIdx]!;
         markFeedBackedStorySeen(story, selectedBoard.id);
@@ -315,11 +329,18 @@
         void handleQueue(list[selectedIdx]!);
       }
     };
+    const onDocumentClick = (e: MouseEvent) => {
+      if (settingsDetailsEl?.open && !settingsDetailsEl.contains(e.target as Node)) {
+        settingsDetailsEl.open = false;
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('click', onDocumentClick);
     return () => {
       unsub();
       loadController?.abort();
       window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('click', onDocumentClick);
     };
   });
 
@@ -505,7 +526,8 @@
         }
       }
 
-      toast.show('Dismissed story', {
+      const shortTitle = clampExcerpt(story.title, 48);
+      toast.show(`Dismissed '${shortTitle}'`, {
         onUndo: async () => {
           const runUndo = async (): Promise<void> => {
             try {
@@ -616,9 +638,22 @@
     busyStoryIds = new Set([...busyStoryIds, extId]);
     items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: next } : i));
     try {
+      const shortTitle = clampExcerpt(story.title, 48);
       if (!next && story.linked_entry_id) {
         await removeItemFromQueue(story.linked_entry_id, { url: story.url });
-        toast.show('Removed from Queue');
+        toast.show(`Removed '${shortTitle}' from Queue`, {
+          onUndo: async () => {
+            await api.post<BoardPromoteViewResponse>(
+              `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/promote-view`,
+              { action: 'queue' },
+            );
+            if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
+              items = items.map((i) =>
+                i.external_id === extId ? { ...i, in_want_to_read: true } : i,
+              );
+            }
+          },
+        });
       } else {
         const res = await api.post<BoardPromoteViewResponse>(
           `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/promote-view`,
@@ -638,7 +673,9 @@
           );
         }
         const isVideo = isVideoItem(promotedItem) || isVideoItem({ url: story.url });
-        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue', {
+        toast.show(
+          isVideo ? `Added '${shortTitle}' to Video Queue` : `Added '${shortTitle}' to Queue`,
+          {
           onUndo: async () => {
             await removeItemFromQueue(entryId, promotedItem ?? { url: story.url });
             if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
@@ -896,6 +933,35 @@
             </a>
           </div>
         </div>
+
+        <details class="mobile-add-board">
+          <summary>+ Add Board</summary>
+          <form
+            class="rail-form mt-sm"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void handleQuickAdd(addSection, addTitle);
+            }}
+          >
+            <div class="form-grid mb-0">
+              <div class="field">
+                <label for="mobile-hn-section">Section</label>
+                <select id="mobile-hn-section" bind:value={addSection}>
+                  <option value="top">Top</option>
+                  <option value="best">Best</option>
+                  <option value="ask">Ask HN</option>
+                  <option value="show">Show HN</option>
+                  <option value="new">Newest</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="mobile-hn-title">Title (optional)</label>
+                <input id="mobile-hn-title" type="text" placeholder="Custom label" bind:value={addTitle} />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-small" disabled={addBusy}>Add Board</button>
+          </form>
+        </details>
       </div>
 
       <div class="board-toolbar">
@@ -910,7 +976,7 @@
         </div>
 
         <div class="board-toolbar-actions">
-          <div class="board-toolbar-search">
+          <div class="board-toolbar-search search-kbd-wrap">
             <label for="roche-board-search" class="sr-only">Filter board stories</label>
             <input
               id="roche-board-search"
@@ -919,6 +985,9 @@
               bind:value={searchQuery}
               oninput={syncSearchToUrl}
             />
+            {#if !searchQuery}
+              <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+            {/if}
           </div>
 
           <button
@@ -982,6 +1051,7 @@
         </div>
       </div>
 
+      <div class:is-reloading={loading && boards.length > 0} aria-busy={loading}>
       {#if visibleItems.length === 0}
         {#if viewMode === 'dismissed'}
           <p id="roche-board-dismissed-empty" class="empty">
@@ -1052,9 +1122,6 @@
                   {/if}
                   {#if story.is_finished}
                     <span class="badge badge-finished">✓ Finished</span>
-                  {/if}
-                  {#if story.in_want_to_read}
-                    <span class="badge badge-queued">In Queue</span>
                   {/if}
                 </div>
 
@@ -1148,6 +1215,7 @@
           </div>
         {/if}
       {/if}
+      </div>
     </section>
   </div>
 {/if}
@@ -1258,7 +1326,7 @@
 
   .board-toolbar-search input {
     width: 11.5rem;
-    padding: 0.26rem 0.52rem;
+    padding: 0.26rem 1.75rem 0.26rem 0.52rem;
     font-size: 0.84rem;
   }
 
@@ -1359,14 +1427,8 @@
     text-decoration: underline;
   }
 
-  .item-byline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+  .board-byline {
     gap: 0.28rem 0.5rem;
-    font-size: 0.8rem;
-    color: var(--ink-faint);
-    margin-top: 0.22rem;
   }
 
   .board-meta-domain {
@@ -1403,7 +1465,7 @@
 
   @media (pointer: coarse) {
     .item-byline a.board-comments-link {
-      min-height: 40px;
+      min-height: 44px;
       padding: 0.25rem 0.65rem;
     }
   }
@@ -1429,7 +1491,7 @@
 
   @media (pointer: coarse) {
     .board-feed-pill {
-      min-height: 40px;
+      min-height: 44px;
       padding: 0.25rem 0.65rem 0.25rem 0.45rem;
     }
   }
@@ -1450,12 +1512,6 @@
     color: var(--accent);
     font-weight: 600;
     font-variant-numeric: lining-nums tabular-nums;
-  }
-
-  .badge-queued {
-    color: var(--accent);
-    border-color: var(--accent);
-    font-weight: 600;
   }
 
   .board-excerpt {
@@ -1566,6 +1622,27 @@
     }
     .boards-mobile-views {
       margin: 0;
+    }
+    .mobile-add-board {
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      background: var(--paper-deep);
+      padding: 0.35rem 0.65rem;
+    }
+    .mobile-add-board > summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink-soft);
+      user-select: none;
+    }
+    .mobile-add-board[open] > summary {
+      margin-bottom: 0.55rem;
+      padding-bottom: 0.35rem;
+      border-bottom: 1px solid var(--rule);
+      color: var(--ink);
     }
     .board-settings-details {
       position: static;

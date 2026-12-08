@@ -491,31 +491,40 @@ class CatalogStore(
         entryId: String,
         status: ConsumptionStatus,
         notes: String? = null,
-    ): String? {
-        val loggedId = mutationMutex.withLock {
+    ): String? = logExistingEntryWithLogId(entryId, status, notes)?.first
+
+    suspend fun logExistingEntryWithLogId(
+        entryId: String,
+        status: ConsumptionStatus,
+        notes: String? = null,
+    ): Pair<String, String>? {
+        val logged = mutationMutex.withLock {
             ensureSystemSeeded()
-            followMergedId(entryId)?.also { resolved ->
+            followMergedId(entryId)?.let { resolved ->
                 val nowIso = nowUtcIso()
                 val nodeId = resolveLocalPeerId()
+                var createdLogId = ""
                 dao.executeInTransaction {
-                    appendConsumptionInDao(
-                        dao = dao,
-                        entryId = resolved,
-                        status = status,
-                        notes = notes,
-                        tsIso = nowIso,
-                        nowIso = nowIso,
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
+                    createdLogId =
+                        appendConsumptionInDao(
+                            dao = dao,
+                            entryId = resolved,
+                            status = status,
+                            notes = notes,
+                            tsIso = nowIso,
+                            nowIso = nowIso,
+                            markDirty = true,
+                            nodeId = nodeId,
+                        )
                     advanceActiveDrawsLocked(resolved, status, nowIso, nodeId)
                 }
+                resolved to createdLogId
             }
         }
-        if (loggedId != null) {
+        if (logged != null) {
             notifyLocalMutation()
         }
-        return loggedId
+        return logged
     }
 
     suspend fun updateConsumptionLog(

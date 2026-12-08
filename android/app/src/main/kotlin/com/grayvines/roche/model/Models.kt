@@ -87,14 +87,42 @@ enum class InboxFilter(val label: String) {
     PAPERS("Papers"),
     VIDEOS("Videos"),
     PODCASTS("Podcasts"),
-    AUDIO("Audio"),
+    AUDIO(LABEL_AUDIO),
     STARRED("Starred"),
     ARCHIVED("Dismissed");
 
     companion object {
-        /** Filters shown in the Inbox strip (Starred lives on the dedicated Stars tab). */
+        /** Primary status tabs shown in the Inbox strip. */
+        val statusStripFilters: List<InboxFilter> = listOf(UNREAD, FINISHED, ARCHIVED, ALL)
+
+        /** Filters shown in the Inbox strip (Starred lives on the dedicated Starred tab). */
         val inboxStripFilters: List<InboxFilter> =
             listOf(UNREAD, FINISHED, ARCHIVED, ALL, ARTICLES, PAPERS, VIDEOS, PODCASTS, AUDIO)
+    }
+}
+
+@kotlinx.serialization.Serializable
+enum class InboxFormatFilter(val label: String) {
+    ALL("All"),
+    ARTICLES("Articles"),
+    PAPERS("Papers"),
+    VIDEOS("Videos"),
+    PODCASTS("Podcasts"),
+    AUDIO(LABEL_AUDIO);
+
+    companion object {
+        val chipFilters: List<InboxFormatFilter> =
+            listOf(ALL, ARTICLES, PAPERS, VIDEOS, PODCASTS, AUDIO)
+
+        fun fromLegacyInboxFilter(filter: InboxFilter): InboxFormatFilter? =
+            when (filter) {
+                InboxFilter.ARTICLES -> ARTICLES
+                InboxFilter.PAPERS -> PAPERS
+                InboxFilter.VIDEOS -> VIDEOS
+                InboxFilter.PODCASTS -> PODCASTS
+                InboxFilter.AUDIO -> AUDIO
+                else -> null
+            }
     }
 }
 
@@ -106,7 +134,7 @@ enum class AppTab(val label: String) {
     LISTS("Lists"),
     DIARY("Diary"),
     QUEUE("Queue"),
-    STARRED("Stars"),
+    STARRED("Starred"),
     INBOX("Inbox"),
     OFFLINE("Offline"),
     SETTINGS("Settings");
@@ -353,7 +381,7 @@ data class InboxEntry(
             when (contentType) {
                 ContentType.VIDEO -> duration ?: "Video"
                 ContentType.PDF -> duration ?: "PDF"
-                ContentType.AUDIO -> formatAudioDurationEstimate(duration) ?: "Audio"
+                ContentType.AUDIO -> formatAudioDurationEstimate(duration) ?: LABEL_AUDIO
                 ContentType.ARTICLE -> formatArticleReadEstimate(this)
             }
         }
@@ -395,4 +423,5 @@ internal const val IN_PROGRESS_MAX_PROGRESS = 0.98
 private const val COMPLETED_PROGRESS_THRESHOLD = IN_PROGRESS_MAX_PROGRESS
 private const val PERCENT_SCALE = 100
 private const val MAX_PARTIAL_PCT = 99
+private const val LABEL_AUDIO = "Audio"
 private val SHORT_DATE_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)

@@ -60,7 +60,7 @@
     background: var(--paper-deep);
     color: var(--ink);
     border: 1px solid var(--control-border);
-    border-left: 3px solid var(--tier-A);
+    border-left: 3px solid var(--status-success);
     border-radius: 3px;
     padding: 0.55rem 0.75rem;
     font-size: 0.86rem;
@@ -68,7 +68,7 @@
   }
 
   .roche-toast.is-error {
-    border-left-color: var(--accent);
+    border-left-color: var(--status-danger);
   }
 
   .roche-toast-msg {

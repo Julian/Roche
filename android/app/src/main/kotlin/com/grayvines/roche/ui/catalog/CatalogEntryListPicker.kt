@@ -98,7 +98,7 @@ private fun validateExistingListCollision(
             existing.collectionId == STARRED_COLLECTION_ID ||
             existing.collectionId == UP_NEXT_COLLECTION_ID ->
             "\"$trimmed\" is a reserved list name."
-        existing.hasGenerator -> "Cannot move or add into a Daily Draw list."
+        existing.hasGenerator -> "Cannot move or add into a Collection Draw list."
         isMove && existing.collectionId == sourceCollectionId -> "Entry is already in this list."
         !isMove && existing.collectionId in memberCollectionIds ->
             "Entry is already in \"${existing.title}\"."
@@ -191,6 +191,7 @@ private fun CatalogListPickerHeader(
         label = "← Back",
         selected = false,
         onClick = onBack,
+        role = Role.Button,
         modifier = Modifier.testTag("catalog_ctx_picker_back_btn"),
     )
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

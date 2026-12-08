@@ -36,8 +36,12 @@
 
   let detailsHref = $derived(
     isReader
-      ? `/reader/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
-      : `/entries/${encodeURIComponent(entry.id)}`,
+      ? returnTo
+        ? `/reader/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
+        : `/reader/${encodeURIComponent(entry.id)}`
+      : returnTo
+        ? `/entries/${encodeURIComponent(entry.id)}?return_to=${encodeURIComponent(returnTo)}`
+        : `/entries/${encodeURIComponent(entry.id)}`,
   );
   let isVideo = $derived(isVideoItem(entry));
   let externalVideoHref = $derived(videoExternalHref(entry));
@@ -228,8 +232,8 @@
   }
 
   .catalog-thumb {
-    width: 3rem;
-    height: 3rem;
+    width: 3.2rem;
+    height: 3.2rem;
     object-fit: cover;
     border-radius: 2px;
     border: 1px solid var(--rule);
@@ -237,8 +241,8 @@
   }
 
   .catalog-thumb-video {
-    width: 4.8rem;
-    height: 2.7rem;
+    width: 5rem;
+    height: 2.85rem;
   }
 
   .catalog-body {
@@ -264,16 +268,6 @@
   .catalog-title:hover {
     color: var(--accent);
     text-decoration: underline;
-  }
-
-  .item-byline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.25rem 0.65rem;
-    font-size: 0.8rem;
-    color: var(--ink-faint);
-    margin-top: 0.2rem;
   }
 
   .catalog-notes {

@@ -14,6 +14,7 @@
     consumptionStatusLabel,
     entryKindDefaultListSlug,
     entryKindLabel,
+    entryKindListTitle,
     formatAlbumTotalDuration,
     formatIsoDateInput,
     formatShortDate,
@@ -21,6 +22,8 @@
     normalizeUrlInput,
     parseCsvList,
     safeHttpHref,
+    safeLocalReturnTo,
+    statusBadgeClass,
     stripMathDelimiters,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
@@ -75,6 +78,28 @@
   let editQueryParam = $derived(router.route.query.get('edit') === '1' || router.route.query.get('edit') === 'true');
 
   let defaultListSlug = $derived(data ? entryKindDefaultListSlug(data.detail.entry.kind) : null);
+  let rawReturnTo = $derived(router.route.query.get('return_to'));
+  let safeReturnTo = $derived(rawReturnTo ? safeLocalReturnTo(rawReturnTo, '') : '');
+  let backHref = $derived(
+    safeReturnTo || (defaultListSlug ? `/lists/${encodeURIComponent(defaultListSlug)}` : '/lists'),
+  );
+  let backLabel = $derived.by(() => {
+    if (safeReturnTo) {
+      const pathOnly = safeReturnTo.split(/[?#]/, 1)[0] ?? '';
+      if (pathOnly === '/') return 'Home';
+      if (pathOnly === '/queue' || pathOnly.startsWith('/queue/')) return 'Queue';
+      if (pathOnly === '/diary' || pathOnly.startsWith('/diary/')) return 'Diary';
+      if (pathOnly === '/search' || pathOnly.startsWith('/search/')) return 'Search';
+      if (pathOnly === '/lists/starred' || pathOnly === '/starred') return 'Starred';
+      if (pathOnly === '/lists') return 'All Lists';
+      if (pathOnly.startsWith('/lists/')) return 'List';
+      if (pathOnly === '/boards' || pathOnly.startsWith('/boards/')) return 'Boards';
+      return 'Back';
+    }
+    if (defaultListSlug && data) return entryKindListTitle(data.detail.entry.kind);
+    return 'All Lists';
+  });
+  let isStarred = $derived(Boolean(data?.parent_lists.some((p) => p.slug === 'starred')));
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
   let totalAlbumMs = $derived(
     (data?.tracks ?? []).reduce((sum, t) => sum + (t.duration_ms ?? 0), 0),
@@ -228,6 +253,45 @@
     }
   }
 
+  async function handleStarToggle(): Promise<void> {
+    if (!data || busy) return;
+    const entryId = data.detail.entry.id;
+    const entryTitle = data.detail.entry.title;
+    const wasStarred = isStarred;
+    busy = true;
+    let toggled = false;
+    try {
+      if (wasStarred) {
+        await api.delete(`/api/v1/catalog/lists/starred/entries/${encodeURIComponent(entryId)}`);
+      } else {
+        await api.post('/api/v1/catalog/lists/starred/entries', { entry_id: entryId });
+      }
+      toggled = true;
+      await loadEntry(false);
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', {
+        isError: true,
+      });
+    } finally {
+      busy = false;
+    }
+    if (toggled) {
+      if (wasStarred) {
+        toast.show(`Removed '${entryTitle}' from Starred`, {
+          onUndo: async () => {
+            if (busy) return;
+            await api.post('/api/v1/catalog/lists/starred/entries', { entry_id: entryId });
+            if (!destroyed && id === entryId) {
+              await loadEntry(false);
+            }
+          },
+        });
+      } else {
+        toast.show(`Added '${entryTitle}' to Starred`);
+      }
+    }
+  }
+
   async function handleQueueToggle(): Promise<void> {
     if (!data || busy) return;
     busy = true;
@@ -341,14 +405,16 @@
     }
   }
 
-  async function handleRemoveFromList(listSlug: string): Promise<void> {
+  async function handleRemoveFromList(listSlug: string, listTitle: string): Promise<void> {
     if (!data || busy) return;
+    const entryId = data.detail.entry.id;
     busy = true;
+    let removed = false;
     try {
       await api.delete(
-        `/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/entries/${encodeURIComponent(data.detail.entry.id)}`,
+        `/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/entries/${encodeURIComponent(entryId)}`,
       );
-      toast.show('Removed from list');
+      removed = true;
       await loadEntry(false);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to remove from list.', {
@@ -356,6 +422,19 @@
       });
     } finally {
       busy = false;
+    }
+    if (removed) {
+      toast.show(`Removed from ${listTitle}`, {
+        onUndo: async () => {
+          if (busy) return;
+          await api.post(`/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/entries`, {
+            entry_id: entryId,
+          });
+          if (!destroyed && id === entryId) {
+            await loadEntry(false);
+          }
+        },
+      });
     }
   }
 
@@ -431,13 +510,7 @@
   <div class="layout-rail">
     <section class="entry-main" aria-label="Entry details">
       <div class="list-detail-crumb">
-        {#if defaultListSlug}
-          <a class="reader-back-link" href={`/lists/${encodeURIComponent(defaultListSlug)}`}>
-            ← {entryKindLabel(entry.kind)}s
-          </a>
-        {:else}
-          <a class="reader-back-link" href="/lists">← All Lists</a>
-        {/if}
+        <a class="reader-back-link" href={backHref}>← {backLabel}</a>
       </div>
 
       {#if enriching}
@@ -546,11 +619,21 @@
             <button
               type="button"
               class="btn btn-small btn-ghost"
+              class:is-starred={isStarred}
+              aria-pressed={isStarred}
+              disabled={busy}
+              onclick={handleStarToggle}
+            >
+              {isStarred ? '★ Starred' : '☆ Star'}
+            </button>
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
               class:is-in-queue={Boolean(data.want_queue_slug)}
               disabled={busy}
               onclick={handleQueueToggle}
             >
-              {data.want_queue_slug ? '✓ In Queue' : '+ Add to Queue'}
+              {data.want_queue_slug ? '✓ In Queue' : '+ Queue'}
             </button>
             {#if data.can_refresh}
               <button
@@ -578,7 +661,7 @@
                 <input id="edit-title" type="text" required bind:value={editTitle} />
               </div>
               <div class="field">
-                <label for="edit-kind">Kind</label>
+                <label for="edit-kind">Type</label>
                 <select id="edit-kind" bind:value={editKind}>
                   {#each ALL_SEARCHABLE_KINDS as k (k.value)}
                     <option value={k.value}>{k.label}</option>
@@ -798,7 +881,7 @@
               {@const draft = logDrafts[log.id]}
               <li class="log-hist-row">
                 <div class="flex-row flex-center">
-                  <span class="badge">{consumptionStatusLabel(log.status)}</span>
+                  <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
                   <span class="text-faint">{formatShortDate(log.ts)}</span>
                   <button
                     type="button"
@@ -879,7 +962,7 @@
                     type="button"
                     class="btn btn-small btn-ghost btn-danger-quiet"
                     aria-label={`Remove from ${pl.title}`}
-                    onclick={() => void handleRemoveFromList(pl.slug)}
+                    onclick={() => void handleRemoveFromList(pl.slug, pl.title)}
                   >
                     ×
                   </button>

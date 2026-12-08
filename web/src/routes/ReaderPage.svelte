@@ -327,7 +327,7 @@
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
-        target?.closest('input, textarea, select, dialog[open]')
+        target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
       ) {
         return;
       }
@@ -428,8 +428,17 @@
         await addItemToQueue(data.detail.id, data.detail);
         toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
       } else {
-        await removeItemFromQueue(data.detail.id, data.detail);
-        toast.show('Removed from Queue');
+        const snapId = data.detail.id;
+        const snapDetail = data.detail;
+        await removeItemFromQueue(snapId, snapDetail);
+        toast.show('Removed from Queue', {
+          onUndo: async () => {
+            await addItemToQueue(snapId, snapDetail);
+            if (data && data.detail.id === snapId) {
+              data = { ...data, detail: { ...data.detail, in_want_to_read: true } };
+            }
+          },
+        });
       }
     } catch (err) {
       data = { ...data, detail: { ...data.detail, in_want_to_read: prev } };
@@ -492,9 +501,18 @@
         data = { ...data, detail: updated, triage_state: 'new' };
         toast.show('Put back to Inbox');
       } else {
-        await api.post(`/api/v1/items/${encodeURIComponent(data.detail.id)}/dismiss`);
-        toast.show('Dismissed');
-        router.navigate(returnTo);
+        const snapId = data.detail.id;
+        const snapReturnTo = returnTo;
+        await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/dismiss`);
+        router.navigate(snapReturnTo);
+        toast.show('Dismissed', {
+          onUndo: async () => {
+            await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/mark-new`);
+            router.navigate(
+              `/reader/${encodeURIComponent(snapId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
+            );
+          },
+        });
       }
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update item.', { isError: true });
@@ -1219,7 +1237,7 @@
   }
 
   .reader-star-btn.is-starred {
-    color: var(--accent);
+    color: var(--star-color);
   }
 
   .reader-header h2 {
@@ -1564,7 +1582,7 @@
   }
 
   .rail-icon-btn.is-starred {
-    color: var(--accent);
+    color: var(--star-color);
   }
 
   .reader-rail-link {

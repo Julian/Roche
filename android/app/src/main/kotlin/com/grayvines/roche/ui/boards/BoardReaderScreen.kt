@@ -105,6 +105,7 @@ private data class BoardReaderCallbacks(
     val onZoomImage: (ImageBitmap, ArticleBlock.ImageBlock) -> Unit,
     val onAutoFinish: () -> Unit,
     val onMarkFinished: () -> Unit,
+    val onFinishAndRank: () -> Unit,
     val onUnfinish: () -> Unit,
     val onToggleQueue: () -> Unit,
     val onToggleStar: () -> Unit,
@@ -245,6 +246,9 @@ private fun buildBoardReaderCallbacks(
         onMarkFinished = {
             dispatchBoardReaderPromote(bundle, item, BoardPromoteKind.FINISH, onAction)
         },
+        onFinishAndRank = {
+            dispatchBoardReaderPromote(bundle, item, BoardPromoteKind.FINISH_AND_RANK, onAction)
+        },
         onUnfinish = {
             val linkedId = item?.linkedEntryId ?: bundle.content?.linkedEntryId
             if (linkedId != null) {
@@ -278,6 +282,7 @@ private fun buildBoardReaderCallbacks(
 private enum class BoardPromoteKind {
     AUTO_FINISH,
     FINISH,
+    FINISH_AND_RANK,
     QUEUE,
     STAR,
     DISMISS,
@@ -293,21 +298,11 @@ private fun dispatchBoardReaderPromote(
     val action =
         when (kind) {
             BoardPromoteKind.AUTO_FINISH ->
-                MainAction.FinishBoardItem(
-                    boardId = bundle.boardId,
-                    externalId = bundle.externalId,
-                    item = target,
-                    extractedHtml = bundle.htmlBody,
-                    silent = true,
-                )
+                buildBoardFinishAction(bundle, target, silent = true, rankImmediately = false)
             BoardPromoteKind.FINISH ->
-                MainAction.FinishBoardItem(
-                    boardId = bundle.boardId,
-                    externalId = bundle.externalId,
-                    item = target,
-                    extractedHtml = bundle.htmlBody,
-                    silent = false,
-                )
+                buildBoardFinishAction(bundle, target, silent = false, rankImmediately = false)
+            BoardPromoteKind.FINISH_AND_RANK ->
+                buildBoardFinishAction(bundle, target, silent = false, rankImmediately = true)
             BoardPromoteKind.QUEUE ->
                 MainAction.ToggleBoardItemQueue(
                     bundle.boardId,
@@ -341,6 +336,21 @@ private fun dispatchBoardReaderPromote(
         }
     onAction(action)
 }
+
+private fun buildBoardFinishAction(
+    bundle: BoardReaderBundle,
+    target: BoardItemView,
+    silent: Boolean,
+    rankImmediately: Boolean,
+): MainAction.FinishBoardItem =
+    MainAction.FinishBoardItem(
+        boardId = bundle.boardId,
+        externalId = bundle.externalId,
+        item = target,
+        extractedHtml = bundle.htmlBody,
+        silent = silent,
+        rankImmediately = rankImmediately,
+    )
 
 @Composable
 private fun BoardReaderScaffold(
@@ -1029,7 +1039,19 @@ private fun BoardReaderPromotionButtons(
                 onClick = callbacks.onMarkFinished,
                 modifier = Modifier.testTag("board_reader_finish_btn"),
             )
+            HeaderActionButton(
+                label = "Finish & Rank",
+                style = RocheButtonStyle.SECONDARY,
+                onClick = callbacks.onFinishAndRank,
+                modifier = Modifier.testTag("board_reader_finish_rank_btn"),
+            )
         } else if (item.linkedEntryId != null) {
+            HeaderActionButton(
+                label = "Rank",
+                style = RocheButtonStyle.PRIMARY,
+                onClick = callbacks.onFinishAndRank,
+                modifier = Modifier.testTag("board_reader_rank_btn"),
+            )
             HeaderActionButton(
                 label = "Undo Finished",
                 onClick = callbacks.onUnfinish,

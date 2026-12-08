@@ -70,7 +70,6 @@
   async function handleSkip(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     if (!drawn || busy) return;
-    if (!window.confirm(`Skip '${drawn.title}' and draw the next work?`)) return;
     busy = true;
     try {
       await api.post(`/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/generator/abandon`, {

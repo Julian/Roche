@@ -316,7 +316,7 @@ class CatalogEntryContextSheetTest {
             CatalogEntryContextTarget(
                 entry = article,
                 sourceCollectionId = STARRED_COLLECTION_ID,
-                sourceCollectionTitle = "Stars",
+                sourceCollectionTitle = "Starred",
                 canModifySourceList = false,
                 canRankInSourceList = true,
             )
@@ -343,7 +343,7 @@ class CatalogEntryContextSheetTest {
         composeRule.onNodeWithTag("catalog_ctx_move_to_list_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("catalog_ctx_share_btn").performScrollTo().assertExists()
         composeRule.onNodeWithTag("catalog_ctx_open_wiki_btn").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Remove from Stars").performScrollTo().performClick()
+        composeRule.onNodeWithText("Remove from Starred").performScrollTo().performClick()
         assertTrue(MainAction.ToggleCatalogStar("art-1") in actions)
     }
 

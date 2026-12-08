@@ -14,6 +14,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.boards.BoardPaginationState
@@ -48,6 +49,7 @@ private data class ShellSettingsKey(
 
 private data class ShellTransientKey(
     val activeFilter: InboxFilter,
+    val activeFormatFilter: InboxFormatFilter,
     val selectedCatalogCollectionId: String?,
     val selectedWantCollectionId: String?,
     val isSyncing: Boolean,
@@ -181,6 +183,7 @@ private fun buildShellSettingsKey(settings: Settings): ShellSettingsKey =
 private fun TransientUiState.toShellKey(): ShellTransientKey =
     ShellTransientKey(
         activeFilter = activeFilter,
+        activeFormatFilter = activeFormatFilter,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         isSyncing = isSyncing,
@@ -211,6 +214,7 @@ private fun buildShellUiStateSnapshot(
     return ShellUiState(
         activeTab = nav.activeTab,
         activeFilter = local.activeFilter,
+        activeFormatFilter = local.activeFormatFilter,
         selectedTag = nav.selectedTag,
         selectedFeedId = nav.selectedFeedId,
         scopeOriginTab = nav.scopeOriginTab,
@@ -335,6 +339,7 @@ internal fun buildInboxStateFlow(
             InboxUiState(
                 isInitialLoading = false,
                 activeFilter = core.activeFilter,
+                activeFormatFilter = core.activeFormatFilter,
                 selectedTag = nav.selectedTag,
                 selectedFeedId = nav.selectedFeedId,
                 scopeOriginTab = nav.scopeOriginTab,
@@ -364,6 +369,7 @@ internal fun buildInboxStateFlow(
             InboxUiState(
                 isInitialLoading = true,
                 activeFilter = initLocal.activeFilter,
+                activeFormatFilter = initLocal.activeFormatFilter,
                 selectedTag = initNav.selectedTag,
                 selectedFeedId = initNav.selectedFeedId,
                 scopeOriginTab = initNav.scopeOriginTab,

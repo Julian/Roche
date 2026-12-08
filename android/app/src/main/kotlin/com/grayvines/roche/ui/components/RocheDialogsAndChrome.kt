@@ -1,6 +1,9 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -8,6 +11,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.model.EntryKind
@@ -49,6 +53,46 @@ internal fun RocheAlertDialog(
         text = text,
         confirmButton = confirmButton,
         dismissButton = dismissButton,
+    )
+}
+
+@Composable
+internal fun RocheDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        containerColor = colors.surfaceElevated,
+        modifier = modifier,
+        content = content,
+    )
+}
+
+@Composable
+internal fun RocheSelectMenuItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = TextUnit.Unspecified,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = if (selected) "✓ $label" else label,
+                color = if (selected) colors.accentBlue else colors.textPrimary,
+                fontSize = fontSize,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            )
+        },
+        onClick = onClick,
+        modifier = modifier,
     )
 }
 

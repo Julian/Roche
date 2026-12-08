@@ -55,6 +55,7 @@ import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalCastHeaderController
+import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
@@ -437,7 +438,8 @@ private fun InboxAndHomeSettingsContent(
     Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
         SettingToggleRow(
             title = "Swipe-Left to Dismiss",
-            subtitle = "Swipe rows in Inbox alongside the dismiss icon",
+            subtitle =
+                "Swipe rows left to dismiss in Inbox, Boards, and Search (replaces inline dismiss button on compact screens)",
             checked = state.settings.swipeToArchive,
             onCheckedChange = { onAction(MainAction.SetSwipeToArchive(it)) },
         )
@@ -449,7 +451,7 @@ private fun InboxAndHomeSettingsContent(
     ) {
         SettingToggleRow(
             title = "Active List Draws on Home",
-            subtitle = "Show random daily draws from generator-enabled lists on Home.",
+            subtitle = "Show active collection draws from generator-enabled lists on Home.",
             checked = state.settings.showCollectionDrawsOnHome,
             onCheckedChange = { onAction(MainAction.SetShowCollectionDrawsOnHome(it)) },
             modifier = Modifier.testTag("collection_draws_home_toggle"),
@@ -648,16 +650,25 @@ private fun PodcastPlaybackSettingsContent(
     val colors = LocalRocheColors.current
     val currentSpeed = state.settings.defaultPlaybackSpeed
     val speedLabel = formatPlaybackSpeedLabel(currentSpeed)
-    SegmentedSettingBlock(title = "Default Playback Speed", currentLabel = speedLabel) {
-        SETTINGS_SPEED_PRESETS.forEach { preset ->
-            SegmentedOptionButton(
-                label = formatPlaybackSpeedLabel(preset),
-                selected = kotlin.math.abs(currentSpeed - preset) < 0.01f,
-                onClick = {
-                    onAction(MainAction.SetPlaybackSpeed(preset, applyToCurrentPodcast = false))
-                },
-            )
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "Default Playback Speed", color = colors.textPrimary, fontSize = 14.sp)
+            Text(text = speedLabel, color = colors.textMuted, fontSize = 11.5.sp)
         }
+        PodcastSpeedStrip(
+            selectedSpeed = currentSpeed,
+            onSelectSpeed = { preset ->
+                onAction(MainAction.SetPlaybackSpeed(preset, applyToCurrentPodcast = false))
+            },
+            chipTestTagPrefix = "settings_speed_preset_",
+        )
     }
     HorizontalDivider(color = colors.border, thickness = 1.dp)
     Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -680,8 +691,6 @@ private fun PodcastPlaybackSettingsContent(
         )
     }
 }
-
-private val SETTINGS_SPEED_PRESETS: List<Float> = listOf(1.0f, 1.25f, 1.5f, 2.0f)
 
 @Composable
 internal fun HomeDrawsStatusLines(state: MainUiState) {

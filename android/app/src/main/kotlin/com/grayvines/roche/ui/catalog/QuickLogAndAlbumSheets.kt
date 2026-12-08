@@ -276,7 +276,7 @@ private fun QuickLogSheetBody(
         val submitLabel =
             when {
                 addToListOnly -> formatAddToListLabel(targetCollectionTitle)
-                addToWant -> "Add to Want"
+                addToWant -> "Add to Queue"
                 else -> "Save Log"
             }
         SheetActionFooter(
@@ -337,8 +337,8 @@ private fun QuickLogSelectorsSection(
         when {
             addToListOnly -> formatAddToListLabel(targetCollectionTitle)
             addToWant && !targetCollectionTitle.isNullOrBlank() ->
-                "Want & Add to $targetCollectionTitle"
-            addToWant -> "Add to Want Queue"
+                "Queue & Add to $targetCollectionTitle"
+            addToWant -> "Add to Queue"
             !targetCollectionTitle.isNullOrBlank() -> "Log & Add to $targetCollectionTitle"
             else -> "Log to Diary"
         }
@@ -402,7 +402,7 @@ private fun QuickLogModeChipsRow(
                 onClick = { onSelectMode(false, false) },
             )
             QuickLogModeSegment(
-                label = "Want & Add",
+                label = "Queue & Add",
                 selected = !addToListOnly && addToWant,
                 onClick = { onSelectMode(false, true) },
             )
@@ -413,7 +413,7 @@ private fun QuickLogModeChipsRow(
                 onClick = { onSelectMode(false, false) },
             )
             QuickLogModeSegment(
-                label = "Want Queue",
+                label = "Queue",
                 selected = addToWant,
                 onClick = { onSelectMode(false, true) },
             )

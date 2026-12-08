@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +64,8 @@ import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.FilterChipPill
+import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
@@ -237,6 +238,7 @@ private fun CatalogDetailBackChip(
         label = label,
         selected = false,
         onClick = onBack,
+        role = Role.Button,
         modifier = Modifier.testTag("catalog_detail_back_btn"),
     )
 }
@@ -402,10 +404,9 @@ private fun AddToManualListChip(
             onClick = { expanded = true },
             modifier = Modifier.testTag("catalog_detail_add_list_btn"),
         )
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = colors.surfaceElevated,
         ) {
             lists.forEach { list ->
                 DropdownMenuItem(
@@ -627,12 +628,34 @@ private fun CatalogListLinkButton(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
-        Text(
-            text = "#${appearance.rank}",
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (appearance.tier != null) {
+                TierBadgePill(tier = appearance.tier)
+                appearance.scoreOutOfTen?.let { score ->
+                    Text(
+                        text = String.format(Locale.US, "%.1f", score),
+                        color = colors.textSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier =
+                            Modifier.testTag(
+                                "catalog_detail_list_score_${appearance.collectionId}"
+                            ),
+                    )
+                }
+            }
+            Text(
+                text = "#${appearance.rank}",
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+            )
+        }
     }
 }
 
@@ -824,7 +847,7 @@ private fun CatalogDiaryHistoryHeader(
                 onClick = onEdit,
                 modifier = Modifier.testTag("catalog_diary_edit_${log.id}"),
             ) {
-                Text(text = "⋯", color = colors.textMuted, fontSize = 15.sp)
+                MoreDotsIcon(tint = colors.textMuted, size = 15.dp)
             }
         }
     }

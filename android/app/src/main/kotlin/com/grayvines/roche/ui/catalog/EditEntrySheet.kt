@@ -405,11 +405,11 @@ private fun parseOptionalEditYear(raw: String): Int? {
     return yr
 }
 
-private fun parseOptionalEditUrl(raw: String): String? {
+internal fun parseOptionalEditUrl(raw: String): String? {
     val clean = raw.trim()
     if (clean.isEmpty()) return null
     require(isHttpOrHttpsUrl(clean) || isLocalPdfUrl(clean)) {
-        "URL must start with http://, https://, or local-pdf://"
+        "URL must start with http://, https://, or localpdf://"
     }
     return clean
 }

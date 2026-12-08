@@ -538,7 +538,7 @@ private fun CollectionDrawFooterRow(
                 modifier = Modifier.testTag("collection_draw_rank_btn"),
             )
             CollectionDrawProgressMeter(
-                leadingLabel = "Daily Draw",
+                leadingLabel = "Collection Draw",
                 progressLabel = progressLabel,
                 progressFraction = progressFraction,
                 modifier = Modifier.weight(1f),
@@ -633,7 +633,7 @@ private fun CompactRankButton(
                     .padding(horizontal = 13.dp, vertical = 6.dp),
         ) {
             Text(
-                text = "Rank",
+                text = "Finish & Rank",
                 color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,

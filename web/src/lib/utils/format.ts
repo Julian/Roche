@@ -57,78 +57,104 @@ export function formatAlbumTotalDuration(totalMs: number): string | null {
   return `${Math.max(1, totalMin)} min`;
 }
 
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Parses an ISO date or timestamp for local-timezone display.
+ * Date-only strings (`YYYY-MM-DD`) are interpreted as local midnight so calendar dates
+ * never shift backward by a day in negative UTC offsets.
+ */
+export function parseDisplayDate(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const dateOnly = trimmed.match(DATE_ONLY_RE);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const local = new Date(year, month - 1, day);
+    if (
+      local.getFullYear() !== year ||
+      local.getMonth() !== month - 1 ||
+      local.getDate() !== day
+    ) {
+      return null;
+    }
+    return local;
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function formatShortDate(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+  const d = parseDisplayDate(iso);
+  if (!d) return '';
   return d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-    timeZone: 'UTC',
   });
 }
 
 export function formatMonthDay(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+  const d = parseDisplayDate(iso);
+  if (!d) return '';
   return d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
-    timeZone: 'UTC',
   });
 }
 
 export function formatMonthYear(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Undated';
+  const d = parseDisplayDate(iso);
+  if (!d) return 'Undated';
   return d.toLocaleDateString('en-US', {
     month: 'long',
     year: 'numeric',
-    timeZone: 'UTC',
   });
 }
 
 export function formatIsoDateInput(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const match = iso.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match?.[1] ?? '';
+  const d = parseDisplayDate(iso);
+  if (!d) return '';
+  const y = String(d.getFullYear()).padStart(4, '0');
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 export function formatDayGroupHeading(iso: string | null | undefined, now = new Date()): string {
-  if (!iso) return 'Earlier';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Earlier';
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const itemUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const diffDays = Math.round((todayUtc - itemUtc) / 86_400_000);
+  const d = parseDisplayDate(iso);
+  if (!d) return 'Earlier';
+  const todayLocal = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const itemLocal = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((todayLocal - itemLocal) / 86_400_000);
   const full = d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-    timeZone: 'UTC',
   });
   if (diffDays === 0) {
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `Today · ${short}`;
   }
   if (diffDays === 1) {
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `Yesterday · ${short}`;
   }
   if (diffDays > 1 && diffDays < 7) {
-    const wd = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const wd = d.toLocaleDateString('en-US', { weekday: 'long' });
+    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `${wd} · ${short}`;
   }
   return full;
 }
 
 export function formatRelativeAge(iso: string | null | undefined, now = Date.now()): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return '';
+  const d = parseDisplayDate(iso);
+  if (!d) return '';
+  const ts = d.getTime();
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 60) return 'just now';
   const mins = Math.floor(diffSec / 60);
@@ -253,7 +279,7 @@ export function entryKindLabel(kind: EntryKind): string {
     case 'article':
       return 'Article';
     case 'podcast_episode':
-      return 'Podcast';
+      return 'Podcast Episode';
     case 'video':
       return 'Video';
     case 'paper':
@@ -280,6 +306,41 @@ export function entryKindLabel(kind: EntryKind): string {
       return 'Game';
     case 'collection':
       return 'List';
+  }
+}
+
+export function entryKindListTitle(kind: EntryKind): string {
+  switch (kind) {
+    case 'movie':
+      return 'Movies';
+    case 'tv':
+      return 'TV';
+    case 'album':
+      return 'Albums';
+    case 'artist':
+      return 'Artists';
+    case 'song':
+      return 'Songs';
+    case 'book':
+      return 'Books';
+    case 'podcast':
+      return 'Podcast Shows';
+    case 'podcast_episode':
+      return 'Podcast Episodes';
+    case 'game':
+      return 'Games';
+    case 'article':
+      return 'Articles';
+    case 'paper':
+      return 'Papers';
+    case 'video':
+      return 'Videos';
+    case 'channel':
+      return 'Channels';
+    case 'publication':
+      return 'Publications';
+    case 'collection':
+      return 'Lists';
   }
 }
 
@@ -323,7 +384,7 @@ export function contentTypeBadge(
   hasAudio: boolean,
   entryKind?: EntryKind | null,
 ): string | null {
-  if (entryKind === 'podcast_episode') return 'Podcast';
+  if (entryKind === 'podcast_episode') return 'Podcast Episode';
   if (contentType === 'video') return 'Video';
   if (contentType === 'paper') return 'Paper';
   if (contentType === 'pdf') return 'PDF';
@@ -339,6 +400,21 @@ export function consumptionStatusLabel(status: ConsumptionStatus): string {
       return 'Started';
     case 'abandoned':
       return 'Skipped';
+  }
+}
+
+export function statusBadgeClass(status: ConsumptionStatus | string): string {
+  switch (status) {
+    case 'consumed':
+    case 'finished':
+      return 'badge-finished';
+    case 'started':
+      return 'badge-started';
+    case 'abandoned':
+    case 'skipped':
+      return 'badge-dismissed';
+    default:
+      return '';
   }
 }
 
@@ -400,22 +476,22 @@ export function safeLocalReturnTo(candidate: string | null | undefined, fallback
 }
 
 export const LOGGABLE_KINDS: Array<{ value: EntryKind; label: string }> = [
-  { value: 'album', label: 'Album' },
-  { value: 'book', label: 'Book' },
-  { value: 'movie', label: 'Movie' },
-  { value: 'tv', label: 'TV Series' },
-  { value: 'game', label: 'Game' },
-  { value: 'song', label: 'Song' },
-  { value: 'article', label: 'Article' },
-  { value: 'paper', label: 'Paper' },
-  { value: 'podcast_episode', label: 'Podcast Episode' },
-  { value: 'video', label: 'Video' },
+  { value: 'album', label: entryKindLabel('album') },
+  { value: 'book', label: entryKindLabel('book') },
+  { value: 'movie', label: entryKindLabel('movie') },
+  { value: 'tv', label: entryKindLabel('tv') },
+  { value: 'game', label: entryKindLabel('game') },
+  { value: 'song', label: entryKindLabel('song') },
+  { value: 'article', label: entryKindLabel('article') },
+  { value: 'paper', label: entryKindLabel('paper') },
+  { value: 'podcast_episode', label: entryKindLabel('podcast_episode') },
+  { value: 'video', label: entryKindLabel('video') },
 ];
 
 export const ALL_SEARCHABLE_KINDS: Array<{ value: EntryKind; label: string }> = [
   ...LOGGABLE_KINDS,
-  { value: 'artist', label: 'Artist' },
-  { value: 'podcast', label: 'Podcast Show' },
-  { value: 'publication', label: 'Publication' },
-  { value: 'channel', label: 'Channel' },
+  { value: 'artist', label: entryKindLabel('artist') },
+  { value: 'podcast', label: entryKindLabel('podcast') },
+  { value: 'publication', label: entryKindLabel('publication') },
+  { value: 'channel', label: entryKindLabel('channel') },
 ];

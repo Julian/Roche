@@ -422,7 +422,7 @@ class CatalogEntryContextAndMoveTest {
                 viewModel.uiState.first {
                     it.catalogEntryContextTarget == null && it.entryById[pdfId]?.isFavorite == false
                 }
-            assertEquals("Removed from Stars", unstarred.statusBanner)
+            assertEquals("Removed from Starred", unstarred.undoEvent?.message)
             assertNull(
                 dao.getTombstone(
                     TOMBSTONE_ENTITY_COLLECTION_ENTRY,
@@ -433,7 +433,7 @@ class CatalogEntryContextAndMoveTest {
             // Re-starring clears any stale optimisticFavorites entry cleanly.
             viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
             val restarred = viewModel.uiState.first { it.entryById[pdfId]?.isFavorite == true }
-            assertEquals("Added to Stars", restarred.statusBanner)
+            assertEquals("Added to Starred", restarred.statusBanner)
         }
 
     @Test

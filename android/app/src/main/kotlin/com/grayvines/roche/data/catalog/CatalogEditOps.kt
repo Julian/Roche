@@ -117,7 +117,7 @@ private fun resolveEditedUrl(existingUrl: String?, patchUrl: String?, clearUrl: 
     val clean = patchUrl.trim()
     if (clean.isEmpty()) return null
     require(isHttpOrHttpsUrl(clean) || isLocalPdfUrl(clean)) {
-        "URL must start with http://, https://, or local-pdf://"
+        "URL must start with http://, https://, or localpdf://"
     }
     return clean
 }

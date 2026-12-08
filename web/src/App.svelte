@@ -41,6 +41,12 @@
   }
 
   $effect(() => {
+    if (auth.initialized && auth.authenticated && router.route.name === 'not_found') {
+      router.setTitle('Not Found');
+    }
+  });
+
+  $effect(() => {
     if (typeof document === 'undefined') return;
     const hasAudioBar = player.hasActiveTrack;
     const hasTvBar = auth.authenticated && smartTube.hasActivePlayback;
@@ -123,6 +129,7 @@
       } else if (e.key === '/' && !isRank) {
         e.preventDefault();
         const searchEl =
+          document.getElementById('page-search-input') ??
           document.getElementById('roche-inbox-search') ??
           document.getElementById('roche-board-search') ??
           document.getElementById('queue-filter-input') ??

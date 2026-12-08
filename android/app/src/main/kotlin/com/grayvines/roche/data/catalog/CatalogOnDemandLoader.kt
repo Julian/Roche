@@ -386,6 +386,7 @@ private suspend fun resolveSmallListSettlement(
         rank = match.rank,
         totalCount = rankedList.size,
         tier = match.tier,
+        scoreOutOfTen = match.scoreOutOfTen,
         subtitle = match.entry.subtitleLine,
         thumbnailUrl = match.entry.thumbnailUrl,
         neighbors = neighbors,
@@ -556,6 +557,7 @@ private suspend fun resolveAppearanceForSpec(
         totalCount = settlement.totalCount,
         tier = settlement.tier,
         isDynamic = spec.isDynamic,
+        scoreOutOfTen = settlement.scoreOutOfTen.takeIf { settlement.tier != null },
     )
 }
 

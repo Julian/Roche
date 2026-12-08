@@ -593,7 +593,7 @@ private fun resolveRemoveFromSourceLabel(
     when {
         presentation.canModifySourceList ->
             "Remove from ${presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "List"}"
-        sourceId == STARRED_COLLECTION_ID && presentation.isStarred -> "Remove from Stars"
+        sourceId == STARRED_COLLECTION_ID && presentation.isStarred -> "Remove from Starred"
         else -> null
     }
 

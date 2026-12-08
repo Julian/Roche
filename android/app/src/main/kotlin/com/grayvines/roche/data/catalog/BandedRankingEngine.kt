@@ -425,6 +425,7 @@ internal class BandedRankingEngine(
             rank = placement.ranked.rank,
             totalCount = ctx.totalCount,
             tier = placement.ranked.tier,
+            scoreOutOfTen = placement.ranked.scoreOutOfTen,
             subtitle = entry.subtitleLine,
             thumbnailUrl = entry.thumbnailUrl,
             neighbors = placement.neighbors,

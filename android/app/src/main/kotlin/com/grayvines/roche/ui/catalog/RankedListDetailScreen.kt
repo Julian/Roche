@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -37,7 +36,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,8 +50,10 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
@@ -63,10 +63,12 @@ import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
+import com.grayvines.roche.ui.components.resolveTierColor
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import java.util.Locale
 import kotlin.math.sqrt
 
 @Composable
@@ -135,6 +137,8 @@ internal fun ListDetailHeaderActions(
     list: CatalogListSummary,
     canRank: Boolean,
     canEditManualList: Boolean,
+    onRenameList: () -> Unit = {},
+    onDeleteList: () -> Unit = {},
     onAction: (MainAction) -> Unit,
 ) {
     Row(
@@ -151,7 +155,12 @@ internal fun ListDetailHeaderActions(
             )
         }
         if (canEditManualList && list.collectionId != STARRED_COLLECTION_ID) {
-            ManualListOverflowMenu(list = list, onAction = onAction)
+            ManualListOverflowMenu(
+                list = list,
+                onRenameList = onRenameList,
+                onDeleteList = onDeleteList,
+                onAction = onAction,
+            )
         }
     }
 }
@@ -159,11 +168,14 @@ internal fun ListDetailHeaderActions(
 @Composable
 private fun ManualListOverflowMenu(
     list: CatalogListSummary,
+    onRenameList: () -> Unit,
+    onDeleteList: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(list.collectionId) { mutableStateOf(false) }
-    val drawLabel = if (list.generatorEnabled) "Pause Daily Draw" else "Enable Daily Draw"
+    val drawLabel = if (list.generatorEnabled) "Pause Collection Draw" else "Enable Collection Draw"
+    val canRenameOrDelete = isManualMutableUserList(list)
     Box {
         RocheIconActionButton(
             contentDescription = "List options",
@@ -171,46 +183,80 @@ private fun ManualListOverflowMenu(
             onClick = { menuExpanded = true },
             modifier = Modifier.testTag("companion_list_more_btn"),
         ) {
-            Text(
-                text = "⋯",
-                color = colors.textSecondary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
-            containerColor = colors.surfaceElevated,
         ) {
-            DropdownMenuItem(
-                text = { Text(text = drawLabel, color = colors.textPrimary) },
-                onClick = {
-                    menuExpanded = false
-                    onAction(
-                        MainAction.SetCollectionGeneratorEnabled(
-                            collectionIdOrSlug = list.collectionId,
-                            enabled = !list.generatorEnabled,
-                        )
-                    )
-                },
-                modifier = Modifier.testTag("companion_toggle_draw_btn"),
-            )
-            DropdownMenuItem(
-                text = { Text("+ Log & Add Entry", color = colors.accentBlue) },
-                onClick = {
-                    menuExpanded = false
-                    onAction(
-                        MainAction.OpenQuickLogSheet(
-                            defaultToWant = false,
-                            targetCollectionId = list.collectionId,
-                            targetCollectionTitle = list.title,
-                            prefillKind = EntryKind.inferForCollection(list),
-                        )
-                    )
-                },
+            ManualListOverflowItems(
+                list = list,
+                drawLabel = drawLabel,
+                canRenameOrDelete = canRenameOrDelete,
+                onDismiss = { menuExpanded = false },
+                onRenameList = onRenameList,
+                onDeleteList = onDeleteList,
+                onAction = onAction,
             )
         }
+    }
+}
+
+@Composable
+private fun ManualListOverflowItems(
+    list: CatalogListSummary,
+    drawLabel: String,
+    canRenameOrDelete: Boolean,
+    onDismiss: () -> Unit,
+    onRenameList: () -> Unit,
+    onDeleteList: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenuItem(
+        text = { Text(text = drawLabel, color = colors.textPrimary) },
+        onClick = {
+            onDismiss()
+            onAction(
+                MainAction.SetCollectionGeneratorEnabled(
+                    collectionIdOrSlug = list.collectionId,
+                    enabled = !list.generatorEnabled,
+                )
+            )
+        },
+        modifier = Modifier.testTag("companion_toggle_draw_btn"),
+    )
+    DropdownMenuItem(
+        text = { Text("+ Log & Add Entry", color = colors.accentBlue) },
+        onClick = {
+            onDismiss()
+            onAction(
+                MainAction.OpenQuickLogSheet(
+                    defaultToWant = false,
+                    targetCollectionId = list.collectionId,
+                    targetCollectionTitle = list.title,
+                    prefillKind = EntryKind.inferForCollection(list),
+                )
+            )
+        },
+    )
+    if (canRenameOrDelete) {
+        DropdownMenuItem(
+            text = { Text("Rename list", color = colors.textPrimary) },
+            onClick = {
+                onDismiss()
+                onRenameList()
+            },
+            modifier = Modifier.testTag("companion_rename_list_btn"),
+        )
+        DropdownMenuItem(
+            text = { Text("Delete list", color = colors.accentIndianRed) },
+            onClick = {
+                onDismiss()
+                onDeleteList()
+            },
+            modifier = Modifier.testTag("companion_delete_list_btn"),
+        )
     }
 }
 
@@ -307,17 +353,26 @@ private fun RankedDetailBody(
     if (collectionState.entries.isEmpty() && activeDraw == null) {
         if (collectionState.isLoaded || activeList.entryCount == 0) {
             if (collectionState.selectedTier != null || collectionState.selectedKind != null) {
-                val colors = LocalRocheColors.current
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No entries in ${activeList.title} match this filter.",
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                    )
-                }
+                RocheEmptyStateCard(
+                    title = "No matching entries",
+                    body = "No entries in ${activeList.title} match the active filters.",
+                    ctaLabel = "Clear filters",
+                    onCta = {
+                        onAction(
+                            MainAction.SetCatalogCollectionTierFilter(
+                                activeList.collectionId,
+                                null,
+                            )
+                        )
+                        onAction(
+                            MainAction.SetCatalogCollectionKindFilter(
+                                activeList.collectionId,
+                                null,
+                            )
+                        )
+                    },
+                    scrollable = true,
+                )
             } else {
                 RankedDetailEmptyCard(activeList, canEditManualList, onAction)
             }
@@ -331,7 +386,7 @@ private fun RankedDetailBody(
             canRankInList = canRankInList,
             collectionState = collectionState,
             readableIds = readableIds,
-            isWide = maxWidth >= LISTS_WIDE_BREAKPOINT,
+            isWide = maxWidth >= SCORE_MARK_WIDE_BREAKPOINT,
             listState = listState,
             onAction = onAction,
             onOpenCollectionDraw = onOpenCollectionDraw,
@@ -539,6 +594,14 @@ private fun RankedEntryTableRow(
         onClick = onOpen ?: onOpenContextSheet,
         onLongClick = onOpenContextSheet,
         onLongClickLabel = "More entry actions",
+        contentPadding =
+            PaddingValues(
+                start = 12.dp,
+                end = if (onRemoveFromList != null) 4.dp else 12.dp,
+                top = 9.dp,
+                bottom = 9.dp,
+            ),
+        horizontalSpacing = 8.dp,
         metaSpacing = 1.dp,
         modifier = Modifier.testTag("ranked_entry_row_${item.entry.id}"),
         leadingContent = {
@@ -568,11 +631,30 @@ private fun RankedEntryTrailingCluster(
     onRemoveFromList: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    if (showQualityMeta && isWide) {
-        RankedScoreMark(scoreOutOfTen = item.scoreOutOfTen, variance = item.variance)
-    }
-    if (showQualityMeta && item.tier != null) {
-        TierBadgePill(tier = item.tier)
+    val tier = item.tier
+    if (showQualityMeta && tier != null) {
+        if (isWide) {
+            RankedScoreMark(
+                scoreOutOfTen = item.scoreOutOfTen,
+                variance = item.variance,
+                tier = tier,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = String.format(Locale.US, "%.1f", item.scoreOutOfTen),
+                color = colors.textSecondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("ranked_entry_score_${item.entry.id}"),
+            )
+            TierBadgePill(tier = tier)
+        }
     }
     if (onRemoveFromList != null) {
         RocheIconActionButton(
@@ -587,8 +669,9 @@ private fun RankedEntryTrailingCluster(
 }
 
 @Composable
-private fun RankedScoreMark(scoreOutOfTen: Double, variance: Double) {
+private fun RankedScoreMark(scoreOutOfTen: Double, variance: Double, tier: Char?) {
     val colors = LocalRocheColors.current
+    val markColor = tier?.let { resolveTierColor(it, colors) } ?: colors.accentVerdigris
     Canvas(modifier = Modifier.size(width = 72.dp, height = 12.dp)) {
         val midY = size.height * 0.5f
         val fraction = (scoreOutOfTen / 10.0).toFloat().coerceIn(0.05f, 0.95f)
@@ -611,15 +694,17 @@ private fun RankedScoreMark(scoreOutOfTen: Double, variance: Double) {
             strokeWidth = 1.dp.toPx(),
         )
         drawLine(
-            color = colors.accentVerdigris.copy(alpha = 0.45f),
+            color = markColor.copy(alpha = 0.45f),
             start = Offset(x1, midY),
             end = Offset(x2, midY),
             strokeWidth = 2.2.dp.toPx(),
             cap = StrokeCap.Round,
         )
-        drawCircle(color = colors.accentVerdigris, radius = 3.dp.toPx(), center = Offset(cx, midY))
+        drawCircle(color = markColor, radius = 3.dp.toPx(), center = Offset(cx, midY))
     }
 }
+
+private val SCORE_MARK_WIDE_BREAKPOINT = 600.dp
 
 internal fun isEditableManualUserList(list: CatalogListSummary?): Boolean =
     list != null && !list.isDynamic && list.role == CollectionRole.LIST && !list.isPriorityScoped

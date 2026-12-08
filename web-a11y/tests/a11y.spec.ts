@@ -1354,12 +1354,12 @@ test.describe('Roche Web Accessibility (WCAG 2.1/2.2 AA + Best Practices + Contr
       page.locator('#roche-board-list .board-row[data-external-id="40032"]')
     ).toBeVisible();
     await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
-    await expect(undoBtn).toBeVisible();
+    await expect(undoBtn).toHaveCount(2);
     await Promise.all([
       page.waitForResponse(
         (r) => r.request().method() === 'POST' && r.url().includes('/undismiss-view')
       ),
-      undoBtn.click(),
+      undoBtn.last().click(),
     ]);
     await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
 

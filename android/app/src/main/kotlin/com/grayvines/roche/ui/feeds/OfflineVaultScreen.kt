@@ -262,7 +262,6 @@ private fun OfflineVaultSubHeader(
             modifier = Modifier.weight(1f),
         )
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Suppress("LongParameterList")

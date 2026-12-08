@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -55,14 +54,18 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -293,7 +296,6 @@ private fun WantQueueSortDropdownButton(
     selectedSort: WantQueueSort,
     onSelectSort: (WantQueueSort) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     Box {
         HeaderActionButton(
@@ -303,42 +305,23 @@ private fun WantQueueSortDropdownButton(
             onClick = { expanded = true },
             modifier = Modifier.testTag("want_sort_picker_btn"),
         )
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = colors.surfaceElevated,
         ) {
             WantQueueSort.entries.forEach { option ->
-                WantQueueSortMenuOption(
-                    option = option,
+                RocheSelectMenuItem(
+                    label = option.menuLabel,
                     selected = option == selectedSort,
                     onClick = {
                         expanded = false
                         onSelectSort(option)
                     },
+                    modifier = Modifier.testTag("want_sort_${option.name.lowercase(Locale.ROOT)}"),
                 )
             }
         }
     }
-}
-
-@Composable
-private fun WantQueueSortMenuOption(
-    option: WantQueueSort,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = if (selected) "✓ ${option.menuLabel}" else option.menuLabel,
-                color = if (selected) colors.accentBlue else colors.textPrimary,
-            )
-        },
-        onClick = onClick,
-        modifier = Modifier.testTag("want_sort_${option.name.lowercase(Locale.ROOT)}"),
-    )
 }
 
 @Composable
@@ -709,8 +692,8 @@ private fun LazyListScope.activeWantQueueBody(
                 val videoDuration = matchedEntry?.takeIf { it.isVideo }?.duration
                 WantQueueLazyRowItem(
                     item = item,
-                    displayRank =
-                        if (selectedSort == WantQueueSort.PRIORITY) item.rank else idx + 1,
+                    displayRank = item.rank,
+                    showRankNumber = shouldShowWantQueueRankNumber(selectedSort),
                     activeQueue = activeQueue,
                     readableIds = readableIds,
                     inProgressBadge = inProgressBadges[item.entry.id],
@@ -855,14 +838,14 @@ private fun WantQueueEmptySection(
     val isWantToRead = activeQueue?.collectionId == WANT_TO_READ_COLLECTION_ID
     val bodyText =
         if (isWantToRead) {
-            "Share any article or PDF from your browser, or tap + to save a URL directly to Want to Read."
+            "Share any article or PDF from your browser, or tap + to save a URL directly to Queue."
         } else {
             "Save movies, books, albums, or games you want to experience next and prioritize them locally."
         }
     RocheEmptyStateCard(
-        title = "No entries in ${activeQueue?.title ?: "Want Queue"} yet",
+        title = "No entries in ${activeQueue?.title ?: "Queue"} yet",
         body = bodyText,
-        ctaLabel = if (isWantToRead) "+ Add URL to Want to Read" else "+ Add to Want Queue",
+        ctaLabel = if (isWantToRead) "+ Add URL to Queue" else "+ Add to Queue",
         onCta = {
             if (isWantToRead) {
                 onAction(MainAction.OpenAddSheet())
@@ -883,6 +866,7 @@ private fun WantQueueEmptySection(
 private fun WantQueueLazyRowItem(
     item: RankedCatalogEntry,
     displayRank: Int,
+    showRankNumber: Boolean,
     activeQueue: CatalogListSummary?,
     readableIds: Set<String>,
     inProgressBadge: String?,
@@ -910,6 +894,9 @@ private fun WantQueueLazyRowItem(
             readProgress = readProgress,
             onOpenVideo = onOpenVideo,
         )
+    val openFullContextSheet = {
+        openWantQueueContextSheet(item, activeQueue, readableIds, onAction)
+    }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -924,9 +911,11 @@ private fun WantQueueLazyRowItem(
         WantQueueRow(
             item = item,
             displayRank = displayRank,
+            showRankNumber = showRankNumber,
             inProgressBadge = inProgressBadge,
             duration = duration,
             onOpen = onOpen,
+            onOpenContextSheet = openFullContextSheet,
             onOpenDetails =
                 if (item.entry.kind == EntryKind.VIDEO && item.entry.id in readableIds) {
                     { onAction(MainAction.OpenReader(item.entry.id, forceArticleView = true)) }
@@ -1025,9 +1014,11 @@ private fun WantQueueAddButton(queue: CatalogListSummary, onAction: (MainAction)
 private fun WantQueueRow(
     item: RankedCatalogEntry,
     displayRank: Int,
+    showRankNumber: Boolean,
     inProgressBadge: String?,
     duration: String? = null,
     onOpen: (() -> Unit)?,
+    onOpenContextSheet: () -> Unit,
     onOpenDetails: (() -> Unit)?,
     onFinish: () -> Unit,
     onFinishAndRank: () -> Unit,
@@ -1042,24 +1033,29 @@ private fun WantQueueRow(
 
     RocheCatalogEntryRow(
         title = item.entry.title,
-        onClick = onOpen ?: { menuExpanded = true },
-        onLongClick = { menuExpanded = true },
-        onLongClickLabel = "More queue actions",
+        onClick = onOpen ?: onOpenContextSheet,
+        onLongClick = onOpenContextSheet,
+        onLongClickLabel = "More entry actions",
         formatTitleMath = true,
         titleMaxLines = 2,
         contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         horizontalSpacing = 8.dp,
         modifier = Modifier.testTag("want_row_${item.entry.id}"),
-        leadingContent = {
-            Text(
-                text = displayRank.toString(),
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(min = 20.dp),
-            )
-        },
+        leadingContent =
+            if (showRankNumber) {
+                {
+                    Text(
+                        text = displayRank.toString(),
+                        color = colors.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.widthIn(min = 20.dp),
+                    )
+                }
+            } else {
+                null
+            },
         subtitleContent = {
             WantQueueRowSubtitle(inProgressBadge = inProgressBadge, meta = meta)
         },
@@ -1071,6 +1067,7 @@ private fun WantQueueRow(
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it },
                 onOpenDetails = onOpenDetails,
+                onOpenContextSheet = onOpenContextSheet,
                 onFinishAndRank = onFinishAndRank,
                 onRemove = onRemove,
             )
@@ -1109,6 +1106,7 @@ private fun WantQueueRowOverflowMenu(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onOpenDetails: (() -> Unit)?,
+    onOpenContextSheet: () -> Unit,
     onFinishAndRank: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1120,17 +1118,11 @@ private fun WantQueueRowOverflowMenu(
             onClick = { onExpandedChange(true) },
             modifier = Modifier.testTag("want_more_btn_$entryId"),
         ) {
-            Text(
-                text = "⋯",
-                color = colors.textSecondary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
         }
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { onExpandedChange(false) },
-            containerColor = colors.surfaceElevated,
         ) {
             if (onOpenDetails != null) {
                 DropdownMenuItem(
@@ -1149,6 +1141,14 @@ private fun WantQueueRowOverflowMenu(
                 },
             )
             DropdownMenuItem(
+                text = { Text("More options…", color = colors.textPrimary) },
+                onClick = {
+                    onExpandedChange(false)
+                    onOpenContextSheet()
+                },
+                modifier = Modifier.testTag("want_more_options_$entryId"),
+            )
+            DropdownMenuItem(
                 text = { Text("Remove from Queue", color = colors.accentIndianRed) },
                 onClick = {
                     onExpandedChange(false)
@@ -1157,6 +1157,31 @@ private fun WantQueueRowOverflowMenu(
                 modifier = Modifier.testTag("want_remove_item_$entryId"),
             )
         }
+    }
+}
+
+internal fun shouldShowWantQueueRankNumber(sort: WantQueueSort): Boolean =
+    sort == WantQueueSort.PRIORITY
+
+private fun openWantQueueContextSheet(
+    item: RankedCatalogEntry,
+    activeQueue: CatalogListSummary?,
+    readableIds: Set<String>,
+    onAction: (MainAction) -> Unit,
+) {
+    if (item.entry.id in readableIds) {
+        onAction(MainAction.OpenContextSheet(item.entry.id))
+    } else {
+        onAction(
+            MainAction.OpenCatalogEntryContextSheet(
+                CatalogEntryContextTarget(
+                    entry = item.entry,
+                    sourceCollectionId = activeQueue?.collectionId,
+                    sourceCollectionTitle = activeQueue?.title,
+                    canModifySourceList = activeQueue != null,
+                )
+            )
+        )
     }
 }
 

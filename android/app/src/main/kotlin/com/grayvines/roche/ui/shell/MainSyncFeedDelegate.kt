@@ -91,8 +91,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                     it.copy(showCollectionDrawsOnHome = action.enabled)
                 }
             is MainAction.SetBottomNavSlot -> performSetBottomNavSlot(action.slotIndex, action.tab)
-            MainAction.ResetBottomNavTabs ->
-                host.settingsRepository.update { it.copy(bottomNavTabs = AppTab.defaultSideTabs) }
+            MainAction.ResetBottomNavTabs -> performResetBottomNavTabs()
             is MainAction.UpdateServerConfig -> performUpdateServerConfig(action)
             MainAction.DisconnectServer -> performDisconnectServer()
             is MainAction.PairWithServer -> performPairWithServer(action)
@@ -112,6 +111,22 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         }
         if (blockedForSettingsAccess) {
             host.showStatusMessage("Keep Home or Settings in the bar to access Settings")
+        }
+    }
+
+    private suspend fun performResetBottomNavTabs() {
+        var previousTabs: List<AppTab> = AppTab.defaultSideTabs
+        host.settingsRepository.update { current ->
+            previousTabs = AppTab.normalizeBottomTabs(current.bottomNavTabs)
+            current.copy(bottomNavTabs = AppTab.defaultSideTabs)
+        }
+        if (previousTabs != AppTab.defaultSideTabs) {
+            host.showUndoAction(
+                UndoActionEvent(
+                    message = "Navigation bar reset to defaults",
+                    kind = UndoActionKind.RestoreBottomNavTabs(previousTabs),
+                )
+            )
         }
     }
 

@@ -251,7 +251,7 @@
             <label for="qlm-action">Status</label>
             <select id="qlm-action" bind:value={action}>
               <option value="consumed">Finished</option>
-              <option value="want">Want Queue</option>
+              <option value="want">Queue</option>
               <option value="started">Started</option>
               <option value="abandoned">Skipped</option>
             </select>

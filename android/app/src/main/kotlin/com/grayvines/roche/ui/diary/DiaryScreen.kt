@@ -17,8 +17,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -48,12 +46,15 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -101,6 +102,7 @@ fun DiaryScreen(
             if (diary.isLoaded || isEmptySnapshot) {
                 DiaryEmptyBody(
                     hasAnyEntries = diary.hasAnyEntries,
+                    onClearFilters = { clearDiaryFilters(diary, onAction) },
                     onQuickLog = { onAction(MainAction.OpenQuickLogSheet(false)) },
                 )
             }
@@ -124,6 +126,18 @@ fun DiaryScreen(
             onAction = onAction,
         )
     }
+}
+
+private fun clearDiaryFilters(diary: DiaryUiState, onAction: (MainAction) -> Unit) {
+    onAction(MainAction.SetDiaryStatusFilter(null))
+    onAction(MainAction.SetDiaryYearFilter(null))
+    val nextKind =
+        if (diary.kindFilter == DiaryKindFilter.DefaultNonSong && diary.hasSongLogs) {
+            DiaryKindFilter.All
+        } else {
+            DiaryKindFilter.DefaultNonSong
+        }
+    onAction(MainAction.SetDiaryKindFilter(nextKind))
 }
 
 @Composable
@@ -208,7 +222,6 @@ private fun DiaryYearDropdownButton(
     selectedYear: String?,
     onSelectYear: (String?) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val activeLabel = selectedYear ?: "All Years"
     Box {
@@ -219,53 +232,32 @@ private fun DiaryYearDropdownButton(
             onClick = { expanded = true },
             modifier = Modifier.testTag("diary_year_picker_btn"),
         )
-        DropdownMenu(
+        RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = colors.surfaceElevated,
         ) {
-            DiaryYearMenuOption(
+            RocheSelectMenuItem(
                 label = "All Years",
                 selected = selectedYear == null,
-                testTag = "diary_year_all",
                 onClick = {
                     expanded = false
                     onSelectYear(null)
                 },
+                modifier = Modifier.testTag("diary_year_all"),
             )
             years.forEach { year ->
-                DiaryYearMenuOption(
+                RocheSelectMenuItem(
                     label = year,
                     selected = selectedYear == year,
-                    testTag = "diary_year_$year",
                     onClick = {
                         expanded = false
                         onSelectYear(year)
                     },
+                    modifier = Modifier.testTag("diary_year_$year"),
                 )
             }
         }
     }
-}
-
-@Composable
-private fun DiaryYearMenuOption(
-    label: String,
-    selected: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = if (selected) "✓ $label" else label,
-                color = if (selected) colors.accentBlue else colors.textPrimary,
-            )
-        },
-        onClick = onClick,
-        modifier = Modifier.testTag(testTag),
-    )
 }
 
 @Suppress("LongParameterList")
@@ -278,7 +270,6 @@ private fun DiaryStatusFilterStrip(
     hasSongLogs: Boolean,
     onSelectKindFilter: (DiaryKindFilter) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -324,7 +315,6 @@ private fun DiaryStatusFilterStrip(
             onSelectKindFilter = onSelectKindFilter,
         )
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable
@@ -393,20 +383,17 @@ private fun DiaryKindFilterStrip(
 @Composable
 private fun DiaryEmptyBody(
     hasAnyEntries: Boolean,
+    onClearFilters: () -> Unit,
     onQuickLog: () -> Unit,
 ) {
     if (hasAnyEntries) {
-        val colors = LocalRocheColors.current
-        Box(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "No diary entries match this filter.",
-                color = colors.textMuted,
-                fontSize = 13.sp,
-            )
-        }
+        RocheEmptyStateCard(
+            title = "No matching diary entries",
+            body = "No diary entries match the active filters.",
+            ctaLabel = "Clear filters",
+            onCta = onClearFilters,
+            scrollable = true,
+        )
     } else {
         RocheEmptyStateCard(
             title = "Your consumption diary is empty",
@@ -573,12 +560,7 @@ private fun DiaryLogRow(
                 onClick = onEdit,
                 modifier = Modifier.testTag("diary_edit_btn_${diary.id}"),
             ) {
-                Text(
-                    text = "⋯",
-                    color = colors.textMuted,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                MoreDotsIcon(tint = colors.textMuted, size = 16.dp)
             }
         },
     )

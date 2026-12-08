@@ -15,6 +15,7 @@ import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.model.BoardAdapterType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
@@ -55,6 +56,11 @@ internal class BoardsFeatureModel(
     private val onCloseBoardReaderIfBoardMatches: (boardId: String) -> Unit = {},
     private val onShowStatusMessage: (String) -> Unit = {},
     private val onShowUndoAction: (UndoActionEvent) -> Unit = {},
+    private val onOpenRankSession:
+        suspend (collectionIdOrSlug: String, focusEntryId: String) -> Boolean =
+        { _, _ ->
+            false
+        },
     initialState: BoardsFeatureState = BoardsFeatureState(),
 ) {
     private val _state = MutableStateFlow(initialState)
@@ -522,7 +528,7 @@ internal class BoardsFeatureModel(
         val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
         val linkedId = item?.linkedEntryId
         if (item?.isInQueue == true && linkedId != null) {
-            runSuspendCatching { removeEntryFromWantCollections(linkedId) }
+            runSuspendCatching { removeBoardEntryFromWants(catalog, linkedId) }
                 .onSuccess {
                     patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
                         it.copy(isInQueue = false)
@@ -553,17 +559,22 @@ internal class BoardsFeatureModel(
             }
     }
 
-    private suspend fun removeEntryFromWantCollections(entryId: String) {
-        val matchingCols = catalog.findWantCollectionsForEntry(entryId)
-        val targets = matchingCols.ifEmpty { listOf(WANT_TO_READ_COLLECTION_ID) }
-        for (colId in targets) {
-            catalog.removeCollectionEntry(colId, entryId)
-        }
-    }
-
     private suspend fun performFinishItem(action: MainAction.FinishBoardItem) {
         val item = resolveCurrentItem(action.boardId, action.externalId, action.item)
-        if (item?.isFinished == true) return
+        if (item?.isFinished == true) {
+            if (action.rankImmediately) {
+                item.linkedEntryId?.let { id ->
+                    openBoardRankSessionForEntry(
+                        catalog,
+                        id,
+                        true,
+                        onOpenRankSession,
+                        onShowStatusMessage,
+                    )
+                }
+            }
+            return
+        }
         boardRepository
             .promoteBoardItem(
                 boardId = action.boardId,
@@ -576,7 +587,15 @@ internal class BoardsFeatureModel(
                 patchTrackedBoardItem(action.boardId, action.externalId, closeContext = true) {
                     it.copy(linkedEntryId = res.entryId, isFinished = true, isInQueue = false)
                 }
-                if (!action.silent) {
+                if (action.rankImmediately) {
+                    openBoardRankSessionForEntry(
+                        catalog,
+                        res.entryId,
+                        false,
+                        onOpenRankSession,
+                        onShowStatusMessage,
+                    )
+                } else if (!action.silent) {
                     onShowStatusMessage("Marked finished · Saved to Diary")
                 }
             }
@@ -865,4 +884,32 @@ internal fun patchBoardItemInState(
             }
         }
     return current.copy(paginationByBoardId = nextPagMap, readerState = nextReader)
+}
+
+internal suspend fun removeBoardEntryFromWants(catalog: CatalogStore, entryId: String) {
+    val matchingCols = catalog.findWantCollectionsForEntry(entryId)
+    val targets = matchingCols.ifEmpty { listOf(WANT_TO_READ_COLLECTION_ID) }
+    for (colId in targets) {
+        catalog.removeCollectionEntry(colId, entryId)
+    }
+}
+
+internal suspend fun openBoardRankSessionForEntry(
+    catalog: CatalogStore,
+    entryId: String,
+    alreadyFinished: Boolean,
+    onOpenRankSession: suspend (String, String) -> Boolean,
+    onShowStatusMessage: (String) -> Unit,
+) {
+    val slug = catalog.resolveEntrySystemListSlug(entryId) ?: EntryKind.ARTICLE.systemListSlug
+    val opened = onOpenRankSession(slug, entryId)
+    if (!opened) {
+        val msg =
+            if (alreadyFinished) {
+                "Need at least 2 entries in this list to compare"
+            } else {
+                "Logged to Diary (rank #1 — log at least 2 items to compare)"
+            }
+        onShowStatusMessage(msg)
+    }
 }
