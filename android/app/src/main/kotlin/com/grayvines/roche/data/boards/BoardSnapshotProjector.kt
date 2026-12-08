@@ -6,6 +6,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHackerNewsItemId
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
@@ -311,7 +312,12 @@ private suspend fun loadScopedFeedMetaMap(
     if (feedSources.isEmpty()) return emptyMap()
     val feedSourcesById = feedSources.associateBy { it.collectionId }
     val feedIdsNeedingTitle =
-        feedSources.filter { it.feedTitle.isNullOrBlank() }.map { it.collectionId }
+        feedSources
+            .filter { source ->
+                val raw = source.feedTitle?.trim()
+                raw.isNullOrEmpty() || isUrlPlaceholderFeedTitle(raw, source.feedUrl)
+            }
+            .map { it.collectionId }
     val entryTitlesById =
         if (feedIdsNeedingTitle.isEmpty()) {
             emptyMap()
@@ -336,8 +342,12 @@ private suspend fun loadScopedFeedMetaMap(
     return bestMemberByOwner.mapValues { (_, pair) ->
         val feedId = pair.second
         val source = feedSourcesById[feedId]
+        val cleanSourceTitle =
+            source?.feedTitle?.trim()?.takeIf {
+                it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, source.feedUrl)
+            }
         val title =
-            source?.feedTitle?.trim()?.takeIf { it.isNotEmpty() }
+            cleanSourceTitle
                 ?: entryTitlesById[feedId]?.trim()?.takeIf { it.isNotEmpty() }
                 ?: source?.feedUrl.orEmpty()
         BoardLinkedFeedMeta(feedId = feedId, feedTitle = title)

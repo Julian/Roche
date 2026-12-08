@@ -13,7 +13,8 @@ use crate::{
     db::{BackfillVideoCandidate, Feed},
     domain::{FeedType, OpmlOutline},
     feeds::{
-        FeedSource, OpmlDocument, parse_youtube_browse_continuation, parse_youtube_browse_html,
+        FeedSource, OpmlDocument, is_placeholder_feed_title, is_url_placeholder_feed_title,
+        parse_youtube_browse_continuation, parse_youtube_browse_html,
     },
     ingest::{FeedFetcher, FeedIngester, PollOutcome},
     util::{
@@ -91,6 +92,16 @@ pub struct FeedAvatarRefreshOutcome {
     pub error: Option<String>,
 }
 
+impl FeedAvatarRefreshOutcome {
+    const fn not_found(feed_id: String, title: String) -> Self {
+        Self { feed_id, title, status: "not_found", thumbnail_url: None, error: None }
+    }
+
+    const fn failed(feed_id: String, title: String, error: String) -> Self {
+        Self { feed_id, title, status: "failed", thumbnail_url: None, error: Some(error) }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FeedAvatarRefreshReport {
     pub updated: usize,
@@ -127,6 +138,7 @@ struct AvatarFetchTarget {
 struct DiscoveredFeedTarget {
     feed_type: FeedType,
     feed_url: Url,
+    discovered_title: Option<String>,
     channel_avatar_url: Option<String>,
 }
 
@@ -164,6 +176,12 @@ impl FeedService<'_> {
 
         let target = self.discover_feed_url_if_needed(initial_type, validated_url).await?;
 
+        let effective_title = title
+            .map(str::trim)
+            .filter(|t| {
+                !t.is_empty() && !is_url_placeholder_feed_title(t, target.feed_url.as_str())
+            })
+            .or(target.discovered_title.as_deref());
         let feed = self
             .service
             .db
@@ -171,7 +189,7 @@ impl FeedService<'_> {
             .create_with_options(
                 target.feed_type,
                 &target.feed_url,
-                title.map(str::trim).filter(|t| !t.is_empty()),
+                effective_title,
                 description.map(str::trim).filter(|d| !d.is_empty()),
                 self.service.config.feeds.default_poll_interval,
                 include_shorts.unwrap_or(false),
@@ -206,6 +224,7 @@ impl FeedService<'_> {
                 Ok(DiscoveredFeedTarget {
                     feed_type: initial_type,
                     feed_url: fallback_url,
+                    discovered_title: None,
                     channel_avatar_url: None,
                 })
             }
@@ -265,6 +284,7 @@ impl FeedService<'_> {
             return Ok(DiscoveredFeedTarget {
                 feed_type: FeedType::Youtube,
                 feed_url: yt_feed_url,
+                discovered_title: discovered.youtube_channel_title,
                 channel_avatar_url: discovered.youtube_channel_avatar_url,
             });
         }
@@ -278,6 +298,7 @@ impl FeedService<'_> {
         &self,
         initial_type: FeedType,
         candidates: Vec<Url>,
+        discovered_title: Option<String>,
         channel_avatar_url: Option<String>,
     ) -> Option<DiscoveredFeedTarget> {
         for cand in candidates {
@@ -285,6 +306,7 @@ impl FeedService<'_> {
                 return Some(DiscoveredFeedTarget {
                     feed_type: FeedType::Youtube,
                     feed_url: cand,
+                    discovered_title,
                     channel_avatar_url,
                 });
             }
@@ -305,6 +327,7 @@ impl FeedService<'_> {
                     return Some(DiscoveredFeedTarget {
                         feed_type: cand_parse_type,
                         feed_url: cand,
+                        discovered_title: None,
                         channel_avatar_url: None,
                     });
                 }
@@ -322,6 +345,7 @@ impl FeedService<'_> {
             return Ok(DiscoveredFeedTarget {
                 feed_type: initial_type,
                 feed_url: validated_url,
+                discovered_title: None,
                 channel_avatar_url: None,
             });
         }
@@ -351,6 +375,7 @@ impl FeedService<'_> {
                 return Ok(DiscoveredFeedTarget {
                     feed_type: initial_type,
                     feed_url: validated_url,
+                    discovered_title: None,
                     channel_avatar_url: None,
                 });
             }
@@ -373,6 +398,7 @@ impl FeedService<'_> {
             return Ok(DiscoveredFeedTarget {
                 feed_type: initial_type,
                 feed_url: validated_url,
+                discovered_title: None,
                 channel_avatar_url: None,
             });
         };
@@ -389,6 +415,7 @@ impl FeedService<'_> {
             .probe_discovered_feed_candidates(
                 initial_type,
                 discovered.candidates,
+                discovered.youtube_channel_title,
                 discovered.youtube_channel_avatar_url,
             )
             .await
@@ -407,6 +434,7 @@ impl FeedService<'_> {
         Ok(DiscoveredFeedTarget {
             feed_type: initial_type,
             feed_url: validated_url,
+            discovered_title: None,
             channel_avatar_url: None,
         })
     }
@@ -456,7 +484,7 @@ impl FeedService<'_> {
             }
         }
 
-        let (validated_url, discovered_avatar) = if let Some(raw_url) = url {
+        let (validated_url, discovered_title, discovered_avatar) = if let Some(raw_url) = url {
             let trimmed_url = raw_url.trim();
             if trimmed_url.is_empty() {
                 return Err(AppError::bad_request("Feed URL cannot be empty"));
@@ -464,7 +492,7 @@ impl FeedService<'_> {
             let existing =
                 existing.as_ref().ok_or_else(|| AppError::not_found("Feed not found"))?;
             if trimmed_url == existing.url.as_str() {
-                (None, None)
+                (None, None, None)
             } else {
                 let effective_type = feed_type.unwrap_or(existing.feed_type);
                 let source = Self::parse_source(trimmed_url)?;
@@ -479,29 +507,38 @@ impl FeedService<'_> {
                         "Feed URL resolves to a {resolved_type:?} feed, which does not match this {effective_type:?} feed"
                     )));
                 }
-                let (final_url, avatar) =
+                let (final_url, disc_title, avatar) =
                     if effective_type == FeedType::Youtube && !is_youtube_feed_url(&parsed_url) {
                         let target =
                             self.discover_feed_url_if_needed(FeedType::Youtube, parsed_url).await?;
-                        (target.feed_url, target.channel_avatar_url)
+                        (target.feed_url, target.discovered_title, target.channel_avatar_url)
                     } else {
-                        (parsed_url, None)
+                        (parsed_url, None, None)
                     };
+                let has_explicit_non_placeholder_title = clean_title.is_some_and(|t| {
+                    !is_url_placeholder_feed_title(t, existing.url.as_str())
+                        && !is_url_placeholder_feed_title(t, final_url.as_str())
+                });
+                let fill_title = (!has_explicit_non_placeholder_title
+                    && is_placeholder_feed_title(existing.title.as_deref(), existing.url.as_str()))
+                .then_some(disc_title)
+                .flatten();
                 let url_patch = if final_url.as_str() == existing.url.as_str() {
                     None
                 } else {
                     Some(final_url)
                 };
-                (url_patch, avatar)
+                (url_patch, fill_title, avatar)
             }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
+        let effective_title = discovered_title.as_deref().or(clean_title);
         if !repo
             .update_with_options(
                 id,
-                clean_title,
+                effective_title,
                 poll_interval,
                 is_active,
                 feed_type,
@@ -769,12 +806,28 @@ impl FeedService<'_> {
             videos_seen = videos_seen.saturating_add(page.items.len());
 
             if let Some(title) =
-                page.channel_title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                page.channel_title.as_deref().map(str::trim).filter(|s| {
+                    !s.is_empty() && !is_placeholder_feed_title(Some(s), feed.url.as_str())
+                })
             {
+                if resolved_channel_title.is_none()
+                    && let Err(err) =
+                        self.service.db.feeds().set_title_if_placeholder(&feed.id, title).await
+                {
+                    tracing::warn!(
+                        feed_id = %feed.id,
+                        error = %err,
+                        "Failed to persist YouTube channel title during backfill"
+                    );
+                }
                 resolved_channel_title = Some(title.to_owned());
             }
             let channel_author_fallback = if is_channel {
-                resolved_channel_title.as_deref().or(feed.title.as_deref())
+                resolved_channel_title.as_deref().or_else(|| {
+                    feed.title
+                        .as_deref()
+                        .filter(|t| !is_placeholder_feed_title(Some(t), feed.url.as_str()))
+                })
             } else {
                 None
             };
@@ -1098,36 +1151,18 @@ impl FeedService<'_> {
         {
             Ok(url) => url,
             Err(err) => {
-                return FeedAvatarRefreshOutcome {
+                return FeedAvatarRefreshOutcome::failed(
                     feed_id,
                     title,
-                    status: "failed",
-                    thumbnail_url: None,
-                    error: Some(format!("Invalid channel URL: {err}")),
-                };
+                    format!("Invalid channel URL: {err}"),
+                );
             }
         };
 
         let raw_html = match self.fetch_youtube_channel_avatar_html(&channel_url).await {
             Ok(Some(html)) => html,
-            Ok(None) => {
-                return FeedAvatarRefreshOutcome {
-                    feed_id,
-                    title,
-                    status: "not_found",
-                    thumbnail_url: None,
-                    error: None,
-                };
-            }
-            Err(err_msg) => {
-                return FeedAvatarRefreshOutcome {
-                    feed_id,
-                    title,
-                    status: "failed",
-                    thumbnail_url: None,
-                    error: Some(err_msg),
-                };
-            }
+            Ok(None) => return FeedAvatarRefreshOutcome::not_found(feed_id, title),
+            Err(err_msg) => return FeedAvatarRefreshOutcome::failed(feed_id, title, err_msg),
         };
 
         let base_url = channel_url.clone();
@@ -1138,61 +1173,70 @@ impl FeedService<'_> {
         {
             Ok(meta) => meta,
             Err(err) => {
-                return FeedAvatarRefreshOutcome {
+                return FeedAvatarRefreshOutcome::failed(
                     feed_id,
                     title,
-                    status: "failed",
-                    thumbnail_url: None,
-                    error: Some(format!("Avatar HTML parse task failed: {err}")),
-                };
+                    format!("Avatar HTML parse task failed: {err}"),
+                );
             }
         };
 
+        let verified_title = (discovered.youtube_channel_id.as_deref() == Some(channel_id))
+            .then_some(discovered.youtube_channel_title.as_deref())
+            .flatten();
+        let display_title =
+            self.maybe_heal_youtube_channel_title(&feed_id, title, verified_title).await;
+
         let Some(avatar_url) = discovered.youtube_channel_avatar_url else {
-            return FeedAvatarRefreshOutcome {
-                feed_id,
-                title,
-                status: "not_found",
-                thumbnail_url: None,
-                error: None,
-            };
+            return FeedAvatarRefreshOutcome::not_found(feed_id, display_title);
         };
 
         if let Err(err) = Url::parse(&avatar_url)
             .map_err(|e| format!("Invalid avatar URL: {e}"))
             .and_then(|u| validate_public_url(&u).map_err(|e| e.to_string()))
         {
-            return FeedAvatarRefreshOutcome {
-                feed_id,
-                title,
-                status: "failed",
-                thumbnail_url: None,
-                error: Some(err),
-            };
+            return FeedAvatarRefreshOutcome::failed(feed_id, display_title, err);
         }
 
         match self.service.db.feeds().set_thumbnail_url(&feed_id, &avatar_url, force).await {
             Ok(true) => FeedAvatarRefreshOutcome {
                 feed_id,
-                title,
+                title: display_title,
                 status: "updated",
                 thumbnail_url: Some(avatar_url),
                 error: None,
             },
             Ok(false) => FeedAvatarRefreshOutcome {
                 feed_id,
-                title,
+                title: display_title,
                 status: "already_set",
                 thumbnail_url: Some(avatar_url),
                 error: None,
             },
-            Err(err) => FeedAvatarRefreshOutcome {
-                feed_id,
-                title,
-                status: "failed",
-                thumbnail_url: None,
-                error: Some(err.to_string()),
-            },
+            Err(err) => FeedAvatarRefreshOutcome::failed(feed_id, display_title, err.to_string()),
+        }
+    }
+
+    async fn maybe_heal_youtube_channel_title(
+        &self,
+        feed_id: &str,
+        fallback_title: String,
+        discovered_title: Option<&str>,
+    ) -> String {
+        let Some(candidate) = discovered_title else {
+            return fallback_title;
+        };
+        match self.service.db.feeds().set_title_if_placeholder(feed_id, candidate).await {
+            Ok(Some(healed)) => healed,
+            Ok(None) => fallback_title,
+            Err(err) => {
+                tracing::warn!(
+                    feed_id = %feed_id,
+                    error = %err,
+                    "Failed to persist YouTube channel title during avatar refresh"
+                );
+                fallback_title
+            }
         }
     }
 
@@ -2461,5 +2505,140 @@ mod tests {
         assert_eq!(unchanged.updated, 0);
         assert_eq!(unchanged.already_set, 1);
         assert_eq!(unchanged.failed, 0);
+    }
+
+    #[tokio::test]
+    async fn test_youtube_create_backfill_and_avatar_refresh_populate_and_heal_channel_titles() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let cid_handle = "UCYO_jab_esuFRV4b17AJtAw";
+        let cid_backfill = "UCuAXFkgsw1L7xaCfnd5JJOw";
+        let cid_avatar = "UC9-y-6csu5WGm29I7JiwpnA";
+
+        let handle_html = format!(
+            r#"<!DOCTYPE html><html><head>
+                <meta property="og:title" content="3Blue1Brown">
+                <meta property="og:image" content="https://yt3.googleusercontent.com/ytc/3b1b=s900">
+                <link rel="canonical" href="https://www.youtube.com/channel/{cid_handle}">
+            </head><body></body></html>"#
+        );
+        let backfill_html = format!(
+            r#"<!DOCTYPE html><html><head></head><body><script>
+                var ytInitialData = {{
+                    "metadata": {{"channelMetadataRenderer": {{"title": "Rick Astley", "externalId": "{cid_backfill}"}}}},
+                    "contents": {{"twoColumnBrowseResultsRenderer": {{"tabs": [{{"tabRenderer": {{"selected": true, "content": {{"richGridRenderer": {{"contents": []}}}}}}}}]}}}}
+                }};
+            </script></body></html>"#
+        );
+        let avatar_html = format!(
+            r#"<!DOCTYPE html><html><head>
+                <meta property="og:title" content="Computerphile - YouTube">
+                <meta property="og:image" content="https://yt3.googleusercontent.com/ytc/comp=s900">
+                <link rel="canonical" href="https://www.youtube.com/channel/{cid_avatar}">
+            </head><body></body></html>"#
+        );
+
+        let fetcher = MapFeedFetcher(HashMap::from([
+            ("https://www.youtube.com/@3Blue1Brown".to_owned(), handle_html),
+            (format!("https://www.youtube.com/channel/{cid_backfill}/videos"), backfill_html),
+            (format!("https://www.youtube.com/channel/{cid_avatar}"), avatar_html),
+        ]));
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        // 1. Subscribing via @handle without an explicit title immediately sets the discovered channel title
+        let source = FeedService::parse_source("@3Blue1Brown").unwrap();
+        let created = svc.feeds().create(FeedType::Rss, source, None, None, None).await.unwrap();
+        assert_eq!(created.title.as_deref(), Some("3Blue1Brown"));
+
+        // 2. Backfilling a YouTube feed whose feed_title was poisoned with its URL heals its title
+        let bf_url = Url::parse(&format!(
+            "https://www.youtube.com/feeds/videos.xml?channel_id={cid_backfill}"
+        ))
+        .unwrap();
+        let bf_feed = db.feeds().create(FeedType::Youtube, &bf_url, None, None).await.unwrap();
+        sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+            .bind(bf_url.as_str())
+            .bind(&bf_feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let _ = svc
+            .feeds()
+            .backfill_youtube(&bf_feed.id, FeedBackfillOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            db.feeds().get(&bf_feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("Rick Astley")
+        );
+
+        // 3. Avatar refresh also heals a placeholder title when fetching the channel page
+        let av_url = Url::parse(&format!(
+            "https://www.youtube.com/feeds/videos.xml?channel_id={cid_avatar}"
+        ))
+        .unwrap();
+        let av_feed = db.feeds().create(FeedType::Youtube, &av_url, None, None).await.unwrap();
+        let report = svc
+            .feeds()
+            .refresh_youtube_avatars(Some(&av_feed.id), false, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.results[0].title, "Computerphile");
+        assert_eq!(
+            db.feeds().get(&av_feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("Computerphile")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_youtube_create_placeholder_title_and_consent_page_guard() {
+        let cid_handle = "UCYO_jab_esuFRV4b17AJtAw";
+        let cid_consent = "UC2C_jShtL725hvbm1arSV9w";
+        let consent_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Before you continue to YouTube">
+            <title>Before you continue to YouTube</title>
+        </head><body></body></html>"#;
+        let fetcher = MapFeedFetcher(HashMap::from([
+            (
+                "https://www.youtube.com/@3Blue1Brown".to_owned(),
+                format!(
+                    r#"<!DOCTYPE html><html><head>
+                        <meta property="og:title" content="3Blue1Brown">
+                        <link rel="canonical" href="https://www.youtube.com/channel/{cid_handle}">
+                    </head><body></body></html>"#
+                ),
+            ),
+            (format!("https://www.youtube.com/channel/{cid_consent}"), consent_html.to_owned()),
+        ]));
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+        let url_title = format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid_handle}");
+        let created_with_url_title = svc
+            .feeds()
+            .create(
+                FeedType::Rss,
+                FeedService::parse_source("@3Blue1Brown").unwrap(),
+                Some(&url_title),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_with_url_title.title.as_deref(), Some("3Blue1Brown"));
+
+        let consent_url = Url::parse(&format!(
+            "https://www.youtube.com/feeds/videos.xml?channel_id={cid_consent}"
+        ))
+        .unwrap();
+        let consent_feed =
+            db.feeds().create(FeedType::Youtube, &consent_url, None, None).await.unwrap();
+        let consent_report = svc
+            .feeds()
+            .refresh_youtube_avatars(Some(&consent_feed.id), false, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(consent_report.not_found, 1);
+        assert_eq!(db.feeds().get(&consent_feed.id).await.unwrap().unwrap().title, None);
     }
 }

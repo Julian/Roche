@@ -6773,3 +6773,297 @@ async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_c
             .unwrap();
     assert_eq!(match_key, None);
 }
+
+#[tokio::test]
+async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_title() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let yt_url = "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw";
+    let second_channel_url =
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw";
+
+    // 1. New feed synced from an older Android peer with feed_title = feed_url must store NULL, not the URL
+    let hlc_1 = HlcTimestamp::from_datetime(Utc::now(), "android-legacy").encode();
+    let poisoned_new = make_feed_sync_entry(
+        &deterministic_feed_id(yt_url),
+        yt_url,
+        FeedType::Youtube,
+        Some(yt_url),
+        None,
+        true,
+        None,
+        None,
+        &hlc_1,
+    );
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-legacy".to_owned(),
+            since_seq: 0,
+            entries: vec![poisoned_new],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let inserted = db.feeds().get(&deterministic_feed_id(yt_url)).await.unwrap().unwrap();
+    assert_eq!(inserted.title, None, "incoming URL placeholder feed_title must be stripped");
+
+    // 2. Once server has a real title, a newer HLC carrying a URL/generic placeholder MUST NOT overwrite it
+    //    AND must advance server's HLC above the incoming HLC so legacy peers converge.
+    assert_eq!(
+        db.feeds().set_title_if_placeholder(&inserted.id, "3Blue1Brown").await.unwrap().as_deref(),
+        Some("3Blue1Brown")
+    );
+    let hlc_2 =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "android-legacy")
+            .encode();
+    let poisoned_update = make_feed_sync_entry(
+        &inserted.id,
+        yt_url,
+        FeedType::Youtube,
+        Some(yt_url),
+        None,
+        true,
+        None,
+        None,
+        &hlc_2,
+    );
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-legacy".to_owned(),
+            since_seq: 0,
+            entries: vec![poisoned_update],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.feeds().get(&inserted.id).await.unwrap().unwrap().title.as_deref(),
+        Some("3Blue1Brown")
+    );
+    let guarded_hlc: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&inserted.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        guarded_hlc > hlc_2,
+        "server must mint HLC > incoming poisoned HLC so legacy peer converges ({guarded_hlc} > {hlc_2})"
+    );
+
+    // 3. If server already had a poisoned URL in feed_title with a newer HLC, a real title from an
+    //    older peer heals it, advances HLC above future_hlc, and does NOT clobber newer language/summary/thumbnail.
+    let feed2 = db
+        .feeds()
+        .create(FeedType::Youtube, &Url::parse(second_channel_url).unwrap(), None, None)
+        .await
+        .unwrap();
+    let future_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(60), "server").encode();
+    sqlx::query(
+        "UPDATE feed_sources SET feed_title = ?, language = 'en', hlc = ? WHERE collection_id = ?",
+    )
+    .bind(second_channel_url)
+    .bind(&future_hlc)
+    .bind(&feed2.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE entries SET summary = 'Server Desc', thumbnail_url = 'https://yt3.googleusercontent.com/server.jpg' WHERE id = ?",
+    )
+    .bind(&feed2.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let older_hlc =
+        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "android-new")
+            .encode();
+    let mut healing_update = make_feed_sync_entry(
+        &feed2.id,
+        second_channel_url,
+        FeedType::Youtube,
+        Some("Rick Astley"),
+        None,
+        true,
+        None,
+        None,
+        &older_hlc,
+    );
+    healing_update.summary = Some("Stale Peer Desc".to_owned());
+    healing_update.thumbnail_url = Some("https://yt3.googleusercontent.com/stale.jpg".to_owned());
+    if let Some(fs) = healing_update.feed_source.as_mut() {
+        fs.language = Some("fr".to_owned());
+    }
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-new".to_owned(),
+            since_seq: 0,
+            entries: vec![healing_update],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after2 = db.feeds().get(&feed2.id).await.unwrap().unwrap();
+    assert_eq!(after2.title.as_deref(), Some("Rick Astley"));
+    assert_eq!(
+        after2.language.as_deref(),
+        Some("en"),
+        "older peer must not clobber newer language"
+    );
+    assert_eq!(
+        after2.description.as_deref(),
+        Some("Server Desc"),
+        "older peer must not clobber newer summary"
+    );
+    assert_eq!(
+        after2.thumbnail_url.as_deref(),
+        Some("https://yt3.googleusercontent.com/server.jpg"),
+        "older peer must not clobber newer thumbnail_url"
+    );
+    let healed_hlc: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&feed2.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        healed_hlc > future_hlc,
+        "healing older peer must advance HLC past poisoned server HLC ({healed_hlc} > {future_hlc})"
+    );
+    let entry2_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&feed2.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(entry2_title, "Rick Astley");
+
+    // 4. Explicit LWW rename of a non-YouTube feed to its domain name (e.g. "lobste.rs") MUST converge
+    let lobsters_url = "https://lobste.rs/rss";
+    let lobsters = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse(lobsters_url).unwrap(), Some("Lobsters"), None)
+        .await
+        .unwrap();
+    let rename_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(90), "android-rename")
+            .encode();
+    let rename_rec = make_feed_sync_entry(
+        &lobsters.id,
+        lobsters_url,
+        FeedType::Rss,
+        Some("lobste.rs"),
+        None,
+        true,
+        None,
+        None,
+        &rename_hlc,
+    );
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-rename".to_owned(),
+            since_seq: 0,
+            entries: vec![rename_rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.feeds().get(&lobsters.id).await.unwrap().unwrap().title.as_deref(),
+        Some("lobste.rs")
+    );
+
+    // 5. Diverged entries.title heals on sync even on older HLC (!config_newer) when feed_title already matches
+    let diverged_url =
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UC2C_jShtL725hvbm1arSV9w";
+    let diverged = db
+        .feeds()
+        .create(FeedType::Youtube, &Url::parse(diverged_url).unwrap(), Some("CGP Grey"), None)
+        .await
+        .unwrap();
+    let server_future_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(180), "server").encode();
+    sqlx::query("UPDATE feed_sources SET hlc = ? WHERE collection_id = ?")
+        .bind(&server_future_hlc)
+        .bind(&diverged.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET title = ? WHERE id = ?")
+        .bind(diverged_url)
+        .bind(&diverged.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let older_sync_hlc =
+        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(30), "android-sync")
+            .encode();
+    let diverged_rec = make_feed_sync_entry(
+        &diverged.id,
+        diverged_url,
+        FeedType::Youtube,
+        Some("CGP Grey"),
+        None,
+        true,
+        None,
+        None,
+        &older_sync_hlc,
+    );
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-sync".to_owned(),
+            since_seq: 0,
+            entries: vec![diverged_rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let diverged_entry_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&diverged.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(diverged_entry_title, "CGP Grey");
+
+    // 6. Syncing a URL change off a host-fallback title clears old host fallback without minting HLC
+    let old_blog_url = "https://old.example.com/rss";
+    let new_blog_url = "https://new.other.org/rss";
+    let blog = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse(old_blog_url).unwrap(), Some("old.example.com"), None)
+        .await
+        .unwrap();
+    let url_change_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(240), "android-edit")
+            .encode();
+    let url_change_rec = make_feed_sync_entry(
+        &blog.id,
+        new_blog_url,
+        FeedType::Rss,
+        None,
+        None,
+        true,
+        None,
+        None,
+        &url_change_hlc,
+    );
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-edit".to_owned(),
+            since_seq: 0,
+            entries: vec![url_change_rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let moved_blog = db.feeds().get(&blog.id).await.unwrap().unwrap();
+    assert_eq!(moved_blog.url.as_str(), new_blog_url);
+    assert_eq!(moved_blog.title, None, "old host fallback must clear on synced URL change");
+    let moved_hlc: String =
+        sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+            .bind(&blog.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(moved_hlc, url_change_hlc, "must not mint spurious HLC defending old host fallback");
+}

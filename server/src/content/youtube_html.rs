@@ -18,6 +18,7 @@ const YOUTUBE_JSON_SECTION_WINDOW: usize = 8_192;
 pub struct DiscoveredFeedMetadata {
     pub candidates: Vec<Url>,
     pub youtube_channel_id: Option<String>,
+    pub youtube_channel_title: Option<String>,
     pub youtube_channel_avatar_url: Option<String>,
 }
 
@@ -38,6 +39,10 @@ struct YouTubeDiscoveryBuckets {
     meta_channel_id: Vec<Url>,
     og_url: Vec<Url>,
     avatar_url: Option<String>,
+    og_title: Option<String>,
+    itemprop_name: Option<String>,
+    meta_title: Option<String>,
+    link_author: Option<String>,
 }
 
 /// Discovers candidate RSS/Atom/`YouTube` feed URLs and optional `YouTube` channel metadata
@@ -49,7 +54,7 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
 
     let mut disc_builder = meta_scan_ammonia_builder(["link", "meta", "a"]);
     disc_builder
-        .add_tag_attributes("link", &["rel", "type", "href", "itemprop"])
+        .add_tag_attributes("link", &["rel", "type", "href", "itemprop", "content"])
         .add_tag_attributes("meta", &["itemprop", "property", "name", "content"])
         .add_tag_attributes("a", &["href"]);
     let normalized_html = disc_builder.clean(raw_html).to_string();
@@ -74,6 +79,9 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
                         &mut alt_links,
                         &mut yt_buckets,
                     );
+                    if is_yt_video {
+                        collect_watch_link_tag(&tag, &mut yt_buckets.link_author);
+                    }
                 } else if name_bytes.eq_ignore_ascii_case("meta") && is_yt {
                     collect_meta_youtube_candidate(&tag, base_url, !is_yt_video, &mut yt_buckets);
                 } else if name_bytes.eq_ignore_ascii_case("a") && !is_yt {
@@ -94,34 +102,15 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
     };
 
     if is_yt {
-        let json_links = extract_youtube_json_feed_candidates(raw_html, is_yt_video);
-        let ordered = if is_yt_video {
-            yt_buckets
-                .rss_links
-                .into_iter()
-                .chain(yt_buckets.meta_channel_id)
-                .chain(yt_buckets.canonical_links)
-                .chain(yt_buckets.og_url)
-                .chain(yt_buckets.meta_identifier)
-                .chain(json_links)
-                .collect::<Vec<_>>()
-        } else {
-            // Channel page priority:
-            // 1. <link rel="alternate" type="application/rss+xml">
-            // 2. <link rel="canonical" href=".../channel/UC...">
-            // 3. <meta itemprop="identifier" content="UC...">
-            // 4. <meta property="og:url" content=".../channel/UC...">
-            // 5. Inline JSON (channelMetadataRenderer / externalId / browseId — never bare channelId)
-            yt_buckets
-                .rss_links
-                .into_iter()
-                .chain(yt_buckets.canonical_links)
-                .chain(yt_buckets.meta_identifier)
-                .chain(yt_buckets.og_url)
-                .chain(json_links)
-                .collect::<Vec<_>>()
-        };
-        for u in ordered {
+        for u in order_youtube_discovery_candidates(
+            raw_html,
+            is_yt_video,
+            yt_buckets.rss_links,
+            yt_buckets.meta_channel_id,
+            yt_buckets.canonical_links,
+            yt_buckets.og_url,
+            yt_buckets.meta_identifier,
+        ) {
             push_valid(u);
         }
     } else {
@@ -142,11 +131,101 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
         .iter()
         .filter(|u| is_youtube_feed_url(u))
         .find_map(|u| extract_youtube_channel_id(u.as_str()));
+    let youtube_channel_title = if is_yt && youtube_channel_id.is_some() {
+        extract_youtube_discovered_channel_title(
+            raw_html,
+            is_yt_video,
+            yt_buckets.og_title.as_deref(),
+            yt_buckets.itemprop_name.as_deref(),
+            yt_buckets.meta_title.as_deref(),
+            yt_buckets.link_author.as_deref(),
+        )
+    } else {
+        None
+    };
 
     DiscoveredFeedMetadata {
         candidates: out,
         youtube_channel_id,
+        youtube_channel_title,
         youtube_channel_avatar_url: yt_buckets.avatar_url,
+    }
+}
+
+fn order_youtube_discovery_candidates(
+    raw_html: &str,
+    is_yt_video: bool,
+    rss_links: Vec<Url>,
+    meta_channel_id: Vec<Url>,
+    canonical_links: Vec<Url>,
+    og_url: Vec<Url>,
+    meta_identifier: Vec<Url>,
+) -> Vec<Url> {
+    let json_links = extract_youtube_json_feed_candidates(raw_html, is_yt_video);
+    if is_yt_video {
+        rss_links
+            .into_iter()
+            .chain(meta_channel_id)
+            .chain(canonical_links)
+            .chain(og_url)
+            .chain(meta_identifier)
+            .chain(json_links)
+            .collect()
+    } else {
+        // Channel page priority:
+        // 1. <link rel="alternate" type="application/rss+xml">
+        // 2. <link rel="canonical" href=".../channel/UC...">
+        // 3. <meta itemprop="identifier" content="UC...">
+        // 4. <meta property="og:url" content=".../channel/UC...">
+        // 5. Inline JSON (channelMetadataRenderer / externalId / browseId — never bare channelId)
+        rss_links
+            .into_iter()
+            .chain(canonical_links)
+            .chain(meta_identifier)
+            .chain(og_url)
+            .chain(json_links)
+            .collect()
+    }
+}
+
+fn clean_discovered_youtube_channel_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
+    if stripped.is_empty()
+        || stripped.eq_ignore_ascii_case("YouTube")
+        || stripped.eq_ignore_ascii_case("YouTube Channel")
+        || stripped.eq_ignore_ascii_case("YouTube Playlist")
+    {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+fn extract_youtube_discovered_channel_title(
+    raw_html: &str,
+    is_yt_video: bool,
+    og_title: Option<&str>,
+    itemprop_name: Option<&str>,
+    meta_title: Option<&str>,
+    link_author: Option<&str>,
+) -> Option<String> {
+    if is_yt_video {
+        let json_author = slice_after_json_key(raw_html, "videoDetails")
+            .and_then(|s| extract_json_string_for_key(s, "author"))
+            .or_else(|| extract_json_string_for_key(raw_html, "ownerChannelName"));
+        json_author
+            .as_deref()
+            .and_then(clean_discovered_youtube_channel_title)
+            .or_else(|| link_author.and_then(clean_discovered_youtube_channel_title))
+    } else {
+        let json_title = slice_after_json_key(raw_html, "channelMetadataRenderer")
+            .and_then(|s| extract_json_string_for_key(s, "title"));
+        json_title
+            .as_deref()
+            .and_then(clean_discovered_youtube_channel_title)
+            .or_else(|| og_title.and_then(clean_discovered_youtube_channel_title))
+            .or_else(|| itemprop_name.and_then(clean_discovered_youtube_channel_title))
+            .or_else(|| meta_title.and_then(clean_discovered_youtube_channel_title))
     }
 }
 
@@ -232,7 +311,7 @@ fn collect_meta_youtube_candidate(
     capture_channel_avatar: bool,
     yt_buckets: &mut YouTubeDiscoveryBuckets,
 ) {
-    let mut keys = Vec::new();
+    let mut keys: Vec<(String, String)> = Vec::new();
     let mut content: Option<String> = None;
     for (key, val) in xml_util::iter_attrs(tag) {
         if key.eq_ignore_ascii_case("itemprop")
@@ -241,7 +320,7 @@ fn collect_meta_youtube_candidate(
         {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                keys.push(trimmed.to_owned());
+                keys.push((key.to_ascii_lowercase(), trimmed.to_owned()));
             }
         } else if key.eq_ignore_ascii_case("content") {
             content = Some(val);
@@ -251,7 +330,7 @@ fn collect_meta_youtube_candidate(
         return;
     };
 
-    for k in &keys {
+    for (attr, k) in &keys {
         if k.eq_ignore_ascii_case("identifier") {
             if let Some(cid) = extract_youtube_channel_id(&raw_content)
                 && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
@@ -277,6 +356,26 @@ fn collect_meta_youtube_candidate(
                 resolve_and_validate_thumbnail_url(&raw_content, Some(base_url))
         {
             yt_buckets.avatar_url = Some(valid_avatar);
+        } else if capture_channel_avatar
+            && k.eq_ignore_ascii_case("og:title")
+            && yt_buckets.og_title.is_none()
+            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+        {
+            yt_buckets.og_title = Some(clean);
+        } else if capture_channel_avatar
+            && attr == "itemprop"
+            && k.eq_ignore_ascii_case("name")
+            && yt_buckets.itemprop_name.is_none()
+            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+        {
+            yt_buckets.itemprop_name = Some(clean);
+        } else if capture_channel_avatar
+            && attr == "name"
+            && k.eq_ignore_ascii_case("title")
+            && yt_buckets.meta_title.is_none()
+            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+        {
+            yt_buckets.meta_title = Some(clean);
         }
     }
 }
@@ -952,5 +1051,80 @@ mod tests {
             meta.candidates
         );
         assert_eq!(meta.youtube_channel_id, None);
+        assert_eq!(meta.youtube_channel_title, None);
+    }
+
+    #[test]
+    fn test_discover_youtube_channel_title_from_channel_and_video_pages() {
+        let chan_base = Url::parse("https://www.youtube.com/@3Blue1Brown").unwrap();
+        let chan_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="3Blue1Brown">
+            <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+            <script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"3Blue1Brown","externalId":"UCYO_jab_esuFRV4b17AJtAw"}}};</script>
+        </head><body></body></html>"#;
+        let chan_meta = discover_feed_metadata(chan_html, &chan_base);
+        assert_eq!(chan_meta.youtube_channel_title.as_deref(), Some("3Blue1Brown"));
+
+        let og_only_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Computerphile - YouTube">
+            <link rel="canonical" href="https://www.youtube.com/channel/UC9-y-6csu5WGm29I7JiwpnA">
+        </head><body></body></html>"#;
+        let og_meta = discover_feed_metadata(og_only_html, &chan_base);
+        assert_eq!(og_meta.youtube_channel_title.as_deref(), Some("Computerphile"));
+
+        // Video watch page: MUST extract channel author, NEVER the video's og:title!
+        let watch_base = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+        let watch_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Never Gonna Give You Up">
+            <script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"dQw4w9WgXcQ","title":"Never Gonna Give You Up","author":"Rick Astley","channelId":"UCuAXFkgsw1L7xaCfnd5JJOw"}};</script>
+        </head><body></body></html>"#;
+        let watch_meta = discover_feed_metadata(watch_html, &watch_base);
+        assert_eq!(watch_meta.youtube_channel_title.as_deref(), Some("Rick Astley"));
+
+        // Video watch page without JSON author falls back to <link itemprop="name"> and still never uses og:title
+        let watch_no_author_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Some Video Title">
+            <script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"dQw4w9WgXcQ","channelId":"UCuAXFkgsw1L7xaCfnd5JJOw"}};</script>
+        </head><body></body></html>"#;
+        let watch_no_author = discover_feed_metadata(watch_no_author_html, &watch_base);
+        assert_eq!(watch_no_author.youtube_channel_title, None);
+
+        let watch_link_author_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Some Video Title">
+            <script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"dQw4w9WgXcQ","channelId":"UCuAXFkgsw1L7xaCfnd5JJOw"}};</script>
+        </head><body>
+            <span itemprop="author"><link itemprop="name" content="Systems Conf"></span>
+        </body></html>"#;
+        let watch_link_author = discover_feed_metadata(watch_link_author_html, &watch_base);
+        assert_eq!(watch_link_author.youtube_channel_title.as_deref(), Some("Systems Conf"));
+
+        // Consent/interstitial page without a discovered channel ID MUST return None (never "Before you continue to YouTube")
+        let consent_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Before you continue to YouTube">
+            <title>Before you continue to YouTube</title>
+        </head><body></body></html>"#;
+        let consent_meta = discover_feed_metadata(consent_html, &chan_base);
+        assert_eq!(consent_meta.youtube_channel_id, None);
+        assert_eq!(consent_meta.youtube_channel_title, None);
+
+        // Earlier generic <meta itemprop="name" content="YouTube"> must NOT shadow the real channel name,
+        // and HTML entities / JSON unicode escapes must decode cleanly
+        let meta_order_html = r#"<!DOCTYPE html><html><head>
+            <meta itemprop="name" content="YouTube">
+            <meta itemprop="name" content="Q&amp;A &#39;Live&#39; - YouTube">
+            <link rel="canonical" href="https://www.youtube.com/channel/UC9-y-6csu5WGm29I7JiwpnA">
+        </head><body></body></html>"#;
+        let meta_order = discover_feed_metadata(meta_order_html, &chan_base);
+        assert_eq!(meta_order.youtube_channel_title.as_deref(), Some("Q&A 'Live'"));
+
+        let json_escape_html = r#"<!DOCTYPE html><html><head>
+            <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+            <script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"Ben \"Benny\" \u0026 Friends","externalId":"UCYO_jab_esuFRV4b17AJtAw"}}};</script>
+        </head><body></body></html>"#;
+        let json_escape_meta = discover_feed_metadata(json_escape_html, &chan_base);
+        assert_eq!(
+            json_escape_meta.youtube_channel_title.as_deref(),
+            Some("Ben \"Benny\" & Friends")
+        );
     }
 }

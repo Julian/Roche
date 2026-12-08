@@ -29,7 +29,7 @@ use crate::{
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
     domain::{ContentType, FeedType, MediaType},
-    feeds::{ArxivParser, RssParser, YouTubeParser},
+    feeds::{ArxivParser, RssParser, YouTubeParser, is_placeholder_feed_title},
     media::{MediaStore, ytdlp::DynVideoDownloader},
     util::{
         media_urls::{
@@ -396,11 +396,16 @@ impl FeedConditionalCache {
         {
             return None;
         }
+        let needs_title_heal = is_placeholder_feed_title(feed.title.as_deref(), feed.url.as_str());
         self.entries.get_if(&feed.id, |c| {
             c.feed_url == feed.url.as_str()
                 && c.feed_type == feed.feed_type
                 && c.include_shorts == feed.include_shorts
                 && c.feed_created_at == feed.created_at
+                && (!needs_title_heal
+                    || c.feed_title
+                        .as_deref()
+                        .is_none_or(|t| is_placeholder_feed_title(Some(t), feed.url.as_str())))
         })
     }
 
@@ -2051,5 +2056,67 @@ Second paragraph.</media:description>
         assert_eq!(short_item.duration, Some(58));
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[tokio::test]
+    async fn test_conditional_cache_does_not_skip_healing_placeholder_feed_title() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+        )
+        .unwrap();
+        let feed = db.feeds().create(FeedType::Youtube, &feed_url, None, None).await.unwrap();
+        let fetcher = StaticFetcher {
+            xml: r#"<?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+              <title>3Blue1Brown</title>
+            </feed>"#
+                .to_owned(),
+        };
+        let cache = FeedConditionalCache::new();
+
+        // Warm conditional cache with a real feed title
+        let out1 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &feed,
+            "test",
+            true,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert!(!out1.unchanged);
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("3Blue1Brown")
+        );
+
+        // Simulate feed_title reverting to a URL placeholder in DB
+        sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+            .bind(feed_url.as_str())
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let poisoned = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(poisoned.title.as_deref(), Some(feed_url.as_str()));
+
+        // Next poll with the same cache must NOT short-circuit and must heal the title
+        let out2 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+            &db,
+            &fetcher,
+            &poisoned,
+            "test",
+            true,
+            Some(&cache),
+        )
+        .await
+        .unwrap();
+        assert!(!out2.unchanged);
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("3Blue1Brown")
+        );
     }
 }

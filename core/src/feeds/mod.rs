@@ -20,9 +20,10 @@ pub use youtube_browse::{
 
 use crate::{
     domain::FeedType,
+    identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
         extract_youtube_channel_id, extract_youtube_playlist_id, is_arxiv_host, is_direct_pdf_url,
-        is_valid_youtube_handle, is_youtube_feed_url, is_youtube_host,
+        is_valid_youtube_channel_id, is_valid_youtube_handle, is_youtube_feed_url, is_youtube_host,
         youtube_feed_url_for_channel_id, youtube_feed_url_for_playlist_id,
     },
     url_guard::parse_public_url,
@@ -197,6 +198,114 @@ pub fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<DateTime
     entry.published.or(entry.updated).map(|dt| dt.with_timezone(&Utc).trunc_subsecs(0))
 }
 
+/// Returns `true` when `title` is a URL, channel ID, or generic fallback label for `feed_url`.
+///
+/// Matches the raw feed URL, a matching `YouTube` channel/playlist URL or `UC...` channel ID,
+/// and `"YouTube Channel"` / `"YouTube Playlist"`. Unlike [`is_placeholder_feed_title`], this
+/// does **not** treat bare domain hostnames such as `lobste.rs` as invalid titles so real
+/// publications named after their domain are preserved across sync and OPML round-trips.
+#[must_use]
+pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.eq_ignore_ascii_case("YouTube Channel")
+        || trimmed.eq_ignore_ascii_case("YouTube Playlist")
+    {
+        return true;
+    }
+    let clean_feed_url = feed_url.trim();
+    if !clean_feed_url.is_empty() && trimmed.eq_ignore_ascii_case(clean_feed_url) {
+        return true;
+    }
+    let feed_yt_channel = extract_youtube_channel_id(clean_feed_url);
+    if is_valid_youtube_channel_id(trimmed) && feed_yt_channel.as_deref() == Some(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let canon_title = canonicalize_sync_url(trimmed);
+        let canon_feed = canonicalize_sync_url(clean_feed_url);
+        if !canon_title.is_empty()
+            && canon_title.trim_end_matches('/') == canon_feed.trim_end_matches('/')
+        {
+            return true;
+        }
+        if let (Some(title_key), Some(feed_key)) =
+            (canonicalize_url_match_key(trimmed), canonicalize_url_match_key(clean_feed_url))
+            && title_key == feed_key
+        {
+            return true;
+        }
+        if feed_yt_channel.is_some() && extract_youtube_channel_id(trimmed) == feed_yt_channel {
+            return true;
+        }
+        let feed_yt_playlist = extract_youtube_playlist_id(clean_feed_url);
+        if feed_yt_playlist.is_some() && extract_youtube_playlist_id(trimmed) == feed_yt_playlist {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `title` is missing or a sync-overridable placeholder for `feed_url`.
+///
+/// Includes [`is_url_placeholder_feed_title`] matches as well as bare `YouTube` hostnames
+/// (`youtube.com`, `www.youtube.com`, `m.youtube.com`, `music.youtube.com`) on `YouTube` feeds,
+/// while preserving non-`YouTube` domain names (such as `lobste.rs`) so explicit LWW renames
+/// converge cleanly across peers.
+#[must_use]
+pub fn is_sync_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
+    let Some(raw) = title else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if is_url_placeholder_feed_title(trimmed, feed_url) {
+        return true;
+    }
+    if let Ok(parsed) = Url::parse(feed_url.trim())
+        && is_youtube_host(parsed.host_str())
+    {
+        let normalized = trimmed.trim_end_matches('.');
+        if is_youtube_host(Some(normalized)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `title` is missing or a replaceable placeholder for `feed_url`.
+///
+/// Includes [`is_sync_placeholder_feed_title`] matches as well as bare hostname fallbacks such as
+/// `youtube.com` or `example.com`, allowing automatic feed polling, backfill, and discovery to
+/// upgrade it to the real feed title.
+#[must_use]
+pub fn is_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
+    if is_sync_placeholder_feed_title(title, feed_url) {
+        return true;
+    }
+    let Some(raw) = title else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if let Ok(parsed) = Url::parse(feed_url.trim())
+        && let Some(host) = parsed.host_str()
+    {
+        let normalized_host = host.trim_end_matches('.');
+        let stripped_host = normalized_host
+            .strip_prefix("www.")
+            .or_else(|| normalized_host.strip_prefix("WWW."))
+            .unwrap_or(normalized_host);
+        if trimmed.eq_ignore_ascii_case(normalized_host)
+            || trimmed.eq_ignore_ascii_case(stripped_host)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -278,5 +387,58 @@ mod tests {
         );
         let (stype_rss, _) = short_link.into_feed_url(FeedType::Rss).unwrap();
         assert_eq!(stype_rss, FeedType::Youtube);
+    }
+
+    #[test]
+    fn test_placeholder_feed_title_detection() {
+        let yt_feed =
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw";
+        let pl_feed = "https://www.youtube.com/feeds/videos.xml?playlist_id=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab";
+        let rss_feed = "https://blog.example.com/rss.xml";
+
+        // URL / ID / generic placeholders
+        assert!(is_url_placeholder_feed_title("", yt_feed));
+        assert!(is_url_placeholder_feed_title("   ", yt_feed));
+        assert!(is_url_placeholder_feed_title(yt_feed, yt_feed));
+        assert!(is_url_placeholder_feed_title(
+            "HTTPS://WWW.YOUTUBE.COM/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+            yt_feed
+        ));
+        assert!(is_url_placeholder_feed_title(
+            "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw",
+            yt_feed
+        ));
+        assert!(is_url_placeholder_feed_title("UCYO_jab_esuFRV4b17AJtAw", yt_feed));
+        assert!(is_url_placeholder_feed_title("YouTube Channel", yt_feed));
+        assert!(is_url_placeholder_feed_title("YouTube Playlist", pl_feed));
+        assert!(is_url_placeholder_feed_title(
+            "https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab",
+            pl_feed
+        ));
+        assert!(is_url_placeholder_feed_title("https://blog.example.com/rss.xml/", rss_feed));
+        assert!(is_url_placeholder_feed_title("http://blog.example.com/rss.xml", rss_feed));
+        assert!(is_url_placeholder_feed_title("https://www.blog.example.com/rss.xml", rss_feed));
+
+        // Bare hostnames: YouTube hostnames are sync placeholders; non-YouTube hostnames are
+        // polling placeholders only so LWW renames like "lobste.rs" converge cleanly.
+        assert!(!is_url_placeholder_feed_title("youtube.com", yt_feed));
+        assert!(!is_url_placeholder_feed_title("blog.example.com", rss_feed));
+        assert!(is_sync_placeholder_feed_title(Some("youtube.com"), yt_feed));
+        assert!(is_sync_placeholder_feed_title(Some("www.youtube.com"), yt_feed));
+        assert!(!is_sync_placeholder_feed_title(Some("blog.example.com"), rss_feed));
+        assert!(is_placeholder_feed_title(None, yt_feed));
+        assert!(is_placeholder_feed_title(Some("youtube.com"), yt_feed));
+        assert!(is_placeholder_feed_title(Some("www.youtube.com"), yt_feed));
+        assert!(is_placeholder_feed_title(Some("blog.example.com"), rss_feed));
+        assert!(is_placeholder_feed_title(Some(yt_feed), yt_feed));
+
+        // Real titles and unrelated URLs are NOT placeholders
+        assert!(!is_placeholder_feed_title(Some("3Blue1Brown"), yt_feed));
+        assert!(!is_placeholder_feed_title(Some("Essence of Linear Algebra"), pl_feed));
+        assert!(!is_url_placeholder_feed_title("3Blue1Brown", yt_feed));
+        assert!(!is_url_placeholder_feed_title(
+            "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
+            yt_feed
+        ));
     }
 }

@@ -205,7 +205,7 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
 
     let mut segments = parsed.path_segments()?;
     while let Some(seg) = segments.next() {
-        if seg == "channel"
+        if seg.eq_ignore_ascii_case("channel")
             && let Some(candidate) = segments.next()
             && is_valid_youtube_channel_id(candidate)
         {
@@ -230,7 +230,7 @@ pub fn extract_youtube_playlist_id(input: &str) -> Option<String> {
         return None;
     }
 
-    if parsed.path() == "/feeds/videos.xml" {
+    if parsed.path().trim_end_matches('/').eq_ignore_ascii_case("/feeds/videos.xml") {
         for (key, value) in parsed.query_pairs() {
             if key == "playlist_id" && is_valid_youtube_playlist_id(&value) {
                 return Some(value.into_owned());
@@ -239,7 +239,7 @@ pub fn extract_youtube_playlist_id(input: &str) -> Option<String> {
         return None;
     }
 
-    if parsed.path().trim_end_matches('/') == "/playlist" {
+    if parsed.path().trim_end_matches('/').eq_ignore_ascii_case("/playlist") {
         for (key, value) in parsed.query_pairs() {
             if key == "list" && is_valid_youtube_playlist_id(&value) {
                 return Some(value.into_owned());

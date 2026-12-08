@@ -3,14 +3,15 @@ package com.grayvines.roche.data.feeds
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.buildYoutubePlaylistUrl
-import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeFeedChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.updateFeedThumbnailIfMissingInTx
+import com.grayvines.roche.data.local.updateFeedTitleIfPlaceholderInTx
 import com.grayvines.roche.data.missingFeedError
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.time.Instant
@@ -96,18 +97,11 @@ internal class YoutubeBackfillCoordinator(
             }
         }
 
-    private suspend fun executeBackfillLoop(
-        feed: FeedRow,
-        target: YoutubeBrowseTarget,
-        initialCursor: YoutubeBackfillCursor?,
-        maxPages: Int,
-        skipKnownPages: Boolean,
-    ): YoutubeBackfillResult {
-        val nodeId = localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
-        val markDirty = isSyncablePublicUrl(feed.url)
-        val needsChannelAvatar = !target.isPlaylist && feed.thumbnailUrl.isNullOrBlank()
+    private class BackfillLoopState(
+        var target: YoutubeBrowseTarget,
+        var cursor: YoutubeBackfillCursor?,
+    ) {
         val seenTokens = HashSet<String>()
-        var currentCursor = initialCursor
         var pagesFetched = 0
         var productivePages = 0
         var skippedKnownPages = 0
@@ -118,46 +112,74 @@ internal class YoutubeBackfillCoordinator(
         var anyMutated = false
         var keepGoing = true
 
-        while (keepGoing && productivePages < maxPages) {
-            val fetched = fetchNextPage(target, currentCursor, seenTokens, needsChannelAvatar)
-            if (fetched == null) {
-                currentCursor = exhaustedCursor(currentCursor)
-                keepGoing = false
+        fun applyPage(
+            feedUrl: String,
+            fetched: BackfillPageOutcome,
+            stats: PersistedBackfillStats,
+            skipKnownPages: Boolean,
+        ) {
+            pagesFetched++
+            videosSeen += fetched.page.videos.size
+            target = promoteBackfillDefaultAuthor(target, feedUrl, fetched.page)
+            totalInserted += stats.inserted
+            totalExisting += stats.existing
+            totalSkippedShorts += stats.skippedShorts
+            anyMutated = anyMutated || stats.mutated
+            cursor = fetched.nextCursor
+            if (stats.inserted > 0 || !skipKnownPages) {
+                productivePages++
             } else {
-                pagesFetched++
-                videosSeen += fetched.page.videos.size
+                skippedKnownPages++
+            }
+            keepGoing = fetched.nextCursor.hasMore && skippedKnownPages < MAX_SKIPPED_KNOWN_PAGES
+        }
+
+        fun toResult(): YoutubeBackfillResult =
+            YoutubeBackfillResult(
+                pagesFetched = pagesFetched,
+                videosSeen = videosSeen,
+                inserted = totalInserted,
+                existing = totalExisting,
+                skippedShorts = totalSkippedShorts,
+                cursor = cursor ?: exhaustedCursor(null),
+            )
+    }
+
+    private suspend fun executeBackfillLoop(
+        feed: FeedRow,
+        target: YoutubeBrowseTarget,
+        initialCursor: YoutubeBackfillCursor?,
+        maxPages: Int,
+        skipKnownPages: Boolean,
+    ): YoutubeBackfillResult {
+        val nodeId = localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
+        val markDirty = isSyncablePublicUrl(feed.url)
+        val needsChannelAvatar = !target.isPlaylist && feed.thumbnailUrl.isNullOrBlank()
+        val state = BackfillLoopState(target = target, cursor = initialCursor)
+
+        while (state.keepGoing && state.productivePages < maxPages) {
+            val fetched =
+                fetchNextPage(state.target, state.cursor, state.seenTokens, needsChannelAvatar)
+            if (fetched == null) {
+                state.cursor = exhaustedCursor(state.cursor)
+                state.keepGoing = false
+            } else {
                 val stats =
                     persistPageVideos(
                         feedId = feed.id,
                         videos = fetched.page.videos,
+                        channelTitle = fetched.page.channelTitle,
                         channelAvatarUrl = fetched.channelAvatarUrl,
                         markDirty = markDirty,
                         nodeId = nodeId,
                     )
-                totalInserted += stats.inserted
-                totalExisting += stats.existing
-                totalSkippedShorts += stats.skippedShorts
-                anyMutated = anyMutated || stats.mutated
-                currentCursor = fetched.nextCursor
-                if (stats.inserted > 0 || !skipKnownPages) {
-                    productivePages++
-                } else {
-                    skippedKnownPages++
-                }
-                keepGoing = currentCursor.hasMore && skippedKnownPages < MAX_SKIPPED_KNOWN_PAGES
+                state.applyPage(feed.url, fetched, stats, skipKnownPages)
             }
         }
-        if (anyMutated) {
+        if (state.anyMutated) {
             mutationNotifier.notifyLocalMutation()
         }
-        return YoutubeBackfillResult(
-            pagesFetched = pagesFetched,
-            videosSeen = videosSeen,
-            inserted = totalInserted,
-            existing = totalExisting,
-            skippedShorts = totalSkippedShorts,
-            cursor = currentCursor ?: exhaustedCursor(null),
-        )
+        return state.toResult()
     }
 
     private suspend fun fetchNextPage(
@@ -247,14 +269,16 @@ internal class YoutubeBackfillCoordinator(
         return BackfillPageOutcome(page = page, nextCursor = nextCursor)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun persistPageVideos(
         feedId: String,
         videos: List<ParsedFeedCandidateItem>,
+        channelTitle: String?,
         channelAvatarUrl: String?,
         markDirty: Boolean,
         nodeId: String,
     ): PersistedBackfillStats {
-        if (videos.isEmpty() && channelAvatarUrl == null) {
+        if (videos.isEmpty() && channelTitle.isNullOrBlank() && channelAvatarUrl == null) {
             return PersistedBackfillStats(0, 0, 0, mutated = false)
         }
         val nowIso = formatUtcMillisIso(clock())
@@ -262,6 +286,7 @@ internal class YoutubeBackfillCoordinator(
             persistPageVideosInTx(
                 feedId = feedId,
                 videos = videos,
+                channelTitle = channelTitle,
                 channelAvatarUrl = channelAvatarUrl,
                 nowIso = nowIso,
                 markDirty = markDirty,
@@ -274,13 +299,23 @@ internal class YoutubeBackfillCoordinator(
     private suspend fun persistPageVideosInTx(
         feedId: String,
         videos: List<ParsedFeedCandidateItem>,
+        channelTitle: String?,
         channelAvatarUrl: String?,
         nowIso: String,
         markDirty: Boolean,
         nodeId: String,
     ): PersistedBackfillStats {
         val dao = database.dao()
-        val freshFeed = dao.getFeedById(feedId) ?: return PersistedBackfillStats(0, 0, 0, false)
+        val initialFeed = dao.getFeedById(feedId) ?: return PersistedBackfillStats(0, 0, 0, false)
+        val titleUpdated =
+            !channelTitle.isNullOrBlank() &&
+                dao.updateFeedTitleIfPlaceholderInTx(
+                    feedId = feedId,
+                    title = channelTitle,
+                    nowIso = nowIso,
+                    markDirty = markDirty,
+                    nodeId = nodeId,
+                )
         val avatarUpdated =
             channelAvatarUrl != null &&
                 dao.updateFeedThumbnailIfMissingInTx(
@@ -289,9 +324,11 @@ internal class YoutubeBackfillCoordinator(
                     nowIso = nowIso,
                     nodeId = nodeId,
                 )
+        val metaUpdated = titleUpdated || avatarUpdated
         if (videos.isEmpty()) {
-            return PersistedBackfillStats(0, 0, 0, mutated = avatarUpdated)
+            return PersistedBackfillStats(0, 0, 0, mutated = metaUpdated)
         }
+        val freshFeed = if (titleUpdated) dao.getFeedById(feedId) ?: initialFeed else initialFeed
         val skippedShorts = videos.count { shouldSkipShortCandidate(freshFeed, it) }
         val eligible = (videos.size - skippedShorts).coerceAtLeast(0)
         val upserted =
@@ -308,9 +345,22 @@ internal class YoutubeBackfillCoordinator(
             inserted = upserted.newCount,
             existing = existing,
             skippedShorts = skippedShorts,
-            mutated = upserted.mutated || avatarUpdated,
+            mutated = upserted.mutated || metaUpdated,
         )
     }
+}
+
+private fun promoteBackfillDefaultAuthor(
+    target: YoutubeBrowseTarget,
+    feedUrl: String,
+    page: YoutubeBrowsePage,
+): YoutubeBrowseTarget {
+    if (target.isPlaylist || target.defaultAuthor != null) return target
+    val healed =
+        page.channelTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !isPlaceholderFeedTitle(it, feedUrl)
+        }
+    return if (healed != null) target.copy(defaultAuthor = healed) else target
 }
 
 internal fun exhaustedCursor(previous: YoutubeBackfillCursor?): YoutubeBackfillCursor =
@@ -324,13 +374,7 @@ internal fun exhaustedCursor(previous: YoutubeBackfillCursor?): YoutubeBackfillC
 internal fun resolveYoutubeBrowseTarget(feed: FeedRow): YoutubeBrowseTarget {
     val channelId = extractYoutubeFeedChannelId(feed.url)
     if (channelId != null) {
-        val defaultAuthor =
-            feed.title.takeIf {
-                it.isNotBlank() &&
-                    it != "YouTube Channel" &&
-                    it != "YouTube Playlist" &&
-                    !it.equals(extractHostTitle(feed.url), ignoreCase = true)
-            }
+        val defaultAuthor = feed.title.takeUnless { isPlaceholderFeedTitle(it, feed.url) }
         return YoutubeBrowseTarget(
             initialUrl = "https://www.youtube.com/channel/$channelId/videos",
             isPlaylist = false,

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     domain::OpmlOutline,
+    feeds::{is_placeholder_feed_title, is_url_placeholder_feed_title},
     util::{
         clock::now_utc,
         media_urls::{extract_arxiv_id, extract_youtube_channel_id},
@@ -305,6 +306,7 @@ struct ExistingFeedPollMeta {
     feed_url: String,
     source_type: FeedType,
     feed_title: Option<String>,
+    entry_title: String,
     summary: Option<String>,
     language: Option<String>,
 }
@@ -357,8 +359,8 @@ impl<'a> FeedRepo<'a> {
         prefer_incoming_title: bool,
         now: DateTime<Utc>,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
-        let existing_archived: Option<(String, FeedType)> = sqlx::query_as(
-            "SELECT collection_id, source_type FROM feed_sources
+        let existing_archived: Option<(String, FeedType, Option<String>)> = sqlx::query_as(
+            "SELECT collection_id, source_type, feed_title FROM feed_sources
              WHERE feed_url = ? AND is_active = 0
              LIMIT 1",
         )
@@ -366,7 +368,7 @@ impl<'a> FeedRepo<'a> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let Some((existing_id, existing_type)) = existing_archived else {
+        let Some((existing_id, existing_type, existing_feed_title)) = existing_archived else {
             return Ok(None);
         };
 
@@ -384,38 +386,40 @@ impl<'a> FeedRepo<'a> {
         let yt_url_match_key =
             yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
 
+        let clean_incoming_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
+        let clean_existing_title = existing_feed_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
+        let resolved_title =
+            if prefer_incoming_title || is_placeholder_feed_title(clean_existing_title, url_str) {
+                clean_incoming_title.or(clean_existing_title)
+            } else {
+                clean_existing_title.or(clean_incoming_title)
+            };
+
         let feed_hlc = tx.next_hlc().await?;
-        let feed_sql = if prefer_incoming_title {
+        sqlx::query(
             "UPDATE feed_sources
              SET is_active = 1,
                  source_type = ?,
-                 feed_title = COALESCE(?, feed_title),
+                 feed_title = ?,
                  include_shorts = COALESCE(?, include_shorts),
                  consecutive_failures = 0,
                  last_error = NULL,
                  last_error_by = NULL,
                  hlc = ?
-             WHERE collection_id = ?"
-        } else {
-            "UPDATE feed_sources
-             SET is_active = 1,
-                 source_type = ?,
-                 feed_title = COALESCE(feed_title, ?),
-                 include_shorts = COALESCE(?, include_shorts),
-                 consecutive_failures = 0,
-                 last_error = NULL,
-                 last_error_by = NULL,
-                 hlc = ?
-             WHERE collection_id = ?"
-        };
-        sqlx::query(feed_sql)
-            .bind(target_type)
-            .bind(title)
-            .bind(include_shorts)
-            .bind(&feed_hlc)
-            .bind(&existing_id)
-            .execute(tx.conn())
-            .await?;
+             WHERE collection_id = ?",
+        )
+        .bind(target_type)
+        .bind(resolved_title)
+        .bind(include_shorts)
+        .bind(&feed_hlc)
+        .bind(&existing_id)
+        .execute(tx.conn())
+        .await?;
 
         let entry_hlc = tx.next_hlc().await?;
         if prefer_incoming_title {
@@ -432,7 +436,7 @@ impl<'a> FeedRepo<'a> {
                  WHERE id = ?",
             )
             .bind(target_kind)
-            .bind(title)
+            .bind(resolved_title)
             .bind(description)
             .bind(yt_channel_url.as_deref())
             .bind(yt_url_match_key.as_deref())
@@ -446,7 +450,7 @@ impl<'a> FeedRepo<'a> {
             sqlx::query(
                 "UPDATE entries
                  SET kind = ?,
-                     title = COALESCE((SELECT feed_title FROM feed_sources WHERE collection_id = ?), title),
+                     title = COALESCE(?, title),
                      url = COALESCE(?, url),
                      url_match_key = COALESCE(?, url_match_key),
                      thumbnail_url = COALESCE(?, thumbnail_url),
@@ -455,7 +459,7 @@ impl<'a> FeedRepo<'a> {
                  WHERE id = ?",
             )
             .bind(target_kind)
-            .bind(&existing_id)
+            .bind(resolved_title)
             .bind(yt_channel_url.as_deref())
             .bind(yt_url_match_key.as_deref())
             .bind(thumbnail_url)
@@ -512,6 +516,9 @@ impl<'a> FeedRepo<'a> {
         thumbnail_url: Option<&str>,
     ) -> Result<Feed> {
         let url_str = url.as_str();
+        let clean_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
         let id = deterministic_feed_id(url_str);
         let nat_key = feed_natural_key(url_str);
         let now = now_utc();
@@ -525,7 +532,7 @@ impl<'a> FeedRepo<'a> {
             url_str,
             &id,
             Some(feed_type),
-            title,
+            clean_title,
             description,
             Some(include_shorts),
             thumbnail_url,
@@ -568,7 +575,7 @@ impl<'a> FeedRepo<'a> {
                 id: &id,
                 feed_url: url_str,
                 feed_type,
-                title,
+                title: clean_title,
                 description,
                 thumbnail_url,
                 language: None,
@@ -596,7 +603,7 @@ impl<'a> FeedRepo<'a> {
             id,
             feed_type,
             url: url.clone(),
-            title: title.map(String::from),
+            title: clean_title.map(String::from),
             description: description.map(String::from),
             thumbnail_url: clean_thumb.map(String::from),
             language: None,
@@ -749,7 +756,11 @@ impl<'a> FeedRepo<'a> {
         let xml_url_str = outline.xml_url.as_str();
         let id = deterministic_feed_id(xml_url_str);
         let nat_key = feed_natural_key(xml_url_str);
-        let clean_title = outline.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let clean_title = outline
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, xml_url_str));
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &nat_key).await?;
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &id).await?;
 
@@ -902,13 +913,18 @@ impl<'a> FeedRepo<'a> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let existing_feed: Option<(String, FeedType, Option<String>)> = sqlx::query_as(
-            "SELECT feed_url, source_type, feed_title FROM feed_sources WHERE collection_id = ?",
+        let existing_feed: Option<(String, FeedType, Option<String>, String)> = sqlx::query_as(
+            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?",
         )
         .bind(id)
         .fetch_optional(tx.conn())
         .await?;
-        let Some((existing_feed_url, existing_type, existing_feed_title)) = existing_feed else {
+        let Some((existing_feed_url, existing_type, existing_feed_title, existing_entry_title)) =
+            existing_feed
+        else {
             return Ok(false);
         };
 
@@ -916,6 +932,13 @@ impl<'a> FeedRepo<'a> {
         let mut url_changed = false;
         let mut mutated = false;
         let feed_hlc = tx.next_hlc().await?;
+
+        let target_url_for_title = url.map_or(existing_feed_url.as_str(), Url::as_str);
+        let effective_incoming_title = title.map(str::trim).filter(|t| {
+            !t.is_empty()
+                && !is_url_placeholder_feed_title(t, &existing_feed_url)
+                && !is_url_placeholder_feed_title(t, target_url_for_title)
+        });
 
         if let Some(new_url) = url {
             let new_url_str = new_url.as_str();
@@ -940,9 +963,15 @@ impl<'a> FeedRepo<'a> {
                     .await?;
                 SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, id).await?;
 
+                let clear_old_placeholder_title = effective_incoming_title.is_none()
+                    && is_placeholder_feed_title(
+                        existing_feed_title.as_deref(),
+                        &existing_feed_url,
+                    );
                 sqlx::query(
                     "UPDATE feed_sources
                      SET feed_url = ?,
+                         feed_title = CASE WHEN ? THEN NULL ELSE feed_title END,
                          last_polled_at = NULL,
                          last_polled_by = NULL,
                          consecutive_failures = 0,
@@ -952,6 +981,7 @@ impl<'a> FeedRepo<'a> {
                      WHERE collection_id = ?",
                 )
                 .bind(new_url_str)
+                .bind(clear_old_placeholder_title)
                 .bind(&feed_hlc)
                 .bind(id)
                 .execute(tx.conn())
@@ -996,9 +1026,18 @@ impl<'a> FeedRepo<'a> {
                 }
 
                 let entry_hlc = tx.next_hlc().await?;
-                if title.is_none()
-                    && existing_feed_title.as_deref().map(str::trim).is_none_or(str::is_empty)
-                {
+                let reset_entry_title = effective_incoming_title.is_none()
+                    && (clear_old_placeholder_title
+                        || is_placeholder_feed_title(
+                            Some(&existing_entry_title),
+                            &existing_feed_url,
+                        ));
+                if reset_entry_title {
+                    let next_entry_title = if clear_old_placeholder_title {
+                        new_url_str
+                    } else {
+                        existing_feed_title.as_deref().unwrap_or(new_url_str)
+                    };
                     sqlx::query(
                         "UPDATE entries
                          SET title = ?,
@@ -1009,7 +1048,7 @@ impl<'a> FeedRepo<'a> {
                              hlc = ?
                          WHERE id = ?",
                     )
-                    .bind(new_url_str)
+                    .bind(next_entry_title)
                     .bind(clear_yt_channel_fields)
                     .bind(yt_channel_url.as_deref())
                     .bind(clear_yt_channel_fields)
@@ -1061,8 +1100,7 @@ impl<'a> FeedRepo<'a> {
             mutated = true;
         }
 
-        if let Some(t) = title {
-            let entry_title = if t.trim().is_empty() { current_feed_url.as_str() } else { t };
+        if let Some(t) = effective_incoming_title {
             sqlx::query("UPDATE feed_sources SET feed_title = ?, hlc = ? WHERE collection_id = ?")
                 .bind(t)
                 .bind(&feed_hlc)
@@ -1071,12 +1109,26 @@ impl<'a> FeedRepo<'a> {
                 .await?;
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")
-                .bind(entry_title)
+                .bind(t)
                 .bind(now)
                 .bind(&entry_hlc)
                 .bind(id)
                 .execute(tx.conn())
                 .await?;
+            mutated = true;
+        } else if title.is_some()
+            && !url_changed
+            && existing_feed_title
+                .as_deref()
+                .is_some_and(|cur| is_url_placeholder_feed_title(cur, &current_feed_url))
+        {
+            sqlx::query(
+                "UPDATE feed_sources SET feed_title = NULL, hlc = ? WHERE collection_id = ?",
+            )
+            .bind(&feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
             mutated = true;
         }
         if let Some(interval) = poll_interval {
@@ -1220,6 +1272,99 @@ impl<'a> FeedRepo<'a> {
             .await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// Persists a discovered feed title when the feed currently has no title or only a placeholder.
+    ///
+    /// Upgrades missing titles, raw feed URLs, and host fallbacks without overwriting a real or
+    /// user-customized title or churning HLC/`sync_seq`. Returns `Ok(Some(resolved_title))` when
+    /// a row was updated, or `Ok(None)` on a no-op.
+    pub async fn set_title_if_placeholder(
+        &self,
+        feed_id: &str,
+        title: &str,
+    ) -> Result<Option<String>> {
+        let clean_title = title.trim();
+        if clean_title.is_empty() {
+            return Ok(None);
+        }
+
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let existing: Option<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT fs.feed_url, fs.feed_title, e.title
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?
+               AND e.merged_into_id IS NULL",
+        )
+        .bind(feed_id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some((feed_url, current_feed_title, current_entry_title)) = existing else {
+            return Ok(None);
+        };
+
+        if is_placeholder_feed_title(Some(clean_title), &feed_url) {
+            return Ok(None);
+        }
+
+        let feed_title_placeholder =
+            is_placeholder_feed_title(current_feed_title.as_deref(), &feed_url);
+        let entry_title_placeholder =
+            is_placeholder_feed_title(Some(&current_entry_title), &feed_url);
+        if !feed_title_placeholder && !entry_title_placeholder {
+            return Ok(None);
+        }
+
+        let resolved_title = match (feed_title_placeholder, entry_title_placeholder) {
+            (true, true) => clean_title,
+            (true, false) => current_entry_title.trim(),
+            (false, true) => current_feed_title.as_deref().map_or(clean_title, str::trim),
+            (false, false) => return Ok(None),
+        };
+        if resolved_title.is_empty() {
+            return Ok(None);
+        }
+
+        let now = now_utc();
+        let mutated_source = if current_feed_title.as_deref() == Some(resolved_title) {
+            false
+        } else {
+            let feed_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE feed_sources SET feed_title = ?, hlc = ? WHERE collection_id = ?")
+                .bind(resolved_title)
+                .bind(&feed_hlc)
+                .bind(feed_id)
+                .execute(tx.conn())
+                .await?;
+            true
+        };
+        let mutated_entry = if current_entry_title == resolved_title {
+            false
+        } else {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")
+                .bind(resolved_title)
+                .bind(now)
+                .bind(&entry_hlc)
+                .bind(feed_id)
+                .execute(tx.conn())
+                .await?;
+            true
+        };
+        if !mutated_source && !mutated_entry {
+            return Ok(None);
+        }
+        SyncRepo::record_activity(
+            tx.conn(),
+            ActivityEntityType::Feed,
+            feed_id,
+            ActivityAction::Update,
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(resolved_title.to_owned()))
     }
 
     async fn reclassify_feed_items_for_type_change_in_tx(
@@ -1479,14 +1624,14 @@ impl<'a> FeedRepo<'a> {
     ) -> Result<Vec<(String, PollItemCandidate)>> {
         let now = now_utc();
 
-        let new_title = batch.title.as_deref().filter(|s| !s.is_empty());
+        let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
         let new_lang = batch.language.as_deref().filter(|s| !s.is_empty());
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
         let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
-            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.summary, fs.language
+            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title, e.summary, fs.language
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?",
@@ -1497,24 +1642,36 @@ impl<'a> FeedRepo<'a> {
 
         let feed_url = existing_meta.as_ref().map(|r| r.feed_url.clone());
         let parent_feed_type = existing_meta.as_ref().map(|r| r.source_type);
+        let should_update_feed_title = existing_meta.as_ref().is_some_and(|meta| {
+            let Some(cand) = new_title else {
+                return false;
+            };
+            !is_url_placeholder_feed_title(cand, &meta.feed_url)
+                && is_placeholder_feed_title(meta.feed_title.as_deref(), &meta.feed_url)
+                && meta.feed_title.as_deref() != Some(cand)
+        });
+        let entry_title_diverged_placeholder = existing_meta.as_ref().is_some_and(|meta| {
+            !should_update_feed_title
+                && meta
+                    .feed_title
+                    .as_deref()
+                    .is_some_and(|t| !is_placeholder_feed_title(Some(t), &meta.feed_url))
+                && is_placeholder_feed_title(Some(&meta.entry_title), &meta.feed_url)
+        });
         let feed_config_changed = existing_meta.as_ref().is_some_and(|meta| {
-            (meta.feed_title.is_none() && new_title.is_some())
-                || (meta.language.is_none() && new_lang.is_some())
+            should_update_feed_title || (meta.language.is_none() && new_lang.is_some())
         });
         let entry_meta_changed = existing_meta.as_ref().is_some_and(|meta| {
-            (meta.feed_title.is_none() && new_title.is_some())
+            should_update_feed_title
+                || entry_title_diverged_placeholder
                 || (meta.summary.is_none() && new_desc.is_some())
         });
-        let metadata_updated = existing_meta.as_ref().is_some_and(|meta| {
-            (meta.feed_title.is_none() && new_title.is_some())
-                || (meta.summary.is_none() && new_desc.is_some())
-                || (meta.language.is_none() && new_lang.is_some())
-        });
+        let metadata_updated = feed_config_changed || entry_meta_changed;
 
         let feed_hlc_opt = if feed_config_changed { Some(tx.next_hlc().await?) } else { None };
         sqlx::query(
             "UPDATE feed_sources
-             SET feed_title = COALESCE(feed_title, ?),
+             SET feed_title = CASE WHEN ? THEN ? ELSE feed_title END,
                  language = COALESCE(language, ?),
                  last_polled_at = ?,
                  last_polled_by = ?,
@@ -1524,6 +1681,7 @@ impl<'a> FeedRepo<'a> {
                  hlc = COALESCE(?, hlc)
              WHERE collection_id = ?",
         )
+        .bind(should_update_feed_title)
         .bind(new_title)
         .bind(new_lang)
         .bind(now)
@@ -3377,5 +3535,231 @@ mod tests {
 
         // 6. Unknown feed returns Ok(false)
         assert!(!db.feeds().set_thumbnail_url("missing-feed-id", avatar_2, true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_poll_batch_heals_url_placeholder_feed_titles_and_preserves_custom_titles() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let yt_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+        )
+        .unwrap();
+        let feed = db.feeds().create(FeedType::Youtube, &yt_url, None, None).await.unwrap();
+
+        // Simulate legacy poisoned DB state where feed_sources.feed_title was set to the raw URL
+        sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+            .bind(yt_url.as_str())
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        // 1. Poll batch with real channel title heals both feed_sources.feed_title and entries.title
+        let batch = PollBatch {
+            title: Some("3Blue1Brown".to_owned()),
+            description: None,
+            language: None,
+            items: Vec::new(),
+        };
+        let _ = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+        let healed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(healed.title.as_deref(), Some("3Blue1Brown"));
+        let entry_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(entry_title, "3Blue1Brown");
+
+        // 2. Subsequent poll with a different upstream title preserves the real/custom title
+        let different_batch = PollBatch {
+            title: Some("Renamed Upstream".to_owned()),
+            description: None,
+            language: None,
+            items: Vec::new(),
+        };
+        let _ = db.feeds().record_poll_batch(&feed.id, &different_batch).await.unwrap();
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("3Blue1Brown")
+        );
+
+        // 3. Host-named feed (e.g. lobste.rs) produces zero HLC churn once populated
+        let host_url = Url::parse("https://lobste.rs/rss").unwrap();
+        let host_feed = db.feeds().create(FeedType::Rss, &host_url, None, None).await.unwrap();
+        let host_batch = PollBatch {
+            title: Some("lobste.rs".to_owned()),
+            description: None,
+            language: None,
+            items: Vec::new(),
+        };
+        let _ = db.feeds().record_poll_batch(&host_feed.id, &host_batch).await.unwrap();
+        let hlc_host_1: String =
+            sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+                .bind(&host_feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let _ = db.feeds().record_poll_batch(&host_feed.id, &host_batch).await.unwrap();
+        let hlc_host_2: String =
+            sqlx::query_scalar("SELECT hlc FROM feed_sources WHERE collection_id = ?")
+                .bind(&host_feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(hlc_host_2, hlc_host_1);
+    }
+
+    #[tokio::test]
+    async fn test_set_title_if_placeholder_and_opml_url_title_stripping() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let channel_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw",
+        )
+        .unwrap();
+        let feed = db.feeds().create(FeedType::Youtube, &channel_url, None, None).await.unwrap();
+        sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+            .bind("YouTube Channel")
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            db.feeds().set_title_if_placeholder(&feed.id, channel_url.as_str()).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            db.feeds().set_title_if_placeholder(&feed.id, "Rick Astley").await.unwrap().as_deref(),
+            Some("Rick Astley")
+        );
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("Rick Astley")
+        );
+        let (hlc_before, seq_before): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            db.feeds().set_title_if_placeholder(&feed.id, "Other Name").await.unwrap(),
+            None
+        );
+        let (hlc_after, seq_after): (String, i64) =
+            sqlx::query_as("SELECT hlc, sync_seq FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(hlc_after, hlc_before);
+        assert_eq!(seq_after, seq_before);
+
+        // OPML import with URL-equal title keeps feed_title = NULL instead of locking the URL
+        let opml_yt_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC9-y-6csu5WGm29I7JiwpnA",
+        )
+        .unwrap();
+        let imported = db
+            .feeds()
+            .import_outlines(
+                vec![OpmlOutline {
+                    feed_type: FeedType::Youtube,
+                    xml_url: opml_yt_url.clone(),
+                    title: Some(opml_yt_url.to_string()),
+                }],
+                30,
+            )
+            .await
+            .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].title, None);
+    }
+
+    #[tokio::test]
+    async fn test_update_url_change_and_placeholder_healing_edge_cases() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let old_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+        )
+        .unwrap();
+        let new_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw",
+        )
+        .unwrap();
+
+        // 1. Changing URL on a feed whose feed_title was poisoned with the old URL clears
+        // feed_title to NULL and resets entries.title to new_url so the next poll heals it
+        let feed = db.feeds().create(FeedType::Youtube, &old_url, None, None).await.unwrap();
+        sqlx::query("UPDATE feed_sources SET feed_title = ? WHERE collection_id = ?")
+            .bind(old_url.as_str())
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(db.feeds().update(&feed.id, None, None, None, None, Some(&new_url)).await.unwrap());
+        let after_url_change = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(after_url_change.url, new_url);
+        assert_eq!(after_url_change.title, None);
+        let entry_title_after_change: String =
+            sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+                .bind(&feed.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(entry_title_after_change, new_url.as_str());
+
+        // 2. Updating a feed with a URL-placeholder title does not lock the URL into feed_title
+        assert!(
+            db.feeds()
+                .update(&feed.id, Some(new_url.as_str()), None, None, None, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().title, None);
+
+        // 3. set_title_if_placeholder preserves a real entries.title when feed_sources.feed_title is NULL
+        let custom_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC9-y-6csu5WGm29I7JiwpnA",
+        )
+        .unwrap();
+        let custom_feed =
+            db.feeds().create(FeedType::Youtube, &custom_url, None, None).await.unwrap();
+        sqlx::query("UPDATE entries SET title = 'My Custom Channel' WHERE id = ?")
+            .bind(&custom_feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let healed_custom =
+            db.feeds().set_title_if_placeholder(&custom_feed.id, "Upstream Channel").await.unwrap();
+        assert_eq!(healed_custom.as_deref(), Some("My Custom Channel"));
+        assert_eq!(
+            db.feeds().get(&custom_feed.id).await.unwrap().unwrap().title.as_deref(),
+            Some("My Custom Channel")
+        );
+
+        // 4. Reactivating an archived feed whose feed_title was poisoned with its URL heals it
+        let archived_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC2C_jShtL725hvbm1arSV9w",
+        )
+        .unwrap();
+        let archived =
+            db.feeds().create(FeedType::Youtube, &archived_url, None, None).await.unwrap();
+        sqlx::query(
+            "UPDATE feed_sources SET feed_title = ?, is_active = 0 WHERE collection_id = ?",
+        )
+        .bind(archived_url.as_str())
+        .bind(&archived.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let reactivated = db
+            .feeds()
+            .create(FeedType::Youtube, &archived_url, Some("CGP Grey"), None)
+            .await
+            .unwrap();
+        assert_eq!(reactivated.id, archived.id);
+        assert!(reactivated.is_active);
+        assert_eq!(reactivated.title.as_deref(), Some("CGP Grey"));
     }
 }

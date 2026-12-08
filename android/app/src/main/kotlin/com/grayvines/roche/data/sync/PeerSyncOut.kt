@@ -12,6 +12,7 @@ import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
@@ -1090,7 +1091,10 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
     SyncFeedSourceDto(
         feedUrl = source.feedUrl,
         sourceType = source.sourceType,
-        feedTitle = source.feedTitle,
+        feedTitle =
+            source.feedTitle?.trim()?.takeIf {
+                it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, source.feedUrl)
+            },
         language = source.language,
         pollInterval = source.pollInterval,
         isActive = source.isActive,

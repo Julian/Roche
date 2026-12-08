@@ -29,6 +29,7 @@ import com.grayvines.roche.core.isDirectFeedUrl
 import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.isYoutubeChannelId
@@ -193,15 +194,24 @@ private suspend fun probeSiteForRssFeed(
     }
 
     val doc = Jsoup.parse(pageBody, effectiveSiteUrl)
-    val pageTitle = extractCleanDocumentTitle(doc)
+    val pageTitle =
+        if (isYoutubeHtmlPage) {
+            extractYoutubeChannelTitle(doc, pageBody, effectiveSiteUrl)
+        } else {
+            extractCleanDocumentTitle(doc)
+        }
     val channelAvatar = extractYoutubeChannelAvatar(doc, effectiveSiteUrl)
     val candidates = extractDocFeedCandidates(doc, effectiveSiteUrl, rawHtml = pageBody)
     for (candidateUrl in candidates.take(MAX_DISCOVERY_PROBES)) {
         val probed = probeCandidateFeedUrl(publicWebFetcher, candidateUrl, requestedFeedType)
         if (probed != null) {
+            val cleanProbedTitle =
+                probed.title?.trim()?.takeIf {
+                    it.isNotEmpty() && !isPlaceholderFeedTitle(it, candidateUrl)
+                }
             return DiscoveredFeedResult(
                 feedUrl = candidateUrl,
-                siteTitle = probed.title ?: pageTitle,
+                siteTitle = cleanProbedTitle ?: pageTitle,
                 prefetchedBatch = probed,
                 thumbnailUrl = channelAvatar,
             )

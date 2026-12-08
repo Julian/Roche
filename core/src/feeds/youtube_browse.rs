@@ -289,6 +289,19 @@ fn parse_leading_json_string(input: &str) -> Option<String> {
     None
 }
 
+fn clean_browse_page_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
+    if stripped.is_empty()
+        || stripped.eq_ignore_ascii_case("YouTube")
+        || stripped.eq_ignore_ascii_case("YouTube Channel")
+        || stripped.eq_ignore_ascii_case("YouTube Playlist")
+    {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
 fn extract_browse_page_title(root: &Value) -> Option<String> {
     let candidates = [
         root.pointer("/metadata/channelMetadataRenderer/title").and_then(Value::as_str),
@@ -298,7 +311,7 @@ fn extract_browse_page_title(root: &Value) -> Option<String> {
         root.pointer("/header/playlistHeaderRenderer/title/simpleText").and_then(Value::as_str),
         root.pointer("/microformat/microformatDataRenderer/title").and_then(Value::as_str),
     ];
-    candidates.into_iter().flatten().map(str::trim).find(|s| !s.is_empty()).map(ToOwned::to_owned)
+    candidates.into_iter().flatten().find_map(clean_browse_page_title)
 }
 
 struct BrowseCollector {
@@ -1601,5 +1614,28 @@ mod tests {
         let page = parse_youtube_browse_html(html, now).unwrap();
         assert_eq!(page.api_key.as_deref(), Some("AIzaRealKey_999"));
         assert_eq!(page.client_version.as_deref(), Some("2.20260415.01.00"));
+    }
+
+    #[test]
+    fn test_browse_page_title_strips_youtube_suffix_and_rejects_generic_titles() {
+        let now = fixed_now();
+        let html_suffix = r#"<!DOCTYPE html><html><body><script>
+            var ytInitialData = {
+                "metadata": {"channelMetadataRenderer": {"title": "3Blue1Brown - YouTube"}},
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": []}}
+            };
+        </script></body></html>"#;
+        let page_suffix = parse_youtube_browse_html(html_suffix, now).unwrap();
+        assert_eq!(page_suffix.channel_title.as_deref(), Some("3Blue1Brown"));
+
+        let html_generic = r#"<!DOCTYPE html><html><body><script>
+            var ytInitialData = {
+                "metadata": {"channelMetadataRenderer": {"title": "YouTube"}},
+                "header": {"pageHeaderRenderer": {"pageTitle": "YouTube Channel"}},
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": []}}
+            };
+        </script></body></html>"#;
+        let page_generic = parse_youtube_browse_html(html_generic, now).unwrap();
+        assert_eq!(page_generic.channel_title, None);
     }
 }

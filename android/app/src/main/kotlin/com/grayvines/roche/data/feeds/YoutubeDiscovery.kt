@@ -1,5 +1,8 @@
+@file:Suppress("TooManyFunctions")
+
 package com.grayvines.roche.data.feeds
 
+import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.extractYoutubeChannelId
 import com.grayvines.roche.core.extractYoutubeFeedChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
@@ -10,6 +13,10 @@ import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeChannelId
 import com.grayvines.roche.core.isYoutubeUrl
 import java.util.Locale
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -26,6 +33,8 @@ private val YT_EXTERNAL_ID_REGEX = Regex(""""externalId"\s*:\s*"(UC[A-Za-z0-9_-]
 private val YT_BROWSE_ID_REGEX = Regex(""""browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"""")
 private val YT_CHANNEL_ID_JSON_REGEX = Regex(""""channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"""")
 private val YT_EXT_CHANNEL_ID_REGEX = Regex(""""externalChannelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"""")
+private val YT_OWNER_CHANNEL_NAME_REGEX =
+    Regex(""""ownerChannelName"\s*:\s*"((?:\\.|[^"\\]){1,200})"""")
 private val ISO_DURATION_REGEX =
     Regex("""^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$""", RegexOption.IGNORE_CASE)
 private val META_DURATION_TAG_REGEX =
@@ -129,6 +138,112 @@ internal fun extractYoutubeChannelAvatar(rawHtml: String, pageUrl: String): Stri
         return null
     }
     return extractYoutubeChannelAvatar(Jsoup.parse(rawHtml, pageUrl), pageUrl)
+}
+
+internal fun extractYoutubeChannelTitle(
+    doc: Document,
+    rawHtml: String,
+    pageUrl: String,
+): String? {
+    if (extractYoutubeHtmlChannelId(doc, rawHtml, pageUrl) == null) return null
+    return if (extractYoutubeVideoId(pageUrl) != null) {
+        extractVideoPageChannelTitle(doc, rawHtml)
+    } else if (isYoutubeChannelPageUrl(pageUrl)) {
+        extractChannelPageTitle(doc, rawHtml)
+    } else {
+        null
+    }
+}
+
+private fun extractVideoPageChannelTitle(doc: Document, rawHtml: String): String? {
+    val fromVideoDetails = extractYoutubeJsonObjectField(rawHtml, "videoDetails", "author")
+    val fromOwner = decodeYoutubeJsonTitleMatch(YT_OWNER_CHANNEL_NAME_REGEX.find(rawHtml))
+    val fromAuthorLink =
+        doc.select("[itemprop=author] link[itemprop=name][content]").firstNotNullOfOrNull {
+            cleanYoutubeChannelTitle(it.attr(ATTR_CONTENT))
+        }
+    val fromLink =
+        doc.select("link[itemprop=name][content]").firstNotNullOfOrNull {
+            cleanYoutubeChannelTitle(it.attr(ATTR_CONTENT))
+        }
+    return fromVideoDetails ?: fromOwner ?: fromAuthorLink ?: fromLink
+}
+
+private fun extractChannelPageTitle(doc: Document, rawHtml: String): String? {
+    val fromMetaJson = extractYoutubeJsonObjectField(rawHtml, "channelMetadataRenderer", "title")
+    val fromOg =
+        doc.select("meta[property=og:title]").firstNotNullOfOrNull {
+            cleanYoutubeChannelTitle(it.attr(ATTR_CONTENT))
+        }
+    val fromItemprop =
+        doc.select("meta[itemprop=name]").firstNotNullOfOrNull {
+            cleanYoutubeChannelTitle(it.attr(ATTR_CONTENT))
+        }
+    val fromMetaTitle =
+        doc.select("meta[name=title]").firstNotNullOfOrNull {
+            cleanYoutubeChannelTitle(it.attr(ATTR_CONTENT))
+        }
+    return fromMetaJson ?: fromOg ?: fromItemprop ?: fromMetaTitle
+}
+
+private fun extractYoutubeJsonObjectField(
+    rawHtml: String,
+    objectKey: String,
+    fieldKey: String,
+): String? {
+    val needle = "\"$objectKey\""
+    var searchFrom = 0
+    var result: String? = null
+    while (result == null && searchFrom < rawHtml.length) {
+        val found = rawHtml.indexOf(needle, startIndex = searchFrom)
+        if (found < 0) {
+            searchFrom = rawHtml.length
+        } else {
+            val braceIdx = findJsonObjectBraceAfterKey(rawHtml, found + needle.length)
+            result = braceIdx?.let { parseJsonObjectStringField(rawHtml, it, fieldKey) }
+            searchFrom = found + needle.length
+        }
+    }
+    return result
+}
+
+private fun findJsonObjectBraceAfterKey(source: String, afterKeyIdx: Int): Int? {
+    var idx = afterKeyIdx
+    while (idx < source.length && source[idx].isWhitespace()) idx++
+    if (idx >= source.length || source[idx] != ':') return null
+    idx++
+    while (idx < source.length && source[idx].isWhitespace()) idx++
+    return idx.takeIf { it < source.length && source[it] == '{' }
+}
+
+private fun parseJsonObjectStringField(
+    source: String,
+    braceIdx: Int,
+    fieldKey: String,
+): String? {
+    val objJson = scanBalancedJsonObject(source, braceIdx) ?: return null
+    val parsed = runCatching { coreJson.parseToJsonElement(objJson) }.getOrNull() as? JsonObject
+    val rawValue = (parsed?.get(fieldKey) as? JsonPrimitive)?.contentOrNull ?: return null
+    return cleanYoutubeChannelTitle(rawValue)
+}
+
+private fun decodeYoutubeJsonTitleMatch(match: MatchResult?): String? {
+    val rawEscaped = match?.groupValues?.getOrNull(1) ?: return null
+    val decoded = runCatching {
+        coreJson.decodeFromString(String.serializer(), "\"$rawEscaped\"")
+    }
+        .getOrNull()
+    return decoded?.let(::cleanYoutubeChannelTitle)
+}
+
+internal fun cleanYoutubeChannelTitle(raw: String): String? {
+    val stripped = raw.trim().removeSuffix(" - YouTube").trim()
+    val isGeneric =
+        stripped.isEmpty() ||
+            stripped.equals("YouTube", ignoreCase = true) ||
+            stripped.equals("YouTube Channel", ignoreCase = true) ||
+            stripped.equals("YouTube Playlist", ignoreCase = true)
+    return if (isGeneric) null else stripped
 }
 
 internal fun extractVideoDurationFromHtml(rawHtml: String, pageUrl: String = ""): String? =
