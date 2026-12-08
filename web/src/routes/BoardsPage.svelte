@@ -1413,7 +1413,7 @@
 
   .board-title-line {
     display: block;
-    line-height: 1.38;
+    line-height: 1.5;
   }
 
   .board-title-line .badge,
@@ -1427,8 +1427,8 @@
     font-size: 1.03rem;
     color: var(--ink);
     text-decoration: none;
-    line-height: 1.3;
-    padding-block: 0.125rem;
+    line-height: 1.5;
+    padding-block: 0.25rem;
   }
 
   .board-title:hover {
