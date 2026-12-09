@@ -25,6 +25,7 @@ pub(super) struct CreateFeedRequest {
     title: Option<String>,
     description: Option<String>,
     include_shorts: Option<bool>,
+    fetch_full_content: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +36,7 @@ pub(super) struct UpdateFeedRequest {
     is_active: Option<bool>,
     feed_type: Option<FeedType>,
     include_shorts: Option<bool>,
+    fetch_full_content: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +87,7 @@ pub(super) async fn feeds_create(
             req.title.as_deref(),
             req.description.as_deref(),
             req.include_shorts,
+            req.fetch_full_content,
         )
         .await?;
     if q.background {
@@ -107,7 +110,9 @@ pub(super) async fn feeds_update(
     ProblemQuery(q): ProblemQuery<BackgroundQuery>,
     ProblemJson(req): ProblemJson<UpdateFeedRequest>,
 ) -> Result<Json<Feed>, ApiError> {
-    let previous_feed = if q.background && (req.url.is_some() || req.include_shorts.is_some()) {
+    let previous_feed = if q.background
+        && (req.url.is_some() || req.include_shorts.is_some() || req.fetch_full_content.is_some())
+    {
         Some(service.feeds().get(&id).await?)
     } else {
         None
@@ -122,13 +127,23 @@ pub(super) async fn feeds_update(
             req.feed_type,
             req.url.as_deref(),
             req.include_shorts,
+            req.fetch_full_content,
         )
         .await?;
     let should_refresh = previous_feed.as_ref().is_some_and(|prev| {
         prev.url != updated.url || (!prev.include_shorts && updated.include_shorts)
     });
-    if q.background && should_refresh && updated.is_active {
-        let _ = service.feeds().refresh_in_background(&updated.id).await;
+    let enabled_full_content = updated.feed_type == FeedType::Rss
+        && previous_feed
+            .as_ref()
+            .is_some_and(|prev| !prev.fetch_full_content && updated.fetch_full_content);
+    if q.background && updated.is_active {
+        if should_refresh {
+            let _ = service.feeds().refresh_in_background(&updated.id).await;
+        }
+        if enabled_full_content {
+            service.feeds().spawn_backfill_full_content_for_feed(&updated.id);
+        }
     }
     Ok(Json(updated))
 }

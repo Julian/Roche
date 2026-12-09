@@ -23,7 +23,10 @@ pub(super) use self::{
     home::{home_get, inbox_page_get, refresh_all_sources, search_rich_get},
     lists::{list_add_resolved_entry, list_detail_get, lists_overview_get},
     rank::{comparison_undo_post, rank_session_get, rank_session_submit},
-    reader::{item_audio_get, item_finish_post, item_reader_get, item_unfinish_post},
+    reader::{
+        item_audio_get, item_fetch_full_content_post, item_finish_post, item_reader_get,
+        item_unfinish_post,
+    },
 };
 use super::error::ApiError;
 use crate::{

@@ -179,8 +179,8 @@ export function sendProgressBeacon(
   progress: number,
   source: 'reader' | 'audio' | 'video' | null = null,
   keepalive = false,
-): void {
-  if (!itemId || !Number.isFinite(progress)) return;
+): Promise<void> {
+  if (!itemId || !Number.isFinite(progress)) return Promise.resolve();
   const clamped = Math.max(0, Math.min(1, progress));
   const payload: Record<string, unknown> = {
     read_progress: Number(clamped.toFixed(4)),
@@ -188,12 +188,15 @@ export function sendProgressBeacon(
   if (source) {
     payload.progress_source = source;
   }
-  api
+  return api
     .patch(`/api/v1/items/${encodeURIComponent(itemId)}`, payload, {
       keepalive,
       skipUnauthorizedHandler: true,
     })
-    .catch(() => {});
+    .then(
+      () => {},
+      () => {},
+    );
 }
 
 export function buildQuery(params: Record<string, string | number | boolean | null | undefined>): string {

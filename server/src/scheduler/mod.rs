@@ -343,7 +343,12 @@ impl<F: FeedFetcher> PollScheduler<F> {
                     fetcher: fetcher.as_ref(),
                     auto_download_videos,
                 };
-                FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
+                FeedIngester::ingest_items_concurrently_for_feed(
+                    &ctx,
+                    &outcome.inserted,
+                    outcome.fetch_full_content,
+                )
+                .await;
             }
         });
     }

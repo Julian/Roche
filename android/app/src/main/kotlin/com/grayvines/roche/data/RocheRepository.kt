@@ -289,6 +289,15 @@ internal constructor(
     ): ReaderItemContent? =
         inbox.hydrateItemContentIfNeeded(itemId = itemId, onLocalLoaded = onLocalLoaded)
 
+    internal suspend fun fetchFullArticleContent(
+        itemId: String,
+        shouldUndoAutoFinish: () -> Boolean = { false },
+    ): Result<Pair<ReaderItemContent, Boolean>> =
+        inbox.fetchFullArticleContent(
+            itemId = itemId,
+            shouldUndoAutoFinish = shouldUndoAutoFinish,
+        )
+
     internal suspend fun archiveEntriesBatch(
         entryIds: List<String>,
         feedId: String? = null,
@@ -323,7 +332,7 @@ internal constructor(
         recordPlayedTimestamp: Boolean = false,
         syncRemote: Boolean = true,
         fromAudioPlayback: Boolean? = null,
-    ) =
+    ): Boolean =
         inbox.updateReadProgress(
             itemId = itemId,
             progress = progress,
@@ -351,6 +360,12 @@ internal constructor(
 
     suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
         feeds.setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
+
+    suspend fun setFeedFetchFullContent(
+        feedId: String,
+        fetchFullContent: Boolean,
+    ): Result<Boolean> =
+        feeds.setFeedFetchFullContent(feedId = feedId, fetchFullContent = fetchFullContent)
 
     suspend fun toggleFeedArchive(feedId: String): Result<Pair<String, Boolean>> =
         feeds.toggleFeedArchive(feedId)

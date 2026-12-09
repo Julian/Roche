@@ -36,6 +36,7 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.media.fetchFullArticleOnDevice
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.net.URI
 import java.time.Instant
@@ -50,6 +51,7 @@ import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 
 internal const val MAX_PARSED_FEED_ENTRIES = 1_000
+private const val MAX_FULL_ARTICLE_ENRICH_PER_POLL = 15
 
 internal data class ParsedFeedCandidateItem(
     val title: String,
@@ -157,6 +159,15 @@ internal object LocalFeedPoller {
             writeLock = writeLock,
             nodeId = effectiveNodeId,
         )
+        enrichFullArticlesIfNeeded(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            fetchFullContent = upsertResult.fetchFullContent,
+            newlyInsertedArticles = upsertResult.insertedArticleItems,
+            writeLock = writeLock,
+            syncableFeed = syncableFeed,
+            nodeId = effectiveNodeId,
+        )
         val eligibleCount = batch.items.count { !shouldSkipShortCandidate(feed, it) }
         return Result.success(maxOf(upsertResult.newCount, eligibleCount))
     }
@@ -202,6 +213,37 @@ internal object LocalFeedPoller {
                     writeLock = writeLock,
                 )
             }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun enrichFullArticlesIfNeeded(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        fetchFullContent: Boolean,
+        newlyInsertedArticles: List<InboxItemRow>,
+        writeLock: DbWriteLock,
+        syncableFeed: Boolean,
+        nodeId: String,
+    ) {
+        if (!fetchFullContent || newlyInsertedArticles.isEmpty()) return
+        val candidates =
+            newlyInsertedArticles
+                .sortedByDescending { it.publishedAt ?: it.createdAt }
+                .take(MAX_FULL_ARTICLE_ENRICH_PER_POLL)
+        for (item in candidates) {
+            runSuspendCatching {
+                fetchFullArticleOnDevice(
+                    dao = dao,
+                    writeLock = writeLock,
+                    publicWebFetcher = publicWebFetcher,
+                    item = item,
+                    onlyIfBlank = false,
+                    onlyIfRicher = true,
+                    markDirty = syncableFeed,
+                    nodeId = nodeId,
+                )
+            }
+        }
     }
 
     @Suppress("LongParameterList")

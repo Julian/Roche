@@ -46,6 +46,7 @@ struct ExistingFeedRow {
     last_polled_at: Option<DateTime<Utc>>,
     is_active: bool,
     include_shorts: bool,
+    fetch_full_content: bool,
     hlc: String,
 }
 
@@ -366,7 +367,7 @@ impl SyncRepo<'_> {
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
                     fs.feed_title, e.title AS entry_title, fs.last_polled_at, fs.is_active,
-                    fs.include_shorts, fs.hlc
+                    fs.include_shorts, fs.fetch_full_content, fs.hlc
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -601,6 +602,8 @@ impl SyncRepo<'_> {
         let target_active = if config_newer { fs.is_active } else { existing.is_active };
         let target_include_shorts =
             if config_newer { fs.include_shorts } else { existing.include_shorts };
+        let target_fetch_full_content =
+            if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
         let raw_incoming_feed_title =
             fs.feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let title_healed_from_older = !config_newer
@@ -648,6 +651,7 @@ impl SyncRepo<'_> {
                  poll_interval = CASE WHEN ? THEN ? ELSE poll_interval END,
                  is_active = ?,
                  include_shorts = ?,
+                 fetch_full_content = ?,
                  last_polled_at = CASE WHEN ? THEN NULL ELSE last_polled_at END,
                  last_polled_by = CASE WHEN ? THEN NULL ELSE last_polled_by END,
                  last_error = CASE WHEN ? THEN NULL ELSE last_error END,
@@ -666,6 +670,7 @@ impl SyncRepo<'_> {
         .bind(fields.interval)
         .bind(target_active)
         .bind(target_include_shorts)
+        .bind(target_fetch_full_content)
         .bind(clear_stale_polled)
         .bind(clear_stale_polled)
         .bind(clear_stale_errors)
@@ -823,6 +828,7 @@ impl SyncRepo<'_> {
                 poll_interval: fields.interval,
                 is_active: fs.is_active,
                 include_shorts: fs.include_shorts,
+                fetch_full_content: fs.fetch_full_content,
                 last_polled: clamped_polled_at,
                 last_polled_by: fields.clean_polled_by,
                 last_error: fields.clean_err,

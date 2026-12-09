@@ -209,6 +209,7 @@ data class FeedItem(
     val autoDownloadEpisodes: Boolean = false,
     val customPlaybackSpeed: Float? = null,
     val includeShorts: Boolean = false,
+    val fetchFullContent: Boolean = false,
     val thumbnailUrl: String? = null,
 ) {
     val isPaused: Boolean = !isActive

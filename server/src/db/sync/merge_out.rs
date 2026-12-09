@@ -118,6 +118,7 @@ struct RawSyncFeedSourceRow {
     poll_interval: i64,
     is_active: bool,
     include_shorts: bool,
+    fetch_full_content: bool,
     last_polled_at: Option<DateTime<Utc>>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
@@ -1051,8 +1052,8 @@ async fn load_feed_source_map(
         conn,
         ids,
         "SELECT collection_id, feed_url, source_type, feed_title, language,
-                poll_interval, is_active, include_shorts, last_polled_at, last_polled_by,
-                last_error, last_error_by, consecutive_failures, hlc
+                poll_interval, is_active, include_shorts, fetch_full_content, last_polled_at,
+                last_polled_by, last_error, last_error_by, consecutive_failures, hlc
          FROM feed_sources WHERE collection_id IN (",
         ")",
     )
@@ -1072,6 +1073,7 @@ async fn load_feed_source_map(
                     poll_interval: row.poll_interval,
                     is_active: row.is_active,
                     include_shorts: row.include_shorts,
+                    fetch_full_content: row.fetch_full_content,
                     last_polled_at: row.last_polled_at,
                     last_polled_by: row.last_polled_by,
                     last_error: row.last_error,

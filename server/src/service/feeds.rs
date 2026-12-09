@@ -167,6 +167,7 @@ impl FeedService<'_> {
         title: Option<&str>,
         description: Option<&str>,
         include_shorts: Option<bool>,
+        fetch_full_content: Option<bool>,
     ) -> Result<Feed, AppError> {
         let (initial_type, validated_url) = source
             .into_feed_url(feed_type)
@@ -193,6 +194,7 @@ impl FeedService<'_> {
                 description.map(str::trim).filter(|d| !d.is_empty()),
                 self.service.config.feeds.default_poll_interval,
                 include_shorts.unwrap_or(false),
+                target.feed_type == FeedType::Rss && fetch_full_content.unwrap_or(false),
                 target.channel_avatar_url.as_deref(),
             )
             .await?;
@@ -449,6 +451,7 @@ impl FeedService<'_> {
         feed_type: Option<FeedType>,
         url: Option<&str>,
         include_shorts: Option<bool>,
+        fetch_full_content: Option<bool>,
     ) -> Result<Feed, AppError> {
         let clean_title = match title {
             Some(t) => {
@@ -544,6 +547,7 @@ impl FeedService<'_> {
                 feed_type,
                 validated_url.as_ref(),
                 include_shorts,
+                fetch_full_content,
                 discovered_avatar.as_deref(),
             )
             .await?
@@ -598,7 +602,12 @@ impl FeedService<'_> {
                     .map_err(|err| map_poll_error(err, "feed"))
                 },
                 |outcome| async move {
-                    FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
+                    FeedIngester::ingest_items_concurrently_for_feed(
+                        &ctx,
+                        &outcome.inserted,
+                        outcome.fetch_full_content,
+                    )
+                    .await;
                 },
             )
             .await?;
@@ -621,7 +630,59 @@ impl FeedService<'_> {
 
     async fn ingest_feed_outcome(svc: RocheService, outcome: PollOutcome) {
         let ctx = svc.media_ingest_context();
-        FeedIngester::ingest_items_concurrently(&ctx, &outcome.inserted).await;
+        FeedIngester::ingest_items_concurrently_for_feed(
+            &ctx,
+            &outcome.inserted,
+            outcome.fetch_full_content,
+        )
+        .await;
+    }
+
+    /// Spawns a tracked, deduplicated, semaphore-throttled background job to fetch full article
+    /// HTML for recent unread articles in `feed_id` (used when `fetch_full_content` is newly
+    /// enabled on an existing RSS feed).
+    pub fn spawn_backfill_full_content_for_feed(&self, feed_id: &str) {
+        let lock_key = format!("full-content-backfill:{feed_id}");
+        let Some(lock_guard) = self.service.feed_poll_locks.try_acquire(&lock_key) else {
+            return;
+        };
+        let svc = self.service.clone();
+        let fid = feed_id.to_owned();
+        let refresh_guard = super::ActiveRefreshGuard::acquire(&self.service.active_refreshes);
+        self.service.spawn_background(async move {
+            let _guard = refresh_guard;
+            let _lock = lock_guard;
+            let Ok(_permit) = svc.poll_semaphore.acquire().await else {
+                return;
+            };
+            svc.feeds().backfill_full_content_for_feed(&fid).await;
+        });
+    }
+
+    pub async fn backfill_full_content_for_feed(&self, feed_id: &str) {
+        let Ok(feed) = self.get(feed_id).await else {
+            return;
+        };
+        if !feed.is_active || feed.feed_type != FeedType::Rss || !feed.fetch_full_content {
+            return;
+        }
+        let Ok(targets) = self
+            .service
+            .db
+            .items()
+            .list_unread_articles_for_full_content_backfill(
+                feed_id,
+                crate::ingest::MAX_FULL_ARTICLE_FETCHES_PER_POLL,
+            )
+            .await
+        else {
+            return;
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let ctx = self.service.media_ingest_context();
+        FeedIngester::backfill_full_articles_concurrently(&ctx, &targets).await;
     }
 
     /// Spawns a tracked, deduplicated background refresh for a single feed.
@@ -1396,7 +1457,7 @@ mod tests {
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
         let created = svc
             .feeds()
-            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true))
+            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None)
             .await
             .unwrap();
         assert_eq!(created.feed_type, FeedType::Youtube);
@@ -1433,6 +1494,7 @@ mod tests {
                 None,
                 Some("https://youtu.be/dQw4w9WgXcQ"),
                 Some(false),
+                None,
             )
             .await
             .unwrap();
@@ -1454,7 +1516,7 @@ mod tests {
         let broken_source = FeedService::parse_source(broken_handle_url).unwrap();
         let err = svc
             .feeds()
-            .create(FeedType::Youtube, broken_source, None, None, None)
+            .create(FeedType::Youtube, broken_source, None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
@@ -2417,6 +2479,7 @@ mod tests {
                 None,
                 30,
                 false,
+                false,
                 Some(avatar_old),
             )
             .await
@@ -2546,7 +2609,8 @@ mod tests {
 
         // 1. Subscribing via @handle without an explicit title immediately sets the discovered channel title
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
-        let created = svc.feeds().create(FeedType::Rss, source, None, None, None).await.unwrap();
+        let created =
+            svc.feeds().create(FeedType::Rss, source, None, None, None, None).await.unwrap();
         assert_eq!(created.title.as_deref(), Some("3Blue1Brown"));
 
         // 2. Backfilling a YouTube feed whose feed_title was poisoned with its URL heals its title
@@ -2620,6 +2684,7 @@ mod tests {
                 FeedType::Rss,
                 FeedService::parse_source("@3Blue1Brown").unwrap(),
                 Some(&url_title),
+                None,
                 None,
                 None,
             )

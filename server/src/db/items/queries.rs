@@ -402,6 +402,58 @@ impl ItemRepo<'_> {
     pub async fn count_unread(&self) -> Result<i64> {
         self.count_by_status(ItemStatus::Unread).await
     }
+
+    /// Returns up to `limit` most recent unread `article` items in `feed_id` along with their
+    /// full, un-truncated `entry_content.content_html` (unlike list projections which null out
+    /// bodies > 64 KiB) so full-content backfill never downgrades long RSS essays.
+    pub async fn list_unread_articles_for_full_content_backfill(
+        &self,
+        feed_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, url::Url, Option<String>)>> {
+        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT e.id, e.url, ec.content_html
+             FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             JOIN entry_state es ON es.entry_id = e.id
+             LEFT JOIN entry_content ec ON ec.entry_id = e.id
+             WHERE ce.collection_id = ?
+               AND e.merged_into_id IS NULL
+               AND e.url IS NOT NULL
+               AND es.inbox_state = 'unread'
+               AND COALESCE(
+                   ec.content_type,
+                   CASE e.kind
+                       WHEN 'video' THEN 'video'
+                       WHEN 'paper' THEN 'paper'
+                       WHEN 'podcast_episode' THEN 'audio'
+                       ELSE 'article'
+                   END
+               ) = 'article'
+               AND NOT EXISTS (
+                   SELECT 1 FROM consumption_log cl
+                   WHERE cl.entry_id = e.id AND cl.status = 'consumed'
+               )
+             ORDER BY COALESCE(
+                 strftime('%Y-%m-%dT%H:%M:%fZ', e.published_at),
+                 strftime('%Y-%m-%dT%H:%M:%fZ', e.created_at)
+             ) DESC, e.id DESC
+             LIMIT ?",
+        )
+        .bind(feed_id)
+        .bind(cap)
+        .fetch_all(self.pool)
+        .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, raw_url, content_html) in rows {
+            if let Ok(parsed) = url::Url::parse(&raw_url) {
+                out.push((id, parsed, content_html));
+            }
+        }
+        Ok(out)
+    }
 }
 
 const fn item_sort_sql_expr(field: ItemSortField, has_collection_join: bool) -> &'static str {

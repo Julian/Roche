@@ -780,7 +780,8 @@ internal fun buildReaderStateFlow(
             ReaderUiState(
                 selectedReaderEntryId = initReaderId,
                 isReaderHydrating =
-                    initReaderId != null && initReaderId in initReader.hydratingEntryIds,
+                    initReaderId != null && initReaderId in initReader.activeHydratingIds,
+                readerContentResetSeq = initReader.contentResetSeq,
                 activeTab = initNav.activeTab,
                 isSearchOpen = initNav.isSearchOpen,
                 selectedFeedId = initNav.selectedFeedId,
@@ -813,7 +814,8 @@ internal fun assembleReaderUiState(
         entryById = entryById,
         readerContent = reader.readerContent,
         activePlayerNotesContent = reader.activePlayerNotesContent,
-        isReaderHydrating = selectedId != null && selectedId in reader.hydratingEntryIds,
+        isReaderHydrating = selectedId != null && selectedId in reader.activeHydratingIds,
+        readerContentResetSeq = reader.contentResetSeq,
         inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
         activeTab = nav.activeTab,
         isSearchOpen = nav.isSearchOpen,

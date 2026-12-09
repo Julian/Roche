@@ -61,6 +61,17 @@ interface FeedDao {
         isLocalDirty: Boolean,
     )
 
+    @Query(
+        "UPDATE feed_sources SET fetchFullContent = :fetchFullContent, hlc = :hlc, " +
+            "isLocalDirty = :isLocalDirty WHERE collectionId = :feedId"
+    )
+    suspend fun updateFeedFetchFullContent(
+        feedId: String,
+        fetchFullContent: Boolean,
+        hlc: String,
+        isLocalDirty: Boolean,
+    )
+
     // --- Tags (`collection_specs.role = 'tag'`) ---
 
     @Query(

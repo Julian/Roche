@@ -2592,3 +2592,114 @@ async fn test_artist_detail_payload_excludes_songs_from_tracks_and_discography_d
         "a Book child sharing an album title must not suppress the external album"
     );
 }
+
+#[tokio::test]
+async fn test_reader_fetch_full_content_endpoint_and_feed_setting_patch() {
+    struct StaticHtmlFetcher {
+        target_url: String,
+        html: String,
+    }
+    impl crate::ingest::FeedFetcher for StaticHtmlFetcher {
+        fn fetch_feed(
+            &self,
+            _url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> {
+            std::future::ready(Err(anyhow::anyhow!("unused")))
+        }
+
+        fn fetch_html(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> {
+            let res = (url.as_str() == self.target_url).then(|| self.html.clone());
+            std::future::ready(Ok(res))
+        }
+    }
+
+    let article_url = "https://example.com/articles/full-story";
+    let html = r"<!doctype html><html><head><title>Full Story</title></head><body>
+        <article>
+            <h1>Full Story</h1>
+            <p>Full original prose retrieved on demand from the publisher.</p>
+            <p>Second paragraph proving the nerfed feed teaser was replaced.</p>
+        </article>
+    </body></html>"
+        .to_owned();
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(
+        db.clone(),
+        StaticHtmlFetcher { target_url: article_url.to_owned(), html },
+        Config::default(),
+    );
+    let app = crate::api::ApiRoutes::router_with_service(service.clone());
+    let (cookie, csrf) = login_browser(&db, &app).await;
+
+    let feed_url = Url::parse("https://example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Teaser Feed"), None).await.unwrap();
+    assert!(!feed.fetch_full_content);
+
+    let item = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Full Story",
+            url: &Url::parse(article_url).unwrap(),
+            author: None,
+            published_at: None,
+            summary: Some("Short teaser"),
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    db.items()
+        .apply_background_enrichment(
+            &item.id,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            Some("<p>Short teaser</p>"),
+        )
+        .await
+        .unwrap();
+
+    // Simulate short-teaser auto-finish before user clicks Fetch Full Article
+    service.items().finish_reader_item(&item.id, None).await.unwrap();
+    assert!(db.items().get(&item.id).await.unwrap().unwrap().is_finished);
+
+    // 1. POST /api/v1/items/{id}/fetch-full-content with undo_auto_finish=true restores Unread + 0.0
+    let resp = post_json_authed(
+        &app,
+        &format!("/api/v1/items/{}/fetch-full-content", item.id),
+        &cookie,
+        Some(&csrf),
+        serde_json::json!({ "undo_auto_finish": true }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reader_json = read_body_json(resp).await;
+    let prose = reader_json["content_html"].as_str().unwrap();
+    assert!(prose.contains("Full original prose retrieved on demand from the publisher."));
+    assert_eq!(reader_json["triage_state"], "new");
+    assert_eq!(reader_json["is_consumed"], false);
+    assert_eq!(reader_json["detail"]["read_progress"], 0.0);
+
+    // 2. PATCH /api/v1/feeds/{id} enables fetch_full_content
+    let patch_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/feeds/{}", feed.id))
+        .header(header::COOKIE, &cookie)
+        .header(CSRF_HEADER_NAME, &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({ "fetch_full_content": true })).unwrap(),
+        ))
+        .unwrap();
+    let patch_resp = app.clone().oneshot(patch_req).await.unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patch_json = read_body_json(patch_resp).await;
+    assert_eq!(patch_json["fetch_full_content"], true);
+}

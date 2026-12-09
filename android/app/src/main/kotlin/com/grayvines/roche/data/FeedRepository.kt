@@ -65,6 +65,7 @@ import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.updateFeedActiveGraph
+import com.grayvines.roche.data.local.updateFeedFullContentGraph
 import com.grayvines.roche.data.local.updateFeedIncludeShortsGraph
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
@@ -148,22 +149,13 @@ internal constructor(
     }
 
     suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
-        runSuspendCatching {
-            val nodeId = syncManager.currentLocalPeerId()
-            val changed = database.inWriteTx {
-                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                dao.updateFeedIncludeShortsGraph(
-                    feedId = feedId,
-                    includeShorts = includeShorts,
-                    markDirty = isSyncablePublicUrl(existing.url),
-                    nodeId = nodeId,
-                )
-            }
-            if (changed) {
-                mutationNotifier.notifyLocalMutation()
-            }
-            includeShorts
-        }
+        setFeedIncludeShortsPref(database, syncManager, mutationNotifier, feedId, includeShorts)
+
+    suspend fun setFeedFetchFullContent(
+        feedId: String,
+        fetchFullContent: Boolean,
+    ): Result<Boolean> =
+        setFeedFullContentPref(database, syncManager, mutationNotifier, feedId, fetchFullContent)
 
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         dao.getFeedById(feedId)?.let { feed ->
@@ -1353,4 +1345,63 @@ private suspend fun applyFeedTypeIfToggleable(
         nodeId = nodeId,
     )
     return requestedFeedType.wireValue
+}
+
+internal suspend fun setFeedIncludeShortsPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    feedId: String,
+    includeShorts: Boolean,
+): Result<Boolean> =
+    updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, includeShorts) {
+        dao,
+        markDirty,
+        nodeId ->
+        dao.updateFeedIncludeShortsGraph(
+            feedId = feedId,
+            includeShorts = includeShorts,
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+    }
+
+internal suspend fun setFeedFullContentPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    feedId: String,
+    fetchFullContent: Boolean,
+): Result<Boolean> =
+    updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, fetchFullContent) {
+        dao,
+        markDirty,
+        nodeId ->
+        dao.updateFeedFullContentGraph(
+            feedId = feedId,
+            fetchFullContent = fetchFullContent,
+            markDirty = markDirty,
+            nodeId = nodeId,
+        )
+    }
+
+@Suppress("LongParameterList")
+private suspend fun updateFeedFlagPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    feedId: String,
+    value: Boolean,
+    applyInTx: suspend (RocheDao, Boolean, String) -> Boolean,
+): Result<Boolean> = runSuspendCatching {
+    val dao = database.dao()
+    val nodeId = syncManager.currentLocalPeerId()
+    val changed = database.inWriteTx {
+        val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+        applyInTx(dao, isSyncablePublicUrl(existing.url), nodeId)
+    }
+    if (changed) {
+        mutationNotifier.notifyLocalMutation()
+    }
+    value
 }

@@ -109,6 +109,8 @@ internal class MainInboxReaderDelegate(
             is MainAction.ToggleReadState -> performToggleReadState(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
+            is MainAction.FetchFullArticle ->
+                fetchFullArticleForEntry(host, readerFeature, action.entryId)
             MainAction.EvictPlayedOfflineEntries -> queueFeature.evictPlayedOffline()
             is MainAction.ToggleTagOnEntry ->
                 host.repository.toggleTagOnItem(itemId = action.entryId, tagName = action.tagName)
@@ -494,15 +496,20 @@ internal class MainInboxReaderDelegate(
     }
 
     private suspend fun performUpdateReadProgress(entryId: String, progress: Double) {
+        if (entryId in readerFeature.state.value.fetchingFullEntryIds) return
         val activePlayer = host.playerController.state.value
         val isAudioActiveForEntry =
             activePlayer.currentEntryId == entryId && activePlayer.hasActiveEpisode
         if (!isAudioActiveForEntry) {
-            host.repository.updateReadProgress(
-                itemId = entryId,
-                progress = progress,
-                fromAudioPlayback = false,
-            )
+            val autoFinished =
+                host.repository.updateReadProgress(
+                    itemId = entryId,
+                    progress = progress,
+                    fromAudioPlayback = false,
+                )
+            if (autoFinished) {
+                readerFeature.markSessionAutoFinished(entryId)
+            }
         }
     }
 
@@ -824,4 +831,46 @@ internal suspend fun executeUndoMoveCollectionEntry(
             "Could not restore to ${kind.fromCollectionTitle}"
         }
     host.showStatusMessage(msg)
+}
+
+internal suspend fun fetchFullArticleForEntry(
+    host: InboxReaderHost,
+    readerFeature: ReaderFeatureModel,
+    entryId: String,
+) {
+    if (!readerFeature.tryStartFetchingFull(entryId)) return
+    host.showStatusMessage("Fetching full article…")
+    try {
+        host.repository
+            .fetchFullArticleContent(
+                itemId = entryId,
+                shouldUndoAutoFinish = {
+                    val state = readerFeature.state.value
+                    state.selectedReaderEntryId == entryId &&
+                        state.sessionAutoFinishedEntryId == entryId
+                },
+            )
+            .onSuccess { (content, didUndoAutoFinish) ->
+                readerFeature.clearSessionAutoFinished(entryId)
+                if (readerFeature.state.value.selectedReaderEntryId == entryId) {
+                    readerFeature.applyReaderContentIfActive(entryId, content)
+                    readerFeature.bumpContentResetSeq()
+                }
+                val msg =
+                    if (didUndoAutoFinish) {
+                        "Full article fetched · marked unread"
+                    } else {
+                        "Full article fetched"
+                    }
+                host.showStatusMessage(msg)
+            }
+            .onFailure { error ->
+                host.showStatusMessage(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: "Could not extract full article from the original page"
+                )
+            }
+    } finally {
+        readerFeature.finishFetchingFull(entryId)
+    }
 }

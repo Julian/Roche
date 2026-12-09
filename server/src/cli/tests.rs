@@ -347,6 +347,7 @@ fn test_cli_parses_catalog_deduplicate_songs_command() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn test_cli_parses_feeds_subcommands_and_aliases() {
     let default_list = Cli::try_parse_from(["roche", "feeds"]).unwrap();
     assert_eq!(default_list.command, Some(Command::Feeds { action: None }));
@@ -392,6 +393,7 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 title: None,
                 description: None,
                 include_shorts: true,
+                fetch_full_content: false,
                 poll: true,
                 json: false,
             }),
@@ -422,6 +424,8 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 pause: true,
                 include_shorts: false,
                 no_include_shorts: true,
+                fetch_full_content: false,
+                no_fetch_full_content: false,
                 poll: false,
                 json: false,
             }),
@@ -517,6 +521,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             title: Some("3Blue1Brown".to_owned()),
             description: None,
             include_shorts: false,
+            fetch_full_content: false,
             poll: true,
             json: true,
         },
@@ -551,6 +556,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             title: None,
             description: None,
             include_shorts: true,
+            fetch_full_content: false,
             poll: false,
             json: true,
         },
@@ -578,6 +584,8 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             pause: false,
             include_shorts: true,
             no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: false,
             poll: false,
             json: true,
         },
@@ -605,6 +613,7 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             title: Some("Nope".to_owned()),
             description: None,
             include_shorts: false,
+            fetch_full_content: false,
             poll: false,
             json: false,
         },
@@ -1021,4 +1030,144 @@ async fn test_cli_feeds_refresh_avatars_end_to_end_and_offline_guard() {
     .await
     .unwrap_err();
     assert!(fail_err.to_string().contains("failed"));
+}
+
+#[test]
+fn test_cli_parses_feed_fetch_full_content_flags_and_conflicts() {
+    let add_cmd = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "add",
+        "https://example.com/rss.xml",
+        "--fetch-full-content",
+    ])
+    .unwrap();
+    assert!(matches!(
+        add_cmd.command,
+        Some(Command::Feeds { action: Some(FeedCommand::Add { fetch_full_content: true, .. }) })
+    ));
+
+    let upd_on =
+        Cli::try_parse_from(["roche", "feeds", "update", "Example", "--fetch-full-content"])
+            .unwrap();
+    assert!(matches!(
+        upd_on.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update {
+                fetch_full_content: true,
+                no_fetch_full_content: false,
+                ..
+            }),
+        })
+    ));
+
+    let upd_off =
+        Cli::try_parse_from(["roche", "feeds", "update", "Example", "--no-fetch-full-content"])
+            .unwrap();
+    assert!(matches!(
+        upd_off.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update {
+                fetch_full_content: false,
+                no_fetch_full_content: true,
+                ..
+            }),
+        })
+    ));
+
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "Example",
+            "--fetch-full-content",
+            "--no-fetch-full-content",
+        ])
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
+    use std::future::Future;
+
+    use crate::{config::NetworkMode, ingest::FeedFetcher, service::RocheService};
+
+    struct NoopFetcher;
+    impl FeedFetcher for NoopFetcher {
+        fn fetch_feed(&self, url: &url::Url) -> impl Future<Output = anyhow::Result<String>> {
+            std::future::ready(Err(anyhow::anyhow!("unexpected network call: {url}")))
+        }
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Add {
+            sources: vec!["https://example.com/summary.xml".to_owned()],
+            file: None,
+            feed_type: Some(CliFeedType::Rss),
+            title: Some("Summary Feed".to_owned()),
+            description: None,
+            include_shorts: false,
+            fetch_full_content: true,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let feed = db.feeds().list().await.unwrap().into_iter().next().unwrap();
+    assert!(feed.fetch_full_content);
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: true,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
+
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: true,
+            no_fetch_full_content: false,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
 }

@@ -45,6 +45,8 @@ const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const YOUTUBE_METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
+const FULL_ARTICLE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_FULL_ARTICLE_FETCHES_PER_POLL: usize = 20;
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MAX_ITEMS_PER_POLL: usize = 500;
 
@@ -503,6 +505,7 @@ pub struct PollOutcome {
     pub feed_title: Option<String>,
     pub parsed_entries: usize,
     pub unchanged: bool,
+    pub fetch_full_content: bool,
 }
 
 pub struct FeedIngester;
@@ -597,7 +600,12 @@ impl FeedIngester {
         let outcome =
             Self::poll_xml_and_record_outcome(ctx.db, ctx.fetcher, feed, context_label, true)
                 .await?;
-        Self::ingest_items_concurrently(ctx, &outcome.inserted).await;
+        Self::ingest_items_concurrently_for_feed(
+            ctx,
+            &outcome.inserted,
+            outcome.fetch_full_content,
+        )
+        .await;
         Ok(outcome)
     }
 
@@ -605,12 +613,22 @@ impl FeedIngester {
         ctx: &MediaIngestContext<'_, F>,
         inserted: &[(String, PollItemCandidate)],
     ) {
+        Self::ingest_items_concurrently_for_feed(ctx, inserted, false).await;
+    }
+
+    pub async fn ingest_items_concurrently_for_feed<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        inserted: &[(String, PollItemCandidate)],
+        fetch_full_content: bool,
+    ) {
         if inserted.is_empty() {
             return;
         }
         let next_idx = std::sync::atomic::AtomicUsize::new(0);
         let yt_meta_remaining =
             std::sync::atomic::AtomicUsize::new(MAX_YOUTUBE_METADATA_FETCHES_PER_POLL);
+        let full_article_remaining =
+            std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
         let worker = async || {
             loop {
                 let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -626,9 +644,132 @@ impl FeedIngester {
                     true,
                 )
                 .await;
+                if fetch_full_content && candidate.content_type == ContentType::Article {
+                    Self::fetch_and_store_full_article_if_richer(
+                        ctx,
+                        item_id,
+                        &candidate.url,
+                        candidate.content_html.as_deref(),
+                        Some(&full_article_remaining),
+                    )
+                    .await;
+                }
             }
         };
         tokio::join!(worker(), worker(), worker(), worker());
+    }
+
+    /// Concurrently fetches and persists full article HTML for a bounded list of existing items
+    /// (e.g. recent unread items when a feed's `fetch_full_content` setting is newly enabled).
+    pub async fn backfill_full_articles_concurrently<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        items: &[(String, Url, Option<String>)],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let remaining = std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
+        let worker = async || {
+            loop {
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((item_id, url, existing_html)) = items.get(idx) else {
+                    break;
+                };
+                Self::fetch_and_store_full_article_if_richer(
+                    ctx,
+                    item_id,
+                    url,
+                    existing_html.as_deref(),
+                    Some(&remaining),
+                )
+                .await;
+            }
+        };
+        tokio::join!(worker(), worker(), worker(), worker());
+    }
+
+    #[must_use]
+    pub(crate) fn is_extracted_article_richer(
+        existing_html: Option<&str>,
+        extracted_html: &str,
+    ) -> bool {
+        let extracted_clean = extracted_html.trim();
+        if extracted_clean.is_empty() {
+            return false;
+        }
+        let existing_clean = existing_html.map_or("", str::trim);
+        if existing_clean.is_empty() {
+            return true;
+        }
+        let existing_len =
+            HtmlSanitizer::plain_text_excerpt_from_clean(existing_clean, 50_000).chars().count();
+        let extracted_len =
+            HtmlSanitizer::plain_text_excerpt_from_clean(extracted_clean, 50_000).chars().count();
+        extracted_len > existing_len
+    }
+
+    async fn fetch_and_store_full_article_if_richer<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        url: &Url,
+        existing_html: Option<&str>,
+        budget_remaining: Option<&std::sync::atomic::AtomicUsize>,
+    ) {
+        if validate_public_url(url).is_err() {
+            return;
+        }
+        if let Some(budget) = budget_remaining {
+            let reserved = budget
+                .try_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |cur| cur.checked_sub(1),
+                )
+                .is_ok();
+            if !reserved {
+                return;
+            }
+        }
+        let Ok(Ok(Some(raw_html))) =
+            tokio::time::timeout(FULL_ARTICLE_FETCH_TIMEOUT, ctx.fetcher.fetch_html(url)).await
+        else {
+            return;
+        };
+        if raw_html.trim().is_empty() {
+            return;
+        }
+        let base_url = url.clone();
+        let existing_owned = existing_html.map(ToOwned::to_owned);
+        let Ok(Some(snap)) = tokio::task::spawn_blocking(move || {
+            let snap = HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url));
+            Self::is_extracted_article_richer(existing_owned.as_deref(), &snap.content_html)
+                .then_some(snap)
+        })
+        .await
+        else {
+            return;
+        };
+        let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
+            title: snap.title,
+            authors: snap.authors,
+            published_at: snap.published_at,
+            release_year: snap.release_year,
+            summary: snap.summary,
+            doi: snap.doi,
+            arxiv_id: None,
+            isbn: snap.isbn,
+        };
+        let _ = ctx
+            .db
+            .items()
+            .save_fetched_article_content(
+                item_id,
+                &snap.content_html,
+                &doc_meta,
+                snap.thumbnail_url.as_deref(),
+            )
+            .await;
     }
 
     pub async fn ingest_item_media<F: FeedFetcher>(
@@ -945,6 +1086,7 @@ impl FeedIngester {
                     feed_title: prev.feed_title,
                     parsed_entries: prev.parsed_entries,
                     unchanged: true,
+                    fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
                 });
             }
             ConditionalFeedFetch::Modified { body, etag, last_modified } => {
@@ -979,6 +1121,7 @@ impl FeedIngester {
                 feed_title: prev.feed_title.clone(),
                 parsed_entries: prev.parsed_entries,
                 unchanged: true,
+                fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
             });
         }
 
@@ -1012,7 +1155,13 @@ impl FeedIngester {
             );
         }
 
-        Ok(PollOutcome { inserted, feed_title, parsed_entries, unchanged: false })
+        Ok(PollOutcome {
+            inserted,
+            feed_title,
+            parsed_entries,
+            unchanged: false,
+            fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
+        })
     }
 
     pub(crate) fn parse_feed_content(feed_type: FeedType, content: &str) -> Result<PollBatch> {
@@ -2027,7 +2176,17 @@ Second paragraph.</media:description>
         // 2. Enabling include_shorts invalidates conditional cache and ingests the Short with canonical watch?v= URL
         assert!(
             db.feeds()
-                .update_with_options(&feed.id, None, None, None, None, None, Some(true), None)
+                .update_with_options(
+                    &feed.id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(true),
+                    None,
+                    None,
+                )
                 .await
                 .unwrap()
         );
@@ -2118,5 +2277,120 @@ Second paragraph.</media:description>
             db.feeds().get(&feed.id).await.unwrap().unwrap().title.as_deref(),
             Some("3Blue1Brown")
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_feed_fetch_full_content_replaces_summary_and_preserves_longer_feed_body() {
+        struct FullArticleMockFetcher {
+            xml: String,
+            pages: HashMap<String, String>,
+            html_calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl FeedFetcher for FullArticleMockFetcher {
+            fn fetch_feed(&self, _url: &Url) -> impl Future<Output = Result<String>> + Send {
+                std::future::ready(Ok(self.xml.clone()))
+            }
+
+            fn fetch_html(&self, url: &Url) -> impl Future<Output = Result<Option<String>>> + Send {
+                self.html_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(Ok(self.pages.get(url.as_str()).cloned()))
+            }
+        }
+
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Summary Blog</title>
+          <item>
+            <title>Deep Dive Essay</title>
+            <link>https://example.com/posts/deep-dive</link>
+            <description>Short teaser summary.</description>
+          </item>
+          <item>
+            <title>Full RSS Essay</title>
+            <link>https://example.com/posts/paywalled</link>
+            <description><![CDATA[<p>This feed actually included the complete long-form essay with many detailed paragraphs explaining every nuance of the architecture, tradeoffs, benchmarks, and lessons learned over several years of production operation.</p>]]></description>
+          </item>
+        </channel></rss>"#
+            .to_owned();
+
+        let pages = HashMap::from([
+            (
+                "https://example.com/posts/deep-dive".to_owned(),
+                r"<!doctype html><html><head><title>Deep Dive Essay</title></head><body>
+                <article>
+                  <h1>Deep Dive Essay</h1>
+                  <p>This is the full original article retrieved directly from the publisher page, containing far more prose and technical detail than the short RSS teaser summary.</p>
+                  <p>It includes a second paragraph with concrete implementation findings and benchmarks.</p>
+                </article></body></html>"
+                    .to_owned(),
+            ),
+            (
+                "https://example.com/posts/paywalled".to_owned(),
+                r"<!doctype html><html><body><article><p>Subscribe to continue reading.</p></article></body></html>"
+                    .to_owned(),
+            ),
+        ]);
+
+        // 1. Default feed (fetch_full_content=false) must NOT fetch article pages
+        let db_off = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://example.com/feed.xml").unwrap();
+        let feed_off = db_off.feeds().create(FeedType::Rss, &feed_url, None, None).await.unwrap();
+        assert!(!feed_off.fetch_full_content);
+        let temp_dir =
+            std::env::temp_dir().join(format!("roche-full-content-{}", uuid::Uuid::new_v4()));
+        let store = MediaStore::new(&temp_dir);
+        let calls_off = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetcher_off = FullArticleMockFetcher {
+            xml: xml.clone(),
+            pages: pages.clone(),
+            html_calls: Arc::clone(&calls_off),
+        };
+        let ctx_off = MediaIngestContext {
+            db: &db_off,
+            media_store: &store,
+            video_downloader: None,
+            download_semaphore: None,
+            fetcher: &fetcher_off,
+            auto_download_videos: false,
+        };
+        FeedIngester::poll_and_record(&ctx_off, &feed_off, "test_off").await.unwrap();
+        assert_eq!(calls_off.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. Opt-in feed (fetch_full_content=true) fetches pages, upgrades teaser, protects full RSS body
+        let db_on = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_on = db_on
+            .feeds()
+            .create_with_options(FeedType::Rss, &feed_url, None, None, 30, false, true, None)
+            .await
+            .unwrap();
+        assert!(feed_on.fetch_full_content);
+        let calls_on = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetcher_on = FullArticleMockFetcher { xml, pages, html_calls: Arc::clone(&calls_on) };
+        let ctx_on = MediaIngestContext {
+            db: &db_on,
+            media_store: &store,
+            video_downloader: None,
+            download_semaphore: None,
+            fetcher: &fetcher_on,
+            auto_download_videos: false,
+        };
+        FeedIngester::poll_and_record(&ctx_on, &feed_on, "test_on").await.unwrap();
+        assert_eq!(calls_on.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let items = db_on.items().list(None, Some(&feed_on.id), None).await.unwrap();
+        let deep = items.iter().find(|i| i.url.as_str().ends_with("/deep-dive")).unwrap();
+        assert!(
+            deep.content_html
+                .as_deref()
+                .unwrap_or("")
+                .contains("full original article retrieved directly")
+        );
+        let paywalled = items.iter().find(|i| i.url.as_str().ends_with("/paywalled")).unwrap();
+        assert!(
+            paywalled.content_html.as_deref().unwrap_or("").contains("complete long-form essay"),
+            "shorter paywall stub must not overwrite richer feed body"
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

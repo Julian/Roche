@@ -166,6 +166,7 @@ data class FeedSourceEntity(
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
     val includeShorts: Boolean = false,
+    val fetchFullContent: Boolean = false,
 )
 
 @Entity(
@@ -496,6 +497,7 @@ data class FeedRow(
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
     val includeShorts: Boolean = false,
+    val fetchFullContent: Boolean = false,
     val thumbnailUrl: String? = null,
 )
 

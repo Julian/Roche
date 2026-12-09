@@ -454,6 +454,7 @@ private fun buildUpsertFeedSource(
         hlc = effectiveHlc,
         isLocalDirty = markDirty || feed.isLocalDirty || existingSource?.isLocalDirty == true,
         includeShorts = feed.includeShorts,
+        fetchFullContent = feed.fetchFullContent,
     )
 
 internal suspend fun RocheDao.upsertFeeds(
@@ -892,6 +893,82 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
         )
     )
     return true
+}
+
+@Suppress("LongParameterList")
+internal suspend fun RocheDao.saveFetchedArticleInTx(
+    entryId: String,
+    bodyHtml: String,
+    extractedText: String?,
+    title: String?,
+    author: String?,
+    summary: String?,
+    thumbnailUrl: String?,
+    overwriteText: Boolean,
+    markDirty: Boolean,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): InboxItemRow? {
+    val existingEntry = getEntryById(entryId) ?: return null
+    val existingContent = getEntryContentById(entryId)
+    val nowIso = nowUtcIso()
+    val cleanHtml = bodyHtml.take(MAX_SQLITE_HTML_CHARS)
+    val nextText =
+        if (overwriteText && !extractedText.isNullOrBlank()) {
+            extractedText.take(MAX_SQLITE_TEXT_CHARS)
+        } else {
+            existingContent?.contentText?.takeIf { it.isNotBlank() }
+                ?: extractedText?.take(MAX_SQLITE_TEXT_CHARS)
+        }
+    val contentRow =
+        (existingContent ?: EntryContentEntity(entryId = entryId, contentType = "article")).copy(
+            contentHtml = cleanHtml,
+            contentText = nextText,
+        )
+    upsertEntryContent(contentRow)
+
+    val userEdited = isEntryUserEdited(existingEntry.metadataJson)
+    val updatedEntry =
+        if (userEdited) {
+            existingEntry
+        } else {
+            backfillBlankEntryFields(existingEntry, title, author, summary, thumbnailUrl)
+        }
+    val hlc = if (markDirty) PersistedHlcClock.tickInTx(this, nodeId) else existingEntry.hlc
+    upsertEntry(
+        updatedEntry.copy(
+            updatedAt = if (markDirty) nowIso else existingEntry.updatedAt,
+            hlc = hlc,
+            isLocalDirty = markDirty || existingEntry.isLocalDirty,
+        )
+    )
+    return getItemById(entryId)
+}
+
+private fun backfillBlankEntryFields(
+    existing: EntryEntity,
+    title: String?,
+    author: String?,
+    summary: String?,
+    thumbnailUrl: String?,
+): EntryEntity {
+    val hasCreators = existing.creatorsJson.isNotBlank() && existing.creatorsJson.trim() != "[]"
+    val nextCreators =
+        if (hasCreators) {
+            existing.creatorsJson
+        } else {
+            author?.trim()?.takeIf { it.isNotEmpty() }?.let { encodeCreatorsJson(listOf(it)) }
+                ?: existing.creatorsJson
+        }
+    return existing.copy(
+        title = existing.title.ifBlank { title?.trim().orEmpty() },
+        creatorsJson = nextCreators,
+        summary =
+            existing.summary?.takeIf { it.isNotBlank() }
+                ?: summary?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_SUMMARY_CHARS),
+        thumbnailUrl =
+            existing.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+    )
 }
 
 private fun hasEnrichedEntryChanges(existing: EntryEntity, candidate: EntryEntity): Boolean =
@@ -1624,6 +1701,27 @@ internal suspend fun RocheDao.updateFeedIncludeShortsGraph(
         updateFeedIncludeShorts(
             feedId = feedId,
             includeShorts = includeShorts,
+            hlc = hlc,
+            isLocalDirty = markDirty || source.isLocalDirty,
+        )
+        true
+    }
+}
+
+internal suspend fun RocheDao.updateFeedFullContentGraph(
+    feedId: String,
+    fetchFullContent: Boolean,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null || source.fetchFullContent == fetchFullContent) {
+        false
+    } else {
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+        updateFeedFetchFullContent(
+            feedId = feedId,
+            fetchFullContent = fetchFullContent,
             hlc = hlc,
             isLocalDirty = markDirty || source.isLocalDirty,
         )

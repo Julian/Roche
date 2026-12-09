@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { api, ApiError, sendProgressBeacon } from '../lib/api/client';
   import type {
+    Feed,
+    FetchFullContentRequest,
     FinishItemResponse,
     ItemDetail,
     ItemReaderPayload,
@@ -9,6 +11,7 @@
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
@@ -58,7 +61,137 @@
   let newTagName = $state('');
   let tagBusy = $state(false);
   let triageBusy = $state(false);
+  let fetchingFull = $state(false);
+  let feedPrefBusy = $state(false);
   let loadController: AbortController | null = null;
+  let fetchFullController: AbortController | null = null;
+  let lastSentPct = 0;
+  let shortDwellTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoFinishToastId: number | null = null;
+  let autoFinishedFromQueue = false;
+  let fetchGen = 0;
+  let destroyed = false;
+  let pendingProgressBeacon: Promise<void> | null = null;
+
+  function clearShortDwellTimer(): void {
+    if (shortDwellTimer !== null) {
+      clearTimeout(shortDwellTimer);
+      shortDwellTimer = null;
+    }
+  }
+
+  function dismissAutoFinishToast(): void {
+    if (autoFinishToastId !== null) {
+      toast.dismiss(autoFinishToastId);
+      autoFinishToastId = null;
+    }
+  }
+
+  function abortFetchFull(): void {
+    if (fetchFullController !== null) {
+      fetchFullController.abort();
+      fetchFullController = null;
+    }
+    fetchingFull = false;
+  }
+
+  function sendTrackedProgress(
+    itemId: string,
+    progress: number,
+    source: 'reader' | 'audio' | 'video' | null,
+    keepalive: boolean,
+  ): void {
+    const p = sendProgressBeacon(itemId, progress, source, keepalive);
+    pendingProgressBeacon = p;
+    void p.finally(() => {
+      if (pendingProgressBeacon === p) {
+        pendingProgressBeacon = null;
+      }
+    });
+  }
+
+  function recomputeReadPct(): number {
+    const doc = document.documentElement;
+    const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+    const frac = maxScroll <= 8 ? 1 : Math.max(0, Math.min(1, window.scrollY / maxScroll));
+    readPct = Math.round(frac * 100);
+    return maxScroll;
+  }
+
+  function canAutoTrackScroll(): boolean {
+    return Boolean(
+      !destroyed &&
+        data &&
+        !fetchingFull &&
+        (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
+        !isVideoItem(data.detail) &&
+        pdfMode !== 'pdf' &&
+        !player.isItemPlaying(data.detail.id),
+    );
+  }
+
+  function triggerScrollAutoFinish(): void {
+    if (
+      destroyed ||
+      !data ||
+      fetchingFull ||
+      autoFinishTriggered ||
+      suppressAutoFinish ||
+      data.triage_state === 'finished' ||
+      data.triage_state === 'dismissed'
+    ) {
+      return;
+    }
+    autoFinishTriggered = true;
+    autoFinishedFromQueue = Boolean(data.detail.in_want_to_read);
+    const itemId = data.detail.id;
+    const snapGen = fetchGen;
+    sendTrackedProgress(itemId, 1, 'reader', true);
+    data = {
+      ...data,
+      triage_state: 'finished',
+      is_consumed: true,
+      detail: { ...data.detail, is_finished: true, read_progress: 1, in_want_to_read: false },
+    };
+    dismissAutoFinishToast();
+    autoFinishToastId = toast.show('Marked finished', {
+      onUndo: async () => {
+        autoFinishToastId = null;
+        try {
+          const updated = await api.post<ItemDetail>(
+            `/api/v1/items/${encodeURIComponent(itemId)}/unfinish`,
+            { requeue: true },
+          );
+          if (destroyed || fetchGen !== snapGen) return;
+          autoFinishTriggered = false;
+          autoFinishedFromQueue = false;
+          suppressAutoFinish = true;
+          if (data && data.detail.id === itemId) {
+            data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
+          }
+          toast.show('Marked unfinished');
+        } catch {
+          if (!destroyed) {
+            toast.show('Could not undo Finished — please try again.', { isError: true });
+          }
+        }
+      },
+    });
+  }
+
+  function scheduleShortDwellCheck(): void {
+    clearShortDwellTimer();
+    if (destroyed) return;
+    shortDwellTimer = setTimeout(() => {
+      shortDwellTimer = null;
+      if (destroyed || document.visibilityState !== 'visible') return;
+      if (!canAutoTrackScroll() || !data) return;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      if (maxScroll <= 8 && (data.content_html || data.summary_html)) {
+        triggerScrollAutoFinish();
+      }
+    }, 4_000);
+  }
 
   let returnTo = $derived.by(() => {
     const fallback = data?.detail.in_want_to_read ? '/queue' : '/';
@@ -117,6 +250,19 @@
   let itemHref = $derived(safeHttpHref(data?.detail.url));
   let isPlayingAudio = $derived(data ? player.isItemPlaying(data.detail.id) : false);
   let showProseTools = $derived(Boolean(data?.content_html) && pdfMode !== 'pdf');
+  let canFetchFullArticle = $derived(
+    Boolean(
+      data &&
+        itemHref &&
+        !isVideo &&
+        !hasAudio &&
+        !data.pdf_media_id &&
+        (data.detail.content_type === 'article' || data.detail.content_type === 'paper'),
+    ),
+  );
+  let canToggleFeedFullContent = $derived(
+    Boolean(canFetchFullArticle && data?.feed && data.feed.feed_type === 'rss'),
+  );
 
   async function loadReader(viewParam?: string | null, signal?: AbortSignal): Promise<void> {
     let localController: AbortController | null = null;
@@ -130,17 +276,26 @@
     loading = true;
     errorMsg = null;
     autoFinishTriggered = false;
+    autoFinishedFromQueue = false;
+    lastSentPct = 0;
+    abortFetchFull();
+    clearShortDwellTimer();
+    dismissAutoFinishToast();
     try {
       const q = viewParam ? `?view=${encodeURIComponent(viewParam)}` : '';
       const payload = await api.get<ItemReaderPayload>(
         `/api/v1/items/${encodeURIComponent(id)}/reader${q}`,
         activeSignal,
       );
-      if (activeSignal.aborted) return;
+      if (destroyed || activeSignal.aborted) return;
       data = payload;
       pdfMode = payload.pdf_mode;
       pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
       router.setTitle(stripMathDelimiters(payload.detail.title));
+      await tick();
+      if (destroyed || activeSignal.aborted) return;
+      recomputeReadPct();
+      scheduleShortDwellCheck();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       errorMsg = err instanceof ApiError ? err.message : 'Unable to load article.';
@@ -219,18 +374,6 @@
       }
     });
 
-    let lastSentPct = 0;
-    let shortDwellTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const canAutoTrackScroll = () =>
-      Boolean(
-        data &&
-          (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
-          !isVideoItem(data.detail) &&
-          pdfMode !== 'pdf' &&
-          !player.isItemPlaying(data.detail.id),
-      );
-
     const flushProgress = (keepalive: boolean) => {
       if (!data) return;
       if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0 && videoEl.currentTime > 0) {
@@ -249,46 +392,8 @@
       const frac = Math.max(0, Math.min(1, window.scrollY / maxScroll));
       if (frac > 0.01 && Math.abs(frac - lastSentPct) >= 0.01) {
         lastSentPct = frac;
-        sendProgressBeacon(data.detail.id, frac, 'reader', keepalive);
+        sendTrackedProgress(data.detail.id, frac, 'reader', keepalive);
       }
-    };
-
-    const triggerScrollAutoFinish = () => {
-      if (
-        !data ||
-        autoFinishTriggered ||
-        suppressAutoFinish ||
-        data.triage_state === 'finished' ||
-        data.triage_state === 'dismissed'
-      ) {
-        return;
-      }
-      autoFinishTriggered = true;
-      const itemId = data.detail.id;
-      sendProgressBeacon(itemId, 1, 'reader', true);
-      data = {
-        ...data,
-        triage_state: 'finished',
-        is_consumed: true,
-        detail: { ...data.detail, is_finished: true, read_progress: 1, in_want_to_read: false },
-      };
-      toast.show('Marked finished', {
-        onUndo: async () => {
-          try {
-            const updated = await api.post<ItemDetail>(
-              `/api/v1/items/${encodeURIComponent(itemId)}/unfinish`,
-              { requeue: true },
-            );
-            suppressAutoFinish = true;
-            if (data && data.detail.id === itemId) {
-              data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
-            }
-            toast.show('Marked unfinished');
-          } catch {
-            toast.show('Could not undo Finished — please try again.', { isError: true });
-          }
-        },
-      });
     };
 
     const onScroll = () => {
@@ -302,23 +407,13 @@
         triggerScrollAutoFinish();
       } else if (frac - lastSentPct >= 0.05 && data.triage_state === 'new') {
         lastSentPct = frac;
-        sendProgressBeacon(data.detail.id, frac, 'reader', false);
+        sendTrackedProgress(data.detail.id, frac, 'reader', false);
       }
     };
 
     const onPageHide = () => {
       flushProgress(true);
     };
-
-    // Short-article 4s dwell auto-finish check
-    shortDwellTimer = setTimeout(() => {
-      if (document.visibilityState !== 'visible') return;
-      if (!canAutoTrackScroll() || !data) return;
-      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-      if (maxScroll <= 8 && (data.content_html || data.summary_html)) {
-        triggerScrollAutoFinish();
-      }
-    }, 4_000);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (modals.anyOpen) return;
@@ -369,9 +464,12 @@
 
     return () => {
       flushProgress(true);
+      destroyed = true;
       unsubAudio();
       loadController?.abort();
-      if (shortDwellTimer !== null) clearTimeout(shortDwellTimer);
+      abortFetchFull();
+      clearShortDwellTimer();
+      dismissAutoFinishToast();
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pagehide', onPageHide);
@@ -403,6 +501,108 @@
     const sp = new URLSearchParams(router.search);
     sp.set('view', mode);
     router.replaceSearch(sp);
+  }
+
+  async function handleFetchFullArticle(): Promise<void> {
+    if (!data || fetchingFull || triageBusy) return;
+    fetchingFull = true;
+    clearShortDwellTimer();
+    const itemId = data.detail.id;
+    const shouldUndoAutoFinish = autoFinishTriggered && data.triage_state === 'finished';
+    const requeueNonFeed = autoFinishedFromQueue;
+    if (shouldUndoAutoFinish) {
+      dismissAutoFinishToast();
+    }
+    fetchFullController?.abort();
+    const controller = new AbortController();
+    fetchFullController = controller;
+    try {
+      // Wait for any in-flight progress beacon so it cannot race ahead of or after our reset.
+      if (pendingProgressBeacon) {
+        await pendingProgressBeacon;
+      }
+      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
+      const body: FetchFullContentRequest = {
+        undo_auto_finish: shouldUndoAutoFinish,
+        requeue_non_feed: requeueNonFeed,
+      };
+      const updated = await api.post<ItemReaderPayload>(
+        `/api/v1/items/${encodeURIComponent(itemId)}/fetch-full-content`,
+        body,
+        { signal: controller.signal },
+      );
+      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
+      fetchGen += 1;
+      data = updated;
+      pdfMode = updated.pdf_mode;
+      router.setTitle(stripMathDelimiters(updated.detail.title));
+      autoFinishTriggered = false;
+      autoFinishedFromQueue = false;
+      lastSentPct = 0;
+      readPct = 0;
+      await tick();
+      if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      const maxScroll = recomputeReadPct();
+      const didUndoAutoFinish = shouldUndoAutoFinish && updated.triage_state !== 'finished';
+      // Only re-enable auto-finish if the fetched article is scrollable (or we just reversed an
+      // automatic teaser finish); if the user explicitly clicked Undo and the fetched page still
+      // fits in one viewport, keep suppressAutoFinish=true to avoid re-auto-finishing 4s later.
+      if (maxScroll > 8 || didUndoAutoFinish) {
+        suppressAutoFinish = false;
+      }
+      scheduleShortDwellCheck();
+      toast.show(
+        didUndoAutoFinish ? 'Full article fetched — marked unread' : 'Full article fetched',
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (destroyed || data?.detail.id !== itemId) return;
+      // Intentionally keep shortDwellTimer cancelled on failed fetch so a paywalled/failed teaser
+      // is not auto-finished behind the error toast.
+      toast.show(
+        err instanceof ApiError ? err.message : 'Unable to fetch full article from the original page.',
+        { isError: true },
+      );
+    } finally {
+      if (fetchFullController === controller) {
+        fetchFullController = null;
+        fetchingFull = false;
+      }
+    }
+  }
+
+  async function toggleFeedAutoFetch(): Promise<void> {
+    if (!data?.feed || feedPrefBusy) return;
+    feedPrefBusy = true;
+    const feedId = data.feed.id;
+    const prevValue = Boolean(data.feed.fetch_full_content);
+    const nextValue = !prevValue;
+    try {
+      const updatedFeed = await api.patch<Feed>(
+        `/api/v1/feeds/${encodeURIComponent(feedId)}?background=true`,
+        { fetch_full_content: nextValue },
+      );
+      if (destroyed || data?.feed?.id !== feedId) return;
+      data = { ...data, feed: updatedFeed };
+      const nowEnabled = Boolean(updatedFeed.fetch_full_content);
+      if (!prevValue && nowEnabled && updatedFeed.is_active) {
+        refresh.startPolling();
+      }
+      toast.show(
+        nowEnabled
+          ? 'Always fetching full articles for this feed'
+          : 'Stopped auto-fetching full articles for this feed',
+      );
+    } catch (err) {
+      if (!destroyed && data?.feed?.id === feedId) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+          isError: true,
+        });
+      }
+    } finally {
+      feedPrefBusy = false;
+    }
   }
 
   async function toggleStar(): Promise<void> {
@@ -447,8 +647,9 @@
   }
 
   async function handleFinishToggle(rankAfter = false): Promise<void> {
-    if (!data || triageBusy) return;
+    if (!data || triageBusy || fetchingFull) return;
     triageBusy = true;
+    dismissAutoFinishToast();
     try {
       if (isFinished) {
         if (!window.confirm('Undo Finished and remove this item from your Diary?')) return;
@@ -456,6 +657,8 @@
           `/api/v1/items/${encodeURIComponent(data.detail.id)}/unfinish`,
           { requeue: true },
         );
+        autoFinishTriggered = false;
+        autoFinishedFromQueue = false;
         suppressAutoFinish = true;
         data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
         toast.show('Marked unfinished');
@@ -464,6 +667,8 @@
           `/api/v1/items/${encodeURIComponent(data.detail.id)}/finish`,
           {},
         );
+        autoFinishTriggered = false;
+        autoFinishedFromQueue = false;
         data = {
           ...data,
           detail: res.item,
@@ -490,17 +695,22 @@
   }
 
   async function toggleDismiss(): Promise<void> {
-    if (!data || triageBusy) return;
+    if (!data || triageBusy || fetchingFull) return;
     triageBusy = true;
+    dismissAutoFinishToast();
     try {
       if (isDismissed) {
         const updated = await api.post<ItemDetail>(
           `/api/v1/items/${encodeURIComponent(data.detail.id)}/mark-new`,
         );
+        autoFinishTriggered = false;
+        autoFinishedFromQueue = false;
         suppressAutoFinish = true;
         data = { ...data, detail: updated, triage_state: 'new' };
         toast.show('Put back to Inbox');
       } else {
+        autoFinishTriggered = false;
+        autoFinishedFromQueue = false;
         const snapId = data.detail.id;
         const snapReturnTo = returnTo;
         await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/dismiss`);
@@ -729,6 +939,17 @@
                 {isPlayingAudio ? '❚❚ Pause' : '▶ Listen'}
               </button>
             {/if}
+            {#if canFetchFullArticle}
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                disabled={fetchingFull || triageBusy}
+                aria-busy={fetchingFull}
+                onclick={() => void handleFetchFullArticle()}
+              >
+                {fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
+              </button>
+            {/if}
             <button
               type="button"
               class="btn btn-small btn-ghost"
@@ -741,7 +962,7 @@
         </div>
       </header>
 
-      {#if showProseTools || (tocItems.length > 0 && pdfMode !== 'pdf')}
+      {#if showProseTools || (tocItems.length > 0 && pdfMode !== 'pdf') || (canToggleFeedFullContent && data.feed)}
         <div class="reader-compact-tools">
           {#if showProseTools}
             <div class="reader-compact-size">
@@ -767,6 +988,19 @@
                 </button>
               </div>
             </div>
+          {/if}
+
+          {#if canToggleFeedFullContent && data.feed}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              aria-pressed={Boolean(data.feed.fetch_full_content)}
+              aria-busy={feedPrefBusy}
+              disabled={feedPrefBusy}
+              onclick={() => void toggleFeedAutoFetch()}
+            >
+              {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Auto-fetch full articles
+            </button>
           {/if}
 
           {#if tocItems.length > 0 && pdfMode !== 'pdf'}
@@ -985,7 +1219,7 @@
             class:btn-ghost={isFinished}
             class:is-done={isFinished}
             aria-pressed={isFinished}
-            disabled={triageBusy}
+            disabled={triageBusy || fetchingFull}
             onclick={() => void handleFinishToggle(false)}
           >
             {isFinished
@@ -1001,7 +1235,7 @@
             <button
               type="button"
               class="btn btn-ghost reader-end-rank-btn"
-              disabled={triageBusy}
+              disabled={triageBusy || fetchingFull}
               onclick={() => void handleFinishToggle(true)}
             >
               Finish &amp; Rank
@@ -1020,7 +1254,7 @@
           <button
             type="button"
             class="btn btn-small btn-ghost"
-            disabled={triageBusy}
+            disabled={triageBusy || fetchingFull}
             onclick={toggleDismiss}
           >
             {#if isDismissed}
@@ -1149,12 +1383,23 @@
             <Icons name="top_arrow" />
           </button>
         </div>
-        <div>
+        <div class="reader-rail-links">
           <a class="reader-rail-link" href={`/entries/${encodeURIComponent(data.detail.id)}`}>
             History &amp; Lists →
           </a>
+          {#if canToggleFeedFullContent && data.feed}
+            <button
+              type="button"
+              class="reader-rail-link reader-rail-link-btn"
+              aria-pressed={Boolean(data.feed.fetch_full_content)}
+              aria-busy={feedPrefBusy}
+              disabled={feedPrefBusy}
+              onclick={() => void toggleFeedAutoFetch()}
+            >
+              {#if data.feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Always fetch full articles for feed
+            </button>
+          {/if}
           {#if isFinished && data.rank_slug}
-            <br />
             <a
               class="reader-rail-link"
               href={`/rank/${encodeURIComponent(data.rank_slug)}?focus=${encodeURIComponent(data.detail.id)}`}
@@ -1585,12 +1830,43 @@
     color: var(--star-color);
   }
 
-  .reader-rail-link {
-    display: inline-block;
+  .reader-rail-links {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.45rem;
     margin-top: 0.55rem;
+  }
+
+  .reader-rail-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
     font-size: 0.78rem;
     color: var(--ink-soft);
     text-decoration: none;
+  }
+
+  .reader-rail-link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    gap: 0.3rem;
+    align-items: baseline;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .reader-rail-link-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  @media (pointer: coarse) {
+    .reader-rail-link {
+      min-height: 44px;
+    }
   }
 
   .reader-rail-link:hover {

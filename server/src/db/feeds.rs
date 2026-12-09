@@ -46,6 +46,8 @@ pub struct Feed {
     pub is_active: bool,
     #[serde(default)]
     pub include_shorts: bool,
+    #[serde(default)]
+    pub fetch_full_content: bool,
     pub created_at: DateTime<Utc>,
     pub unread_count: i64,
 }
@@ -68,6 +70,7 @@ macro_rules! feed_select_sql {
        fs.consecutive_failures,
        fs.is_active,
        fs.include_shorts,
+       fs.fetch_full_content,
        e.created_at,
        (SELECT COUNT(*)
         FROM collection_entries ce
@@ -103,6 +106,7 @@ const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.consecutive_failures,
        fs.is_active,
        fs.include_shorts,
+       fs.fetch_full_content,
        e.created_at,
        COALESCE(uc.unread_count, 0) AS unread_count
 FROM feed_sources fs
@@ -137,6 +141,7 @@ const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.consecutive_failures,
        fs.is_active,
        fs.include_shorts,
+       fs.fetch_full_content,
        e.created_at,
        0 AS unread_count
 FROM feed_sources fs
@@ -160,6 +165,7 @@ struct RawFeedRow {
     consecutive_failures: i64,
     is_active: bool,
     include_shorts: bool,
+    fetch_full_content: bool,
     created_at: DateTime<Utc>,
     unread_count: i64,
 }
@@ -190,6 +196,7 @@ impl TryFrom<RawFeedRow> for Feed {
             consecutive_failures,
             is_active: raw.is_active,
             include_shorts: raw.include_shorts,
+            fetch_full_content: raw.fetch_full_content,
             created_at: raw.created_at,
             unread_count: raw.unread_count,
         })
@@ -290,6 +297,7 @@ pub(super) struct NewFeedRow<'a> {
     pub poll_interval: i64,
     pub is_active: bool,
     pub include_shorts: bool,
+    pub fetch_full_content: bool,
     pub last_polled: Option<DateTime<Utc>>,
     pub last_polled_by: Option<&'a str>,
     pub last_error: Option<&'a str>,
@@ -355,6 +363,7 @@ impl<'a> FeedRepo<'a> {
         title: Option<&str>,
         description: Option<&str>,
         include_shorts: Option<bool>,
+        fetch_full_content: Option<bool>,
         thumbnail_url: Option<&str>,
         prefer_incoming_title: bool,
         now: DateTime<Utc>,
@@ -407,6 +416,7 @@ impl<'a> FeedRepo<'a> {
                  source_type = ?,
                  feed_title = ?,
                  include_shorts = COALESCE(?, include_shorts),
+                 fetch_full_content = COALESCE(?, fetch_full_content),
                  consecutive_failures = 0,
                  last_error = NULL,
                  last_error_by = NULL,
@@ -416,6 +426,7 @@ impl<'a> FeedRepo<'a> {
         .bind(target_type)
         .bind(resolved_title)
         .bind(include_shorts)
+        .bind(fetch_full_content)
         .bind(&feed_hlc)
         .bind(&existing_id)
         .execute(tx.conn())
@@ -500,8 +511,17 @@ impl<'a> FeedRepo<'a> {
         description: Option<&str>,
         poll_interval: i64,
     ) -> Result<Feed> {
-        self.create_with_options(feed_type, url, title, description, poll_interval, false, None)
-            .await
+        self.create_with_options(
+            feed_type,
+            url,
+            title,
+            description,
+            poll_interval,
+            false,
+            false,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -513,6 +533,7 @@ impl<'a> FeedRepo<'a> {
         description: Option<&str>,
         poll_interval: i64,
         include_shorts: bool,
+        fetch_full_content: bool,
         thumbnail_url: Option<&str>,
     ) -> Result<Feed> {
         let url_str = url.as_str();
@@ -535,6 +556,7 @@ impl<'a> FeedRepo<'a> {
             clean_title,
             description,
             Some(include_shorts),
+            Some(fetch_full_content),
             thumbnail_url,
             true,
             now,
@@ -582,6 +604,7 @@ impl<'a> FeedRepo<'a> {
                 poll_interval,
                 is_active: true,
                 include_shorts,
+                fetch_full_content,
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -615,6 +638,7 @@ impl<'a> FeedRepo<'a> {
             consecutive_failures: 0,
             is_active: true,
             include_shorts,
+            fetch_full_content,
             created_at: now,
             unread_count: 0,
         })
@@ -689,9 +713,9 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(
             "INSERT OR IGNORE INTO feed_sources
              (collection_id, feed_url, source_type, feed_title, language, poll_interval,
-              is_active, include_shorts, last_polled_at, last_polled_by, last_error, last_error_by,
-              consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              is_active, include_shorts, fetch_full_content, last_polled_at, last_polled_by,
+              last_error, last_error_by, consecutive_failures, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
@@ -701,6 +725,7 @@ impl<'a> FeedRepo<'a> {
         .bind(row.poll_interval)
         .bind(row.is_active)
         .bind(row.include_shorts)
+        .bind(row.fetch_full_content)
         .bind(row.last_polled)
         .bind(row.last_polled_by)
         .bind(row.last_error)
@@ -773,6 +798,7 @@ impl<'a> FeedRepo<'a> {
             None,
             None,
             None,
+            None,
             false,
             now,
         )
@@ -815,6 +841,7 @@ impl<'a> FeedRepo<'a> {
                 poll_interval: default_interval,
                 is_active: true,
                 include_shorts: false,
+                fetch_full_content: false,
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -844,6 +871,7 @@ impl<'a> FeedRepo<'a> {
             consecutive_failures: 0,
             is_active: true,
             include_shorts: false,
+            fetch_full_content: false,
             created_at: now,
             unread_count: 0,
         }))
@@ -882,8 +910,18 @@ impl<'a> FeedRepo<'a> {
         feed_type: Option<FeedType>,
         url: Option<&Url>,
     ) -> Result<bool> {
-        self.update_with_options(id, title, poll_interval, is_active, feed_type, url, None, None)
-            .await
+        self.update_with_options(
+            id,
+            title,
+            poll_interval,
+            is_active,
+            feed_type,
+            url,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -896,6 +934,7 @@ impl<'a> FeedRepo<'a> {
         feed_type: Option<FeedType>,
         url: Option<&Url>,
         include_shorts: Option<bool>,
+        fetch_full_content: Option<bool>,
         thumbnail_url: Option<&str>,
     ) -> Result<bool> {
         let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
@@ -905,6 +944,7 @@ impl<'a> FeedRepo<'a> {
             && feed_type.is_none()
             && url.is_none()
             && include_shorts.is_none()
+            && fetch_full_content.is_none()
             && clean_thumb.is_none()
         {
             return Ok(self.get(id).await?.is_some());
@@ -1153,6 +1193,19 @@ impl<'a> FeedRepo<'a> {
             .await?;
             mutated = true;
         }
+        if let Some(fetch_full) = fetch_full_content {
+            let effective_fetch_full =
+                fetch_full && feed_type.unwrap_or(existing_type) == FeedType::Rss;
+            sqlx::query(
+                "UPDATE feed_sources SET fetch_full_content = ?, hlc = ? WHERE collection_id = ?",
+            )
+            .bind(effective_fetch_full)
+            .bind(&feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
+            mutated = true;
+        }
         if let Some(active) = is_active {
             if active {
                 sqlx::query(
@@ -1186,12 +1239,20 @@ impl<'a> FeedRepo<'a> {
             )
         {
             let target_kind = entry_kind_for_feed_type(new_type);
-            sqlx::query("UPDATE feed_sources SET source_type = ?, hlc = ? WHERE collection_id = ?")
-                .bind(new_type)
-                .bind(&feed_hlc)
-                .bind(id)
-                .execute(tx.conn())
-                .await?;
+            let clear_full_content = new_type != FeedType::Rss;
+            sqlx::query(
+                "UPDATE feed_sources
+                 SET source_type = ?,
+                     fetch_full_content = CASE WHEN ? THEN 0 ELSE fetch_full_content END,
+                     hlc = ?
+                 WHERE collection_id = ?",
+            )
+            .bind(new_type)
+            .bind(clear_full_content)
+            .bind(&feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
                 .bind(target_kind)
@@ -3368,6 +3429,7 @@ mod tests {
                 None,
                 30,
                 false,
+                false,
                 Some(avatar_a),
             )
             .await
@@ -3397,6 +3459,7 @@ mod tests {
                 Some(&second_channel_url),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3422,6 +3485,7 @@ mod tests {
                 None,
                 None,
                 Some(&playlist_url),
+                None,
                 None,
                 None,
             )

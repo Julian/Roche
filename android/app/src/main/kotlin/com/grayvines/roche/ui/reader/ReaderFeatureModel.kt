@@ -14,8 +14,20 @@ internal data class ReaderFeatureState(
     val readerContent: ReaderItemContent? = null,
     val activePlayerNotesContent: ReaderItemContent? = null,
     val hydratingEntryIds: Set<String> = emptySet(),
-)
+    val fetchingFullEntryIds: Set<String> = emptySet(),
+    val sessionAutoFinishedEntryId: String? = null,
+    val contentResetSeq: Long = 0L,
+) {
+    val activeHydratingIds: Set<String>
+        get() =
+            if (fetchingFullEntryIds.isEmpty()) {
+                hydratingEntryIds
+            } else {
+                hydratingEntryIds + fetchingFullEntryIds
+            }
+}
 
+@Suppress("TooManyFunctions")
 internal class ReaderFeatureModel(
     private val scope: CoroutineScope,
     private val inbox: InboxRepository,
@@ -29,20 +41,31 @@ internal class ReaderFeatureModel(
 
     fun openReader(entryId: String) {
         _state.update { current ->
+            val sameEntry = current.selectedReaderEntryId == entryId
             current.copy(
                 selectedReaderEntryId = entryId,
                 readerContent = current.readerContent?.takeIf { it.itemId == entryId },
                 hydratingEntryIds = current.hydratingEntryIds + entryId,
+                sessionAutoFinishedEntryId =
+                    if (sameEntry) current.sessionAutoFinishedEntryId else null,
             )
         }
     }
 
     fun closeReader() {
         _state.update { current ->
-            if (current.selectedReaderEntryId == null && current.readerContent == null) {
+            if (
+                current.selectedReaderEntryId == null &&
+                    current.readerContent == null &&
+                    current.sessionAutoFinishedEntryId == null
+            ) {
                 current
             } else {
-                current.copy(selectedReaderEntryId = null, readerContent = null)
+                current.copy(
+                    selectedReaderEntryId = null,
+                    readerContent = null,
+                    sessionAutoFinishedEntryId = null,
+                )
             }
         }
     }
@@ -52,18 +75,74 @@ internal class ReaderFeatureModel(
             current.copy(
                 selectedReaderEntryId = null,
                 readerContent = current.readerContent?.takeIf { it.itemId == entryId },
+                sessionAutoFinishedEntryId = null,
             )
         }
     }
 
     fun clearIfEntryMatches(entryId: String) {
         _state.update { current ->
+            val clearReader = current.selectedReaderEntryId == entryId
+            val clearAuto = current.sessionAutoFinishedEntryId == entryId
+            if (!clearReader && !clearAuto) {
+                current
+            } else {
+                current.copy(
+                    selectedReaderEntryId =
+                        current.selectedReaderEntryId.takeUnless { clearReader },
+                    readerContent = current.readerContent.takeUnless { clearReader },
+                    sessionAutoFinishedEntryId =
+                        current.sessionAutoFinishedEntryId.takeUnless { clearAuto },
+                )
+            }
+        }
+    }
+
+    fun markSessionAutoFinished(entryId: String) {
+        _state.update { current ->
             if (current.selectedReaderEntryId == entryId) {
-                current.copy(selectedReaderEntryId = null, readerContent = null)
+                current.copy(sessionAutoFinishedEntryId = entryId)
             } else {
                 current
             }
         }
+    }
+
+    fun clearSessionAutoFinished(entryId: String) {
+        _state.update { current ->
+            if (current.sessionAutoFinishedEntryId == entryId) {
+                current.copy(sessionAutoFinishedEntryId = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun tryStartFetchingFull(entryId: String): Boolean {
+        var started = false
+        _state.update { current ->
+            if (entryId in current.fetchingFullEntryIds) {
+                current
+            } else {
+                started = true
+                current.copy(fetchingFullEntryIds = current.fetchingFullEntryIds + entryId)
+            }
+        }
+        return started
+    }
+
+    fun finishFetchingFull(entryId: String) {
+        _state.update { current ->
+            if (entryId in current.fetchingFullEntryIds) {
+                current.copy(fetchingFullEntryIds = current.fetchingFullEntryIds - entryId)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun bumpContentResetSeq() {
+        _state.update { current -> current.copy(contentResetSeq = current.contentResetSeq + 1L) }
     }
 
     fun clearRemovedEntries(removedIds: Set<String>) {
@@ -73,22 +152,20 @@ internal class ReaderFeatureModel(
             val nextContent = nextReaderId?.let { current.readerContent }
             val nextPlayerNotes =
                 current.activePlayerNotesContent?.takeUnless { it.itemId in removedIds }
+            val nextAutoFinished =
+                current.sessionAutoFinishedEntryId?.takeUnless { it in removedIds }
             current.copy(
                 selectedReaderEntryId = nextReaderId,
                 readerContent = nextContent,
                 activePlayerNotesContent = nextPlayerNotes,
+                sessionAutoFinishedEntryId = nextAutoFinished,
             )
         }
     }
 
     fun pruneMissingReader(missingReaderId: String?) {
-        if (missingReaderId == null) return
-        _state.update { current ->
-            if (current.selectedReaderEntryId == missingReaderId) {
-                current.copy(selectedReaderEntryId = null, readerContent = null)
-            } else {
-                current
-            }
+        if (missingReaderId != null) {
+            clearIfEntryMatches(missingReaderId)
         }
     }
 

@@ -1929,6 +1929,7 @@ private fun buildNewFeedSourceEntity(
         hlc = fsHlc,
         isLocalDirty = false,
         includeShorts = fsDto.includeShorts,
+        fetchFullContent = fsDto.fetchFullContent,
     )
 }
 
@@ -2023,6 +2024,7 @@ private fun assembleMergedFeedSource(
                 existing.isLocalDirty && !configWins
             },
         includeShorts = if (configWins) fsDto.includeShorts else existing.includeShorts,
+        fetchFullContent = if (configWins) fsDto.fetchFullContent else existing.fetchFullContent,
     )
 }
 

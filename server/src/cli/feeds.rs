@@ -124,6 +124,7 @@ pub(super) async fn run_feeds_action_with_service(
             title,
             description,
             include_shorts,
+            fetch_full_content,
             poll,
             json,
         } => {
@@ -138,6 +139,7 @@ pub(super) async fn run_feeds_action_with_service(
                 title.as_deref(),
                 description.as_deref(),
                 include_shorts,
+                fetch_full_content,
                 poll,
                 json,
             )
@@ -153,6 +155,8 @@ pub(super) async fn run_feeds_action_with_service(
             pause,
             include_shorts,
             no_include_shorts,
+            fetch_full_content,
+            no_fetch_full_content,
             poll,
             json,
         } => {
@@ -162,6 +166,9 @@ pub(super) async fn run_feeds_action_with_service(
             let is_active = active.then_some(true).or_else(|| pause.then_some(false));
             let shorts_patch =
                 include_shorts.then_some(true).or_else(|| no_include_shorts.then_some(false));
+            let full_content_patch = fetch_full_content
+                .then_some(true)
+                .or_else(|| no_fetch_full_content.then_some(false));
             run_feeds_update(
                 service,
                 &target,
@@ -172,6 +179,7 @@ pub(super) async fn run_feeds_action_with_service(
                     poll_interval,
                     is_active,
                     include_shorts: shorts_patch,
+                    fetch_full_content: full_content_patch,
                     poll,
                     json,
                 },
@@ -212,6 +220,7 @@ struct FeedUpdateParams<'a> {
     poll_interval: Option<i64>,
     is_active: Option<bool>,
     include_shorts: Option<bool>,
+    fetch_full_content: Option<bool>,
     poll: bool,
     json: bool,
 }
@@ -279,8 +288,13 @@ async fn run_feeds_list(
         } else {
             ""
         };
+        let full = if feed.feed_type == FeedType::Rss && feed.fetch_full_content {
+            "\tfull=on"
+        } else {
+            ""
+        };
         println!(
-            "{}\t[{}]\t{status}\tunread={}{shorts}\t{title}\t{url}",
+            "{}\t[{}]\t{status}\tunread={}{shorts}{full}\t{title}\t{url}",
             feed.id,
             feed_type_label(feed.feed_type),
             feed.unread_count,
@@ -294,6 +308,7 @@ struct FeedAddOptions<'a> {
     title: Option<&'a str>,
     description: Option<&'a str>,
     include_shorts: Option<bool>,
+    fetch_full_content: Option<bool>,
     json: bool,
 }
 
@@ -319,7 +334,14 @@ async fn add_single_feed_source(
 
     match service
         .feeds()
-        .create(opts.requested_type, parsed, opts.title, opts.description, opts.include_shorts)
+        .create(
+            opts.requested_type,
+            parsed,
+            opts.title,
+            opts.description,
+            opts.include_shorts,
+            opts.fetch_full_content,
+        )
         .await
     {
         Ok(feed) => {
@@ -327,13 +349,15 @@ async fn add_single_feed_source(
                 let display =
                     sanitize_terminal_text(feed.title.as_deref().unwrap_or(feed.url.as_str()));
                 let safe_url = sanitize_terminal_text(feed.url.as_str());
-                let shorts_note = if feed.feed_type == FeedType::Youtube && feed.include_shorts {
+                let option_note = if feed.feed_type == FeedType::Youtube && feed.include_shorts {
                     " [shorts: on]"
+                } else if feed.feed_type == FeedType::Rss && feed.fetch_full_content {
+                    " [full: on]"
                 } else {
                     ""
                 };
                 println!(
-                    "Subscribed [{}]{shorts_note}: {display} ({safe_url}) [id={}]",
+                    "Subscribed [{}]{option_note}: {display} ({safe_url}) [id={}]",
                     feed_type_label(feed.feed_type),
                     feed.id
                 );
@@ -369,7 +393,7 @@ async fn add_single_feed_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 async fn run_feeds_add(
     service: &RocheService,
     sources: Vec<String>,
@@ -377,6 +401,7 @@ async fn run_feeds_add(
     title: Option<&str>,
     description: Option<&str>,
     include_shorts: bool,
+    fetch_full_content: bool,
     poll: bool,
     json: bool,
 ) -> anyhow::Result<()> {
@@ -389,6 +414,7 @@ async fn run_feeds_add(
         title,
         description,
         include_shorts: include_shorts.then_some(true),
+        fetch_full_content: fetch_full_content.then_some(true),
         json,
     };
     let mut added_feeds = Vec::new();
@@ -449,9 +475,10 @@ async fn run_feeds_update(
         && params.poll_interval.is_none()
         && params.is_active.is_none()
         && params.include_shorts.is_none()
+        && params.fetch_full_content.is_none()
     {
         anyhow::bail!(
-            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, or --include-shorts/--no-include-shorts)"
+            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, --include-shorts/--no-include-shorts, or --fetch-full-content/--no-fetch-full-content)"
         );
     }
 
@@ -466,12 +493,19 @@ async fn run_feeds_update(
             params.feed_type,
             params.url,
             params.include_shorts,
+            params.fetch_full_content,
         )
         .await?;
 
     if params.poll {
         if updated.is_active {
             service.feeds().refresh(&updated.id).await?;
+            if !existing.fetch_full_content
+                && updated.fetch_full_content
+                && updated.feed_type == FeedType::Rss
+            {
+                service.feeds().backfill_full_content_for_feed(&updated.id).await;
+            }
         } else if !params.json {
             eprintln!("Skipping --poll because feed '{}' is paused.", updated.id);
         }
@@ -488,8 +522,13 @@ async fn run_feeds_update(
         } else {
             ""
         };
+        let full = if updated.feed_type == FeedType::Rss {
+            if updated.fetch_full_content { ", full=on" } else { ", full=off" }
+        } else {
+            ""
+        };
         println!(
-            "Updated [{}] ({status}{shorts}): {display} ({}) [id={}]",
+            "Updated [{}] ({status}{shorts}{full}): {display} ({}) [id={}]",
             feed_type_label(updated.feed_type),
             sanitize_terminal_text(updated.url.as_str()),
             updated.id

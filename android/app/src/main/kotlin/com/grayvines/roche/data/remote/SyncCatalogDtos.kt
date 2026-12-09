@@ -52,6 +52,7 @@ data class SyncFeedSourceDto(
     @SerialName("consecutive_failures") val consecutiveFailures: Int = 0,
     val hlc: String = "",
     @SerialName("include_shorts") val includeShorts: Boolean = false,
+    @SerialName("fetch_full_content") val fetchFullContent: Boolean = false,
 )
 
 @Serializable
