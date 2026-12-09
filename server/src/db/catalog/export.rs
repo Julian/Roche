@@ -133,6 +133,7 @@ impl CatalogRepo<'_> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn summarize_exported_collections(
     raw_collections: Vec<RawCollectionRow>,
     entries: &[CatalogEntry],
@@ -141,13 +142,71 @@ fn summarize_exported_collections(
     comparisons: &[ComparisonRecord],
 ) -> Vec<CollectionSummary> {
     let mut statuses_by_entry: HashMap<&str, Vec<ConsumptionStatus>> = HashMap::new();
+    let mut consumed_ids: HashSet<&str> = HashSet::new();
+    let mut max_started_ts_by_entry: HashMap<&str, chrono::DateTime<chrono::Utc>> = HashMap::new();
+    let mut max_abandoned_ts_by_entry: HashMap<&str, chrono::DateTime<chrono::Utc>> =
+        HashMap::new();
     for log in consumption_log {
-        statuses_by_entry.entry(log.entry_id.as_str()).or_default().push(log.status);
+        let eid = log.entry_id.as_str();
+        statuses_by_entry.entry(eid).or_default().push(log.status);
+        match log.status {
+            ConsumptionStatus::Consumed => {
+                consumed_ids.insert(eid);
+            }
+            ConsumptionStatus::Started => {
+                max_started_ts_by_entry
+                    .entry(eid)
+                    .and_modify(|ts| {
+                        if log.ts > *ts {
+                            *ts = log.ts;
+                        }
+                    })
+                    .or_insert(log.ts);
+            }
+            ConsumptionStatus::Abandoned => {
+                max_abandoned_ts_by_entry
+                    .entry(eid)
+                    .and_modify(|ts| {
+                        if log.ts > *ts {
+                            *ts = log.ts;
+                        }
+                    })
+                    .or_insert(log.ts);
+            }
+        }
     }
+    let active_started_ids: HashSet<&str> = max_started_ts_by_entry
+        .into_iter()
+        .filter(|(eid, started_ts)| {
+            max_abandoned_ts_by_entry.get(eid).is_none_or(|ab_ts| ab_ts < started_ts)
+        })
+        .map(|(eid, _)| eid)
+        .collect();
 
     let mut members_by_col: HashMap<&str, Vec<&str>> = HashMap::new();
     for ce in collection_entries {
         members_by_col.entry(ce.collection_id.as_str()).or_default().push(ce.entry_id.as_str());
+    }
+
+    let song_ids: HashSet<&str> = entries
+        .iter()
+        .filter(|e| e.kind == roche_core::domain::EntryKind::Song)
+        .map(|e| e.id.as_str())
+        .collect();
+    let album_ids: HashSet<&str> = entries
+        .iter()
+        .filter(|e| e.kind == roche_core::domain::EntryKind::Album)
+        .map(|e| e.id.as_str())
+        .collect();
+    let mut implied_started_album_ids: HashSet<&str> = HashSet::new();
+    for ce in collection_entries {
+        let col_id = ce.collection_id.as_str();
+        let child_id = ce.entry_id.as_str();
+        let child_engaged =
+            consumed_ids.contains(child_id) || active_started_ids.contains(child_id);
+        if child_engaged && song_ids.contains(child_id) && album_ids.contains(col_id) {
+            implied_started_album_ids.insert(col_id);
+        }
     }
 
     let mut global_comp_indices_by_entry: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -165,6 +224,13 @@ fn summarize_exported_collections(
         }
     }
 
+    let is_engaged = |eid: &str| -> bool {
+        consumed_ids.contains(eid)
+            || active_started_ids.contains(eid)
+            || implied_started_album_ids.contains(eid)
+            || global_comp_indices_by_entry.contains_key(eid)
+    };
+
     let mut out = Vec::with_capacity(raw_collections.len());
     for raw in raw_collections {
         let member_ids = collect_rankable_member_ids_for_export(
@@ -172,6 +238,7 @@ fn summarize_exported_collections(
             entries,
             &members_by_col,
             &statuses_by_entry,
+            &is_engaged,
         );
         let comp_count = count_collection_comparisons_for_export(
             &raw.id,
@@ -185,12 +252,22 @@ fn summarize_exported_collections(
     out
 }
 
-fn collect_rankable_member_ids_for_export<'a>(
+fn collect_rankable_member_ids_for_export<'a, F>(
     raw: &RawCollectionRow,
     entries: &'a [CatalogEntry],
     members_by_col: &HashMap<&str, Vec<&'a str>>,
     statuses_by_entry: &HashMap<&str, Vec<ConsumptionStatus>>,
-) -> Vec<&'a str> {
+    is_engaged: &F,
+) -> Vec<&'a str>
+where
+    F: Fn(&str) -> bool,
+{
+    let default_status = roche_core::domain::default_list_status_filter(
+        raw.collection_role,
+        raw.rule_json.as_deref(),
+        raw.has_generator,
+    );
+    let require_engaged = default_status == roche_core::domain::ListStatusFilter::Engaged;
     if raw.is_dynamic() {
         let Some(rule) = parse_dynamic_collection_rule(raw.rule_json.as_deref()) else {
             return Vec::new();
@@ -206,21 +283,13 @@ fn collect_rankable_member_ids_for_export<'a>(
                     &entry.creators,
                     entry.release_year,
                     statuses,
-                )
+                ) && (!require_engaged || is_engaged(entry.id.as_str()))
             })
             .map(|entry| entry.id.as_str())
             .collect()
     } else {
         members_by_col.get(raw.id.as_str()).map_or_else(Vec::new, |ids| {
-            ids.iter()
-                .copied()
-                .filter(|&eid| {
-                    !raw.has_generator
-                        || statuses_by_entry
-                            .get(eid)
-                            .is_some_and(|st| st.contains(&ConsumptionStatus::Consumed))
-                })
-                .collect()
+            ids.iter().copied().filter(|&eid| !require_engaged || is_engaged(eid)).collect()
         })
     }
 }

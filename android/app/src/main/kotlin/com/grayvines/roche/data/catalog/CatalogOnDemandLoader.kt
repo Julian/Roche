@@ -19,6 +19,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.util.Locale
@@ -33,6 +34,7 @@ internal suspend fun loadCollectionPageFromDao(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     epScoreCache: EpScoreCache?,
+    statusFilter: ListStatusFilter? = null,
     tierFilter: Char? = null,
     kindFilter: EntryKind? = null,
     kindFilters: Set<EntryKind> = emptySet(),
@@ -42,10 +44,12 @@ internal suspend fun loadCollectionPageFromDao(
     val safeLimit = limit.coerceAtLeast(1)
     val safeOffset = offset.coerceAtLeast(0)
     val effectiveKinds = kindFilters.ifEmpty { kindFilter?.let(::setOf) ?: emptySet() }
-    val largeSource = if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec)
+    val largeSource =
+        if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec, epScoreCache)
     return largeSource?.let { source ->
         BandedRankingEngine(dao, source, epScoreCache)
             .loadPage(
+                statusFilter = statusFilter,
                 tierFilter = tierFilter,
                 kindFilters = effectiveKinds,
                 limit = safeLimit,
@@ -56,6 +60,7 @@ internal suspend fun loadCollectionPageFromDao(
             dao = dao,
             spec = spec,
             epScoreCache = epScoreCache,
+            statusFilter = statusFilter,
             tierFilter = tierFilter,
             kindFilters = effectiveKinds,
             limit = safeLimit,
@@ -66,32 +71,133 @@ internal suspend fun loadCollectionPageFromDao(
 private suspend fun resolveLargeBandedSource(
     dao: RocheDao,
     spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
 ): BandedSourceAdapter? {
-    val simpleKind = if (spec.isDynamic) parseSimpleConsumedKindRule(spec.ruleJson) else null
-    return when {
-        simpleKind != null -> {
-            val totalCount = dao.countConsumedEntriesForKind(simpleKind.wireValue)
-            if (totalCount > SMALL_COLLECTION_IN_MEMORY_LIMIT) {
-                DynamicKindBandedSource(dao, spec.collectionId, simpleKind, totalCount)
-            } else {
-                null
-            }
-        }
-        !spec.isDynamic -> {
-            val hasGenerator =
-                isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-            val kindCounts = loadManualKindCounts(dao, spec.collectionId, hasGenerator)
-            val totalCount = kindCounts.sumOf { it.second }
-            if (totalCount > SMALL_COLLECTION_IN_MEMORY_LIMIT) {
-                ManualCollectionBandedSource(dao, spec, hasGenerator, totalCount, kindCounts)
-            } else {
-                null
-            }
-        }
-        else -> {
-            null
-        }
+    if (!spec.isDynamic) {
+        return resolveLargeManualSource(dao, spec, epScoreCache)
     }
+    val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
+    if (simpleAllKind != null) {
+        return resolveLargeAllKindSource(dao, spec.collectionId, simpleAllKind, epScoreCache)
+    }
+    val simpleConsumedKind = parseSimpleConsumedKindRule(spec.ruleJson) ?: return null
+    val totalCount = dao.countConsumedEntriesForKind(simpleConsumedKind.wireValue)
+    return if (totalCount > SMALL_COLLECTION_IN_MEMORY_LIMIT) {
+        DynamicKindBandedSource(
+            dao = dao,
+            collectionId = spec.collectionId,
+            kind = simpleConsumedKind,
+            defaultStatus = ListStatusFilter.ALL,
+            ruleConsumedOnly = true,
+            comparedIds = emptySet(),
+            totalCount = totalCount,
+            allTotalCount = totalCount,
+        )
+    } else {
+        null
+    }
+}
+
+private suspend fun resolveLargeAllKindSource(
+    dao: RocheDao,
+    collectionId: String,
+    kind: EntryKind,
+    epScoreCache: EpScoreCache?,
+): BandedSourceAdapter? {
+    val comparedIds = loadGlobalComparedIds(dao, epScoreCache)
+    val comparedJson = encodeOptionalSqlJsonArray(comparedIds.toList())
+    val poolCount =
+        dao.countKindEntriesByStatus(
+            kind.wireValue,
+            ListStatusFilter.ENGAGED.wireValue,
+            comparedJson,
+        )
+    val allCount =
+        dao.countKindEntriesByStatus(kind.wireValue, ListStatusFilter.ALL.wireValue, null)
+    return if (allCount > SMALL_COLLECTION_IN_MEMORY_LIMIT) {
+        DynamicKindBandedSource(
+            dao = dao,
+            collectionId = collectionId,
+            kind = kind,
+            defaultStatus = ListStatusFilter.ENGAGED,
+            ruleConsumedOnly = false,
+            comparedIds = comparedIds,
+            totalCount = poolCount,
+            allTotalCount = allCount,
+        )
+    } else {
+        null
+    }
+}
+
+private suspend fun resolveLargeManualSource(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
+): BandedSourceAdapter? {
+    val hasGenerator =
+        isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
+    val defaultStatus = defaultListStatusFilter(spec, hasGenerator)
+    val comparedIds =
+        if (defaultStatus == ListStatusFilter.ENGAGED) {
+            loadGlobalComparedIds(dao, epScoreCache)
+        } else {
+            emptySet()
+        }
+    val comparedJson = encodeOptionalSqlJsonArray(comparedIds.toList())
+    val kindCounts = loadManualKindCounts(dao, spec.collectionId, defaultStatus, comparedJson)
+    val poolTotal = kindCounts.sumOf { it.second }
+    val allTotal =
+        if (defaultStatus == ListStatusFilter.ALL) {
+            poolTotal
+        } else {
+            dao.countColMembersByStatus(spec.collectionId, ListStatusFilter.ALL.wireValue, null)
+        }
+    return if (allTotal > SMALL_COLLECTION_IN_MEMORY_LIMIT) {
+        ManualCollectionBandedSource(
+            dao = dao,
+            spec = spec,
+            defaultStatus = defaultStatus,
+            comparedIds = comparedIds,
+            totalCount = poolTotal,
+            allTotalCount = allTotal,
+            kindCounts = kindCounts,
+        )
+    } else {
+        null
+    }
+}
+
+private data class SmallStatusConfig(
+    val isWantQueue: Boolean,
+    val defaultStatus: ListStatusFilter,
+    val effectiveStatus: ListStatusFilter,
+    val isExpandingToAll: Boolean,
+    val statusNarrowsPool: Boolean,
+)
+
+private suspend fun resolveSmallStatusConfig(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    statusFilter: ListStatusFilter?,
+): SmallStatusConfig {
+    val isWantQueue = isWantQueueCollection(spec)
+    val hasGenerator =
+        !spec.isDynamic &&
+            isGeneratorEligible(spec) &&
+            dao.getCollectionGenerator(spec.collectionId) != null
+    val defaultStatus =
+        if (isWantQueue) ListStatusFilter.ALL else defaultListStatusFilter(spec, hasGenerator)
+    val effectiveStatus = if (isWantQueue) ListStatusFilter.ALL else statusFilter ?: defaultStatus
+    val isExpandingToAll =
+        defaultStatus == ListStatusFilter.ENGAGED && effectiveStatus == ListStatusFilter.ALL
+    return SmallStatusConfig(
+        isWantQueue = isWantQueue,
+        defaultStatus = defaultStatus,
+        effectiveStatus = effectiveStatus,
+        isExpandingToAll = isExpandingToAll,
+        statusNarrowsPool = effectiveStatus != defaultStatus && !isExpandingToAll,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -99,51 +205,187 @@ private suspend fun loadSmallCollectionPage(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     epScoreCache: EpScoreCache?,
+    statusFilter: ListStatusFilter?,
     tierFilter: Char?,
     kindFilters: Set<EntryKind>,
     limit: Int,
     offset: Int,
 ): CatalogCollectionPageResult {
-    val isWantQueue = isWantQueueCollection(spec)
-    val rankedByPriority = loadSmallCollectionRanked(dao, spec, epScoreCache)
-    val allEntries =
-        if (isWantQueue) {
-            rankedByPriority.sortedWith(WANT_ADDED_AT_DESC_COMPARATOR)
-        } else {
-            rankedByPriority
+    val cfg = resolveSmallStatusConfig(dao, spec, statusFilter)
+    val comparedJson =
+        loadSmallComparedJson(dao, cfg.defaultStatus, cfg.effectiveStatus, epScoreCache)
+    val ranked = loadSmallCollectionRanked(dao, spec, epScoreCache)
+    val poolEntries =
+        if (cfg.isWantQueue) ranked.sortedWith(WANT_ADDED_AT_DESC_COMPARATOR) else ranked
+    val needsUnengagedRows = cfg.isExpandingToAll && tierFilter == null
+    val unengagedAll =
+        if (needsUnengagedRows) loadSmallUnengagedEntries(dao, spec, comparedJson) else emptyList()
+    val unengagedCount =
+        when {
+            needsUnengagedRows -> unengagedAll.size
+            cfg.defaultStatus == ListStatusFilter.ENGAGED ->
+                countSmallUnengagedEntries(dao, spec, comparedJson)
+            else -> 0
         }
-    val tierCounts = computeRankedTierCounts(allEntries)
-    val kindCounts = computeRankedKindCounts(allEntries)
-    val isFiltered = tierFilter != null || kindFilters.isNotEmpty()
-    val filtered =
-        if (!isFiltered) {
-            allEntries
-        } else {
-            val matched = allEntries.filter { item ->
-                (tierFilter == null || item.tier == tierFilter) &&
-                    (kindFilters.isEmpty() || item.entry.kind in kindFilters)
-            }
-            if (isWantQueue) {
-                matched
-            } else {
-                matched.mapIndexed { idx, item -> item.copy(rank = idx + 1) }
-            }
-        }
+    val statusMatchedPool = filterSmallPoolByStatus(dao, poolEntries, cfg, comparedJson)
+    val filteredPool = applySmallTierAndKindFilters(statusMatchedPool, cfg, tierFilter, kindFilters)
+    val combined =
+        appendUnengagedSmallRows(filteredPool, unengagedAll, needsUnengagedRows, kindFilters)
+    val displayKinds =
+        computeSmallDisplayKindCounts(statusMatchedPool, unengagedAll, needsUnengagedRows)
     val page =
-        if (offset >= filtered.size) {
+        if (offset >= combined.size) {
             emptyList()
         } else {
-            filtered.subList(offset, offset + minOf(limit, filtered.size - offset))
+            combined.subList(offset, offset + minOf(limit, combined.size - offset))
         }
     return CatalogCollectionPageResult(
         collectionId = spec.collectionId,
         entries = page,
-        totalCount = allEntries.size,
-        filteredTotalCount = filtered.size,
-        tierCounts = tierCounts,
-        kindCounts = kindCounts,
-        hasMore = offset + page.size < filtered.size,
+        totalCount = poolEntries.size,
+        allTotalCount = poolEntries.size + unengagedCount,
+        filteredTotalCount = combined.size,
+        statusFilter = cfg.effectiveStatus,
+        defaultStatusFilter = cfg.defaultStatus,
+        tierCounts = computeRankedTierCounts(statusMatchedPool),
+        kindCounts = displayKinds,
+        hasMore = offset + page.size < combined.size,
     )
+}
+
+private suspend fun loadSmallComparedJson(
+    dao: RocheDao,
+    defaultStatus: ListStatusFilter,
+    effectiveStatus: ListStatusFilter,
+    epScoreCache: EpScoreCache?,
+): String? {
+    val needsCompared =
+        defaultStatus == ListStatusFilter.ENGAGED || effectiveStatus == ListStatusFilter.ENGAGED
+    if (!needsCompared) return null
+    return encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+}
+
+private suspend fun filterSmallPoolByStatus(
+    dao: RocheDao,
+    poolEntries: List<RankedCatalogEntry>,
+    cfg: SmallStatusConfig,
+    comparedJson: String?,
+): List<RankedCatalogEntry> {
+    if (!cfg.statusNarrowsPool) return poolEntries
+    val allowed =
+        filterEntryIdsByStatusChunked(
+            dao = dao,
+            ids = poolEntries.map { it.entry.id },
+            status = cfg.effectiveStatus,
+            comparedJson = comparedJson,
+        )
+    return poolEntries.filter { it.entry.id in allowed }
+}
+
+private fun applySmallTierAndKindFilters(
+    statusMatched: List<RankedCatalogEntry>,
+    cfg: SmallStatusConfig,
+    tierFilter: Char?,
+    kindFilters: Set<EntryKind>,
+): List<RankedCatalogEntry> {
+    val isFiltered = tierFilter != null || kindFilters.isNotEmpty() || cfg.statusNarrowsPool
+    if (!isFiltered) return statusMatched
+    val matched = statusMatched.filter { item ->
+        (tierFilter == null || item.tier == tierFilter) &&
+            (kindFilters.isEmpty() || item.entry.kind in kindFilters)
+    }
+    return if (cfg.isWantQueue) {
+        matched
+    } else {
+        matched.mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+    }
+}
+
+private fun computeSmallDisplayKindCounts(
+    statusMatched: List<RankedCatalogEntry>,
+    unengagedAll: List<CatalogEntryItem>,
+    includeUnengaged: Boolean,
+): List<Pair<EntryKind, Int>> {
+    if (!includeUnengaged || unengagedAll.isEmpty()) return computeRankedKindCounts(statusMatched)
+    val counts = HashMap<EntryKind, Int>()
+    for (item in statusMatched) {
+        counts[item.entry.kind] = (counts[item.entry.kind] ?: 0) + 1
+    }
+    for (entry in unengagedAll) {
+        counts[entry.kind] = (counts[entry.kind] ?: 0) + 1
+    }
+    return counts.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<EntryKind, Int>> { it.value }.thenBy { it.key.wireValue }
+        )
+        .map { it.key to it.value }
+}
+
+private fun appendUnengagedSmallRows(
+    filteredPool: List<RankedCatalogEntry>,
+    unengagedAllEntries: List<CatalogEntryItem>,
+    includeUnengaged: Boolean,
+    kindFilters: Set<EntryKind>,
+): List<RankedCatalogEntry> {
+    if (!includeUnengaged) return filteredPool
+    val matchingUnengaged = unengagedAllEntries.filter {
+        kindFilters.isEmpty() || it.kind in kindFilters
+    }
+    val baseRank = filteredPool.size
+    return filteredPool +
+        matchingUnengaged.mapIndexed { idx, entry ->
+            RankedCatalogEntry(
+                entry = entry,
+                rank = baseRank + idx + 1,
+                mean = 0.0,
+                variance = 1.0,
+                scoreOutOfTen = 5.0,
+                tier = null,
+                isUnranked = true,
+            )
+        }
+}
+
+private suspend fun countSmallUnengagedEntries(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    comparedJson: String?,
+): Int =
+    if (!spec.isDynamic) {
+        dao.countUnengagedCol(spec.collectionId, comparedJson, kindsJson = null)
+    } else {
+        val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
+        if (simpleAllKind != null) {
+            dao.countUnengagedKindEntries(simpleAllKind.wireValue, comparedJson)
+        } else {
+            0
+        }
+    }
+
+private suspend fun loadSmallUnengagedEntries(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    comparedJson: String?,
+): List<CatalogEntryItem> {
+    val raw =
+        if (!spec.isDynamic) {
+            dao.getUnengagedColPage(
+                collectionId = spec.collectionId,
+                comparedJson = comparedJson,
+                kindsJson = null,
+                limit = SMALL_COLLECTION_IN_MEMORY_LIMIT + 1,
+                offset = 0,
+            )
+        } else {
+            val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson) ?: return emptyList()
+            dao.getUnengagedKindEntriesPage(
+                kind = simpleAllKind.wireValue,
+                comparedJson = comparedJson,
+                limit = SMALL_COLLECTION_IN_MEMORY_LIMIT + 1,
+                offset = 0,
+            )
+        }
+    return hydrateDomainEntriesFromDao(dao, raw)
 }
 
 internal suspend fun loadSmallCollectionRanked(
@@ -154,7 +396,8 @@ internal suspend fun loadSmallCollectionRanked(
     val isPriorityScoped = isPriorityScopedCollection(spec)
     val hasGenerator =
         isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-    val (memberEntries, addedAtByEntryId) = loadMembersWithAddedAt(dao, spec, hasGenerator)
+    val (memberEntries, addedAtByEntryId) =
+        loadMembersWithAddedAt(dao, spec, hasGenerator, epScoreCache)
     if (memberEntries.isEmpty()) return emptyList()
     val memberIds = memberEntries.map { it.id }
     val ep =
@@ -193,22 +436,41 @@ private suspend fun loadMembersWithAddedAt(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     hasGenerator: Boolean,
+    epScoreCache: EpScoreCache?,
 ): Pair<List<CatalogEntryItem>, Map<String, String>> {
+    val defaultStatus = defaultListStatusFilter(spec, hasGenerator)
+    val comparedJson =
+        if (defaultStatus == ListStatusFilter.ENGAGED) {
+            encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+        } else {
+            null
+        }
     if (!spec.isDynamic) {
         val raw =
-            dao.getActiveEntriesWithAddedAt(
+            dao.getColEntriesWithAdded(
                 collectionId = spec.collectionId,
-                consumedOnly = hasGenerator,
+                statusMode = defaultStatus.wireValue,
+                comparedJson = comparedJson,
             )
         val addedAtByEntryId = raw.associate { it.entry.id to it.addedAt }
         return hydrateDomainEntriesFromDao(dao, raw.map { it.entry }) to addedAtByEntryId
     }
-    val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
+    val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
+    if (simpleAllKind != null) {
+        val raw =
+            dao.getKindEntriesByStatus(
+                kind = simpleAllKind.wireValue,
+                statusMode = ListStatusFilter.ENGAGED.wireValue,
+                comparedJson = comparedJson,
+            )
+        return hydrateDomainEntriesFromDao(dao, raw) to emptyMap()
+    }
+    val simpleConsumedKind = parseSimpleConsumedKindRule(spec.ruleJson)
     val entries =
-        if (simpleKind != null) {
+        if (simpleConsumedKind != null) {
             hydrateDomainEntriesFromDao(
                 dao,
-                dao.getActiveConsumedEntriesByKind(simpleKind.wireValue),
+                dao.getActiveConsumedEntriesByKind(simpleConsumedKind.wireValue),
             )
         } else {
             loadCustomDynamicEntries(dao, spec)
@@ -243,12 +505,31 @@ internal suspend fun selectNextRankClusterFromDao(
     unrestrictedRandomSeed: Boolean = false,
 ): List<RankClusterCandidate> {
     val resolvedFocus = focusEntryId?.let { followMergedIdInDao(dao, it) ?: it }
-    val largeSource = if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec)
-    val candidates =
+    val largeSource =
+        if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec, epScoreCache)
+    var candidates =
         largeSource?.let { source ->
             BandedRankingEngine(dao, source, epScoreCache)
                 .loadRankCandidates(resolvedFocus, excludedOpponentIds)
         } ?: loadSmallCollectionRanked(dao, spec, epScoreCache)
+    if (resolvedFocus != null && candidates.none { it.entry.id == resolvedFocus }) {
+        val focusRaw = dao.getEntryById(resolvedFocus)?.takeIf { it.mergedIntoId.isNullOrBlank() }
+        if (focusRaw != null && entryMatchesFullCollection(dao, spec, focusRaw)) {
+            val focusDomain = hydrateDomainEntriesFromDao(dao, listOf(focusRaw)).singleOrNull()
+            if (focusDomain != null) {
+                candidates =
+                    candidates +
+                        RankedCatalogEntry(
+                            entry = focusDomain,
+                            rank = candidates.size + 1,
+                            mean = 0.0,
+                            variance = 1.0,
+                            scoreOutOfTen = 5.0,
+                            tier = null,
+                        )
+            }
+        }
+    }
     if (candidates.size < EpRankingEngine.MIN_K) return emptyList()
     return pickClusterCandidates(
         members = candidates,
@@ -314,14 +595,56 @@ private fun pickClusterCandidates(
     }
 }
 
+private suspend fun entryMatchesFullCollection(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    raw: EntryEntity,
+): Boolean {
+    if (!spec.isDynamic) {
+        return dao.hasCollectionMembership(spec.collectionId, raw.id) > 0
+    }
+    val rule = parseDynamicCollectionRule(spec.ruleJson) ?: return false
+    val statuses =
+        dao.getStatusesForEntry(raw.id).mapNotNull(ConsumptionStatus::fromWireValueOrNull).toSet()
+    return matchesDynamicCollectionRule(
+        rule = rule,
+        kind = EntryKind.fromWireValue(raw.kind),
+        creators = com.grayvines.roche.core.decodeCreatorsJson(raw.creatorsJson),
+        releaseYear = raw.releaseYear,
+        statuses = statuses,
+    )
+}
+
 internal suspend fun resolveCollectionMemberCount(
     dao: RocheDao,
     spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache? = null,
 ): Int {
     if (!spec.isDynamic) {
         val hasGen =
             isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-        return dao.countManualCollectionMembers(spec.collectionId, consumedOnly = hasGen)
+        val defaultStatus = defaultListStatusFilter(spec, hasGen)
+        val comparedJson =
+            if (defaultStatus == ListStatusFilter.ENGAGED) {
+                encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+            } else {
+                null
+            }
+        return dao.countColMembersByStatus(
+            spec.collectionId,
+            defaultStatus.wireValue,
+            comparedJson,
+        )
+    }
+    val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
+    if (simpleAllKind != null) {
+        val comparedJson =
+            encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+        return dao.countKindEntriesByStatus(
+            simpleAllKind.wireValue,
+            ListStatusFilter.ENGAGED.wireValue,
+            comparedJson,
+        )
     }
     val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
     if (simpleKind != null) {
@@ -339,7 +662,7 @@ internal suspend fun resolveEntrySettlementFromDao(
     epScoreCache: EpScoreCache?,
     includeNeighbors: Boolean = true,
 ): RankSettlementSummary? {
-    val largeSource = resolveLargeBandedSource(dao, targetSpec)
+    val largeSource = resolveLargeBandedSource(dao, targetSpec, epScoreCache)
     if (largeSource != null) {
         return BandedRankingEngine(dao, largeSource, epScoreCache)
             .resolveSettlement(
@@ -534,10 +857,7 @@ private suspend fun resolveAppearanceForSpec(
                 statuses = statuses,
             )
         } else {
-            val isMember = spec.collectionId in memberColIds
-            val hasGen =
-                isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-            isMember && (!hasGen || ConsumptionStatus.CONSUMED in statuses)
+            spec.collectionId in memberColIds
         }
     if (!matches) return null
     val specTitle = resolveSpecTitle(spec, titlesById)
@@ -549,15 +869,27 @@ private suspend fun resolveAppearanceForSpec(
             specTitle = specTitle,
             epScoreCache = epScoreCache,
             includeNeighbors = false,
-        ) ?: return null
+        )
+    if (settlement != null) {
+        return CatalogListAppearance(
+            collectionId = spec.collectionId,
+            title = specTitle,
+            rank = settlement.rank,
+            totalCount = settlement.totalCount,
+            tier = settlement.tier,
+            isDynamic = spec.isDynamic,
+            scoreOutOfTen = settlement.scoreOutOfTen.takeIf { settlement.tier != null },
+        )
+    }
+    val poolTotal = resolveCollectionMemberCount(dao, spec, epScoreCache)
     return CatalogListAppearance(
         collectionId = spec.collectionId,
         title = specTitle,
-        rank = settlement.rank,
-        totalCount = settlement.totalCount,
-        tier = settlement.tier,
+        rank = null,
+        totalCount = poolTotal,
+        tier = null,
         isDynamic = spec.isDynamic,
-        scoreOutOfTen = settlement.scoreOutOfTen.takeIf { settlement.tier != null },
+        scoreOutOfTen = null,
     )
 }
 
@@ -574,7 +906,14 @@ private suspend fun loadArtistLibraryAlbumsFromDao(
             album.creators.any { it.trim().lowercase(Locale.ROOT) == normalized }
         }
     if (hydrated.isEmpty()) return emptyList()
-    val consumedIds = loadConsumedIdsChunked(dao, hydrated.map { it.id })
+    val comparedJson = encodeOptionalSqlJsonArray(globalTiers.tierByComparedEntryId.keys.toList())
+    val engagedIds =
+        filterEntryIdsByStatusChunked(
+            dao = dao,
+            ids = hydrated.map { it.id },
+            status = ListStatusFilter.ENGAGED,
+            comparedJson = comparedJson,
+        )
     return hydrated
         .sortedWith(
             compareByDescending<CatalogEntryItem> { it.releaseYear ?: Int.MIN_VALUE }
@@ -582,7 +921,7 @@ private suspend fun loadArtistLibraryAlbumsFromDao(
         )
         .map { album ->
             val tier =
-                if (album.id in consumedIds) {
+                if (album.id in engagedIds) {
                     globalTiers.tierForConsumed(album.id, EntryKind.ALBUM)
                 } else {
                     null
@@ -711,11 +1050,18 @@ private suspend fun hydrateCatalogSearchMatches(
 ): List<CatalogSearchEntryMatch> {
     if (rawEntries.isEmpty()) return emptyList()
     val domainEntries = hydrateDomainEntriesFromDao(dao, rawEntries)
-    val consumedIds = loadConsumedIdsChunked(dao, domainEntries.map { it.id })
+    val comparedJson = encodeOptionalSqlJsonArray(globalTiers.tierByComparedEntryId.keys.toList())
+    val engagedIds =
+        filterEntryIdsByStatusChunked(
+            dao = dao,
+            ids = domainEntries.map { it.id },
+            status = ListStatusFilter.ENGAGED,
+            comparedJson = comparedJson,
+        )
     val tierById =
         domainEntries
             .mapNotNull { entry ->
-                if (entry.id in consumedIds) {
+                if (entry.id in engagedIds) {
                     globalTiers.tierForConsumed(entry.id, entry.kind)?.let { entry.id to it }
                 } else {
                     null

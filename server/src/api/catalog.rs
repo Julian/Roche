@@ -11,7 +11,7 @@ use crate::{
         CollectionSummary, ComparisonRecord, ConsumptionLogView, DiaryKindFilter, EntryDetailView,
         UpdateEntryInput, UpsertEntryInput,
     },
-    domain::{CollectionRole, ConsumptionStatus, EntryKind},
+    domain::{CollectionRole, ConsumptionStatus, EntryKind, ListStatusFilter},
     ranking::Score,
     service::{
         ClusterSelectFilter, RankedCollectionFilter, RankedCollectionView, RocheService,
@@ -52,6 +52,7 @@ pub(super) struct CreateCollectionRequest {
 pub(super) struct RankedListQuery {
     #[serde(default)]
     want: bool,
+    status: Option<String>,
     kind: Option<String>,
     tier: Option<String>,
     q: Option<String>,
@@ -197,12 +198,21 @@ pub(super) async fn catalog_list_get(
     ProblemPath(slug_or_id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<RankedListQuery>,
 ) -> Result<Json<RankedCollectionView>, ApiError> {
-    let has_filter_or_page = q.kind.is_some()
-        || q.tier.is_some()
+    let has_filter_or_page = q.status.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || q.kind.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || q.tier.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
         || q.q.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
         || q.page.is_some()
         || q.limit.is_some();
     if has_filter_or_page {
+        let status = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(ListStatusFilter::parse_query(raw).ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "Invalid status '{raw}'; expected one of engaged, consumed, started, all"
+                ))
+            })?),
+            None => None,
+        };
         let kind = match q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(
                 EntryKind::parse_flexible(raw).map_err(|e| ApiError::bad_request(e.to_string()))?,
@@ -232,7 +242,7 @@ pub(super) async fn catalog_list_get(
             .get_ranked_collection_page(
                 &slug_or_id,
                 q.want,
-                &RankedCollectionFilter { tier, kind, query: q.q.as_deref() },
+                &RankedCollectionFilter { status, tier, kind, query: q.q.as_deref() },
                 q.page.unwrap_or(1),
                 q.limit.unwrap_or(200),
                 false,

@@ -7,4 +7,5 @@ package com.grayvines.roche.data.local
  * focused DAOs once. Prefer injecting the narrowest domain DAO directly whenever a collaborator
  * operates on a single domain.
  */
-interface RocheDao : InboxDao, FeedDao, CatalogEntryDao, CollectionDao, DiaryDao, SyncDao, BoardDao
+interface RocheDao :
+    InboxDao, FeedDao, CatalogEntryDao, CollectionDao, DiaryDao, SyncDao, BoardDao, ListStatusDao

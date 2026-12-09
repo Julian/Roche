@@ -18,6 +18,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.util.Locale
 
@@ -33,8 +34,10 @@ private data class OverviewLoadContext(
     val generatorsByCollection: Map<String, CollectionGeneratorEntity>,
     val mergeRedirects: MergeRedirectIndex,
     val globalEp: CachedEpScores,
+    val globalComparedJson: String?,
     val consumedCountByKind: Map<EntryKind, Int>,
-    val comparedConsumedByKind: Map<EntryKind, List<String>>,
+    val engagedCountByKind: Map<EntryKind, Int>,
+    val comparedByKind: Map<EntryKind, List<String>>,
     val manualAggregatesByColId: Map<String, CollectionAggregateRow>,
     val epScoreCache: EpScoreCache?,
 )
@@ -57,8 +60,8 @@ internal suspend fun loadCatalogOverviewSnapshot(
     val ctx = loadOverviewContext(dao, epScoreCache)
     val globalTiers =
         computeGlobalTierIndex(
-            consumedCountByKind = ctx.consumedCountByKind,
-            comparedConsumedByKind = ctx.comparedConsumedByKind,
+            consumedCountByKind = ctx.engagedCountByKind,
+            comparedConsumedByKind = ctx.comparedByKind,
             globalScores = ctx.globalEp.scores,
             globalOrderings = ctx.globalEp.orderings,
         )
@@ -118,13 +121,20 @@ private suspend fun loadOverviewContext(
     val globalEp =
         epScoreCache?.resolveGlobalFromDao(dao, mergeRedirects, persistToSqlite = false)
             ?: computeEpScoresCold(dao.getGlobalComparisons(), mergeRedirects)
+    val globalComparedJson = encodeOptionalSqlJsonArray(globalEp.scores.keys.toList())
     val consumedCountByKind = buildMap {
         for (row in dao.getConsumedEntryCountsByKind()) {
             val kind = EntryKind.fromWireValue(row.kind)
             put(kind, (this[kind] ?: 0) + row.count)
         }
     }
-    val comparedConsumedByKind = loadComparedConsumedByKind(dao, globalEp.scores.keys)
+    val engagedCountByKind = buildMap {
+        for (row in dao.getEngagedEntryCountsByKind(globalComparedJson)) {
+            val kind = EntryKind.fromWireValue(row.kind)
+            put(kind, (this[kind] ?: 0) + row.count)
+        }
+    }
+    val comparedByKind = loadComparedEntriesByKind(dao, globalEp.scores.keys)
     val manualAggregates = dao.getManualCollectionAggregates().associateBy { it.collectionId }
     return OverviewLoadContext(
         dao = dao,
@@ -133,8 +143,10 @@ private suspend fun loadOverviewContext(
         generatorsByCollection = generators.associateBy { it.collectionId },
         mergeRedirects = mergeRedirects,
         globalEp = globalEp,
+        globalComparedJson = globalComparedJson,
         consumedCountByKind = consumedCountByKind,
-        comparedConsumedByKind = comparedConsumedByKind,
+        engagedCountByKind = engagedCountByKind,
+        comparedByKind = comparedByKind,
         manualAggregatesByColId = manualAggregates,
         epScoreCache = epScoreCache,
     )
@@ -154,14 +166,14 @@ private suspend fun loadTitlesByIdsChunked(
     return titles
 }
 
-private suspend fun loadComparedConsumedByKind(
+private suspend fun loadComparedEntriesByKind(
     dao: RocheDao,
     comparedIds: Set<String>,
 ): Map<EntryKind, List<String>> {
     if (comparedIds.isEmpty()) return emptyMap()
     val byKind = HashMap<EntryKind, MutableList<String>>()
     for (chunk in comparedIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-        for (row in dao.getConsumedEntryKindsByIds(chunk)) {
+        for (row in dao.getActiveEntryKindsByIds(chunk)) {
             val kind = EntryKind.fromWireValue(row.kind)
             byKind.getOrPut(kind) { ArrayList() }.add(row.id)
         }
@@ -237,66 +249,132 @@ private suspend fun buildSingleOverviewSummary(
     positiveThumbsById: Map<String, EntryThumbnailRow>,
 ): CatalogListSummary {
     val specTitle = resolveSpecTitle(spec, ctx.titlesByEntryId)
-    val hasGenerator = genEntity != null
     if (!spec.isDynamic) {
-        val agg = ctx.manualAggregatesByColId[spec.collectionId]
-        val poolTotal = agg?.totalCount ?: 0
-        val poolCompleted = (agg?.consumedCount ?: 0) + (agg?.abandonedCount ?: 0)
-        val entryCount = if (hasGenerator) agg?.consumedCount ?: 0 else poolTotal
-        val previews =
-            if (!isWant && entryCount > 0) {
-                loadManualPreviewThumbnails(ctx, spec.collectionId, hasGenerator)
-            } else {
-                emptyList()
-            }
-        return CatalogListSummary(
-            collectionId = spec.collectionId,
-            slug = spec.slug ?: spec.collectionId,
-            title = specTitle,
-            isDynamic = false,
+        return buildManualOverviewSummary(ctx, spec, specTitle, role, isWant, genEntity)
+    }
+    val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
+    if (simpleAllKind != null) {
+        return buildSimpleKindSummary(
+            ctx = ctx,
+            spec = spec,
+            specTitle = specTitle,
             role = role,
-            entryCount = entryCount,
-            isPriorityScoped = isWant,
-            hasGenerator = hasGenerator,
-            generatorEnabled = genEntity?.enabled == true,
-            poolTotalCount = poolTotal,
-            poolRemainingCount = (poolTotal - poolCompleted).coerceAtLeast(0),
-            previewThumbnails = previews,
+            isWant = isWant,
+            kind = simpleAllKind,
+            useEngaged = true,
+            positiveThumbsById = positiveThumbsById,
         )
     }
-    val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
-    if (simpleKind != null) {
-        val count = ctx.consumedCountByKind[simpleKind] ?: 0
-        val previews =
-            if (count > 0) {
-                loadDynamicPreviewThumbnails(ctx, simpleKind, positiveThumbsById)
-            } else {
-                emptyList()
-            }
-        return CatalogListSummary(
-            collectionId = spec.collectionId,
-            slug = spec.slug ?: spec.collectionId,
-            title = specTitle,
-            isDynamic = true,
+    val simpleConsumedKind = parseSimpleConsumedKindRule(spec.ruleJson)
+    if (simpleConsumedKind != null) {
+        return buildSimpleKindSummary(
+            ctx = ctx,
+            spec = spec,
+            specTitle = specTitle,
             role = role,
-            entryCount = count,
-            isPriorityScoped = isWant,
-            previewThumbnails = previews,
+            isWant = isWant,
+            kind = simpleConsumedKind,
+            useEngaged = false,
+            positiveThumbsById = positiveThumbsById,
         )
     }
     return buildCustomDynamicSummary(ctx, spec, specTitle, role, isWant)
+}
+
+@Suppress("LongParameterList")
+private suspend fun buildManualOverviewSummary(
+    ctx: OverviewLoadContext,
+    spec: CollectionSpecEntity,
+    specTitle: String,
+    role: CollectionRole,
+    isWant: Boolean,
+    genEntity: CollectionGeneratorEntity?,
+): CatalogListSummary {
+    val hasGenerator = genEntity != null
+    val agg = ctx.manualAggregatesByColId[spec.collectionId]
+    val poolTotal = agg?.totalCount ?: 0
+    val poolCompleted = (agg?.consumedCount ?: 0) + (agg?.abandonedCount ?: 0)
+    val entryCount =
+        if (hasGenerator) {
+            ctx.dao.countColMembersByStatus(
+                collectionId = spec.collectionId,
+                statusMode = ListStatusFilter.ENGAGED.wireValue,
+                comparedJson = ctx.globalComparedJson,
+            )
+        } else {
+            poolTotal
+        }
+    val previews =
+        if (!isWant && entryCount > 0) {
+            loadManualPreviewThumbnails(ctx, spec.collectionId, hasGenerator)
+        } else {
+            emptyList()
+        }
+    return CatalogListSummary(
+        collectionId = spec.collectionId,
+        slug = spec.slug ?: spec.collectionId,
+        title = specTitle,
+        isDynamic = false,
+        role = role,
+        entryCount = entryCount,
+        isPriorityScoped = isWant,
+        hasGenerator = hasGenerator,
+        generatorEnabled = genEntity?.enabled == true,
+        poolTotalCount = poolTotal,
+        poolRemainingCount = (poolTotal - poolCompleted).coerceAtLeast(0),
+        previewThumbnails = previews,
+    )
+}
+
+@Suppress("LongParameterList")
+private suspend fun buildSimpleKindSummary(
+    ctx: OverviewLoadContext,
+    spec: CollectionSpecEntity,
+    specTitle: String,
+    role: CollectionRole,
+    isWant: Boolean,
+    kind: EntryKind,
+    useEngaged: Boolean,
+    positiveThumbsById: Map<String, EntryThumbnailRow>,
+): CatalogListSummary {
+    val count =
+        if (useEngaged) ctx.engagedCountByKind[kind] ?: 0 else ctx.consumedCountByKind[kind] ?: 0
+    val previews =
+        if (count > 0) {
+            loadDynamicPreviewThumbnails(ctx, kind, positiveThumbsById, useEngaged)
+        } else {
+            emptyList()
+        }
+    return CatalogListSummary(
+        collectionId = spec.collectionId,
+        slug = spec.slug ?: spec.collectionId,
+        title = specTitle,
+        isDynamic = true,
+        role = role,
+        entryCount = count,
+        isPriorityScoped = isWant,
+        previewThumbnails = previews,
+    )
 }
 
 private suspend fun loadDynamicPreviewThumbnails(
     ctx: OverviewLoadContext,
     kind: EntryKind,
     positiveThumbsById: Map<String, EntryThumbnailRow>,
+    useEngaged: Boolean,
 ): List<CatalogThumbnailPreview> {
     val chosen = ArrayList<CatalogThumbnailPreview>(OVERVIEW_PREVIEW_THUMBNAIL_LIMIT)
     val chosenIds = HashSet<String>(OVERVIEW_PREVIEW_THUMBNAIL_LIMIT)
+    val candidateComparedIds =
+        if (useEngaged) {
+            ctx.comparedByKind[kind].orEmpty()
+        } else {
+            val ids = ctx.comparedByKind[kind].orEmpty()
+            val consumedSet = loadConsumedIdsChunked(ctx.dao, ids)
+            ids.filter { it in consumedSet }
+        }
     val topRows =
-        ctx.comparedConsumedByKind[kind]
-            .orEmpty()
+        candidateComparedIds
             .asSequence()
             .mapNotNull { positiveThumbsById[it] }
             .sortedByDescending { ctx.globalEp.scores[it.id]?.mean ?: 0.0 }
@@ -304,10 +382,17 @@ private suspend fun loadDynamicPreviewThumbnails(
     appendUniquePreviewThumbnails(topRows, chosenIds, chosen)
     if (chosen.size < OVERVIEW_PREVIEW_THUMBNAIL_LIMIT) {
         val fallbackRows =
-            ctx.dao.getDynamicThumbnailPreviews(
-                kind = kind.wireValue,
-                limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT + chosenIds.size,
-            )
+            if (useEngaged) {
+                ctx.dao.getKindEngagedThumbs(
+                    kind = kind.wireValue,
+                    limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT + chosenIds.size,
+                )
+            } else {
+                ctx.dao.getDynamicThumbnailPreviews(
+                    kind = kind.wireValue,
+                    limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT + chosenIds.size,
+                )
+            }
         appendUniquePreviewThumbnails(fallbackRows.asSequence(), chosenIds, chosen)
     }
     return chosen
@@ -339,11 +424,18 @@ private suspend fun loadManualPreviewThumbnails(
     hasGenerator: Boolean,
 ): List<CatalogThumbnailPreview> {
     val rows =
-        ctx.dao.getCollectionThumbPreviews(
-            collectionId = collectionId,
-            limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
-            consumedOnly = hasGenerator,
-        )
+        if (hasGenerator) {
+            ctx.dao.getColEngagedThumbs(
+                collectionId = collectionId,
+                limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
+            )
+        } else {
+            ctx.dao.getCollectionThumbPreviews(
+                collectionId = collectionId,
+                limit = OVERVIEW_PREVIEW_THUMBNAIL_LIMIT,
+                consumedOnly = false,
+            )
+        }
     return rows.mapNotNull { row ->
         row.thumbnailUrl
             ?.takeIf { it.isNotBlank() }

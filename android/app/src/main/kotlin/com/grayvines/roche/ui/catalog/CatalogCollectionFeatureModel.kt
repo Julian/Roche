@@ -10,6 +10,7 @@ import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.shell.MainAction
@@ -33,7 +34,10 @@ data class CatalogCollectionUiState(
     val collectionId: String? = null,
     val entries: List<RankedCatalogEntry> = emptyList(),
     val totalCount: Int = 0,
+    val allTotalCount: Int = totalCount,
     val filteredTotalCount: Int = totalCount,
+    val selectedStatus: ListStatusFilter = ListStatusFilter.ALL,
+    val defaultStatus: ListStatusFilter = ListStatusFilter.ALL,
     val tierCounts: Map<Char, Int> = emptyMap(),
     val kindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     val selectedTier: Char? = null,
@@ -55,6 +59,7 @@ private data class StarredFilterQuery(
 
 private data class ActiveCollectionQueryParams(
     val collectionId: String? = null,
+    val statusFilter: ListStatusFilter? = null,
     val tierFilter: Char? = null,
     val kindFilter: EntryKind? = null,
     val pageLimit: Int = DEFAULT_COLLECTION_PAGE_SIZE,
@@ -65,6 +70,7 @@ private data class ActiveCollectionQueryParams(
 private data class ActiveCollectionCacheKey(
     val revisionStamp: String,
     val collectionId: String,
+    val statusFilter: ListStatusFilter?,
     val tierFilter: Char?,
     val kindFilter: EntryKind?,
 )
@@ -95,6 +101,7 @@ internal class CatalogCollectionFeatureModel(
     private val scope: CoroutineScope,
     private val catalog: CatalogStore,
 ) {
+    private val activeStatusOverride = MutableStateFlow<Pair<String, ListStatusFilter?>?>(null)
     private val activeTierOverride = MutableStateFlow<Pair<String, Char?>?>(null)
     private val activeKindOverride = MutableStateFlow<Pair<String, EntryKind?>?>(null)
     private val activeLimitOverride = MutableStateFlow<Triple<String, Int, Int>?>(null)
@@ -133,9 +140,31 @@ internal class CatalogCollectionFeatureModel(
         observeCatalogBrowseSearch(snapshotFlow, navBackStackFlow, searchFlow)
     }
 
+    fun setCollectionStatusFilter(collectionId: String?, status: ListStatusFilter?) {
+        val colId = collectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val current = _activeCollectionState.value
+        activeStatusOverride.value = colId to status
+        if (
+            current.collectionId == colId &&
+                current.defaultStatus == ListStatusFilter.ENGAGED &&
+                status == ListStatusFilter.ALL
+        ) {
+            activeTierOverride.value = colId to null
+        }
+        activeLimitOverride.value = Triple(colId, DEFAULT_COLLECTION_PAGE_SIZE, 0)
+    }
+
     fun setCollectionTierFilter(collectionId: String?, tier: Char?) {
         val colId = collectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val current = _activeCollectionState.value
         activeTierOverride.value = colId to tier
+        val isAllOnEngaged =
+            current.collectionId == colId &&
+                current.defaultStatus == ListStatusFilter.ENGAGED &&
+                current.selectedStatus == ListStatusFilter.ALL
+        if (tier != null && isAllOnEngaged) {
+            activeStatusOverride.value = colId to null
+        }
         activeLimitOverride.value = Triple(colId, DEFAULT_COLLECTION_PAGE_SIZE, 0)
     }
 
@@ -191,6 +220,8 @@ internal class CatalogCollectionFeatureModel(
 
     fun handleUiAction(action: MainAction.Ui): Boolean {
         when (action) {
+            is MainAction.SetCatalogCollectionStatusFilter ->
+                setCollectionStatusFilter(action.collectionId, action.status)
             is MainAction.SetCatalogCollectionTierFilter ->
                 setCollectionTierFilter(action.collectionId, action.tier)
             is MainAction.SetCatalogCollectionKindFilter ->
@@ -220,13 +251,16 @@ internal class CatalogCollectionFeatureModel(
         val paramsFlow =
             combine(
                     selectedTargetFlow,
+                    activeStatusOverride,
                     activeTierOverride,
                     activeKindOverride,
                     activeLimitOverride,
-                ) { (isListsTab, colId), tierOverride, kindOverride, limitOverride ->
+                ) { (isListsTab, colId), statusOverride, tierOverride, kindOverride, limitOverride
+                    ->
                     buildActiveCollectionParams(
                         isListsTab = isListsTab,
                         colId = colId,
+                        statusOverride = statusOverride,
                         tierOverride = tierOverride,
                         kindOverride = kindOverride,
                         limitOverride = limitOverride,
@@ -241,18 +275,22 @@ internal class CatalogCollectionFeatureModel(
         }
     }
 
+    @Suppress("LongParameterList")
     private fun buildActiveCollectionParams(
         isListsTab: Boolean,
         colId: String?,
+        statusOverride: Pair<String, ListStatusFilter?>?,
         tierOverride: Pair<String, Char?>?,
         kindOverride: Pair<String, EntryKind?>?,
         limitOverride: Triple<String, Int, Int>?,
     ): ActiveCollectionQueryParams {
+        val sameStatus = colId != null && statusOverride?.first == colId
         val sameTier = colId != null && tierOverride?.first == colId
         val sameKind = colId != null && kindOverride?.first == colId
         val sameLimit = colId != null && limitOverride?.first == colId
         return ActiveCollectionQueryParams(
             collectionId = colId,
+            statusFilter = if (sameStatus) statusOverride.second else null,
             tierFilter = if (sameTier) tierOverride.second else null,
             kindFilter = if (sameKind) kindOverride.second else null,
             pageLimit = if (sameLimit) limitOverride.second else DEFAULT_COLLECTION_PAGE_SIZE,
@@ -473,7 +511,13 @@ internal class CatalogCollectionFeatureModel(
         }
         if (!params.isListsTabActive) return
         val cacheKey =
-            ActiveCollectionCacheKey(revisionStamp, colId, params.tierFilter, params.kindFilter)
+            ActiveCollectionCacheKey(
+                revisionStamp,
+                colId,
+                params.statusFilter,
+                params.tierFilter,
+                params.kindFilter,
+            )
         val sameCache =
             prev.isLoaded && lastActiveCacheKey == cacheKey && prev.collectionId == colId
         if (sameCache && (params.pageLimit <= prev.entries.size || !prev.hasMore)) {
@@ -486,6 +530,7 @@ internal class CatalogCollectionFeatureModel(
     }
 
     private fun clearActiveCollectionState() {
+        activeStatusOverride.value = null
         activeTierOverride.value = null
         activeKindOverride.value = null
         activeLimitOverride.value = null
@@ -494,6 +539,7 @@ internal class CatalogCollectionFeatureModel(
     }
 
     private fun clearStaleActiveOverridesFor(colId: String) {
+        if (activeStatusOverride.value?.first != colId) activeStatusOverride.value = null
         if (activeTierOverride.value?.first != colId) activeTierOverride.value = null
         if (activeKindOverride.value?.first != colId) activeKindOverride.value = null
         if (activeLimitOverride.value?.first != colId) activeLimitOverride.value = null
@@ -512,6 +558,7 @@ internal class CatalogCollectionFeatureModel(
         val loaded = runSuspendCatching {
             catalog.loadCollectionPage(
                 collectionIdOrSlug = colId,
+                statusFilter = params.statusFilter,
                 tierFilter = params.tierFilter,
                 kindFilter = params.kindFilter,
                 limit = limit,
@@ -535,7 +582,10 @@ internal class CatalogCollectionFeatureModel(
                 collectionId = loaded.collectionId,
                 entries = mergedEntries,
                 totalCount = loaded.totalCount,
+                allTotalCount = loaded.allTotalCount,
                 filteredTotalCount = loaded.filteredTotalCount,
+                selectedStatus = loaded.statusFilter,
+                defaultStatus = loaded.defaultStatusFilter,
                 tierCounts = loaded.tierCounts,
                 kindCounts = loaded.kindCounts,
                 selectedTier = params.tierFilter,

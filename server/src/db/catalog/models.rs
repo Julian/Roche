@@ -681,10 +681,14 @@ impl RawComparedStubRow {
 pub struct CollectionPageMeta {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
+    pub default_status_filter: roche_core::domain::ListStatusFilter,
     pub total_count: usize,
+    pub all_total_count: usize,
     pub kind_counts: Vec<(EntryKind, usize)>,
+    pub all_kind_counts: Vec<(EntryKind, usize)>,
     pub compared_members: Vec<ComparedMemberStub>,
     pub present_member_ids: HashSet<String>,
+    pub present_in_full_ids: HashSet<String>,
 }
 
 /// Batched read snapshot for a manual, non-generator Want queue loaded in a single overview

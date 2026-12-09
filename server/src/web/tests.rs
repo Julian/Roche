@@ -1282,6 +1282,21 @@ async fn test_spa_api_contracts_security_and_background_refresh() {
     let books_detail =
         read_body_json(get_authed(&app, "/api/v1/catalog/lists/books/detail", &cookie).await).await;
     assert_eq!(books_detail["is_dynamic"], true);
+    assert_eq!(books_detail["default_status_filter"], "engaged");
+    assert_eq!(books_detail["status_filter"], "engaged");
+    assert!(books_detail["all_total"].is_u64());
+
+    let bad_detail =
+        get_authed(&app, "/api/v1/catalog/lists/books/detail?status=bogus", &cookie).await;
+    assert_eq!(bad_detail.status(), StatusCode::OK);
+    let bad_detail_json = read_body_json(bad_detail).await;
+    assert_eq!(bad_detail_json["status_filter"], "engaged");
+
+    let bad_list = get_authed(&app, "/api/v1/catalog/lists/books?status=bogus", &cookie).await;
+    assert_eq!(bad_list.status(), StatusCode::BAD_REQUEST);
+
+    let all_list = get_authed(&app, "/api/v1/catalog/lists/books?status=all", &cookie).await;
+    assert_eq!(all_list.status(), StatusCode::OK);
 
     // Entry detail merge preview error is sanitized + log_history has ConsumptionLogRow fields
     let entry_detail = read_body_json(

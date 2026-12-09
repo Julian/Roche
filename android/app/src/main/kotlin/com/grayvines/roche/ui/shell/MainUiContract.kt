@@ -40,6 +40,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PlayerDrawerTab
@@ -726,6 +727,11 @@ sealed interface MainAction {
     data object LoadMoreDiary : CatalogUi
 
     data object LoadMoreCatalogDetailLogs : CatalogUi
+
+    data class SetCatalogCollectionStatusFilter(
+        val collectionId: String?,
+        val status: ListStatusFilter?,
+    ) : CatalogUi
 
     data class SetCatalogCollectionTierFilter(
         val collectionId: String?,

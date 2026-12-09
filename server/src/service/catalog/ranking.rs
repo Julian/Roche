@@ -7,7 +7,7 @@ use super::{CatalogService, ep_cache::EpScoreCache};
 pub use crate::db::WantQueueSort;
 use crate::{
     db::{CatalogEntry, CollectionSummary, ComparedMemberStub, EntryDetailView},
-    domain::{CollectionRole, EntryKind},
+    domain::{CollectionRole, EntryKind, ListStatusFilter},
     ranking::{
         MEAN_TIE_EPSILON, N_QUANTILES, Score, rescale_to_quantiles,
         rescale_to_quantiles_with_uncompared, sort_by_score_with_ties, tier_label,
@@ -24,6 +24,8 @@ pub struct RankedEntryRow {
     pub bar_pct: f64,
     #[serde(default)]
     pub added_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_unranked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,9 +36,10 @@ pub struct RankedCollectionView {
     pub rows: Vec<RankedEntryRow>,
 }
 
-/// Filter parameters for server-side tier, kind & search filtering over a ranked collection.
+/// Filter parameters for server-side status, tier, kind & search filtering over a ranked collection.
 #[derive(Debug, Clone, Default)]
 pub struct RankedCollectionFilter<'a> {
+    pub status: Option<ListStatusFilter>,
     pub tier: Option<char>,
     pub kind: Option<EntryKind>,
     pub query: Option<&'a str>,
@@ -47,8 +50,11 @@ pub struct RankedCollectionFilter<'a> {
 #[derive(Debug, Clone)]
 pub struct RankedCollectionPage {
     pub view: RankedCollectionView,
+    pub status_filter: ListStatusFilter,
+    pub default_status_filter: ListStatusFilter,
     pub total_matching: usize,
     pub full_total: usize,
+    pub all_total: usize,
     pub full_tier_counts: [usize; 5],
     pub kind_counts: Vec<(EntryKind, usize)>,
     pub page_num: usize,
@@ -60,7 +66,7 @@ pub struct RankedCollectionPage {
 pub struct EntryListAppearance {
     pub slug: String,
     pub title: String,
-    pub rank: usize,
+    pub rank: Option<usize>,
     pub total: usize,
     pub tier: Option<char>,
 }
@@ -186,7 +192,15 @@ impl CatalogService<'_> {
                 let tier = tiers_by_id.get(&entry.id).copied();
                 let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
                 let added_at = inputs.added_at_by_id.get(&entry.id).copied();
-                RankedEntryRow { rank: idx + 1, entry, score, tier, bar_pct, added_at }
+                RankedEntryRow {
+                    rank: idx + 1,
+                    entry,
+                    score,
+                    tier,
+                    bar_pct,
+                    added_at,
+                    is_unranked: false,
+                }
             })
             .collect();
 
@@ -282,6 +296,87 @@ impl CatalogService<'_> {
         );
         let full_zero_band_total = full_total.saturating_sub(bands.above.len() + bands.below.len());
 
+        let default_status = meta.default_status_filter;
+        let effective_status = if is_priority {
+            ListStatusFilter::All
+        } else {
+            filter.status.unwrap_or(default_status)
+        };
+        let is_expanding_to_all = default_status == ListStatusFilter::Engaged
+            && effective_status == ListStatusFilter::All;
+        let status_narrows_pool = effective_status != default_status && !is_expanding_to_all;
+        let pool_status_for_zero =
+            if is_expanding_to_all { default_status } else { effective_status };
+        let engaged_ids: &[String] = if pool_status_for_zero == ListStatusFilter::Engaged
+            || default_status == ListStatusFilter::Engaged
+        {
+            &scope_snap.compared_ids
+        } else {
+            &[]
+        };
+
+        let allowed_compared: Option<HashSet<String>> = if status_narrows_pool {
+            Some(
+                self.repo
+                    .filter_entry_ids_by_status(&compared_ids_in_col, effective_status, engaged_ids)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let stub_matches_status =
+            |id: &str| allowed_compared.as_ref().is_none_or(|allowed| allowed.contains(id));
+
+        // Scope tier counts to `effective_status` when the user narrows the ranking pool
+        // (e.g. `Finished` or `Started`) so tier filter pills don't advertise counts from other
+        // statuses.
+        if status_narrows_pool && !is_priority && !compared_scores.is_empty() {
+            let mut narrowed_tiers = [0usize; 5];
+            for (id, &t) in &compared_tiers {
+                if stub_matches_status(id)
+                    && let Some(idx) = tier_index(t)
+                {
+                    narrowed_tiers[idx] += 1;
+                }
+            }
+            if let Some(t) = uncompared_tier
+                && let Some(idx) = tier_index(t)
+                && uncompared_count > 0
+            {
+                let all_compared_set: HashSet<String> =
+                    compared_ids_in_col.iter().cloned().collect();
+                let uncompared_matching = self
+                    .repo
+                    .count_collection_zero_band_filtered(
+                        &meta.collection.id,
+                        false,
+                        effective_status,
+                        engaged_ids,
+                        None,
+                        None,
+                        &all_compared_set,
+                    )
+                    .await?;
+                narrowed_tiers[idx] += uncompared_matching;
+            }
+            full_tier_counts = narrowed_tiers;
+        }
+
+        let display_kind_counts = if is_expanding_to_all {
+            meta.all_kind_counts
+        } else if status_narrows_pool {
+            self.repo
+                .load_collection_kind_counts_for_status(
+                    &meta.collection.id,
+                    is_priority,
+                    effective_status,
+                    engaged_ids,
+                )
+                .await?
+        } else {
+            meta.kind_counts
+        };
+
         let target_tier = filter
             .tier
             .map(|t| t.to_ascii_uppercase())
@@ -291,19 +386,24 @@ impl CatalogService<'_> {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(|q| q.chars().take(256).collect::<String>().to_lowercase());
-        let is_unfiltered = target_tier.is_none() && filter.kind.is_none() && needle.is_none();
+        let is_unfiltered = target_tier.is_none()
+            && filter.kind.is_none()
+            && needle.is_none()
+            && !status_narrows_pool;
 
         let make_row =
             |rank: usize, entry: CatalogEntry, added_at: Option<DateTime<Utc>>| -> RankedEntryRow {
                 let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
                 let tier = compared_tiers.get(&entry.id).copied().or(uncompared_tier);
                 let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-                RankedEntryRow { rank, entry, score, tier, bar_pct, added_at }
+                RankedEntryRow { rank, entry, score, tier, bar_pct, added_at, is_unranked: false }
             };
 
         let mut above_filtered: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.above.iter().enumerate() {
-            if stub_matches_kind_and_query(stub, filter.kind, needle.as_deref()) {
+            if stub_matches_status(&stub.id)
+                && stub_matches_kind_and_query(stub, filter.kind, needle.as_deref())
+            {
                 let row_tier = compared_tiers.get(&stub.id).copied();
                 if target_tier.is_none() || target_tier == row_tier {
                     let rank = if is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
@@ -313,7 +413,9 @@ impl CatalogService<'_> {
         }
         let mut below_candidates: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.below.iter().enumerate() {
-            if stub_matches_kind_and_query(stub, filter.kind, needle.as_deref()) {
+            if stub_matches_status(&stub.id)
+                && stub_matches_kind_and_query(stub, filter.kind, needle.as_deref())
+            {
                 let row_tier = compared_tiers.get(&stub.id).copied();
                 if target_tier.is_none() || target_tier == row_tier {
                     below_candidates.push((idx, stub.id.clone()));
@@ -345,13 +447,15 @@ impl CatalogService<'_> {
                     }
                 }
             }
-            let z_total = if filter.kind.is_none() && needle.is_none() {
+            let z_total = if filter.kind.is_none() && needle.is_none() && !status_narrows_pool {
                 full_total.saturating_sub(exclude_ids.len())
             } else {
                 self.repo
                     .count_collection_zero_band_filtered(
                         &meta.collection.id,
                         false,
+                        pool_status_for_zero,
+                        engaged_ids,
                         filter.kind,
                         filter.query,
                         &exclude_ids,
@@ -368,6 +472,7 @@ impl CatalogService<'_> {
                 .filter(|e| {
                     let row_tier = compared_tiers.get(&e.id).copied().or(uncompared_tier);
                     row_tier == target_tier
+                        && stub_matches_status(&e.id)
                         && stub_matches_kind_and_query(e, filter.kind, needle.as_deref())
                 })
                 .collect();
@@ -382,7 +487,29 @@ impl CatalogService<'_> {
             (z_total, Some(matched_near_zero))
         };
 
-        let total_matching = above_filtered.len() + zero_total_matching + below_candidates.len();
+        // 4th band: unengaged & uncompared entries when viewing `status=all` on an engaged-default list.
+        let unengaged_total_matching = if is_expanding_to_all && target_tier.is_none() {
+            if filter.kind.is_none() && needle.is_none() {
+                meta.all_total_count.saturating_sub(full_total)
+            } else {
+                self.repo
+                    .count_collection_unengaged_filtered(
+                        &meta.collection.id,
+                        false,
+                        engaged_ids,
+                        filter.kind,
+                        filter.query,
+                    )
+                    .await?
+            }
+        } else {
+            0
+        };
+
+        let total_matching = above_filtered.len()
+            + zero_total_matching
+            + below_candidates.len()
+            + unengaged_total_matching;
         let total_pages = total_matching.max(1).div_ceil(safe_page_size);
         let page_num =
             if clamp_page { requested_page.clamp(1, total_pages) } else { requested_page.max(1) };
@@ -419,6 +546,8 @@ impl CatalogService<'_> {
                         .load_collection_zero_band_slice_with_added_at(
                             &meta.collection.id,
                             false,
+                            pool_status_for_zero,
+                            engaged_ids,
                             filter.kind,
                             filter.query,
                             &exclude_ids,
@@ -437,10 +566,12 @@ impl CatalogService<'_> {
                 }
             }
 
+            let below_start_global = zero_end_global;
+            let below_end_global = below_start_global + below_candidates.len();
             let mut below_slice: Vec<(usize, String)> = Vec::new();
-            if end_idx > zero_end_global {
-                let b_offset = start_idx.saturating_sub(zero_end_global);
-                let b_limit = end_idx - start_idx.max(zero_end_global);
+            if end_idx > below_start_global && start_idx < below_end_global {
+                let b_offset = start_idx.saturating_sub(below_start_global);
+                let b_limit = end_idx.min(below_end_global) - start_idx.max(below_start_global);
                 let take_end = (b_offset + b_limit).min(below_candidates.len());
                 if b_offset < take_end {
                     for (i, (global_idx, id)) in
@@ -449,9 +580,34 @@ impl CatalogService<'_> {
                         let rank = if is_unfiltered {
                             bands.above.len() + full_zero_band_total + global_idx + 1
                         } else {
-                            zero_end_global + b_offset + i + 1
+                            below_start_global + b_offset + i + 1
                         };
                         below_slice.push((rank, id));
+                    }
+                }
+            }
+
+            let mut unengaged_sql_slice: Vec<(usize, CatalogEntry, Option<DateTime<Utc>>)> =
+                Vec::new();
+            if unengaged_total_matching > 0 && end_idx > below_end_global {
+                let u_offset = start_idx.saturating_sub(below_end_global);
+                let u_limit = end_idx - start_idx.max(below_end_global);
+                if u_limit > 0 {
+                    let unengaged_entries = self
+                        .repo
+                        .load_collection_unengaged_slice_with_added_at(
+                            &meta.collection.id,
+                            false,
+                            engaged_ids,
+                            filter.kind,
+                            filter.query,
+                            u_limit,
+                            u_offset,
+                        )
+                        .await?;
+                    for (i, (entry, added_at)) in unengaged_entries.into_iter().enumerate() {
+                        let rank = below_end_global + u_offset + i + 1;
+                        unengaged_sql_slice.push((rank, entry, added_at));
                     }
                 }
             }
@@ -494,6 +650,17 @@ impl CatalogService<'_> {
                     page_rows.push(make_row(rank, entry, added_at));
                 }
             }
+            for (rank, entry, added_at) in unengaged_sql_slice {
+                page_rows.push(RankedEntryRow {
+                    rank,
+                    entry,
+                    score: Score::default(),
+                    tier: None,
+                    bar_pct: 50.0,
+                    added_at,
+                    is_unranked: true,
+                });
+            }
         }
 
         Ok(RankedCollectionPage {
@@ -503,10 +670,13 @@ impl CatalogService<'_> {
                 comparison_count: relevant_comparison_count,
                 rows: page_rows,
             },
+            status_filter: effective_status,
+            default_status_filter: default_status,
             total_matching,
             full_total,
+            all_total: meta.all_total_count,
             full_tier_counts,
-            kind_counts: meta.kind_counts,
+            kind_counts: display_kind_counts,
             page_num,
             total_pages,
         })
@@ -673,7 +843,15 @@ impl CatalogService<'_> {
                     let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
                     let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
                     let added_at = added_at_by_id.get(&entry.id).copied();
-                    RankedEntryRow { rank: idx + 1, entry, score, tier: None, bar_pct, added_at }
+                    RankedEntryRow {
+                        rank: idx + 1,
+                        entry,
+                        score,
+                        tier: None,
+                        bar_pct,
+                        added_at,
+                        is_unranked: false,
+                    }
                 })
                 .collect();
 
@@ -820,13 +998,31 @@ impl CatalogService<'_> {
                 continue;
             };
             if !matches!(meta.collection.role, CollectionRole::List | CollectionRole::System)
-                || !meta.present_member_ids.contains(&detail.entry.id)
+                || !meta.present_in_full_ids.contains(&detail.entry.id)
                 || !seen_col_ids.insert(meta.collection.id.clone())
             {
                 continue;
             }
 
             let total = meta.total_count;
+            let in_ranking_pool = meta.present_member_ids.contains(&detail.entry.id);
+            if !in_ranking_pool {
+                out.push(EntryListAppearance {
+                    slug: meta.collection.slug.unwrap_or(meta.collection.id),
+                    title: meta.collection.title,
+                    rank: None,
+                    total,
+                    tier: None,
+                });
+                continue;
+            }
+
+            let engaged_ids: &[String] = if meta.default_status_filter == ListStatusFilter::Engaged
+            {
+                &scope.compared_ids
+            } else {
+                &[]
+            };
             let compared_ids: Vec<String> =
                 meta.compared_members.iter().map(|m| m.id.clone()).collect();
             let has_relevant_comp = count_relevant_comparisons(&compared_ids, &scope.orderings) > 0;
@@ -871,6 +1067,8 @@ impl CatalogService<'_> {
                     .count_collection_entries_alpha_before(
                         &key,
                         false,
+                        meta.default_status_filter,
+                        engaged_ids,
                         &target_ascii_lower,
                         &detail.entry.id,
                     )
@@ -892,7 +1090,7 @@ impl CatalogService<'_> {
             out.push(EntryListAppearance {
                 slug: meta.collection.slug.unwrap_or(meta.collection.id),
                 title: meta.collection.title,
-                rank: rank.clamp(1, total.max(1)),
+                rank: Some(rank.clamp(1, total.max(1))),
                 total,
                 tier,
             });

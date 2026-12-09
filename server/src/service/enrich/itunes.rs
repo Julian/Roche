@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use roche_core::identity_norm::fold_latin_diacritics_lowercase;
 use serde_json::Value;
 use url::Url;
 
@@ -120,27 +121,93 @@ pub fn extract_album_tracks(detail: &EntryDetailView) -> Vec<AlbumTrack> {
     tracks
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItunesAlbumLookup {
+    pub tracks: Vec<AlbumTrack>,
+    pub thumbnail_url: Option<String>,
+}
+
 pub(super) fn extract_apple_music_album_id(entry: &CatalogEntry) -> Option<String> {
-    let raw = entry.identifier("apple_music")?.trim();
+    if let Some(raw) = entry.identifier("apple_music").map(str::trim)
+        && let Some(id) = parse_numeric_apple_music_id(raw)
+    {
+        return Some(id);
+    }
+    entry.url.as_deref().and_then(parse_apple_music_album_id_from_url)
+}
+
+fn parse_numeric_apple_music_id(raw: &str) -> Option<String> {
     let clean = raw.rsplit('/').next().unwrap_or(raw).split('?').next().unwrap_or(raw).trim();
     let valid = !clean.is_empty() && clean.len() <= 32 && clean.bytes().all(|b| b.is_ascii_digit());
     valid.then(|| clean.to_owned())
 }
 
+fn parse_apple_music_album_id_from_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "music.apple.com" && host != "itunes.apple.com" {
+        return None;
+    }
+    if !url.path().contains("/album/") {
+        return None;
+    }
+    let last_seg = url.path().trim_end_matches('/').rsplit('/').next()?;
+    let digits =
+        last_seg.strip_prefix("id").or_else(|| last_seg.strip_prefix("ID")).unwrap_or(last_seg);
+    parse_numeric_apple_music_id(digits)
+}
+
+fn upgrade_itunes_artwork_url(item: &Value) -> Option<String> {
+    if let Some(u100) = item.get("artworkUrl100").and_then(Value::as_str) {
+        let upgraded = u100.replace("100x100bb", "600x600bb");
+        if let Some(clean) = sanitize_public_http_href(&upgraded) {
+            return Some(clean.to_owned());
+        }
+    }
+    if let Some(u60) = item.get("artworkUrl60").and_then(Value::as_str) {
+        let upgraded = u60.replace("60x60bb", "600x600bb");
+        if let Some(clean) = sanitize_public_http_href(&upgraded) {
+            return Some(clean.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 #[must_use]
 pub fn parse_itunes_lookup_tracks(json_str: &str) -> Vec<AlbumTrack> {
+    parse_itunes_lookup_album(json_str).tracks
+}
+
+#[must_use]
+pub fn parse_itunes_lookup_album(json_str: &str) -> ItunesAlbumLookup {
     let Ok(val) = serde_json::from_str::<Value>(json_str) else {
-        return Vec::new();
+        return ItunesAlbumLookup::default();
     };
     let Some(results) = val.get("results").and_then(Value::as_array) else {
-        return Vec::new();
+        return ItunesAlbumLookup::default();
     };
-    let mut out = Vec::new();
+    let mut collection_thumb: Option<String> = None;
+    let mut fallback_track_thumb: Option<String> = None;
+    let mut tracks = Vec::new();
     for item in results {
-        if item.get("wrapperType").and_then(Value::as_str) != Some("track") {
+        let wrapper = item.get("wrapperType").and_then(Value::as_str);
+        if wrapper == Some("collection") {
+            if collection_thumb.is_none() {
+                collection_thumb = upgrade_itunes_artwork_url(item);
+            }
+            continue;
+        }
+        if wrapper != Some("track") {
             continue;
         }
         if item.get("kind").and_then(Value::as_str).is_some_and(|k| k != "song") {
+            continue;
+        }
+        if fallback_track_thumb.is_none() {
+            fallback_track_thumb = upgrade_itunes_artwork_url(item);
+        }
+        if tracks.len() >= MAX_ALBUM_TRACKS {
             continue;
         }
         let Some(title) = item.get("trackName").and_then(Value::as_str).map(str::trim) else {
@@ -160,7 +227,7 @@ pub fn parse_itunes_lookup_tracks(json_str: &str) -> Vec<AlbumTrack> {
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .filter(|&n| n > 0)
-            .unwrap_or_else(|| u32::try_from(out.len() + 1).unwrap_or(1));
+            .unwrap_or_else(|| u32::try_from(tracks.len() + 1).unwrap_or(1));
         let duration_ms = item.get("trackTimeMillis").and_then(Value::as_u64).filter(|&ms| ms > 0);
         let artists = item
             .get("artistName")
@@ -168,7 +235,7 @@ pub fn parse_itunes_lookup_tracks(json_str: &str) -> Vec<AlbumTrack> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map_or_default(|a| vec![a.to_owned()]);
-        out.push(AlbumTrack {
+        tracks.push(AlbumTrack {
             number,
             disc,
             title: title.to_owned(),
@@ -177,12 +244,9 @@ pub fn parse_itunes_lookup_tracks(json_str: &str) -> Vec<AlbumTrack> {
             spotify_uri: None,
             entry_id: None,
         });
-        if out.len() >= MAX_ALBUM_TRACKS {
-            break;
-        }
     }
-    out.sort_by_key(|t| (t.disc, t.number));
-    out
+    tracks.sort_by_key(|t| (t.disc, t.number));
+    ItunesAlbumLookup { tracks, thumbnail_url: collection_thumb.or(fallback_track_thumb) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -368,4 +432,142 @@ pub fn parse_itunes_artist_discography(json_str: &str, artist_name: &str) -> Vec
     });
     out.truncate(MAX_DISCOGRAPHY_ALBUMS);
     out
+}
+
+pub(super) fn primary_searchable_album_artist(creators: &[String]) -> Option<&str> {
+    creators
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .find(|c| !c.is_empty() && !c.eq_ignore_ascii_case("various artists"))
+}
+
+pub(super) fn has_searchable_album_identity(entry: &CatalogEntry) -> bool {
+    !entry.title.trim().is_empty() && primary_searchable_album_artist(&entry.creators).is_some()
+}
+
+fn fold_artist_match_key(raw: &str) -> String {
+    let folded = fold_latin_diacritics_lowercase(raw).replace('&', " and ");
+    strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
+}
+
+fn fold_album_match_key(raw: &str) -> String {
+    let stripped = strip_album_edition_suffix(raw);
+    let folded = fold_latin_diacritics_lowercase(&stripped).replace('&', " and ");
+    strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
+}
+
+pub(super) async fn resolve_itunes_album_match<M: ArtistMetadataFetcher>(
+    album_title: &str,
+    creators: &[String],
+    release_year: Option<i32>,
+    fetcher: &M,
+) -> Option<DiscographyAlbum> {
+    let primary_artist = primary_searchable_album_artist(creators)?;
+    let stripped = strip_album_edition_suffix(album_title);
+    let query_title = if stripped.trim().is_empty() { album_title.trim() } else { stripped.trim() };
+    if query_title.is_empty() {
+        return None;
+    }
+    let term = format!("{primary_artist} {query_title}");
+    let encoded: String = url::form_urlencoded::byte_serialize(term.as_bytes()).collect();
+    let url_str = format!("https://itunes.apple.com/search?term={encoded}&entity=album&limit=15");
+    let url = Url::parse(&url_str).ok()?;
+    let json_str = fetcher.fetch_text(&url, MAX_ITUNES_JSON_BYTES).await?;
+    parse_itunes_album_search_match(&json_str, album_title, creators, release_year)
+}
+
+#[must_use]
+pub fn parse_itunes_album_search_match(
+    json_str: &str,
+    album_title: &str,
+    creators: &[String],
+    release_year: Option<i32>,
+) -> Option<DiscographyAlbum> {
+    let val = serde_json::from_str::<Value>(json_str).ok()?;
+    let results = val.get("results").and_then(Value::as_array)?;
+
+    let target_album_key = fold_album_match_key(album_title);
+    if target_album_key.is_empty() {
+        return None;
+    }
+    let target_artist_keys: Vec<String> = creators
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !c.trim().is_empty() && !c.trim().eq_ignore_ascii_case("various artists"))
+        .map(fold_artist_match_key)
+        .filter(|k| !k.is_empty())
+        .collect();
+    if target_artist_keys.is_empty() {
+        return None;
+    }
+    let joined_artist_key =
+        (creators.len() > 1).then(|| fold_artist_match_key(&creators.join(" ")));
+
+    let mut best: Option<DiscographyAlbum> = None;
+    for item in results {
+        if item.get("wrapperType").and_then(Value::as_str) != Some("collection") {
+            continue;
+        }
+        if item.get("collectionType").and_then(Value::as_str).is_some_and(|t| t != "Album") {
+            continue;
+        }
+        let Some(found_artist) = item.get("artistName").and_then(Value::as_str) else {
+            continue;
+        };
+        let found_artist_key = fold_artist_match_key(found_artist);
+        let artist_matches = target_artist_keys.contains(&found_artist_key)
+            || joined_artist_key.as_deref() == Some(found_artist_key.as_str());
+        if !artist_matches {
+            continue;
+        }
+        let Some(raw_title) = item.get("collectionName").and_then(Value::as_str).map(str::trim)
+        else {
+            continue;
+        };
+        if raw_title.is_empty() || raw_title.to_ascii_lowercase().contains("karaoke") {
+            continue;
+        }
+        if fold_album_match_key(raw_title) != target_album_key {
+            continue;
+        }
+        let found_year = item
+            .get("releaseDate")
+            .and_then(Value::as_str)
+            .and_then(|d| d.get(..4))
+            .and_then(|y| y.parse::<i32>().ok())
+            .filter(|&y| (1900..=2100).contains(&y));
+        let thumbnail_url = upgrade_itunes_artwork_url(item);
+        let apple_music_id =
+            item.get("collectionId").and_then(Value::as_u64).map(|id| id.to_string());
+
+        let clean_title = strip_album_edition_suffix(raw_title);
+        let display_title = if clean_title.is_empty() { raw_title.to_owned() } else { clean_title };
+        let candidate = DiscographyAlbum {
+            title: display_title,
+            release_year: found_year,
+            thumbnail_url,
+            apple_music_id,
+        };
+
+        let replace = best.as_ref().is_none_or(|cur| {
+            album_match_rank(&candidate, release_year) < album_match_rank(cur, release_year)
+        });
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+fn album_match_rank(candidate: &DiscographyAlbum, target_year: Option<i32>) -> (u8, u32, i32) {
+    let missing_art = u8::from(candidate.thumbnail_url.is_none());
+    let year_diff = match (target_year, candidate.release_year) {
+        (Some(t), Some(c)) => t.abs_diff(c),
+        (Some(_), None) => u32::MAX,
+        (None, Some(_)) => 0,
+        (None, None) => 1,
+    };
+    let year_tie = candidate.release_year.unwrap_or(i32::MAX);
+    (missing_art, year_diff, year_tie)
 }

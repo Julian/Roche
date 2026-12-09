@@ -60,6 +60,8 @@ abstract class RocheDatabase : RoomDatabase() {
 
     abstract fun boardDao(): BoardDao
 
+    abstract fun listStatusDao(): ListStatusDao
+
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
         writeLock.withWriteTx(syncDao(), block)
 
@@ -347,7 +349,8 @@ private class CompositeRocheDao(db: RocheDatabase) :
     CollectionDao by db.collectionDao(),
     DiaryDao by db.diaryDao(),
     SyncDao by db.syncDao(),
-    BoardDao by db.boardDao()
+    BoardDao by db.boardDao(),
+    ListStatusDao by db.listStatusDao()
 
 internal fun migrateItemsFtsSchemaV9(connection: SQLiteConnection) {
     connection.execSQL("DROP TABLE IF EXISTS `items_fts`")

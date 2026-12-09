@@ -101,11 +101,15 @@ internal class CatalogSeeder(
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_MANUAL_WANT_READ, "1"))
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_REPAIRED_IMPLICIT_PODCASTS, "1"))
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_DECOUPLED_RSS_AUDIO_ENTRIES, "1"))
+                dao.upsertLocalSyncFlag(
+                    LocalSyncFlagEntity(FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS, "1")
+                )
             }
         }
         if (!wasEmptyDatabase) {
             migrateManualInboxOnce()
             runPodcastRepairsOnce()
+            migrateKindListRulesOnce(dao)
         }
     }
 
@@ -305,7 +309,7 @@ internal class CatalogSeeder(
                         collectionId = id,
                         slug = kind.systemListSlug,
                         role = CollectionRole.LIST.wireValue,
-                        ruleJson = """{"kind":"${kind.wireValue}","consumed":true}""",
+                        ruleJson = """{"kind":"${kind.wireValue}"}""",
                     )
                 )
                 identsToInsert.add(EntryIdentifierEntity("slug", kind.systemListSlug, id))
@@ -314,5 +318,27 @@ internal class CatalogSeeder(
     }
 }
 
+internal suspend fun migrateKindListRulesOnce(dao: RocheDao) {
+    if (dao.getLocalSyncFlag(FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS) != null) return
+    val existingSpecs = dao.getAllCollectionSpecs().associateBy { it.collectionId }
+    val specsToUpdate = ArrayList<CollectionSpecEntity>()
+    for (kind in EntryKind.systemDynamicKinds) {
+        val existing = existingSpecs[systemCollectionUuid(kind.systemListSlug)]
+        if (existing != null && parseSimpleConsumedKindRule(existing.ruleJson) == kind) {
+            specsToUpdate.add(existing.copy(ruleJson = """{"kind":"${kind.wireValue}"}"""))
+        }
+    }
+    dao.executeInTransaction {
+        if (specsToUpdate.isNotEmpty()) {
+            dao.upsertCollectionSpecs(specsToUpdate)
+        }
+        dao.upsertLocalSyncFlag(
+            LocalSyncFlagEntity(FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS, "1")
+        )
+    }
+}
+
 private const val LEGACY_PLACEHOLDER_COLLECTION_ID = "9eb44de7-bdfb-5bea-85d1-be913c542d8b"
 private const val FLAG_MIGRATED_MANUAL_WANT_READ = "migrated_manual_inbox_to_want_read_v1"
+private const val FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS =
+    "migrated_all_entries_default_kind_lists_v1"

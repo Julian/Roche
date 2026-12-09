@@ -99,8 +99,9 @@ fun MediaCompanionScreen(
             lists.count { !it.isDynamic || it.entryCount > 0 || it.generatorEnabled }
         }
     val effectiveDetailTotalCount = resolveDetailTotalCount(activeList, activeCollection)
+    val effectiveDetailHeaderCount = resolveDetailHeaderCount(activeList, activeCollection)
     val headerCount =
-        formatIntegerCount(if (activeList != null) effectiveDetailTotalCount else overviewCount)
+        formatIntegerCount(if (activeList != null) effectiveDetailHeaderCount else overviewCount)
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
     RocheRefreshableTabScaffold(
@@ -143,6 +144,16 @@ private fun resolveDetailTotalCount(
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
 ): Int = if (activeCollection.isLoaded) activeCollection.totalCount else activeList?.entryCount ?: 0
+
+private fun resolveDetailHeaderCount(
+    activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+): Int =
+    if (activeCollection.isLoaded) {
+        activeCollection.filteredTotalCount
+    } else {
+        activeList?.entryCount ?: 0
+    }
 
 private fun resolveActiveCollectionState(
     activeList: CatalogListSummary?,

@@ -9,7 +9,7 @@ use super::{
     itunes::{AlbumTrack, MAX_ALBUM_TRACKS},
     normalize_artist_tokens,
 };
-use crate::{content::xml_util, db::CatalogEntry};
+use crate::{content::xml_util, db::CatalogEntry, util::url_guard::sanitize_public_http_href};
 
 pub(super) const MAX_SPOTIFY_HTML_BYTES: usize = 2 * 1024 * 1024;
 
@@ -51,16 +51,50 @@ pub(super) fn child_spotify_web_url(child: &CatalogEntry) -> Option<Url> {
     (path.starts_with("/album/") || path.starts_with("/track/")).then_some(parsed)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotifyAlbumEmbed {
+    pub tracks: Vec<AlbumTrack>,
+    pub thumbnail_url: Option<String>,
+}
+
 pub(super) fn extract_spotify_album_id(entry: &CatalogEntry) -> Option<String> {
-    let raw = entry.identifier("spotify")?.trim();
-    let owned = if let Some(rest) = raw.strip_prefix("spotify:album:") {
+    if let Some(raw) = entry.identifier("spotify").map(str::trim)
+        && let Some(id) = parse_spotify_album_id_str(raw)
+    {
+        return Some(id);
+    }
+    entry.url.as_deref().and_then(parse_spotify_album_id_from_url)
+}
+
+fn parse_spotify_album_id_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let owned = if let Some(rest) = trimmed.strip_prefix("spotify:album:") {
         rest.to_owned()
-    } else if let Ok(url) = Url::parse(raw) {
-        url.path().strip_prefix("/album/")?.split('/').next()?.to_owned()
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return parse_spotify_album_id_from_url(trimmed);
+    } else if is_valid_spotify_id(trimmed) {
+        trimmed.to_owned()
     } else {
         return None;
     };
     let clean = owned.split('?').next().unwrap_or(&owned).trim();
+    let valid =
+        !clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric());
+    valid.then(|| clean.to_owned())
+}
+
+fn parse_spotify_album_id_from_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "open.spotify.com" && host != "play.spotify.com" {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    let album_seg = segments.find(|s| *s == "album")?;
+    let _ = album_seg;
+    let clean = segments.next()?.split('?').next()?.trim();
     let valid =
         !clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric());
     valid.then(|| clean.to_owned())
@@ -171,28 +205,68 @@ fn is_valid_spotify_id(id: &str) -> bool {
     (15..=30).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn parse_spotify_embed_tracks(html: &str) -> Vec<AlbumTrack> {
-    let Some(script_idx) = html.find("id=\"__NEXT_DATA__\"") else {
-        return Vec::new();
-    };
-    let after_id = &html[script_idx..];
-    let Some(open_end) = after_id.find('>') else {
-        return Vec::new();
-    };
-    let json_start = &after_id[open_end + 1..];
-    let Some(close_idx) = json_start.find("</script>") else {
-        return Vec::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(json_start[..close_idx].trim()) else {
-        return Vec::new();
-    };
-    let Some(list) =
-        val.pointer("/props/pageProps/state/data/entity/trackList").and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
+    parse_spotify_embed_album(html).tracks
+}
 
+#[must_use]
+pub fn parse_spotify_embed_album(html: &str) -> SpotifyAlbumEmbed {
+    let Some(entity) = extract_spotify_embed_entity(html) else {
+        return SpotifyAlbumEmbed::default();
+    };
+    let thumbnail_url = extract_spotify_embed_artwork(&entity);
+    let tracks = entity
+        .get("trackList")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |list| parse_spotify_track_list(list));
+    SpotifyAlbumEmbed { tracks, thumbnail_url }
+}
+
+fn extract_spotify_embed_entity(html: &str) -> Option<Value> {
+    let script_idx = html.find("id=\"__NEXT_DATA__\"")?;
+    let after_id = &html[script_idx..];
+    let open_end = after_id.find('>')?;
+    let json_start = &after_id[open_end + 1..];
+    let close_idx = json_start.find("</script>")?;
+    let val = serde_json::from_str::<Value>(json_start[..close_idx].trim()).ok()?;
+    val.pointer("/props/pageProps/state/data/entity").cloned()
+}
+
+fn extract_spotify_embed_artwork(entity: &Value) -> Option<String> {
+    let candidates = [
+        entity.pointer("/visualIdentity/image").and_then(Value::as_array),
+        entity.pointer("/coverArt/sources").and_then(Value::as_array),
+        entity.get("images").and_then(Value::as_array),
+    ];
+    for arr in candidates.into_iter().flatten() {
+        let best = arr
+            .iter()
+            .filter_map(|item| {
+                let raw_url = item.get("url").and_then(Value::as_str)?;
+                let clean = sanitize_public_http_href(raw_url)?;
+                let width = item
+                    .get("maxWidth")
+                    .or_else(|| item.get("width"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let height = item
+                    .get("maxHeight")
+                    .or_else(|| item.get("height"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Some((width.max(height), clean.to_owned()))
+            })
+            .max_by_key(|(dim, _)| *dim);
+        if let Some((_, url)) = best {
+            return Some(url);
+        }
+    }
+    None
+}
+
+fn parse_spotify_track_list(list: &[Value]) -> Vec<AlbumTrack> {
     let mut out = Vec::with_capacity(list.len().min(MAX_ALBUM_TRACKS));
     for (idx, item) in list.iter().take(MAX_ALBUM_TRACKS).enumerate() {
         let Some(title) = item.get("title").and_then(Value::as_str).map(str::trim) else {
