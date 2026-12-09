@@ -222,6 +222,7 @@ data class MainUiState(
     val readerContent: ReaderItemContent? = null,
     val activePlayerNotesContent: ReaderItemContent? = null,
     val hydratingEntryIds: Set<String> = emptySet(),
+    val readerContentResetSeq: Long = 0L,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
@@ -639,6 +640,8 @@ sealed interface MainAction {
 
     data class CacheEntryOffline(val entryId: String) : EntryMutation
 
+    data class FetchFullArticle(val entryId: String) : EntryMutation
+
     data object EvictPlayedOfflineEntries : EntryMutation
 
     data class ToggleTagOnEntry(val entryId: String, val tagName: String) : EntryMutation
@@ -669,6 +672,11 @@ sealed interface MainAction {
     data class SetFeedIncludeShorts(
         val feedId: String,
         val includeShorts: Boolean,
+    ) : FeedManagementAction
+
+    data class SetFeedFetchFullContent(
+        val feedId: String,
+        val fetchFullContent: Boolean,
     ) : FeedManagementAction
 
     data class ApplyTagToFeed(val feedId: String, val tagName: String) : FeedManagementAction
@@ -1365,7 +1373,8 @@ internal fun assembleMainUiState(
         selectedReaderEntryId = navBackStack.selectedReaderEntryId,
         readerContent = reader.readerContent,
         activePlayerNotesContent = reader.activePlayerNotesContent,
-        hydratingEntryIds = reader.hydratingEntryIds,
+        hydratingEntryIds = reader.activeHydratingIds,
+        readerContentResetSeq = reader.contentResetSeq,
         inFlightOfflineEntryIds = inboxDerived.inFlightOfflineEntryIds,
         refreshingFeedIds = local.refreshingFeedIds,
         backfillingFeedId = local.backfillingFeedId,

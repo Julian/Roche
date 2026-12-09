@@ -213,6 +213,10 @@ impl ApiRoutes {
                 // Reader extraction & catalog enrichment
                 .route("/api/v1/items/{id}/reader", get(views::item_reader_get))
                 .route(
+                    "/api/v1/items/{id}/fetch-full-content",
+                    post(views::item_fetch_full_content_post),
+                )
+                .route(
                     "/api/v1/boards/{id}/items/{external_id}/reader",
                     get(boards::boards_item_reader),
                 )

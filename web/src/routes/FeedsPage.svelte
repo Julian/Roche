@@ -35,6 +35,7 @@
   let subTypeTouched = $state(false);
   let subTitle = $state('');
   let subIncludeShorts = $state(false);
+  let subFetchFullContent = $state(false);
   let subBusy = $state(false);
 
   // OPML import
@@ -51,6 +52,7 @@
         poll_interval: string;
         feed_type: FeedType;
         include_shorts: boolean;
+        fetch_full_content: boolean;
       }
     >
   >({});
@@ -116,6 +118,7 @@
           poll_interval: String(f.poll_interval),
           feed_type: f.feed_type,
           include_shorts: Boolean(f.include_shorts),
+          fetch_full_content: Boolean(f.fetch_full_content),
         };
       }
       editDrafts = drafts;
@@ -157,6 +160,7 @@
     if (subTypeTouched) return;
     if (isYouTubeChannelInput(subUrl)) {
       subType = 'youtube';
+      subFetchFullContent = false;
     } else if (subType === 'youtube') {
       subType = 'rss';
     }
@@ -175,6 +179,8 @@
     };
     if (effectiveType === 'youtube') {
       payload.include_shorts = subIncludeShorts;
+    } else if (effectiveType === 'rss') {
+      payload.fetch_full_content = subFetchFullContent;
     }
     subBusy = true;
     try {
@@ -182,6 +188,7 @@
       subUrl = '';
       subTitle = '';
       subIncludeShorts = false;
+      subFetchFullContent = false;
       subType = 'rss';
       subTypeTouched = false;
       toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
@@ -198,6 +205,7 @@
 
   async function handleSaveFeed(e: SubmitEvent, feed: Feed): Promise<void> {
     e.preventDefault();
+    if (busyIds.has(feed.id)) return;
     const draft = editDrafts[feed.id];
     if (!draft) return;
     busyIds = new Set([...busyIds, feed.id]);
@@ -206,12 +214,18 @@
       const normalizedUrl = normalizeUrlInput(draft.url);
       const urlChanged = normalizedUrl !== feed.url;
       const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
+      const isRss = draft.feed_type === 'rss';
       const payload: UpdateFeedRequest = {
         url: urlChanged ? normalizedUrl : undefined,
         title: draft.title.trim() || undefined,
         poll_interval: Number.isFinite(pollInt) ? Math.max(5, Math.min(10080, pollInt)) : undefined,
         feed_type: draft.feed_type,
         include_shorts: isYouTube ? draft.include_shorts : undefined,
+        fetch_full_content: isRss
+          ? draft.fetch_full_content
+          : feed.fetch_full_content
+            ? false
+            : undefined,
       };
       const updated = await api.patch<Feed>(
         `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
@@ -225,14 +239,19 @@
         delete nextBackfill[feed.id];
         backfillByFeed = nextBackfill;
       }
+      const enabledFullContent = !feed.fetch_full_content && Boolean(updated.fetch_full_content);
       const shouldRefresh =
         updated.is_active &&
-        (feed.url !== updated.url || (!feed.include_shorts && Boolean(updated.include_shorts)));
+        (feed.url !== updated.url ||
+          (!feed.include_shorts && Boolean(updated.include_shorts)) ||
+          enabledFullContent);
       toast.show(
         shouldRefresh
           ? feed.url !== updated.url
             ? 'Updated feed URL (refreshing in background)'
-            : 'Updated feed settings (refreshing in background)'
+            : enabledFullContent
+              ? 'Updated feed settings (fetching full articles in background)'
+              : 'Updated feed settings (refreshing in background)'
           : 'Updated feed',
       );
       if (shouldRefresh) refresh.startPolling();
@@ -489,6 +508,8 @@
                   </a>
                   {#if feed.feed_type !== 'rss'}
                     <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+                  {:else if feed.fetch_full_content}
+                    <span class="badge">Full articles</span>
                   {/if}
                   {#if !feed.is_active}
                     <span class="badge badge-dismissed">Paused</span>
@@ -579,7 +600,15 @@
                     {#if feed.feed_type === 'rss' || feed.feed_type === 'podcast'}
                       <div class="field">
                         <label for={`feed-type-${feed.id}`}>Feed Type</label>
-                        <select id={`feed-type-${feed.id}`} bind:value={draft.feed_type}>
+                        <select
+                          id={`feed-type-${feed.id}`}
+                          bind:value={draft.feed_type}
+                          onchange={() => {
+                            if (draft.feed_type !== 'rss') {
+                              draft.fetch_full_content = false;
+                            }
+                          }}
+                        >
                           <option value="rss">RSS / Atom</option>
                           <option value="podcast">Podcast</option>
                         </select>
@@ -595,9 +624,25 @@
                       />
                       <label for={`feed-shorts-${feed.id}`}>Include YouTube Shorts</label>
                     </div>
+                  {:else if draft.feed_type === 'rss'}
+                    <div class="field field-check mb-sm">
+                      <input
+                        id={`feed-full-content-${feed.id}`}
+                        type="checkbox"
+                        bind:checked={draft.fetch_full_content}
+                      />
+                      <label for={`feed-full-content-${feed.id}`}>
+                        Fetch full articles from original web pages
+                      </label>
+                    </div>
                   {/if}
                   <div class="flex-row flex-center">
-                    <button type="submit" class="btn btn-small btn-primary" disabled={busy || backfilling}>
+                    <button
+                      type="submit"
+                      class="btn btn-small btn-primary"
+                      disabled={busy || backfilling}
+                      aria-busy={busy}
+                    >
                       Save Changes
                     </button>
                     {#if feed.feed_type === 'youtube'}
@@ -657,6 +702,7 @@
             bind:value={subType}
             onchange={() => {
               subTypeTouched = true;
+              if (subType !== 'rss') subFetchFullContent = false;
             }}
           >
             <option value="rss">RSS / Atom</option>
@@ -674,12 +720,21 @@
             />
             <label for="sub-include-shorts">Include YouTube Shorts</label>
           </div>
+        {:else if subType === 'rss'}
+          <div class="field field-check">
+            <input
+              id="sub-fetch-full-content"
+              type="checkbox"
+              bind:checked={subFetchFullContent}
+            />
+            <label for="sub-fetch-full-content">Fetch full articles from original web pages</label>
+          </div>
         {/if}
         <div class="field">
           <label for="sub-title">Title (optional)</label>
           <input id="sub-title" type="text" placeholder="Auto-detected if blank" bind:value={subTitle} />
         </div>
-        <button type="submit" class="btn btn-primary btn-small" disabled={subBusy}>
+        <button type="submit" class="btn btn-primary btn-small" disabled={subBusy} aria-busy={subBusy}>
           {subBusy ? 'Subscribing…' : 'Subscribe'}
         </button>
       </form>

@@ -201,6 +201,7 @@ data class ReaderUiState(
     val readerContent: ReaderItemContent? = null,
     val activePlayerNotesContent: ReaderItemContent? = null,
     val isReaderHydrating: Boolean = false,
+    val readerContentResetSeq: Long = 0L,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
     val activeTab: AppTab = AppTab.HOME,
     val isSearchOpen: Boolean = false,

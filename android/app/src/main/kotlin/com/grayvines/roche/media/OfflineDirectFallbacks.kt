@@ -1,5 +1,6 @@
 package com.grayvines.roche.media
 
+import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -15,11 +16,9 @@ import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.InboxItemRow
-import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
-import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.local.saveFetchedArticleInTx
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.io.File
 import java.util.Locale
@@ -28,15 +27,18 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 
-internal fun isExtractableArticleForReader(item: InboxItemRow): Boolean {
-    val url = item.url.trim()
+internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boolean {
+    val url = rawUrl.trim()
     if (url.isEmpty() || isLocalPdfUrl(url) || !isSyncablePublicUrl(url)) return false
-    val normalizedType = item.contentType.trim().lowercase(Locale.ROOT)
+    val normalizedType = contentType.trim().lowercase(Locale.ROOT)
     return normalizedType !in NON_ARTICLE_CONTENT_TYPES &&
         !isDirectAudioUrl(url) &&
         !isYoutubeUrl(url) &&
         !isDirectPdfPath(url)
 }
+
+internal fun isExtractableArticleForReader(item: InboxItemRow): Boolean =
+    isExtractableArticleUrl(rawUrl = item.url, contentType = item.contentType)
 
 internal suspend fun hydrateArticleHtmlOnDevice(
     dao: RocheDao,
@@ -45,45 +47,95 @@ internal suspend fun hydrateArticleHtmlOnDevice(
     item: InboxItemRow,
     shouldPersist: () -> Boolean = { true },
 ): InboxItemRow? {
-    if (!item.contentHtml.isNullOrBlank() || !isExtractableArticleForReader(item)) return null
+    if (!item.contentHtml.isNullOrBlank()) return null
+    return fetchFullArticleOnDevice(
+        dao = dao,
+        writeLock = writeLock,
+        publicWebFetcher = publicWebFetcher,
+        item = item,
+        onlyIfBlank = true,
+        onlyIfRicher = false,
+        markDirty = false,
+        nodeId = DEFAULT_LOCAL_HLC_NODE,
+        shouldPersist = shouldPersist,
+    )
+}
+
+@Suppress("LongParameterList")
+internal suspend fun fetchFullArticleOnDevice(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    item: InboxItemRow,
+    onlyIfBlank: Boolean = false,
+    onlyIfRicher: Boolean = false,
+    markDirty: Boolean = false,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    shouldPersist: () -> Boolean = { true },
+    afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)? = null,
+): InboxItemRow? {
+    if (!isExtractableArticleForReader(item)) return null
     val url = item.url.trim()
     val html = publicWebFetcher.fetchHtml(url).getOrNull() ?: return null
-    val extracted = runSuspendCatching {
-        withContext(Dispatchers.Default) {
-            val snapshot = extractWebPageSnapshot(html, url, includeBodyHtml = true)
-            snapshot.contentHtml
-                ?.takeIf { it.isNotBlank() }
-                ?.let { bodyHtml ->
-                    val plainText =
-                        Jsoup.parse(bodyHtml)
-                            .text()
-                            .trim()
-                            .takeIf { it.isNotEmpty() }
-                            ?.take(MAX_SQLITE_TEXT_CHARS)
-                    snapshot to plainText
-                }
+    val extracted = extractArticleBodyOnDevice(html = html, url = url, itemId = item.id)
+    val existingPlainLen =
+        if (onlyIfRicher && extracted != null) {
+            withContext(Dispatchers.Default) { measurePlainTextLen(item.contentHtml) }
+        } else {
+            null
         }
-    }
-        .onFailure { err ->
-            RocheLog.warn(
-                DIRECT_FALLBACK_LOG_TAG,
-                "Failed to extract on-device HTML for ${item.id}",
-                err,
-            )
-        }
-        .getOrNull()
     return if (extracted != null && shouldPersist()) {
         persistOnDeviceHydratedArticle(
             dao = dao,
             writeLock = writeLock,
             itemId = item.id,
+            originalHtmlSnapshot = item.contentHtml,
+            originalPlainLen = existingPlainLen,
             extracted = extracted,
+            onlyIfBlank = onlyIfBlank,
+            onlyIfRicher = onlyIfRicher,
+            markDirty = markDirty,
+            nodeId = nodeId,
             shouldPersist = shouldPersist,
+            afterPersistInTx = afterPersistInTx,
         )
     } else {
         null
     }
 }
+
+private suspend fun extractArticleBodyOnDevice(
+    html: String,
+    url: String,
+    itemId: String,
+): Pair<ExtractedWebPageSnapshot, String?>? = runSuspendCatching {
+    withContext(Dispatchers.Default) {
+        val snapshot = extractWebPageSnapshot(html, url, includeBodyHtml = true)
+        snapshot.contentHtml
+            ?.takeIf { it.isNotBlank() }
+            ?.let { bodyHtml ->
+                val plainText =
+                    Jsoup.parse(bodyHtml)
+                        .text()
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.take(MAX_SQLITE_TEXT_CHARS)
+                if (plainText != null || bodyHtml.contains("<img", ignoreCase = true)) {
+                    snapshot to plainText
+                } else {
+                    null
+                }
+            }
+    }
+}
+    .onFailure { err ->
+        RocheLog.warn(
+            DIRECT_FALLBACK_LOG_TAG,
+            "Failed to extract on-device HTML for $itemId",
+            err,
+        )
+    }
+    .getOrNull()
 
 internal fun isDirectPdfFallbackType(normalizedType: String): Boolean =
     normalizedType == CONTENT_TYPE_PDF || normalizedType == CONTENT_TYPE_PAPER
@@ -169,54 +221,98 @@ internal fun isStreamedPdfValid(targetFile: File): Boolean {
         .getOrDefault(false)
 }
 
+@Suppress("LongParameterList")
 private suspend fun persistOnDeviceHydratedArticle(
     dao: RocheDao,
     writeLock: DbWriteLock,
     itemId: String,
+    originalHtmlSnapshot: String?,
+    originalPlainLen: Int?,
     extracted: Pair<ExtractedWebPageSnapshot, String?>,
+    onlyIfBlank: Boolean,
+    onlyIfRicher: Boolean,
+    markDirty: Boolean,
+    nodeId: String,
     shouldPersist: () -> Boolean,
+    afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)?,
 ): InboxItemRow? =
     writeLock.withWriteTx(dao) {
-        if (!shouldPersist()) {
+        val snapshot = extracted.first
+        val bodyHtml = snapshot.contentHtml?.takeIf { it.isNotBlank() }
+        val latest = if (shouldPersist() && bodyHtml != null) dao.getItemById(itemId) else null
+        val existingLen = latest?.let {
+            resolveExistingPlainLen(
+                latestHtml = it.contentHtml,
+                originalHtmlSnapshot = originalHtmlSnapshot,
+                originalPlainLen = originalPlainLen,
+                onlyIfRicher = onlyIfRicher,
+            )
+        }
+        val canApply =
+            latest != null &&
+                bodyHtml != null &&
+                shouldApplyExtractedHtml(
+                    latest.contentHtml,
+                    onlyIfBlank,
+                    onlyIfRicher,
+                    existingLen,
+                    extracted.second,
+                )
+        if (!canApply) {
             null
         } else {
-            val latest = dao.getItemById(itemId)
-            val snapshot = extracted.first
-            val bodyHtml = snapshot.contentHtml?.takeIf { it.isNotBlank() }
-            if (latest != null && latest.contentHtml.isNullOrBlank() && bodyHtml != null) {
-                val merged =
-                    mergeOnDeviceArticleSnapshot(latest, snapshot, bodyHtml, extracted.second)
-                dao.upsertItem(merged, markDirty = false)
-                merged
-            } else {
-                null
+            val persisted =
+                dao.saveFetchedArticleInTx(
+                    entryId = itemId,
+                    bodyHtml = bodyHtml,
+                    extractedText = extracted.second,
+                    title = snapshot.title,
+                    author = snapshot.author,
+                    summary = snapshot.summary,
+                    thumbnailUrl = snapshot.thumbnailUrl,
+                    overwriteText = !onlyIfBlank,
+                    markDirty = markDirty,
+                    nodeId = nodeId,
+                )
+            if (persisted != null && afterPersistInTx != null) {
+                afterPersistInTx(dao, persisted)
             }
+            persisted
         }
     }
 
-private fun mergeOnDeviceArticleSnapshot(
-    latest: InboxItemRow,
-    snapshot: ExtractedWebPageSnapshot,
-    bodyHtml: String,
-    extractedText: String?,
-): InboxItemRow =
-    latest.copy(
-        title = latest.title.ifBlank { snapshot.title.orEmpty() },
-        contentHtml = bodyHtml.take(MAX_SQLITE_HTML_CHARS),
-        contentText =
-            latest.contentText?.takeIf { it.isNotBlank() && it != latest.summary }
-                ?: extractedText
-                ?: latest.contentText?.takeIf { it.isNotBlank() },
-        summary =
-            latest.summary?.takeIf { it.isNotBlank() }
-                ?: snapshot.summary?.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_SUMMARY_CHARS),
-        author =
-            latest.author?.takeIf { it.isNotBlank() }
-                ?: snapshot.author?.takeIf { it.isNotBlank() },
-        thumbnailUrl =
-            latest.thumbnailUrl?.takeIf { it.isNotBlank() }
-                ?: snapshot.thumbnailUrl?.takeIf { it.isNotBlank() },
-    )
+private fun resolveExistingPlainLen(
+    latestHtml: String?,
+    originalHtmlSnapshot: String?,
+    originalPlainLen: Int?,
+    onlyIfRicher: Boolean,
+): Int? =
+    when {
+        !onlyIfRicher -> null
+        latestHtml == originalHtmlSnapshot && originalPlainLen != null -> originalPlainLen
+        else -> measurePlainTextLen(latestHtml)
+    }
+
+private fun measurePlainTextLen(html: String?): Int {
+    val clean = html?.trim().orEmpty()
+    if (clean.isEmpty()) return 0
+    return Jsoup.parse(clean).text().trim().take(MAX_SQLITE_TEXT_CHARS).length
+}
+
+private fun shouldApplyExtractedHtml(
+    existingHtml: String?,
+    onlyIfBlank: Boolean,
+    onlyIfRicher: Boolean,
+    existingPlainLen: Int?,
+    extractedPlainText: String?,
+): Boolean {
+    if (onlyIfBlank && !existingHtml.isNullOrBlank()) return false
+    if (!onlyIfRicher) return true
+    val newLen = extractedPlainText?.trim()?.length ?: 0
+    if (newLen == 0) return false
+    val curLen = existingPlainLen ?: measurePlainTextLen(existingHtml)
+    return newLen > curLen
+}
 
 private suspend fun streamAndValidateDirectPdf(
     directPdfUrl: String,

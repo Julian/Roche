@@ -59,7 +59,9 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
 internal data class PolledUpsertResult(
     val newCount: Int,
     val insertedVideoItems: List<InboxItemRow>,
+    val insertedArticleItems: List<InboxItemRow> = emptyList(),
     val mutated: Boolean = false,
+    val fetchFullContent: Boolean = false,
 )
 
 internal fun shouldSkipShortCandidate(
@@ -74,6 +76,7 @@ private class PolledUpsertBatch(
     val lookup: PolledFeedLookupIndex,
     val toUpsert: MutableList<InboxItemRow> = ArrayList(),
     val insertedVideoItems: MutableList<InboxItemRow> = ArrayList(),
+    val insertedArticleItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
 )
 
@@ -139,7 +142,9 @@ internal suspend fun upsertPolledFeedBatch(
     return PolledUpsertResult(
         newCount = newCount,
         insertedVideoItems = batch.insertedVideoItems,
+        insertedArticleItems = batch.insertedArticleItems,
         mutated = mutated,
+        fetchFullContent = feed.fetchFullContent && feed.feedType.equals("rss", ignoreCase = true),
     )
 }
 
@@ -204,6 +209,9 @@ private suspend fun processSinglePolledCandidate(
             batch.toUpsert.add(created)
             if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
                 batch.insertedVideoItems.add(created)
+            }
+            if (!dismissedOnBoard && created.contentType.equals("article", ignoreCase = true)) {
+                batch.insertedArticleItems.add(created)
             }
             batch.lookup.put(canonicalUrlKey, matchKey, created)
             !dismissedOnBoard
@@ -283,6 +291,9 @@ private suspend fun adoptCatalogOnlyEntry(
     batch.toUpsert.add(adopted)
     if (adopted.duration.isNullOrBlank() && extractYoutubeVideoId(adopted.url) != null) {
         batch.insertedVideoItems.add(adopted)
+    }
+    if (!shouldBeDismissed && adopted.contentType.equals("article", ignoreCase = true)) {
+        batch.insertedArticleItems.add(adopted)
     }
     batch.extraLinks.add(PolledFeedExtraLink(existingEntry.id, canonicalUrlKey, arxivId))
     batch.lookup.put(canonicalUrlKey, matchKey, adopted)

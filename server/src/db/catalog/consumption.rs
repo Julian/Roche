@@ -1252,6 +1252,67 @@ impl CatalogRepo<'_> {
         Ok(log_ids.len())
     }
 
+    /// Deletes only the single most recent un-noted `'consumed'` log created within `max_age`
+    /// (used to reverse an accidental teaser auto-finish without wiping historical or annotated
+    /// Diary entries). Returns `(deleted_recent, has_remaining_consumed_logs)`.
+    pub(crate) async fn delete_recent_auto_consumed_log_for_entry_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        now: DateTime<Utc>,
+        max_age: chrono::Duration,
+    ) -> CatalogResult<(bool, bool)> {
+        let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
+            return Ok((false, false));
+        };
+        let cutoff = now - max_age;
+        let recent_id: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM consumption_log
+             WHERE entry_id = ?
+               AND status = 'consumed'
+               AND (notes IS NULL OR TRIM(notes) = '')
+               AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?)
+             ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', created_at) DESC,
+                      strftime('%Y-%m-%dT%H:%M:%fZ', ts) DESC
+             LIMIT 1",
+        )
+        .bind(&canon_id)
+        .bind(cutoff)
+        .fetch_optional(tx.conn())
+        .await?;
+
+        let Some(log_id) = recent_id else {
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",
+            )
+            .bind(&canon_id)
+            .fetch_one(tx.conn())
+            .await?;
+            return Ok((false, remaining > 0));
+        };
+
+        sqlx::query("DELETE FROM consumption_log WHERE id = ?")
+            .bind(&log_id)
+            .execute(tx.conn())
+            .await?;
+        SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, &log_id, now).await?;
+        SyncRepo::record_activity(
+            tx.conn(),
+            ActivityEntityType::ConsumptionLog,
+            &log_id,
+            ActivityAction::Delete,
+            now,
+        )
+        .await?;
+
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",
+        )
+        .bind(&canon_id)
+        .fetch_one(tx.conn())
+        .await?;
+        Ok((true, remaining > 0))
+    }
+
     /// Computes exact per-month diary counts (`(month_1_to_12, count)`) for `year` in SQL so
     /// monthly cadence charts remain exact even across multi-page (>200 entry) diary years.
     pub async fn diary_month_counts_for_year(

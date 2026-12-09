@@ -107,19 +107,19 @@ fn merge_item_discussions(
 }
 
 #[allow(clippy::too_many_lines)]
-pub(in crate::api) async fn item_reader_get(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath(id): ProblemPath<String>,
-    ProblemQuery(q): ProblemQuery<ItemReaderQuery>,
-) -> Result<Json<ItemReaderPayload>, ApiError> {
-    let mut detail = service.items().get(&id).await?;
+async fn build_item_reader_payload(
+    service: &Arc<RocheService>,
+    id: &str,
+    requested_view: Option<&str>,
+) -> Result<ItemReaderPayload, ApiError> {
+    let mut detail = service.items().get(id).await?;
     let feed = if let Some(ref fid) = detail.item.feed_id {
         service.feeds().get(fid).await.ok()
     } else {
         None
     };
 
-    let rank_info = resolve_entry_reader_rank_info(&service, &id, false).await;
+    let rank_info = resolve_entry_reader_rank_info(service, id, false).await;
 
     let triage_state = if rank_info.is_consumed || detail.item.is_finished {
         EntryTriageState::Finished
@@ -127,7 +127,6 @@ pub(in crate::api) async fn item_reader_get(
         detail.item.triage_state()
     };
 
-    let requested_view = q.view.as_deref().map(str::trim);
     let pdf_media_id =
         detail.media.iter().find(|m| m.media_type == MediaType::Pdf).map(|m| m.id.clone());
     let video_media_id =
@@ -145,7 +144,7 @@ pub(in crate::api) async fn item_reader_get(
         && !pdf_unextracted
         && let Some(extracted) = service
             .enrich()
-            .ensure_paper_reader_html(&id, rank_info.arxiv_id.as_deref(), Some(&detail.item.title))
+            .ensure_paper_reader_html(id, rank_info.arxiv_id.as_deref(), Some(&detail.item.title))
             .await
     {
         raw_content_html = Some(extracted);
@@ -187,12 +186,12 @@ pub(in crate::api) async fn item_reader_get(
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
     let live_discussions = service
         .boards()
-        .find_live_discussions_for_entry(&id, Some(detail.item.url.as_str()))
+        .find_live_discussions_for_entry(id, Some(detail.item.url.as_str()))
         .await
         .unwrap_or_default();
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
 
-    Ok(Json(ItemReaderPayload {
+    Ok(ItemReaderPayload {
         detail,
         feed,
         title_html,
@@ -211,7 +210,36 @@ pub(in crate::api) async fn item_reader_get(
         pdf_mode,
         pdf_unextracted,
         discussions,
-    }))
+    })
+}
+
+pub(in crate::api) async fn item_reader_get(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    ProblemQuery(q): ProblemQuery<ItemReaderQuery>,
+) -> Result<Json<ItemReaderPayload>, ApiError> {
+    let requested_view = q.view.as_deref().map(str::trim);
+    Ok(Json(build_item_reader_payload(&service, &id, requested_view).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct FetchFullContentRequest {
+    #[serde(default)]
+    undo_auto_finish: bool,
+    #[serde(default)]
+    requeue_non_feed: bool,
+}
+
+pub(in crate::api) async fn item_fetch_full_content_post(
+    State(service): State<Arc<RocheService>>,
+    ProblemPath(id): ProblemPath<String>,
+    OptionalProblemJson(req): OptionalProblemJson<FetchFullContentRequest>,
+) -> Result<Json<ItemReaderPayload>, ApiError> {
+    service
+        .items()
+        .fetch_full_content_with_options(&id, req.undo_auto_finish, req.requeue_non_feed)
+        .await?;
+    Ok(Json(build_item_reader_payload(&service, &id, None).await?))
 }
 
 pub(in crate::api) async fn item_audio_get(

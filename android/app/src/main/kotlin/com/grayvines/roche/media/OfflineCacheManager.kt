@@ -10,6 +10,7 @@ import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.isServerUnreachableFailure
@@ -186,6 +187,25 @@ internal class OfflineCacheManager(
                 item = afterServer,
             )
         }
+    }
+
+    internal suspend fun fetchFullArticleForReader(
+        itemId: String,
+        nodeId: String,
+        afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)? = null,
+    ): InboxItemRow? {
+        val current = dao.getItemById(itemId) ?: return null
+        return fetchFullArticleOnDevice(
+            dao = dao,
+            writeLock = writeLock,
+            publicWebFetcher = publicWebFetcher,
+            item = current,
+            onlyIfBlank = false,
+            onlyIfRicher = false,
+            markDirty = isSyncableItemUrl(current.url),
+            nodeId = nodeId,
+            afterPersistInTx = afterPersistInTx,
+        )
     }
 
     private fun isFlightActive(itemId: String, flight: DownloadFlight): Boolean =

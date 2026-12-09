@@ -11,6 +11,7 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.deleteConsumedLogsInDao
+import com.grayvines.roche.data.catalog.deleteRecentAutoLogInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
 import com.grayvines.roche.data.local.ItemStateRow
@@ -312,6 +313,34 @@ internal constructor(
         )
     }
 
+    internal suspend fun fetchFullArticleContent(
+        itemId: String,
+        shouldUndoAutoFinish: () -> Boolean = { false },
+    ): Result<Pair<ReaderItemContent, Boolean>> = runSuspendCatching {
+        val nodeId = localPeerIdProvider()
+        var didUndoAutoFinish = false
+        val updated =
+            offlineCacheManager.fetchFullArticleForReader(
+                itemId = itemId,
+                nodeId = nodeId,
+                afterPersistInTx = { txDao, persisted ->
+                    didUndoAutoFinish =
+                        resetTeaserProgressInTx(
+                            dao = txDao,
+                            itemId = persisted.id,
+                            undoAutoFinish = shouldUndoAutoFinish(),
+                            nodeId = nodeId,
+                        )
+                },
+            ) ?: error("Could not extract readable article content from the original page")
+        mutationNotifier.notifyLocalMutation()
+        ReaderItemContent(
+            itemId = updated.id,
+            contentHtml = updated.contentHtml,
+            contentText = updated.contentText,
+        ) to didUndoAutoFinish
+    }
+
     internal suspend fun archiveEntriesBatch(
         entryIds: List<String>,
         feedId: String? = null,
@@ -369,8 +398,8 @@ internal constructor(
         recordPlayedTimestamp: Boolean = false,
         syncRemote: Boolean = true,
         fromAudioPlayback: Boolean? = null,
-    ) {
-        if (!progress.isFinite()) return
+    ): Boolean {
+        if (!progress.isFinite()) return false
         val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
         if (clamped >= AUTO_FINISH_PROGRESS_THRESHOLD) {
             catalog.ensureSystemSeeded()
@@ -396,6 +425,7 @@ internal constructor(
         if (updated && (syncRemote || didAutoFinishLog)) {
             mutationNotifier.notifyLocalMutation()
         }
+        return didAutoFinishLog
     }
 
     internal suspend fun recordEpisodePlaybackStarted(itemId: String) {
@@ -779,3 +809,36 @@ internal suspend fun resolveArchiveBatchTargetIds(
         allUnread -> dao.getUnarchivedItemStates().mapTo(HashSet()) { it.id }
         else -> emptySet()
     }
+
+internal suspend fun resetTeaserProgressInTx(
+    dao: RocheDao,
+    itemId: String,
+    undoAutoFinish: Boolean,
+    nodeId: String,
+): Boolean {
+    val state = dao.getItemStateById(itemId) ?: return false
+    if (undoAutoFinish && state.isFinished) {
+        val (deletedRecent, hasRemaining) =
+            deleteRecentAutoLogInDao(
+                dao = dao,
+                entryId = itemId,
+                nowIso = nowUtcIso(),
+                nodeId = nodeId,
+            )
+        if (deletedRecent) {
+            if (!hasRemaining) {
+                dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
+                dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+            }
+            return !hasRemaining
+        }
+    }
+    if (
+        !state.isFinished &&
+            state.status == ItemStatus.UNREAD.wireValue &&
+            state.readProgress > MIN_READ_PROGRESS
+    ) {
+        dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+    }
+    return false
+}

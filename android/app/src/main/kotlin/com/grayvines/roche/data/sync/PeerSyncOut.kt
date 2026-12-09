@@ -1106,6 +1106,7 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
             normalizeConsecutiveFailures(source.lastError, source.consecutiveFailures),
         hlc = source.hlc,
         includeShorts = source.includeShorts,
+        fetchFullContent = source.fetchFullContent,
     )
 
 private data class PreparedOutgoingBoards(

@@ -49,6 +49,7 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
+import com.grayvines.roche.media.isExtractableArticleUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
@@ -275,22 +276,7 @@ private fun buildEntrySecondaryActions(
             modifier = Modifier.testTag("context_edit_entry_btn"),
         )
     )
-    if (
-        entry.entryKind == EntryKind.PAPER ||
-            entry.entryKind == EntryKind.ARTICLE ||
-            entry.entryKind == EntryKind.BOOK
-    ) {
-        add(
-            RocheSheetActionSpec(
-                label = "↻ Refresh Metadata",
-                onClick = {
-                    onAction(MainAction.CloseContextSheet)
-                    onAction(MainAction.RefreshCatalogEntryMetadata(entry.id))
-                },
-                modifier = Modifier.testTag("context_refresh_meta_btn"),
-            )
-        )
-    }
+    addDocumentContentActions(entry = entry, onAction = onAction)
     if (entry.feedId != null) {
         add(
             RocheSheetActionSpec(
@@ -315,6 +301,40 @@ private fun buildEntrySecondaryActions(
             RocheSheetActionSpec(
                 label = "Open ${link.displayLabel} Discussion ↗",
                 onClick = { onOpenExternalUrl(link.url) },
+            )
+        )
+    }
+}
+
+private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
+    entry: InboxEntry,
+    onAction: (MainAction) -> Unit,
+) {
+    if (isExtractableArticleUrl(entry.url, entry.contentType.wireValue)) {
+        add(
+            RocheSheetActionSpec(
+                label = "Fetch Full Article",
+                onClick = {
+                    onAction(MainAction.CloseContextSheet)
+                    onAction(MainAction.FetchFullArticle(entry.id))
+                },
+                modifier = Modifier.testTag("context_fetch_full_article_btn"),
+            )
+        )
+    }
+    if (
+        entry.entryKind == EntryKind.PAPER ||
+            entry.entryKind == EntryKind.ARTICLE ||
+            entry.entryKind == EntryKind.BOOK
+    ) {
+        add(
+            RocheSheetActionSpec(
+                label = "↻ Refresh Metadata",
+                onClick = {
+                    onAction(MainAction.CloseContextSheet)
+                    onAction(MainAction.RefreshCatalogEntryMetadata(entry.id))
+                },
+                modifier = Modifier.testTag("context_refresh_meta_btn"),
             )
         )
     }
@@ -535,6 +555,7 @@ fun FeedContextBottomSheet(
             FeedUrlEditorSection(feed = feed, onAction = onAction)
             FeedTypeSelectorSection(feed = feed, onAction = onAction)
             FeedPodcastSettingsSection(feed = feed, onAction = onAction)
+            FeedRssSettingsSection(feed = feed, onAction = onAction)
             FeedYoutubeSettingsSection(feed = feed, onAction = onAction)
             FeedBulkTagRow(feed = feed, availableTags = availableTags, onAction = onAction)
             HorizontalDivider(color = colors.border, thickness = 1.dp)
@@ -810,6 +831,28 @@ internal fun FeedPodcastSettingsSection(
         onSelectSpeed = { preset ->
             onAction(MainAction.SetFeedPlaybackSpeed(feedId = feed.id, speed = preset))
         },
+    )
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Composable
+internal fun FeedRssSettingsSection(
+    feed: FeedItem,
+    onAction: (MainAction) -> Unit,
+) {
+    if (feed.feedType != FeedType.RSS) return
+    val colors = LocalRocheColors.current
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    SettingToggleRow(
+        title = "Fetch full articles",
+        subtitle = "Fetch the original web page for new articles from ${feed.title}",
+        checked = feed.fetchFullContent,
+        onCheckedChange = { enabled ->
+            onAction(
+                MainAction.SetFeedFetchFullContent(feedId = feed.id, fetchFullContent = enabled)
+            )
+        },
+        modifier = Modifier.testTag("feed_fetch_full_content_toggle"),
     )
     HorizontalDivider(color = colors.border, thickness = 1.dp)
 }

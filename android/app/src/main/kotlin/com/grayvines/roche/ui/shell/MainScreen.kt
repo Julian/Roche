@@ -1020,6 +1020,7 @@ private fun MainReaderDestination(
             entry = targetEntry,
             settings = state.settings,
             isHydrating = state.isReaderHydrating,
+            contentResetSeq = state.readerContentResetSeq,
             isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
             catalogReleaseYear = targetEntry.releaseYear,
             playerStateFlow = playerStateFlow,

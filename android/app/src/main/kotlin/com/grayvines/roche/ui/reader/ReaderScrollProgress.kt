@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,10 +24,12 @@ internal fun ReaderScrollProgressEffect(
     isAwaitingContent: Boolean,
     pdfPageCount: Int = 0,
     suppressAutoFinish: Boolean = false,
+    contentResetSeq: Long = 0L,
     onAction: (MainAction) -> Unit,
 ) {
     val bodyLengthBucket = readerBodyCharCount(entry) + pdfPageCount
     var restoredBodyBucket by remember(entry.id) { mutableIntStateOf(-1) }
+    var lastHandledResetSeq by remember(entry.id) { mutableLongStateOf(contentResetSeq) }
     var hasUserScrolled by remember(entry.id) { mutableStateOf(false) }
     val totalItems by
         remember(listState) { derivedStateOf { listState.layoutInfo.totalItemsCount } }
@@ -44,8 +47,15 @@ internal fun ReaderScrollProgressEffect(
         canScroll,
         isAwaitingContent,
         suppressAutoFinish,
+        contentResetSeq,
     ) {
         if (!isAwaitingContent && totalItems > 0) {
+            if (contentResetSeq != lastHandledResetSeq) {
+                lastHandledResetSeq = contentResetSeq
+                hasUserScrolled = false
+                restoredBodyBucket = bodyLengthBucket
+                listState.scrollToItem(0)
+            }
             restoredBodyBucket =
                 syncReaderInitialOrFitScroll(
                     entry = entry,

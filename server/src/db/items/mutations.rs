@@ -675,6 +675,73 @@ impl ItemRepo<'_> {
         Ok(true)
     }
 
+    /// Reverses a recent, un-noted auto-finish (e.g., from a short RSS teaser) without deleting
+    /// historical or annotated Diary logs and without un-dismissing Dismissed items.
+    /// Returns `Ok(true)` if a recent auto-finish was undone.
+    pub async fn undo_recent_auto_finish_for_reader_item(
+        &self,
+        id: &str,
+        requeue_non_feed: bool,
+        max_age: chrono::Duration,
+    ) -> Result<bool> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let (deleted_recent, has_remaining_consumed) =
+            CatalogRepo::delete_recent_auto_consumed_log_for_entry_in_tx(&mut tx, id, now, max_age)
+                .await?;
+        if !deleted_recent {
+            return Ok(false);
+        }
+
+        if !has_remaining_consumed {
+            let has_feed = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM collection_entries ce
+                 JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                 WHERE ce.entry_id = ? LIMIT 1",
+            )
+            .bind(id)
+            .fetch_optional(tx.conn())
+            .await?
+            .is_some();
+
+            let status_patch =
+                if has_feed || requeue_non_feed { Some(ItemStatus::Unread) } else { None };
+            let found = Self::update_in_tx(
+                &mut tx,
+                id,
+                status_patch,
+                None,
+                Some(0.0),
+                ReadAtPatch::MarkUnread,
+                None,
+                now,
+                false,
+            )
+            .await?;
+            if !found {
+                return Ok(false);
+            }
+
+            if !has_feed && requeue_non_feed {
+                let entry_kind: EntryKind =
+                    sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+                        .bind(id)
+                        .fetch_optional(tx.conn())
+                        .await?
+                        .unwrap_or(EntryKind::Article);
+                let want_col_id = entries_core::resolve_default_want_collection_id_in_tx(
+                    &mut tx, entry_kind, now,
+                )
+                .await?;
+                set_collection_flag_membership_in_tx(&mut tx, &want_col_id, id, true, now).await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Atomically toggles `is_favorite` (Starred membership) for a live item in one transaction,
     /// returning `Ok(Some(new_is_favorite))` or `Ok(None)` if not found.
     pub async fn toggle_star(&self, id: &str) -> Result<Option<bool>> {
@@ -1320,6 +1387,50 @@ impl ItemRepo<'_> {
         content_html: Option<&str>,
         force_refresh: bool,
     ) -> Result<bool> {
+        self.apply_document_enrichment_with_options(
+            id,
+            meta,
+            thumbnail_url,
+            content_html,
+            force_refresh,
+            !force_refresh,
+        )
+        .await
+    }
+
+    /// Persists full article HTML fetched from the original web page, replacing any prior
+    /// truncated feed body while still respecting user-edited metadata fields.
+    pub async fn save_fetched_article_content(
+        &self,
+        id: &str,
+        content_html: &str,
+        meta: &roche_core::document_meta::ExtractedDocumentMetadata,
+        thumbnail_url: Option<&str>,
+    ) -> Result<bool> {
+        if content_html.trim().is_empty() {
+            return Ok(false);
+        }
+        self.apply_document_enrichment_with_options(
+            id,
+            meta,
+            thumbnail_url,
+            Some(content_html),
+            true,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn apply_document_enrichment_with_options(
+        &self,
+        id: &str,
+        meta: &roche_core::document_meta::ExtractedDocumentMetadata,
+        thumbnail_url: Option<&str>,
+        content_html: Option<&str>,
+        overwrite_html: bool,
+        respect_user_edits: bool,
+    ) -> Result<bool> {
         let backfill = EntryMetadataBackfill {
             title: meta.title.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             creators_json: crate::db::serialize_creators_json(&meta.authors),
@@ -1328,7 +1439,7 @@ impl ItemRepo<'_> {
             summary: meta.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             thumbnail_url: thumbnail_url.map(str::trim).filter(|s| !s.is_empty()),
             promote_article_to_kind: None,
-            respect_user_edits: !force_refresh,
+            respect_user_edits,
         };
         let clean_html = content_html.filter(|s| !s.trim().is_empty());
         let has_idents = meta.doi.is_some() || meta.arxiv_id.is_some() || meta.isbn.is_some();
@@ -1391,7 +1502,7 @@ impl ItemRepo<'_> {
                 &canon_id,
                 Some(html),
                 default_ct,
-                force_refresh,
+                overwrite_html,
             )
             .await?
             {

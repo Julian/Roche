@@ -116,6 +116,7 @@ internal fun buildSnapshot(
                     autoDownloadEpisodes = feed.autoDownloadEpisodes,
                     customPlaybackSpeed = feed.customPlaybackSpeed,
                     includeShorts = feed.includeShorts,
+                    fetchFullContent = feed.fetchFullContent,
                     thumbnailUrl = feed.thumbnailUrl,
                 )
             }

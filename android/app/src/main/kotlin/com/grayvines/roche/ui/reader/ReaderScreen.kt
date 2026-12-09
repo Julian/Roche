@@ -25,9 +25,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -197,6 +200,22 @@ private fun rememberReaderContentBundle(
 }
 
 @Composable
+private fun rememberAutoFinishSuppression(
+    entryId: String,
+    contentResetSeq: Long,
+): MutableState<Boolean> {
+    val suppress = remember(entryId) { mutableStateOf(false) }
+    var lastResetSeq by remember(entryId) { mutableLongStateOf(contentResetSeq) }
+    LaunchedEffect(entryId, contentResetSeq) {
+        if (contentResetSeq != lastResetSeq) {
+            lastResetSeq = contentResetSeq
+            suppress.value = false
+        }
+    }
+    return suppress
+}
+
+@Composable
 @Suppress("LongParameterList")
 fun ReaderView(
     entry: InboxEntry,
@@ -206,6 +225,7 @@ fun ReaderView(
     backLabel: String = "← Inbox",
     settings: Settings = Settings(),
     isHydrating: Boolean = false,
+    contentResetSeq: Long = 0L,
     isDownloadingOffline: Boolean = false,
     catalogReleaseYear: Int? = null,
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
@@ -214,15 +234,10 @@ fun ReaderView(
 ) {
     var showTypographyDrawer by rememberSaveable(entry.id) { mutableStateOf(false) }
     var activeLightboxTarget by remember(entry.id) { mutableStateOf<ReaderLightboxTarget?>(null) }
-    var suppressAutoFinish by remember(entry.id) { mutableStateOf(false) }
+    var suppressAutoFinish by rememberAutoFinishSuppression(entry.id, contentResetSeq)
     val coroutineScope = rememberCoroutineScope()
     val listState = key(entry.id) { rememberLazyListState() }
-    val content =
-        rememberReaderContentBundle(
-            entry = entry,
-            isHydrating = isHydrating,
-            isDownloadingOffline = isDownloadingOffline,
-        )
+    val content = rememberReaderContentBundle(entry, isHydrating, isDownloadingOffline)
 
     val callbacks =
         buildReaderArticleCallbacks(
@@ -248,6 +263,7 @@ fun ReaderView(
         isAwaitingContent = content.awaitingContent,
         pdfPageCount = content.pdfSession?.pageCount ?: 0,
         suppressAutoFinish = suppressAutoFinish,
+        contentResetSeq = contentResetSeq,
         onAction = onAction,
     )
 

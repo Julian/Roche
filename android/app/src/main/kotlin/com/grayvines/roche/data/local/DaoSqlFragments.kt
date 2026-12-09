@@ -342,6 +342,7 @@ internal const val FEED_ROW_SELECT =
         "fs.hlc AS hlc, " +
         "(fs.isLocalDirty OR e.isLocalDirty) AS isLocalDirty, " +
         "fs.includeShorts AS includeShorts, " +
+        "fs.fetchFullContent AS fetchFullContent, " +
         "e.thumbnailUrl AS thumbnailUrl " +
         "FROM feed_sources fs " +
         "INNER JOIN entries e ON e.id = fs.collectionId " +

@@ -191,6 +191,47 @@ internal suspend fun deleteConsumedLogsInDao(
     return consumedLogs.size
 }
 
+internal suspend fun deleteRecentAutoLogInDao(
+    dao: RocheDao,
+    entryId: String,
+    nowIso: String,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    maxAgeMinutes: Long = 15L,
+): Pair<Boolean, Boolean> {
+    val resolvedId = followMergedIdInDao(dao, entryId) ?: entryId
+    val consumedLogs =
+        dao.getConsumptionLogsForEntry(resolvedId).filter {
+            ConsumptionStatus.fromWireValue(it.status) == ConsumptionStatus.CONSUMED
+        }
+    val nowInstant = parseIsoInstant(nowIso) ?: java.time.Instant.now()
+    val cutoff = nowInstant.minusSeconds(maxAgeMinutes * 60L)
+    val target =
+        consumedLogs
+            .filter { log ->
+                log.notes.isNullOrBlank() &&
+                    (parseIsoInstant(log.createdAt) ?: parseIsoInstant(log.ts))?.let {
+                        !it.isBefore(cutoff)
+                    } == true
+            }
+            .maxByOrNull { it.createdAt }
+    if (target == null) {
+        return false to consumedLogs.isNotEmpty()
+    }
+
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    dao.deleteConsumptionLogById(target.id)
+    dao.upsertTombstone(
+        TombstoneEntity(
+            entityType = TOMBSTONE_ENTITY_CONSUMPTION_LOG,
+            naturalKey = target.id,
+            deletedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = true,
+        )
+    )
+    return true to (consumedLogs.size > 1)
+}
+
 internal suspend fun upsertEntryInDao(
     dao: RocheDao,
     input: UpsertCatalogEntryInput,

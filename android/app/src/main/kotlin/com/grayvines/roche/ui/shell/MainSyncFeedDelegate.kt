@@ -53,6 +53,8 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             is MainAction.SetFeedType -> performSetFeedType(action.feedId, action.feedType)
             is MainAction.SetFeedIncludeShorts ->
                 performSetFeedIncludeShorts(action.feedId, action.includeShorts)
+            is MainAction.SetFeedFetchFullContent ->
+                performSetFeedFetchFullContent(action.feedId, action.fetchFullContent)
             is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
             is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action.feedId)
             is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
@@ -265,9 +267,29 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
                 host.showStatusMessage(msg)
             }
-            .onFailure { error ->
-                host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
+            .onFailure { error -> showFeedUpdateFailure(error) }
+    }
+
+    private suspend fun performSetFeedFetchFullContent(
+        feedId: String,
+        fetchFullContent: Boolean,
+    ) {
+        host.repository
+            .setFeedFetchFullContent(feedId = feedId, fetchFullContent = fetchFullContent)
+            .onSuccess { enabled ->
+                val msg =
+                    if (enabled) {
+                        "Always fetching full articles for this feed"
+                    } else {
+                        "Using feed content for this feed"
+                    }
+                host.showStatusMessage(msg)
             }
+            .onFailure { error -> showFeedUpdateFailure(error) }
+    }
+
+    private fun showFeedUpdateFailure(error: Throwable) {
+        host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
     }
 
     private suspend fun performApplyTagToFeed(feedId: String, tagName: String) {

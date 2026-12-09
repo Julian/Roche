@@ -478,6 +478,9 @@ pub enum FeedCommand {
         /// Include YouTube Shorts for newly added YouTube channels
         #[arg(long)]
         include_shorts: bool,
+        /// Fetch full article HTML from the original web page for newly added RSS feeds
+        #[arg(long)]
+        fetch_full_content: bool,
         /// Immediately poll newly added feed(s)
         #[arg(long)]
         poll: bool,
@@ -513,6 +516,12 @@ pub enum FeedCommand {
         /// Filter out YouTube Shorts for this channel
         #[arg(long, conflicts_with = "include_shorts")]
         no_include_shorts: bool,
+        /// Fetch full article HTML from the original web page for this feed
+        #[arg(long, conflicts_with = "no_fetch_full_content")]
+        fetch_full_content: bool,
+        /// Use only the feed's own content instead of fetching original web pages
+        #[arg(long, conflicts_with = "fetch_full_content")]
+        no_fetch_full_content: bool,
         /// Immediately poll the updated feed
         #[arg(long)]
         poll: bool,

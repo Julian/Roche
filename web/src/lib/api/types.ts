@@ -99,6 +99,7 @@ export interface Feed {
   description: string | null;
   thumbnail_url?: string | null;
   include_shorts?: boolean;
+  fetch_full_content?: boolean;
   poll_interval: number;
   is_active: boolean;
   last_polled: string | null;
@@ -112,6 +113,7 @@ export interface CreateFeedRequest {
   feed_type?: FeedType;
   title?: string | null;
   include_shorts?: boolean;
+  fetch_full_content?: boolean;
 }
 
 export interface UpdateFeedRequest {
@@ -120,6 +122,7 @@ export interface UpdateFeedRequest {
   poll_interval?: number;
   feed_type?: FeedType;
   include_shorts?: boolean;
+  fetch_full_content?: boolean;
 }
 
 export interface FeedBackfillRequest {
@@ -525,6 +528,11 @@ export interface ItemReaderPayload {
   pdf_mode: 'extracted' | 'pdf' | 'split' | null;
   pdf_unextracted: boolean;
   discussions: ReaderDiscussionLink[];
+}
+
+export interface FetchFullContentRequest {
+  undo_auto_finish?: boolean;
+  requeue_non_feed?: boolean;
 }
 
 export interface FinishItemResponse {

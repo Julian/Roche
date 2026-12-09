@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use serde::Serialize;
 use url::Url;
@@ -8,12 +8,13 @@ use super::{
     enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
 };
 use crate::{
-    content::classify_url,
+    content::{HtmlSanitizer, HttpFetchError, classify_url, document::fetch_arxiv_html5},
     db::{ConsumptionLogView, Db, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
     domain::{ArchiveBatchScope, ContentType, ItemStatus, ProgressSource, ReadAtPatch},
+    ingest::{FeedFetcher, FeedFetcherTextAdapter},
     util::{
-        media_urls::{extract_arxiv_id, youtube_thumbnail_url},
-        url_guard::validate_public_url,
+        media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
+        url_guard::{parse_public_url, sanitize_upstream_error, validate_public_url},
     },
 };
 
@@ -54,6 +55,208 @@ impl<'a> ItemService<'a> {
         let tags = self.service.db.tags().list_for_item(id).await?;
         let media = self.service.db.media().list_for_item(id).await?;
         Ok(ItemDetail { item, tags, media })
+    }
+
+    /// Convenience wrapper for tests calling [`Self::fetch_full_content_with_options`] with default
+    /// flags.
+    #[cfg(test)]
+    pub async fn fetch_full_content(&self, id: &str) -> Result<ItemDetail, AppError> {
+        self.fetch_full_content_with_options(id, false, false).await
+    }
+
+    /// Variant of [`Self::fetch_full_content`] that also resets teaser scroll progress (and, when
+    /// `undo_auto_finish` is `true`, reverses a recent un-noted teaser auto-finish so the user can
+    /// read and finish the real article). State changes only run after full-article extraction
+    /// succeeds.
+    pub async fn fetch_full_content_with_options(
+        &self,
+        id: &str,
+        undo_auto_finish: bool,
+        requeue_non_feed: bool,
+    ) -> Result<ItemDetail, AppError> {
+        let detail = self.get(id).await?;
+        match detail.item.content_type {
+            ContentType::Article | ContentType::Paper => {}
+            ContentType::Video | ContentType::Audio | ContentType::Pdf => {
+                return Err(AppError::bad_request(
+                    "Full article extraction is only supported for web articles",
+                ));
+            }
+        }
+
+        let parsed = parse_public_url(detail.item.url.as_str())
+            .map_err(|e| AppError::ssrf_blocked(format!("Invalid article URL: {e}")))?;
+
+        if let Some(aid) = extract_arxiv_id(parsed.as_str())
+            && is_valid_arxiv_id(&aid)
+        {
+            let adapter = FeedFetcherTextAdapter::with_timeout(
+                &self.service.fetcher,
+                Duration::from_secs(12),
+            );
+            if let Some(arxiv_html) = fetch_arxiv_html5(&aid, &adapter).await
+                && !arxiv_html.trim().is_empty()
+            {
+                let empty_meta = roche_core::document_meta::ExtractedDocumentMetadata::default();
+                self.service
+                    .db
+                    .items()
+                    .save_fetched_article_content(&detail.item.id, &arxiv_html, &empty_meta, None)
+                    .await?;
+                self.reset_teaser_progress_after_full_fetch(
+                    &detail.item.id,
+                    undo_auto_finish,
+                    requeue_non_feed,
+                )
+                .await?;
+                return self.get(id).await;
+            }
+            return Err(AppError::bad_gateway(
+                "Official arXiv HTML is not available for this paper",
+            ));
+        }
+
+        if classify_url(&parsed) == ContentType::Pdf {
+            return Err(AppError::bad_request(
+                "This link points to a PDF rather than a web article",
+            ));
+        }
+
+        let raw_html = self.fetch_article_html_for_extraction(&parsed).await?;
+        let base_url = parsed;
+        let snap = tokio::task::spawn_blocking(move || {
+            HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
+        })
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("Article extraction task failed: {e}")))?;
+
+        if snap.content_html.trim().is_empty() {
+            return Err(AppError::bad_gateway(
+                "Could not extract readable article content from the original page",
+            ));
+        }
+
+        let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
+            title: snap.title,
+            authors: snap.authors,
+            published_at: snap.published_at,
+            release_year: snap.release_year,
+            summary: snap.summary,
+            doi: snap.doi,
+            arxiv_id: None,
+            isbn: snap.isbn,
+        };
+        self.service
+            .db
+            .items()
+            .save_fetched_article_content(
+                &detail.item.id,
+                &snap.content_html,
+                &doc_meta,
+                snap.thumbnail_url.as_deref(),
+            )
+            .await?;
+        self.reset_teaser_progress_after_full_fetch(
+            &detail.item.id,
+            undo_auto_finish,
+            requeue_non_feed,
+        )
+        .await?;
+
+        self.get(id).await
+    }
+
+    async fn reset_teaser_progress_after_full_fetch(
+        &self,
+        item_id: &str,
+        undo_auto_finish: bool,
+        requeue_non_feed: bool,
+    ) -> Result<(), AppError> {
+        if undo_auto_finish
+            && self
+                .service
+                .db
+                .items()
+                .undo_recent_auto_finish_for_reader_item(
+                    item_id,
+                    requeue_non_feed,
+                    chrono::Duration::minutes(15),
+                )
+                .await?
+        {
+            return Ok(());
+        }
+        if let Some(latest) = self.service.db.items().get(item_id).await?
+            && !latest.is_finished
+            && latest.status == ItemStatus::Unread
+            && latest.read_progress > 0.0
+        {
+            self.service
+                .db
+                .items()
+                .update_with_source(
+                    item_id,
+                    None,
+                    None,
+                    Some(0.0),
+                    ReadAtPatch::Unchanged,
+                    Some(ProgressSource::Reader),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_article_html_for_extraction(&self, parsed: &Url) -> Result<String, AppError> {
+        let raw_html = match tokio::time::timeout(
+            Duration::from_secs(12),
+            self.service.fetcher.fetch_html(parsed),
+        )
+        .await
+        {
+            Ok(Ok(Some(html))) => html,
+            Ok(Ok(None)) => {
+                return Err(AppError::bad_gateway(
+                    "Could not extract readable article content from the original page",
+                ));
+            }
+            Ok(Err(err)) => {
+                if err.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<HttpFetchError>()
+                        .is_some_and(HttpFetchError::is_pdf_content_type)
+                }) || err.to_string().contains("application/pdf")
+                {
+                    return Err(AppError::bad_request(
+                        "This link points to a PDF rather than a web article",
+                    ));
+                }
+                if err.chain().any(|cause| {
+                    matches!(
+                        cause.downcast_ref::<HttpFetchError>(),
+                        Some(HttpFetchError::BinaryHtmlResponse { .. })
+                    )
+                }) {
+                    return Err(AppError::bad_request(
+                        "This link points to a binary file or PDF rather than a web article",
+                    ));
+                }
+                let safe_msg = sanitize_upstream_error(&err);
+                return Err(AppError::bad_gateway(format!(
+                    "Failed to fetch original article: {safe_msg}"
+                )));
+            }
+            Err(_) => {
+                return Err(AppError::bad_gateway("Timed out fetching original article"));
+            }
+        };
+
+        if raw_html.trim().is_empty() {
+            return Err(AppError::bad_gateway(
+                "Could not extract readable article content from the original page",
+            ));
+        }
+        Ok(raw_html)
     }
 
     pub async fn existing_ids(&self, ids: &[String]) -> Result<HashSet<String>, AppError> {
@@ -736,5 +939,344 @@ mod tests {
 
         let want_videos = db.catalog().get_collection_summary("want:videos").await.unwrap();
         assert_eq!(want_videos.member_count, 1);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_fetch_full_content_replaces_summary_respects_user_edits_and_rejects_media() {
+        use std::collections::HashMap;
+
+        struct PageMapFetcher(HashMap<String, String>);
+        impl FeedFetcher for PageMapFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Ok(String::new()))
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                std::future::ready(Ok(self.0.get(url.as_str()).cloned()))
+            }
+        }
+
+        let article_url = "https://example.com/essays/full-article";
+        let aged_url = "https://example.com/essays/aged-article";
+        let board_url_str = "https://example.com/essays/board-article";
+        let empty_url = "https://example.com/essays/empty-page";
+        let full_article_html = r#"<!doctype html><html><head>
+                    <title>Publisher Page Title</title>
+                    <meta name="author" content="Ada Lovelace">
+                </head><body><article>
+                    <p>This is the complete extracted article retrieved from the original website.</p>
+                    <p>Second paragraph with real substance beyond the RSS teaser.</p>
+                </article></body></html>"#;
+        let pages = HashMap::from([
+            (article_url.to_owned(), full_article_html.to_owned()),
+            (aged_url.to_owned(), full_article_html.to_owned()),
+            (board_url_str.to_owned(), full_article_html.to_owned()),
+            (empty_url.to_owned(), "<html><body></body></html>".to_owned()),
+        ]);
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), PageMapFetcher(pages), Config::default());
+
+        let feed_url = Url::parse("https://example.com/rss.xml").unwrap();
+        let feed =
+            db.feeds().create(crate::domain::FeedType::Rss, &feed_url, None, None).await.unwrap();
+        let batch = crate::db::PollBatch {
+            title: Some("Example Blog".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                crate::db::PollItemCandidate {
+                    title: "Original Feed Title".to_owned(),
+                    url: Url::parse(article_url).unwrap(),
+                    creators: vec![],
+                    published_at: None,
+                    summary: "Nerfed teaser.".to_owned(),
+                    content_html: Some("<p>Nerfed teaser.</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: None,
+                    content_type: ContentType::Article,
+                },
+                crate::db::PollItemCandidate {
+                    title: "Empty Target".to_owned(),
+                    url: Url::parse(empty_url).unwrap(),
+                    creators: vec![],
+                    published_at: None,
+                    summary: "Keep me.".to_owned(),
+                    content_html: Some("<p>Keep me.</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: None,
+                    content_type: ContentType::Article,
+                },
+                crate::db::PollItemCandidate {
+                    title: "Video Item".to_owned(),
+                    url: Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+                    creators: vec![],
+                    published_at: None,
+                    summary: "Video".to_owned(),
+                    content_html: None,
+                    thumbnail_url: None,
+                    audio_url: None,
+                    duration: Some(60),
+                    content_type: ContentType::Video,
+                },
+            ],
+        };
+        let inserted = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+        let article_id = inserted[0].0.clone();
+        let empty_id = inserted[1].0.clone();
+        let video_id = inserted[2].0.clone();
+
+        // User edits title -> fetch_full_content must replace content_html without clobbering title
+        db.catalog()
+            .update_entry(
+                &article_id,
+                &crate::db::UpdateEntryInput {
+                    title: Some("My Edited Title".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let refreshed = service.items().fetch_full_content(&article_id).await.unwrap();
+        assert_eq!(refreshed.item.title, "My Edited Title");
+        assert!(
+            refreshed
+                .item
+                .content_html
+                .as_deref()
+                .unwrap_or("")
+                .contains("complete extracted article retrieved from the original website")
+        );
+
+        // Empty extraction returns BadGateway and leaves existing teaser intact
+        let empty_err = service.items().fetch_full_content(&empty_id).await.unwrap_err();
+        assert!(matches!(empty_err, AppError::BadGateway(_)));
+        let untouched = service.items().get(&empty_id).await.unwrap();
+        assert_eq!(untouched.item.content_html.as_deref(), Some("<p>Keep me.</p>"));
+
+        // Video item is rejected with BadRequest
+        let vid_err = service.items().fetch_full_content(&video_id).await.unwrap_err();
+        assert!(matches!(vid_err, AppError::BadRequest(_)));
+
+        // Auto-finish undo & progress-reset semantics:
+        // 1. Partial progress on unread article resets to 0.0 when full article is fetched
+        service
+            .items()
+            .update_with_source(
+                &article_id,
+                None,
+                None,
+                Some(0.65),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap();
+        let after_partial = service
+            .items()
+            .fetch_full_content_with_options(&article_id, false, false)
+            .await
+            .unwrap();
+        assert!(after_partial.item.read_progress.abs() < f64::EPSILON);
+        assert_eq!(after_partial.item.status, ItemStatus::Unread);
+
+        // 2. Previously-finished article with undo_auto_finish=false keeps its Finished status
+        service.items().finish_reader_item(&article_id, None).await.unwrap();
+        let kept_finished = service
+            .items()
+            .fetch_full_content_with_options(&article_id, false, false)
+            .await
+            .unwrap();
+        assert!(kept_finished.item.is_finished);
+
+        // 3. Teaser auto-finished article (un-noted, recent) with undo_auto_finish=true reverts to Unread + 0.0
+        let undone = service
+            .items()
+            .fetch_full_content_with_options(&article_id, true, false)
+            .await
+            .unwrap();
+        assert!(!undone.item.is_finished);
+        assert_eq!(undone.item.status, ItemStatus::Unread);
+        assert!(undone.item.read_progress.abs() < f64::EPSILON);
+
+        // 4. Annotated Diary entry must NOT be deleted even when undo_auto_finish=true
+        service.items().finish_reader_item(&article_id, Some("Loved this essay")).await.unwrap();
+        let kept_annotated = service
+            .items()
+            .fetch_full_content_with_options(&article_id, true, false)
+            .await
+            .unwrap();
+        assert!(kept_annotated.item.is_finished);
+        service.items().unfinish_reader_item_with_options(&article_id, false).await.unwrap();
+
+        // 5. Dismissed item must NOT be un-dismissed even when undo_auto_finish=true
+        service.items().dismiss(&article_id).await.unwrap();
+        let kept_dismissed = service
+            .items()
+            .fetch_full_content_with_options(&article_id, true, false)
+            .await
+            .unwrap();
+        assert_eq!(kept_dismissed.item.status, ItemStatus::Archived);
+        assert!(!kept_dismissed.item.is_finished);
+
+        // 6. Failed extraction with undo_auto_finish=true must NOT undo finished state
+        service.items().finish_reader_item(&empty_id, None).await.unwrap();
+        assert!(
+            service.items().fetch_full_content_with_options(&empty_id, true, false).await.is_err()
+        );
+        assert!(service.items().get(&empty_id).await.unwrap().item.is_finished);
+
+        // 7. arXiv paper without official HTML5 must NOT fall through to scraping /abs/
+        let arxiv_url = Url::parse("https://arxiv.org/abs/2401.12345").unwrap();
+        let arxiv_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&feed.id),
+                title: "Reflowed Paper",
+                url: &arxiv_url,
+                author: None,
+                published_at: None,
+                summary: Some("Abstract"),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .unwrap();
+        db.items()
+            .save_extracted_content_html_if_empty(&arxiv_item.id, "<p>Reflowed PDF body</p>")
+            .await
+            .unwrap();
+        let arxiv_err = service.items().fetch_full_content(&arxiv_item.id).await.unwrap_err();
+        assert!(matches!(arxiv_err, AppError::BadGateway(_)));
+        assert_eq!(
+            service.items().get(&arxiv_item.id).await.unwrap().item.content_html.as_deref(),
+            Some("<p>Reflowed PDF body</p>")
+        );
+
+        // 8. Backfill full content protects >64 KiB RSS essays from short paywall stubs
+        let long_body =
+            format!("<p>{}</p>", "Long-form architectural essay paragraph. ".repeat(2000));
+        assert!(long_body.len() > 65_536);
+        let long_url = Url::parse("https://example.com/essays/full-article").unwrap();
+        let long_feed = db
+            .feeds()
+            .create_with_options(
+                crate::domain::FeedType::Rss,
+                &Url::parse("https://example.com/long.xml").unwrap(),
+                Some("Long Essay Feed"),
+                None,
+                30,
+                false,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        let long_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&long_feed.id),
+                title: "Long Essay",
+                url: &long_url,
+                author: None,
+                published_at: None,
+                summary: Some("Summary"),
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        db.items().save_extracted_content_html_if_empty(&long_item.id, &long_body).await.unwrap();
+        service.feeds().backfill_full_content_for_feed(&long_feed.id).await;
+        let preserved = service.items().get(&long_item.id).await.unwrap();
+        assert_eq!(
+            preserved.item.content_html.as_deref(),
+            Some(long_body.as_str()),
+            "backfill must not let a shorter fetched page overwrite a >64 KiB RSS body"
+        );
+
+        // 9. Un-noted Diary log older than 15 minutes stored in RFC3339 'T' format (e.g. from
+        //    Android peer sync earlier the same UTC day) must NOT be deleted when
+        //    undo_auto_finish=true.
+        let old_log_url = Url::parse(aged_url).unwrap();
+        let old_log_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: Some(&feed.id),
+                title: "Aged Diary Article",
+                url: &old_log_url,
+                author: None,
+                published_at: None,
+                summary: Some("Short teaser."),
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        service.items().finish_reader_item(&old_log_item.id, None).await.unwrap();
+        let aged_rfc3339 = (chrono::Utc::now() - chrono::Duration::minutes(30))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        sqlx::query("UPDATE consumption_log SET created_at = ?, ts = ? WHERE entry_id = ?")
+            .bind(&aged_rfc3339)
+            .bind(&aged_rfc3339)
+            .bind(&old_log_item.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let kept_aged = service
+            .items()
+            .fetch_full_content_with_options(&old_log_item.id, true, false)
+            .await
+            .unwrap();
+        assert!(
+            kept_aged.item.is_finished,
+            "an un-noted RFC3339 'T' Diary entry >15 min old must not be undone"
+        );
+
+        // 10. Non-feed item with undo_auto_finish=true and requeue_non_feed=false must undo
+        //     without adding the item into Want to Read.
+        let board_url = Url::parse(board_url_str).unwrap();
+        let board_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Promoted Board Article",
+                url: &board_url,
+                author: None,
+                published_at: None,
+                summary: Some("Short teaser."),
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        service.items().finish_reader_item(&board_item.id, None).await.unwrap();
+        let undone_non_feed = service
+            .items()
+            .fetch_full_content_with_options(&board_item.id, true, false)
+            .await
+            .unwrap();
+        assert!(!undone_non_feed.item.is_finished);
+        let in_wtr: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM collection_entries
+             WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
+        .bind(&board_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            in_wtr, 0,
+            "requeue_non_feed=false must not push non-feed item into Want to Read"
+        );
     }
 }

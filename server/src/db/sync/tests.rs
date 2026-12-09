@@ -64,6 +64,7 @@ fn make_feed_sync_entry(
             poll_interval: 30,
             is_active,
             include_shorts: false,
+            fetch_full_content: false,
             last_polled_at,
             last_polled_by: last_polled_by.map(str::to_owned),
             last_error: None,
@@ -158,6 +159,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             consecutive_failures: 0,
             is_active: true,
             include_shorts: false,
+            fetch_full_content: false,
             created_at: now,
             unread_count: 0,
         };
@@ -195,6 +197,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             consecutive_failures: 0,
             is_active: true,
             include_shorts: false,
+            fetch_full_content: false,
             created_at: now,
             unread_count: 0,
         };
@@ -224,6 +227,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         consecutive_failures: 1,
         is_active: true,
         include_shorts: false,
+        fetch_full_content: false,
         created_at: now,
         unread_count: 0,
     };
@@ -2961,6 +2965,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         consecutive_failures: 1,
         is_active: true,
         include_shorts: false,
+        fetch_full_content: false,
         created_at: last_polled,
         unread_count: 0,
     };
@@ -4717,6 +4722,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         poll_interval: 30,
                         is_active: true,
                         include_shorts: false,
+                        fetch_full_content: false,
                         last_polled_at: None,
                         last_polled_by: None,
                         last_error: None,
@@ -4842,6 +4848,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         poll_interval: 30,
                         is_active: true,
                         include_shorts: false,
+                        fetch_full_content: false,
                         last_polled_at: None,
                         last_polled_by: None,
                         last_error: None,
@@ -5328,6 +5335,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                     poll_interval: 30,
                     is_active: true,
                     include_shorts: false,
+                    fetch_full_content: false,
                     last_polled_at: None,
                     last_polled_by: None,
                     last_error: None,
@@ -5375,6 +5383,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         poll_interval: 30,
                         is_active: true,
                         include_shorts: false,
+                        fetch_full_content: false,
                         last_polled_at: None,
                         last_polled_by: None,
                         last_error: None,
@@ -5459,6 +5468,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         poll_interval: 30,
                         is_active: true,
                         include_shorts: false,
+                        fetch_full_content: false,
                         last_polled_at: None,
                         last_polled_by: None,
                         last_error: None,
@@ -5570,6 +5580,7 @@ async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_br
                     poll_interval: 30,
                     is_active: true,
                     include_shorts: false,
+                    fetch_full_content: false,
                     last_polled_at: None,
                     last_polled_by: None,
                     last_error: None,
@@ -6621,6 +6632,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
             None,
             30,
             false,
+            false,
             Some("https://yt3.googleusercontent.com/ytc/3b1b=s900"),
         )
         .await
@@ -6643,7 +6655,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
     // Toggle include_shorts = true locally -> trigger bumps sync_seq -> incremental sync delivers it
     assert!(
         db.feeds()
-            .update_with_options(&feed.id, None, None, None, None, None, Some(true), None)
+            .update_with_options(&feed.id, None, None, None, None, None, Some(true), None, None)
             .await
             .unwrap()
     );
@@ -6714,6 +6726,106 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
 }
 
 #[tokio::test]
+async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat() {
+    // 1. Wire backwards-compat: JSON omitting `fetch_full_content` defaults to `false`
+    let legacy_json = r#"{"feed_url":"https://example.com/rss.xml","source_type":"rss","poll_interval":30,"is_active":true,"hlc":"0000000000001-0000-p1"}"#;
+    let parsed_legacy: SyncFeedSource = serde_json::from_str(legacy_json).unwrap();
+    assert!(!parsed_legacy.fetch_full_content);
+
+    // 2. Server-to-peer sync_seq bump + peer-to-server HLC LWW merge for `fetch_full_content`
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Summary Feed"), None).await.unwrap();
+    assert!(!feed.fetch_full_content);
+
+    let (sync1, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-full".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let synced_feed_1 = sync1.entries.iter().find(|e| e.id == feed.id).unwrap();
+    assert!(!synced_feed_1.feed_source.as_ref().unwrap().fetch_full_content);
+    let seq_after_create = sync1.sync_seq;
+
+    // Toggle fetch_full_content = true locally -> trigger bumps sync_seq -> incremental sync delivers it
+    assert!(
+        db.feeds()
+            .update_with_options(&feed.id, None, None, None, None, None, None, Some(true), None)
+            .await
+            .unwrap()
+    );
+    let (sync2, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-full".to_owned(),
+            since_seq: seq_after_create,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(sync2.sync_seq > seq_after_create);
+    let synced_feed_2 = sync2.entries.iter().find(|e| e.id == feed.id).unwrap();
+    assert!(synced_feed_2.feed_source.as_ref().unwrap().fetch_full_content);
+
+    // Incoming newer HLC toggling fetch_full_content = false wins via LWW
+    let newer_ts = Utc::now() + chrono::Duration::seconds(30);
+    let newer_hlc = HlcTimestamp::from_datetime(newer_ts, "android-full").encode();
+    let mut rec = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Rss,
+        Some("Summary Feed"),
+        None,
+        true,
+        None,
+        None,
+        &newer_hlc,
+    );
+    rec.feed_source.as_mut().unwrap().fetch_full_content = false;
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-full".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
+
+    // Incoming older HLC trying to flip fetch_full_content back to true loses via LWW
+    let older_ts = Utc::now() - chrono::Duration::seconds(60);
+    let older_hlc = HlcTimestamp::from_datetime(older_ts, "android-old").encode();
+    let mut stale_rec = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Rss,
+        Some("Summary Feed"),
+        None,
+        true,
+        None,
+        None,
+        &older_hlc,
+    );
+    stale_rec.feed_source.as_mut().unwrap().fetch_full_content = true;
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-old".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![stale_rec],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
+}
+
+#[tokio::test]
 async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_channel_metadata() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let chan_a_url =
@@ -6728,6 +6840,7 @@ async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_c
             Some("Channel A"),
             None,
             30,
+            false,
             false,
             Some("https://yt3.googleusercontent.com/ytc/stale-avatar=s900"),
         )
