@@ -95,8 +95,17 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
     case 'feeds':
       return 'feeds';
     case 'lists':
-    case 'entry_detail':
       return 'lists';
+    case 'entry_detail': {
+      const ret = route.query.get('return_to') ?? '';
+      const retPath = ret.split(/[?#]/, 1)[0] ?? '';
+      if (retPath === '/diary' || retPath.startsWith('/diary/')) return 'diary';
+      if (retPath === '/queue' || retPath.startsWith('/queue/')) return 'queue';
+      if (retPath === '/lists/starred' || retPath === '/starred') return 'starred';
+      if (retPath === '/boards' || retPath.startsWith('/boards/')) return 'boards';
+      if (retPath === '/') return 'home';
+      return 'lists';
+    }
     case 'list_detail':
       return route.slug === 'starred' ? 'starred' : 'lists';
     case 'diary':

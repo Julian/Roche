@@ -833,6 +833,59 @@ impl CatalogRepo<'_> {
             .ok_or_else(|| CatalogError::NotFound(format!("Entry '{canon_id}'")))
     }
 
+    /// Merges explicit key overrides into an existing entry's `metadata_json` (replacing matching
+    /// keys while preserving unrelated keys), bumping `updated_at`, `hlc`, and sync activity only
+    /// when the serialized JSON actually changes.
+    pub async fn replace_entry_metadata_keys(
+        &self,
+        id: &str,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> CatalogResult<bool> {
+        if patch.is_empty() {
+            return Ok(false);
+        }
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), id).await? else {
+            return Err(CatalogError::NotFound(format!("Entry '{id}'")));
+        };
+        let cur_meta_str: String =
+            sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                .bind(&canon_id)
+                .fetch_one(tx.conn())
+                .await?;
+        let patch_val = serde_json::Value::Object(patch.clone());
+        let merged_json =
+            roche_core::crdt::merge_entry_metadata_json(&cur_meta_str, Some(&patch_val), true);
+        if merged_json == cur_meta_str {
+            return Ok(false);
+        }
+        let now = crate::util::clock::now_utc();
+        let meta_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "UPDATE entries
+             SET metadata_json = ?,
+                 updated_at = ?,
+                 hlc = ?
+             WHERE id = ?",
+        )
+        .bind(&merged_json)
+        .bind(now)
+        .bind(&meta_hlc)
+        .bind(&canon_id)
+        .execute(tx.conn())
+        .await?;
+        SyncRepo::record_activity(
+            tx.conn(),
+            ActivityEntityType::Entry,
+            &canon_id,
+            ActivityAction::Update,
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn align_entry_content_type_for_kind_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
@@ -1059,12 +1112,14 @@ impl CatalogRepo<'_> {
         {
             let target_artist = primary_artist.to_lowercase();
             let target_stripped = strip_album_edition_suffix(title).to_lowercase();
-            let existing_albums: Vec<(String, String, String)> =
+            let target_release_type =
+                infer_album_release_type_from_raw(title, input.metadata.as_ref());
+            let existing_albums: Vec<(String, String, String, String)> =
                 if let Some(upper) = ascii_prefix_upper_bound(&target_stripped) {
                     // Uses `idx_entries_kind_lower_title_id` (`O(log N)` range seek instead of
                     // scanning all albums on every insert).
                     sqlx::query_as(
-                        "SELECT id, title, creators_json
+                        "SELECT id, title, creators_json, metadata_json
                          FROM entries
                          WHERE kind = 'album'
                            AND merged_into_id IS NULL
@@ -1079,7 +1134,7 @@ impl CatalogRepo<'_> {
                     let escaped_prefix = crate::db::escape_like_literal(&target_stripped);
                     let title_like = format!("{escaped_prefix}%");
                     sqlx::query_as(
-                        "SELECT id, title, creators_json
+                        "SELECT id, title, creators_json, metadata_json
                          FROM entries
                          WHERE kind = 'album'
                            AND merged_into_id IS NULL
@@ -1089,7 +1144,7 @@ impl CatalogRepo<'_> {
                     .fetch_all(tx.conn())
                     .await?
                 };
-            for (cand_id, cand_title, cand_creators_json) in existing_albums {
+            for (cand_id, cand_title, cand_creators_json, cand_metadata_json) in existing_albums {
                 let cand_creators: Vec<String> =
                     serde_json::from_str(&cand_creators_json).unwrap_or_default();
                 let same_artist = cand_creators
@@ -1097,12 +1152,25 @@ impl CatalogRepo<'_> {
                     .map(|a| a.trim())
                     .filter(|a| !a.is_empty())
                     .is_some_and(|a| a.to_lowercase() == target_artist);
-                if same_artist
-                    && strip_album_edition_suffix(&cand_title).to_lowercase() == target_stripped
+                if !same_artist
+                    || strip_album_edition_suffix(&cand_title).to_lowercase() != target_stripped
                 {
-                    matched_id = Some(cand_id);
-                    break;
+                    continue;
                 }
+                let cand_meta: Option<serde_json::Value> =
+                    serde_json::from_str(&cand_metadata_json).ok();
+                let cand_release_type =
+                    infer_album_release_type_from_raw(&cand_title, cand_meta.as_ref());
+                if cand_release_type != target_release_type {
+                    continue;
+                }
+                if Self::has_conflicting_streaming_id_in_tx(tx.conn(), &cand_id, &normalized_idents)
+                    .await?
+                {
+                    continue;
+                }
+                matched_id = Some(cand_id);
+                break;
             }
         }
 
@@ -1589,6 +1657,62 @@ impl CatalogRepo<'_> {
         let hydrated = Self::hydrate_entries_in_tx(&mut *conn, raw_rows).await?;
         Ok(hydrated.into_iter().map(|e| (e.id.clone(), e)).collect())
     }
+
+    async fn has_conflicting_streaming_id_in_tx(
+        conn: &mut SqliteConnection,
+        candidate_id: &str,
+        incoming_idents: &[EntryIdentifier],
+    ) -> CatalogResult<bool> {
+        let streaming_incoming: Vec<&EntryIdentifier> = incoming_idents
+            .iter()
+            .filter(|i| matches!(i.scheme.as_str(), "apple_music" | "spotify"))
+            .collect();
+        if streaming_incoming.is_empty() {
+            return Ok(false);
+        }
+        let existing: Vec<(String, String)> = sqlx::query_as(
+            "SELECT scheme, value FROM entry_identifiers
+             WHERE entry_id = ? AND scheme IN ('apple_music', 'spotify')",
+        )
+        .bind(candidate_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        for inc in streaming_incoming {
+            let has_scheme = existing.iter().any(|(s, _)| s == &inc.scheme);
+            let matches_value = existing.iter().any(|(s, v)| s == &inc.scheme && v == &inc.value);
+            if has_scheme && !matches_value {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn infer_album_release_type_from_raw(
+    title: &str,
+    metadata: Option<&serde_json::Value>,
+) -> &'static str {
+    if let Some(rt) =
+        metadata.and_then(|m| m.get("release_type")).and_then(serde_json::Value::as_str)
+    {
+        match rt.trim().to_ascii_lowercase().as_str() {
+            "album" => return "album",
+            "ep" => return "ep",
+            "single" => return "single",
+            "live" => return "live",
+            "compilation" => return "compilation",
+            _ => {}
+        }
+    }
+    let lower = title.trim().to_ascii_lowercase();
+    if lower.ends_with(" - single") || lower.ends_with(" (single)") || lower.ends_with(" [single]")
+    {
+        return "single";
+    }
+    if lower.ends_with(" - ep") || lower.ends_with(" (ep)") || lower.ends_with(" [ep]") {
+        return "ep";
+    }
+    "album"
 }
 
 fn ascii_prefix_upper_bound(prefix: &str) -> Option<String> {

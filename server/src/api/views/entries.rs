@@ -17,7 +17,7 @@ use crate::{
         AppError, EntryListAppearance, EntryQueueToggleOutcome, RocheService,
         enrich::{
             AlbumTrack, DiscographyAlbum, EnrichService, extract_album_tracks,
-            extract_artist_discography, normalize_album_match_key,
+            extract_artist_discography, infer_album_release_type, normalize_album_match_key,
         },
     },
     web::links::{
@@ -48,6 +48,8 @@ pub(in crate::api) struct EntryDetailRichPayload {
     can_refresh: bool,
     appearances: Vec<EntryListAppearance>,
     child_tiers: HashMap<String, char>,
+    child_release_types: HashMap<String, String>,
+    artist_subtitle: Option<String>,
     has_reader_item: bool,
     artist_links: HashMap<String, String>,
     external_links: Vec<WebExternalLink>,
@@ -70,7 +72,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<EntryDetailRichQuery>,
 ) -> Result<Json<EntryDetailRichPayload>, ApiError> {
-    let detail = service
+    let mut detail = service
         .catalog()
         .get_entry_detail(&id)
         .await?
@@ -78,6 +80,12 @@ pub(in crate::api) async fn entry_detail_rich_get(
 
     let needs_enrich = service.enrich().needs_enrichment(&detail);
     let can_refresh = EnrichService::can_manual_refresh(&detail);
+
+    // Artist pages load a bounded sample of Song children internally for Spotify artist-URI
+    // discovery; exclude songs from the UI payload so they never pollute tracks or discography.
+    if detail.entry.kind == EntryKind::Artist {
+        detail.children.retain(|c| c.kind != EntryKind::Song);
+    }
 
     let mut relevant_creators: Vec<String> = detail.entry.creators.clone();
     relevant_creators.extend(detail.children.iter().flat_map(|c| c.creators.iter().cloned()));
@@ -164,17 +172,59 @@ pub(in crate::api) async fn entry_detail_rich_get(
     };
 
     let has_reader_item = reader_ids_res.is_ok_and(|ids| ids.contains(&detail.entry.id));
-    let tracks = extract_album_tracks(&detail);
+    let tracks =
+        if detail.entry.kind == EntryKind::Album { extract_album_tracks(&detail) } else { vec![] };
     let external_links = collect_web_external_links(&detail.entry, None);
     let tags = extract_entry_tags(&detail.entry);
 
-    // Filter external iTunes discography against already-owned children using normalized match key.
-    let owned_keys: HashSet<String> =
-        detail.children.iter().map(|c| normalize_album_match_key(&c.title)).collect();
+    let artist_subtitle = if detail.entry.kind == EntryKind::Artist {
+        detail
+            .entry
+            .metadata
+            .get("subtitle")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+
+    let child_release_types: HashMap<String, String> = if detail.entry.kind == EntryKind::Artist {
+        detail.children.iter().map(|c| (c.id.clone(), infer_album_release_type(c))).collect()
+    } else {
+        HashMap::new()
+    };
+
+    // Filter external iTunes discography against already-owned Album children using
+    // Apple Music ID first, then folded (title_key, release_type) so a Single, Book, or
+    // title-track Song never suppresses a Studio Album (and vice versa).
+    let owned_apple_ids: HashSet<String> = detail
+        .children
+        .iter()
+        .filter(|c| c.kind == EntryKind::Album)
+        .filter_map(|c| c.identifier("apple_music").map(|s| s.trim().to_owned()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let owned_typed_keys: HashSet<(String, String)> = detail
+        .children
+        .iter()
+        .filter(|c| c.kind == EntryKind::Album)
+        .filter_map(|c| {
+            let key = normalize_album_match_key(&c.title);
+            (!key.is_empty()).then(|| (key, infer_album_release_type(c)))
+        })
+        .collect();
     let external_discography: Vec<DiscographyAlbum> = if detail.entry.kind == EntryKind::Artist {
         extract_artist_discography(&detail.entry)
             .into_iter()
-            .filter(|a| !owned_keys.contains(&normalize_album_match_key(&a.title)))
+            .filter(|a| {
+                let id_match =
+                    a.apple_music_id.as_deref().is_some_and(|am| owned_apple_ids.contains(am));
+                let title_key = normalize_album_match_key(&a.title);
+                let typed_match = owned_typed_keys.contains(&(title_key, a.release_type.clone()));
+                !id_match && !typed_match
+            })
             .collect()
     } else {
         Vec::new()
@@ -191,6 +241,8 @@ pub(in crate::api) async fn entry_detail_rich_get(
         can_refresh,
         appearances,
         child_tiers,
+        child_release_types,
+        artist_subtitle,
         has_reader_item,
         artist_links,
         external_links,

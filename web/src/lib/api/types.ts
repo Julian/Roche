@@ -298,9 +298,13 @@ export interface AlbumTrack {
   entry_id: string | null;
 }
 
+export type ReleaseType = 'album' | 'ep' | 'single' | 'live' | 'compilation';
+
 export interface DiscographyAlbum {
   title: string;
   release_year: number | null;
+  release_type: string;
+  track_count: number | null;
   thumbnail_url: string | null;
   apple_music_id: string | null;
 }
@@ -568,6 +572,8 @@ export interface EntryDetailRichPayload {
   can_refresh: boolean;
   appearances: EntryListAppearance[];
   child_tiers: Record<string, 'S' | 'A' | 'B' | 'C' | 'D'>;
+  child_release_types: Record<string, string>;
+  artist_subtitle: string | null;
   has_reader_item: boolean;
   artist_links: Record<string, string>;
   external_links: WebExternalLink[];

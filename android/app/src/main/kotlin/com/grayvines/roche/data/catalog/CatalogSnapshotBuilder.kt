@@ -447,7 +447,10 @@ private fun parseDiscographyAlbumItem(item: JsonObject?): DiscographyAlbumItem? 
         (item["apple_music_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf {
             it.isNotEmpty() && it.all(Char::isDigit)
         }
-    return DiscographyAlbumItem(title, year, thumb, appleId)
+    val releaseType =
+        parseCanonicalReleaseType((item["release_type"] as? JsonPrimitive)?.contentOrNull)
+            ?: inferReleaseTypeFromTitle(title)
+    return DiscographyAlbumItem(title, year, thumb, appleId, releaseType)
 }
 
 internal fun decodeComparisonOrdering(rawJson: String): List<List<String>>? = runCatching {

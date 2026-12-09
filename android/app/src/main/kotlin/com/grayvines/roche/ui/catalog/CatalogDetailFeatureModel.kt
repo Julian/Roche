@@ -16,6 +16,8 @@ import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
 import com.grayvines.roche.data.catalog.extractMetadataGenres
+import com.grayvines.roche.data.catalog.extractReleaseType
+import com.grayvines.roche.data.catalog.normalizeDiscographyTitleKey
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
@@ -237,11 +239,13 @@ internal fun parseCatalogDetailMetadata(
     entry: CatalogEntryItem,
     artistLibraryAlbums: List<ArtistLibraryAlbum>,
 ): CatalogDetailParsedMetadata {
-    val inLibTitleKeys = artistLibraryAlbums.mapTo(HashSet()) { it.entry.title.trim().lowercase() }
+    val inLibKeys = buildOwnedDiscographyKeys(artistLibraryAlbums)
     val externalDiscog =
         if (entry.kind == EntryKind.ARTIST) {
-            extractArtistDiscography(entry.metadataJson).filter {
-                it.title.trim().lowercase() !in inLibTitleKeys
+            extractArtistDiscography(entry.metadataJson).filter { ext ->
+                val amKey = ext.appleMusicId?.trim()?.takeIf { it.isNotEmpty() }?.let { "am:$it" }
+                val typedKey = "${normalizeDiscographyTitleKey(ext.title)}|${ext.releaseType}"
+                (amKey == null || amKey !in inLibKeys) && typedKey !in inLibKeys
             }
         } else {
             emptyList()
@@ -257,7 +261,7 @@ internal fun parseCatalogDetailMetadata(
         kind = entry.kind,
         metadataJson = entry.metadataJson,
         identifiers = entry.identifiers,
-        artistLibraryTitleKeys = inLibTitleKeys,
+        artistLibraryTitleKeys = inLibKeys,
         genres = extractMetadataGenres(entry.metadataJson),
         tracks = tracks,
         externalDiscography = externalDiscog,
@@ -274,9 +278,25 @@ internal fun CatalogDetailParsedMetadata.matches(
     }
     if (identifiers != entry.identifiers) return false
     if (entry.kind != EntryKind.ARTIST) return true
-    val titleKeys = artistLibraryAlbums.mapTo(HashSet()) { it.entry.title.trim().lowercase() }
-    return artistLibraryTitleKeys == titleKeys
+    return artistLibraryTitleKeys == buildOwnedDiscographyKeys(artistLibraryAlbums)
 }
+
+private fun buildOwnedDiscographyKeys(artistLibraryAlbums: List<ArtistLibraryAlbum>): Set<String> =
+    buildSet {
+        for (alb in artistLibraryAlbums) {
+            val norm = normalizeDiscographyTitleKey(alb.entry.title)
+            val rt = extractReleaseType(alb.entry.metadataJson, alb.entry.title)
+            if (norm.isNotEmpty()) {
+                add("$norm|$rt")
+            }
+            alb.entry.identifiers
+                .firstOrNull { it.scheme.equals("apple_music", ignoreCase = true) }
+                ?.value
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { add("am:$it") }
+        }
+    }
 
 internal fun buildCatalogDetailModel(entryId: String, state: MainUiState): CatalogDetailModel? {
     val catalog = state.catalog

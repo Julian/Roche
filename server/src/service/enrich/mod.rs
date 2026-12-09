@@ -20,7 +20,7 @@ pub use self::document::{
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,
-    normalize_album_match_key,
+    infer_album_release_type, normalize_album_match_key,
 };
 #[cfg(test)]
 pub use self::{
@@ -203,7 +203,7 @@ impl EnrichService<'_> {
     #[must_use]
     pub fn can_manual_refresh(detail: &EntryDetailView) -> bool {
         match detail.entry.kind {
-            EntryKind::Artist => should_attempt_enrichment(detail),
+            EntryKind::Artist => has_artist_enrichment_source(detail),
             EntryKind::Album => has_album_enrichment_source(detail),
             EntryKind::Paper | EntryKind::Article | EntryKind::Book => {
                 can_refresh_document_metadata(detail)
@@ -274,7 +274,10 @@ impl EnrichService<'_> {
         let client_opt = enricher.active_http_client();
 
         match detail.entry.kind {
-            EntryKind::Artist if should_attempt_enrichment(&detail) => {
+            EntryKind::Artist
+                if has_artist_enrichment_source(&detail)
+                    && (force_refresh || should_attempt_enrichment(&detail)) =>
+            {
                 if let Some(client) = client_opt {
                     let attempt_key = format!("on-demand|artist|{}", detail.entry.id);
                     let ttl =
@@ -285,7 +288,12 @@ impl EnrichService<'_> {
                         let artist_id = detail.entry.id.clone();
                         let timed = tokio::time::timeout(
                             Duration::from_secs(10),
-                            enrich_artist_detail_with_fetcher(self.service, &mut detail, client),
+                            enrich_artist_detail_with_fetcher(
+                                self.service,
+                                &mut detail,
+                                client,
+                                force_refresh,
+                            ),
                         )
                         .await;
                         if timed.is_err()
@@ -356,10 +364,13 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
     service: &RocheService,
     detail: &mut EntryDetailView,
     fetcher: &M,
+    force_refresh: bool,
 ) where
     M: ArtistMetadataFetcher,
 {
-    if !should_attempt_enrichment(detail) {
+    if !has_artist_enrichment_source(detail)
+        || (!force_refresh && !should_attempt_enrichment(detail))
+    {
         return;
     }
 
@@ -368,7 +379,14 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
     let missing_thumb =
         detail.entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
     let missing_summary = detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
-    let missing_discog = detail.entry.metadata.get("discography").is_none();
+    let missing_subtitle = detail
+        .entry
+        .metadata
+        .get("subtitle")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    let fetch_discog = force_refresh || artist_needs_discography_refresh(&detail.entry);
 
     let spotify_fut = async {
         if missing_spotify {
@@ -383,22 +401,25 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
         }
     };
     let wiki_fut = async {
-        if missing_wiki || missing_thumb || missing_summary {
+        if missing_wiki || missing_thumb || missing_summary || (force_refresh && missing_subtitle) {
             wikipedia::resolve_wikipedia_artist_bundle(detail, fetcher).await
         } else {
             (None, None)
         }
     };
     let discog_fut = async {
-        if missing_discog {
+        if fetch_discog {
             itunes::resolve_itunes_artist_discography(&detail.entry.title, fetcher).await
         } else {
-            Vec::new()
+            None
         }
     };
 
-    let (spotify_uri, (wiki_slug, wiki_summary), discog) =
+    let (spotify_uri, (wiki_slug, wiki_summary), discog_opt) =
         tokio::join!(spotify_fut, wiki_fut, discog_fut);
+    let discog_fetched = discog_opt.is_some();
+    let discog_bundle = discog_opt.unwrap_or_default();
+    let discog = discog_bundle.albums;
 
     let mut new_identifiers = Vec::new();
     if let Some(slug) = wiki_slug {
@@ -409,39 +430,58 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
     }
     let new_thumb =
         wiki_summary.as_ref().and_then(|s| s.thumbnail_url.clone()).filter(|_| missing_thumb);
+    let new_subtitle =
+        wiki_summary.as_ref().and_then(|s| s.description.clone()).filter(|_| missing_subtitle);
     let new_extract = wiki_summary.and_then(|s| s.extract).filter(|_| missing_summary);
-    let new_metadata = if discog.is_empty() {
-        None
-    } else {
-        let mut merged = match &detail.entry.metadata {
-            Value::Object(map) => map.clone(),
-            _ => serde_json::Map::new(),
-        };
-        merged
+    let missing_genres =
+        detail.entry.metadata.get("genres").and_then(Value::as_array).is_none_or(Vec::is_empty);
+    let new_genre = discog_bundle.primary_genre.filter(|_| missing_genres);
+
+    let mut meta_patch = serde_json::Map::new();
+    if !discog.is_empty() {
+        meta_patch
             .insert("discography".to_owned(), Value::Array(itunes::serialize_discography(&discog)));
-        Some(Value::Object(merged))
-    };
+        meta_patch.insert(
+            "discography_version".to_owned(),
+            Value::from(itunes::CURRENT_DISCOGRAPHY_VERSION),
+        );
+    } else if discog_fetched && detail.entry.metadata.get("discography").is_some() {
+        meta_patch.insert(
+            "discography_version".to_owned(),
+            Value::from(itunes::CURRENT_DISCOGRAPHY_VERSION),
+        );
+    }
+    if let Some(subtitle) = new_subtitle {
+        meta_patch.insert("subtitle".to_owned(), Value::from(subtitle));
+    }
+    if let Some(genre) = new_genre {
+        meta_patch.insert("genres".to_owned(), Value::Array(vec![Value::String(genre)]));
+    }
 
     let entry_id = detail.entry.id.clone();
     let mut updated_any = false;
-    if !new_identifiers.is_empty()
-        || new_thumb.is_some()
-        || new_extract.is_some()
-        || new_metadata.is_some()
-    {
+    if !new_identifiers.is_empty() || new_thumb.is_some() || new_extract.is_some() {
         let input = UpsertEntryInput {
             id: Some(entry_id.clone()),
             kind: Some(EntryKind::Artist),
             title: detail.entry.title.clone(),
             summary: new_extract,
             thumbnail_url: new_thumb,
-            metadata: new_metadata,
             identifiers: new_identifiers,
             ..UpsertEntryInput::default()
         };
         if service.catalog().upsert_entry(&input).await.is_ok() {
             updated_any = true;
         }
+    }
+    if !meta_patch.is_empty()
+        && service
+            .catalog()
+            .replace_entry_metadata_keys(&entry_id, &meta_patch)
+            .await
+            .unwrap_or(false)
+    {
+        updated_any = true;
     }
 
     let effective_discog =
@@ -462,11 +502,21 @@ async fn backfill_artist_child_album_artwork<M: ArtistMetadataFetcher>(
     discography: &[DiscographyAlbum],
     fetcher: &M,
 ) -> bool {
-    let discog_by_key: HashMap<String, &DiscographyAlbum> = discography
-        .iter()
-        .filter(|a| a.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_some())
-        .map(|a| (normalize_album_match_key(&a.title), a))
-        .collect();
+    let mut discog_by_typed_key: HashMap<(String, String), &DiscographyAlbum> = HashMap::new();
+    let mut discog_non_single_by_key: HashMap<String, &DiscographyAlbum> = HashMap::new();
+    for album in discography {
+        if album.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none() {
+            continue;
+        }
+        let key = normalize_album_match_key(&album.title);
+        if key.is_empty() {
+            continue;
+        }
+        discog_by_typed_key.entry((key.clone(), album.release_type.clone())).or_insert(album);
+        if album.release_type != "single" {
+            discog_non_single_by_key.entry(key).or_insert(album);
+        }
+    }
 
     let mut updated_any = false;
     let mut fallback_fetches = 0usize;
@@ -478,8 +528,17 @@ async fn backfill_artist_child_album_artwork<M: ArtistMetadataFetcher>(
             continue;
         }
         let match_key = normalize_album_match_key(&child.title);
-        if !match_key.is_empty()
-            && let Some(matched) = discog_by_key.get(&match_key)
+        let child_rt = infer_album_release_type(child);
+        let matched = if match_key.is_empty() {
+            None
+        } else {
+            discog_by_typed_key.get(&(match_key.clone(), child_rt.clone())).copied().or_else(|| {
+                (child_rt != "single")
+                    .then(|| discog_non_single_by_key.get(&match_key).copied())
+                    .flatten()
+            })
+        };
+        if let Some(matched) = matched
             && let Some(thumb) =
                 matched.thumbnail_url.as_deref().and_then(sanitize_public_http_href)
         {
@@ -498,7 +557,7 @@ async fn backfill_artist_child_album_artwork<M: ArtistMetadataFetcher>(
             continue;
         }
         let Some(remaining) = fallback_deadline.checked_duration_since(Instant::now()) else {
-            continue;
+            break;
         };
         let mut candidate = child.clone();
         if candidate.creators.is_empty() && !artist_title.is_empty() {
@@ -514,7 +573,7 @@ async fn backfill_artist_child_album_artwork<M: ArtistMetadataFetcher>(
         )
         .await
         else {
-            continue;
+            break;
         };
         if let Some(thumb) = outcome.thumb
             && persist_album_artwork_backfill(service, child, thumb, outcome.discovered_am_id).await
@@ -572,12 +631,12 @@ struct AlbumEnrichmentOutcome {
 }
 
 async fn fetch_album_enrichment_sources<M: ArtistMetadataFetcher>(
-    entry: &CatalogEntry,
+    entry: &crate::db::CatalogEntry,
     fetcher: &M,
     need_tracks: bool,
     need_thumb: bool,
 ) -> AlbumEnrichmentOutcome {
-    let mut tracks = Vec::new();
+    let mut tracks: Vec<AlbumTrack> = Vec::new();
     let mut thumb: Option<String> = None;
     let mut discovered_am_id: Option<String> = None;
 
@@ -778,22 +837,33 @@ fn album_entry_needs_artwork_backfill(entry: &CatalogEntry) -> bool {
         && entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none()
 }
 
-fn should_attempt_enrichment(detail: &EntryDetailView) -> bool {
+fn has_artist_enrichment_source(detail: &EntryDetailView) -> bool {
     let entry = &detail.entry;
     if entry.kind != EntryKind::Artist {
         return false;
     }
     let clean_title = entry.title.trim();
-    if clean_title.is_empty() || clean_title.eq_ignore_ascii_case("various artists") {
+    !clean_title.is_empty() && !clean_title.eq_ignore_ascii_case("various artists")
+}
+
+fn artist_needs_discography_refresh(entry: &CatalogEntry) -> bool {
+    entry.metadata.get("discography").is_none()
+        || entry.metadata.get("discography_version").and_then(Value::as_u64).unwrap_or(0)
+            < itunes::CURRENT_DISCOGRAPHY_VERSION
+}
+
+fn should_attempt_enrichment(detail: &EntryDetailView) -> bool {
+    if !has_artist_enrichment_source(detail) {
         return false;
     }
+    let entry = &detail.entry;
     let missing_wiki = entry.identifier("wikipedia").is_none();
     let missing_spotify = entry.identifier("spotify").is_none()
         && detail.children.iter().any(|c| spotify::child_spotify_web_url(c).is_some());
     let missing_thumb =
         entry.thumbnail_url.as_deref().and_then(sanitize_public_http_href).is_none();
     let missing_summary = entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
-    let missing_discog = entry.metadata.get("discography").is_none();
+    let missing_discog = artist_needs_discography_refresh(entry);
     let missing_child_album_thumbs = detail.children.iter().any(album_entry_needs_artwork_backfill);
     missing_wiki
         || missing_spotify
@@ -1290,7 +1360,7 @@ mod tests {
         }</script>"#;
         let fetcher = MapTextFetcher::new([
             (
-                "https://itunes.apple.com/search?term=Miles+Davis&entity=album&attribute=artistTerm&limit=50",
+                "https://itunes.apple.com/search?term=Miles+Davis&entity=album&attribute=artistTerm&limit=200",
                 discog_json,
             ),
             ("https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA", spotify_embed),
@@ -1298,7 +1368,7 @@ mod tests {
 
         let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
         assert!(should_attempt_enrichment(&detail));
-        enrich_artist_detail_with_fetcher(&service, &mut detail, &fetcher).await;
+        enrich_artist_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
 
         let child_kob = detail.children.iter().find(|c| c.id == discog_album.id).unwrap();
         assert_eq!(
@@ -1312,5 +1382,335 @@ mod tests {
             child_rare.thumbnail_url.as_deref(),
             Some("https://image-cdn-fa.spotifycdn.com/image/bootleg-640")
         );
+    }
+
+    #[tokio::test]
+    async fn test_artist_extract_album_tracks_empty_and_typed_discography_upgrade_and_refresh() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let artist = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: "Matt Corby".to_owned(),
+                summary: Some("Australian singer-songwriter.".to_owned()),
+                thumbnail_url: Some("https://upload.wikimedia.org/matt.jpg".to_owned()),
+                metadata: Some(serde_json::json!({
+                    "discography": [
+                        {"title": "Telluric", "release_year": 2016}
+                    ]
+                })),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "wikipedia".to_owned(),
+                    value: "Matt_Corby".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let _song = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Brother".to_owned(),
+                creators: vec!["Matt Corby".to_owned()],
+                parent_collection_id: Some(artist.id.clone()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
+        assert!(
+            extract_album_tracks(&detail).is_empty(),
+            "artist entries must never return album tracks even when Song children exist"
+        );
+        assert!(
+            should_attempt_enrichment(&detail),
+            "legacy discography without discography_version=2 should trigger upgrade"
+        );
+        assert!(EnrichService::can_manual_refresh(&detail));
+
+        let discog_v2 = r#"{"resultCount":5,"results":[
+            {"wrapperType":"collection","collectionType":"Album","collectionId":101,"collectionName":"Everything's Fine","artistName":"Matt Corby","releaseDate":"2023-03-24T07:00:00Z","primaryGenreName":"Alternative","trackCount":11,"artworkUrl100":"https://is1-ssl.mzstatic.com/ef/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":102,"collectionName":"Into the Flame - EP","artistName":"Matt Corby","releaseDate":"2011-11-11T07:00:00Z","primaryGenreName":"Alternative","trackCount":5,"artworkUrl100":"https://is1-ssl.mzstatic.com/itf/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":103,"collectionName":"Brother - Single","artistName":"Matt Corby","releaseDate":"2011-10-01T07:00:00Z","primaryGenreName":"Alternative","trackCount":1,"artworkUrl100":"https://is1-ssl.mzstatic.com/bro/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":104,"collectionName":"Telluric (Live)","artistName":"Matt Corby","releaseDate":"2016-06-01T07:00:00Z","primaryGenreName":"Alternative","trackCount":9,"artworkUrl100":"https://is1-ssl.mzstatic.com/tl/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":105,"collectionName":"Telluric (Deluxe Edition)","artistName":"Matt Corby","releaseDate":"2017-01-01T07:00:00Z","primaryGenreName":"Alternative","trackCount":14,"artworkUrl100":"https://is1-ssl.mzstatic.com/td/100x100bb.jpg"}
+        ]}"#;
+        let fetcher_v2 = MapTextFetcher::new([(
+            "https://itunes.apple.com/search?term=Matt+Corby&entity=album&attribute=artistTerm&limit=200",
+            discog_v2,
+        )]);
+
+        enrich_artist_detail_with_fetcher(&service, &mut detail, &fetcher_v2, false).await;
+        let discog = extract_artist_discography(&detail.entry);
+        assert_eq!(discog.len(), 5);
+        assert_eq!(discog[0].title, "Everything's Fine");
+        assert_eq!(discog[0].release_type, "album");
+        assert_eq!(discog[0].release_year, Some(2023));
+        assert_eq!(discog[1].title, "Telluric");
+        assert_eq!(discog[1].release_type, "album");
+        assert_eq!(discog[2].title, "Telluric (Live)");
+        assert_eq!(discog[2].release_type, "live");
+        assert_eq!(discog[3].title, "Into the Flame");
+        assert_eq!(discog[3].release_type, "ep");
+        assert_eq!(discog[4].title, "Brother");
+        assert_eq!(discog[4].release_type, "single");
+        assert_eq!(detail.entry.metadata.get("genres"), Some(&serde_json::json!(["Alternative"])));
+        assert!(!should_attempt_enrichment(&detail));
+        assert!(EnrichService::can_manual_refresh(&detail));
+
+        // Manual force_refresh picks up a brand-new 2025 release even when up-to-date.
+        let discog_v3 = r#"{"resultCount":1,"results":[
+            {"wrapperType":"collection","collectionType":"Album","collectionId":201,"collectionName":"New Horizon","artistName":"Matt Corby","releaseDate":"2025-05-01T07:00:00Z","primaryGenreName":"Alternative","trackCount":10}
+        ]}"#;
+        let fetcher_v3 = MapTextFetcher::new([(
+            "https://itunes.apple.com/search?term=Matt+Corby&entity=album&attribute=artistTerm&limit=200",
+            discog_v3,
+        )]);
+        enrich_artist_detail_with_fetcher(&service, &mut detail, &fetcher_v3, true).await;
+        let updated = extract_artist_discography(&detail.entry);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].title, "New Horizon");
+        assert_eq!(updated[0].release_year, Some(2025));
+    }
+
+    #[test]
+    fn test_classify_and_clean_release_title_and_discography_dedup_edge_cases() {
+        // Stacked bracket + dash editions loop to a fixpoint; ordinal anniversaries strip cleanly.
+        assert_eq!(
+            itunes::classify_and_clean_release_title(
+                "Kind of Blue (Legacy Edition) - 2019 Remaster"
+            ),
+            ("Kind of Blue".to_owned(), "album".to_owned())
+        );
+        assert_eq!(
+            itunes::classify_and_clean_release_title("Abbey Road - 50th Anniversary Edition"),
+            ("Abbey Road".to_owned(), "album".to_owned())
+        );
+        assert_eq!(
+            itunes::classify_and_clean_release_title("Into the Flame (Deluxe Edition) - EP"),
+            ("Into the Flame".to_owned(), "ep".to_owned())
+        );
+        // Word-boundary guard prevents false-positive "live" classification.
+        assert_eq!(
+            itunes::classify_and_clean_release_title("Groove (Lively Mix)"),
+            ("Groove (Lively Mix)".to_owned(), "album".to_owned())
+        );
+        assert_eq!(
+            itunes::classify_and_clean_release_title("Unplugged in New York (Live)"),
+            ("Unplugged in New York (Live)".to_owned(), "live".to_owned())
+        );
+        // Bare type words are not stripped into empty titles.
+        assert_eq!(
+            itunes::classify_and_clean_release_title("EP"),
+            ("EP".to_owned(), "album".to_owned())
+        );
+
+        // Same-title Album + EP stay separate (no Frankenstein collapse), and earlier edition wins title.
+        let json = r#"{"resultCount":4,"results":[
+            {"wrapperType":"collection","collectionType":"Album","collectionId":100,"collectionName":"Resolution","artistName":"Matt Corby","releaseDate":"2015-05-01T07:00:00Z","trackCount":12,"artworkUrl100":"https://is1-ssl.mzstatic.com/alb/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":200,"collectionName":"Resolution - EP","artistName":"Matt Corby","releaseDate":"2013-07-12T07:00:00Z","trackCount":4,"artworkUrl100":"https://is1-ssl.mzstatic.com/ep/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":301,"collectionName":"Elan (Deluxe Edition)","artistName":"Matt Corby","releaseDate":"2020-01-01T07:00:00Z","trackCount":14},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":300,"collectionName":"Élan","artistName":"Matt Corby","releaseDate":"2018-01-01T07:00:00Z","trackCount":10}
+        ]}"#;
+        let parsed = parse_itunes_artist_discography(json, "Matt Corby");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].title, "Élan");
+        assert_eq!(parsed[0].release_year, Some(2018));
+        assert_eq!(parsed[0].apple_music_id.as_deref(), Some("300"));
+        assert_eq!(parsed[1].title, "Resolution");
+        assert_eq!(parsed[1].release_type, "album");
+        assert_eq!(parsed[1].apple_music_id.as_deref(), Some("100"));
+        assert_eq!(parsed[2].title, "Resolution");
+        assert_eq!(parsed[2].release_type, "ep");
+        assert_eq!(parsed[2].apple_music_id.as_deref(), Some("200"));
+
+        // Prolific recent singles must NEVER evict older studio albums under MAX_DISCOGRAPHY_ALBUMS.
+        let mut items = vec![serde_json::json!({
+            "wrapperType": "collection",
+            "collectionType": "Album",
+            "collectionId": 9999,
+            "collectionName": "Classic Studio Album",
+            "artistName": "Prolific Artist",
+            "releaseDate": "1998-01-01T07:00:00Z",
+            "trackCount": 12
+        })];
+        for i in 1..=70 {
+            items.push(serde_json::json!({
+                "wrapperType": "collection",
+                "collectionType": "Album",
+                "collectionId": 10_000 + i,
+                "collectionName": format!("Streaming Single {i} - Single"),
+                "artistName": "Prolific Artist",
+                "releaseDate": "2025-01-01T07:00:00Z",
+                "trackCount": 1
+            }));
+        }
+        let bulk_json =
+            serde_json::json!({ "resultCount": items.len(), "results": items }).to_string();
+        let bulk = parse_itunes_artist_discography(&bulk_json, "Prolific Artist");
+        assert_eq!(bulk.len(), 60);
+        assert!(
+            bulk.iter().any(|a| a.title == "Classic Studio Album" && a.release_type == "album"),
+            "older studio album must survive truncation ahead of recent singles"
+        );
+
+        // parse_itunes_album_search_match prefers the Studio Album over an earlier/first-listed
+        // Single, while still matching a stripped EP title against "Into the Flame - EP".
+        let single_vs_album_json = r#"{"resultCount":3,"results":[
+            {"wrapperType":"collection","collectionType":"Album","collectionId":901,"collectionName":"Telluric - Single","artistName":"Matt Corby","releaseDate":"2015-10-01T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/single/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":902,"collectionName":"Telluric","artistName":"Matt Corby","releaseDate":"2016-03-11T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/album/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":903,"collectionName":"Into the Flame - EP","artistName":"Matt Corby","releaseDate":"2011-11-11T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/ep/100x100bb.jpg"}
+        ]}"#;
+        let matched_album = parse_itunes_album_search_match(
+            single_vs_album_json,
+            "Telluric",
+            &["Matt Corby".to_owned()],
+            None,
+        )
+        .expect("should match studio album");
+        assert_eq!(matched_album.apple_music_id.as_deref(), Some("902"));
+        assert_eq!(matched_album.release_type, "album");
+
+        let matched_ep = parse_itunes_album_search_match(
+            single_vs_album_json,
+            "Into the Flame",
+            &["Matt Corby".to_owned()],
+            Some(2011),
+        )
+        .expect("stripped EP title should match iTunes EP");
+        assert_eq!(matched_ep.apple_music_id.as_deref(), Some("903"));
+        assert_eq!(matched_ep.release_type, "ep");
+    }
+
+    #[tokio::test]
+    async fn test_transient_itunes_failure_preserves_legacy_version_and_single_art_never_overwrites_album()
+     {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let artist = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: "Matt Corby".to_owned(),
+                summary: Some("Bio.".to_owned()),
+                thumbnail_url: Some("https://upload.wikimedia.org/matt.jpg".to_owned()),
+                metadata: Some(serde_json::json!({
+                    "discography": [{"title": "Telluric", "release_year": 2016}]
+                })),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "wikipedia".to_owned(),
+                    value: "Matt_Corby".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let studio_album = service
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Telluric".to_owned(),
+                creators: vec!["Matt Corby".to_owned()],
+                parent_collection_id: Some(artist.id.clone()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        // 1. Transient iTunes fetch failure (empty MapTextFetcher) must NOT stamp discography_version=2.
+        let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
+        let failing_fetcher = MapTextFetcher::new([]);
+        enrich_artist_detail_with_fetcher(&service, &mut detail, &failing_fetcher, false).await;
+        assert!(
+            detail.entry.metadata.get("discography_version").is_none(),
+            "transient fetch failure must not permanently mark legacy discography as v2"
+        );
+        assert!(should_attempt_enrichment(&detail));
+
+        // 2. When iTunes returns both a Studio Album and a same-titled Single, backfill must pick
+        //    the Studio Album's artwork/ID rather than letting the later Single overwrite it.
+        let discog_json = r#"{"resultCount":2,"results":[
+            {"wrapperType":"collection","collectionType":"Album","collectionId":501,"collectionName":"Telluric","artistName":"Matt Corby","releaseDate":"2016-03-11T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/album-art/100x100bb.jpg"},
+            {"wrapperType":"collection","collectionType":"Album","collectionId":502,"collectionName":"Telluric - Single","artistName":"Matt Corby","releaseDate":"2016-01-10T07:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/single-art/100x100bb.jpg"}
+        ]}"#;
+        let ok_fetcher = MapTextFetcher::new([(
+            "https://itunes.apple.com/search?term=Matt+Corby&entity=album&attribute=artistTerm&limit=200",
+            discog_json,
+        )]);
+        enrich_artist_detail_with_fetcher(&service, &mut detail, &ok_fetcher, false).await;
+        let child_album = detail.children.iter().find(|c| c.id == studio_album.id).unwrap();
+        assert_eq!(
+            child_album.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/album-art/600x600bb.jpg")
+        );
+        assert_eq!(child_album.identifier("apple_music"), Some("501"));
+    }
+
+    #[tokio::test]
+    async fn test_replace_entry_metadata_keys_preserves_unrelated_follows_merge_and_skips_noop() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let canonical = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: "Radiohead".to_owned(),
+                metadata: Some(
+                    serde_json::json!({"custom_note": "keep", "discography_version": 1}),
+                ),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let dup = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: "Radiohead Duplicate".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        db.catalog().merge_entries(&dup.id, &canonical.id).await.unwrap();
+
+        let seq_before: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(&canonical.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+        // Updating via merged duplicate ID follows merged_into_id, overwrites target key,
+        // preserves unrelated keys, and advances sync_seq.
+        let mut patch = serde_json::Map::new();
+        patch.insert("discography_version".to_owned(), Value::from(2));
+        let changed = db.catalog().replace_entry_metadata_keys(&dup.id, &patch).await.unwrap();
+        assert!(changed);
+
+        let updated = db.catalog().get_entry_detail(&canonical.id).await.unwrap().unwrap();
+        assert_eq!(updated.entry.metadata.get("custom_note"), Some(&Value::from("keep")));
+        assert_eq!(updated.entry.metadata.get("discography_version"), Some(&Value::from(2)));
+        let seq_after: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(&canonical.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(seq_after > seq_before);
+
+        // Identical second call is a no-op and must not bump sync_seq.
+        let changed_again =
+            db.catalog().replace_entry_metadata_keys(&canonical.id, &patch).await.unwrap();
+        assert!(!changed_again);
+        let seq_final: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+            .bind(&canonical.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(seq_final, seq_after);
     }
 }

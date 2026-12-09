@@ -146,6 +146,7 @@ pub struct WikipediaSearchHit {
 pub struct WikipediaArtistSummary {
     pub thumbnail_url: Option<String>,
     pub extract: Option<String>,
+    pub description: Option<String>,
 }
 
 pub(super) async fn resolve_wikipedia_artist_bundle<M: ArtistMetadataFetcher>(
@@ -413,7 +414,14 @@ pub fn parse_wikipedia_artist_summary_json(
         .filter(|u| u.to_ascii_lowercase().starts_with("https://"))
         .map(ToOwned::to_owned);
     let extract = (!extract_raw.is_empty()).then(|| truncate_summary(extract_raw));
-    Some(WikipediaArtistSummary { thumbnail_url, extract })
+    let clean_description = {
+        let trimmed = description.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.chars().count() <= 120
+            && !trimmed.to_ascii_lowercase().contains("disambiguation");
+        valid.then(|| trimmed.to_owned())
+    };
+    Some(WikipediaArtistSummary { thumbnail_url, extract, description: clean_description })
 }
 
 fn is_work_opening_clause(description: &str, extract: &str) -> bool {

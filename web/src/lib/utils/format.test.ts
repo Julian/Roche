@@ -4,6 +4,7 @@ import {
   contentTypeBadge,
   entryKindLabel,
   entryKindListTitle,
+  faviconInitial,
   formatClockDuration,
   formatDayGroupHeading,
   formatDuration,
@@ -15,8 +16,12 @@ import {
   formatTrackDuration,
   isDynamicCollection,
   isPublicFaviconHost,
+  listSlugLabel,
   normalizeUrlInput,
   parseDisplayDate,
+  releaseTypeLabel,
+  releaseTypePluralLabel,
+  releaseTypeSortRank,
   safeHttpHref,
   safeLocalReturnTo,
   statusBadgeClass,
@@ -180,5 +185,24 @@ describe('format utilities', () => {
     expect(statusBadgeClass('abandoned')).toBe('badge-dismissed');
     expect(statusBadgeClass('skipped')).toBe('badge-dismissed');
     expect(statusBadgeClass('unknown')).toBe('');
+  });
+
+  it('formats recording release types and list slug labels', () => {
+    expect(releaseTypeLabel('album')).toBe('Album');
+    expect(releaseTypeLabel('ep')).toBe('EP');
+    expect(releaseTypeLabel('single')).toBe('Single');
+    expect(releaseTypeLabel('live')).toBe('Live');
+    expect(releaseTypeLabel('compilation')).toBe('Compilation');
+    expect(releaseTypeLabel(null, 'book')).toBe('Book');
+    expect(releaseTypePluralLabel('ep')).toBe('EPs');
+    expect(releaseTypePluralLabel('live')).toBe('Live');
+    expect(releaseTypeSortRank('album')).toBeLessThan(releaseTypeSortRank('ep'));
+    expect(releaseTypeSortRank('ep')).toBeLessThan(releaseTypeSortRank('single'));
+    expect(listSlugLabel('artists')).toBe('Artists');
+    expect(listSlugLabel('custom-list')).toBe('List');
+    expect(faviconInitial('Édith Piaf')).toBe('É');
+    expect(faviconInitial('Ólafur Arnalds')).toBe('Ó');
+    expect(faviconInitial('坂本龍一')).toBe('坂');
+    expect(faviconInitial('The Beatles')).toBe('B');
   });
 });

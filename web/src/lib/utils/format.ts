@@ -270,8 +270,8 @@ export function faviconToneIndex(seed: string): number {
 
 export function faviconInitial(title: string): string {
   const cleaned = title.trim().replace(/^the\s+/i, '');
-  const ch = cleaned.charAt(0).toUpperCase();
-  return ch && /[A-Z0-9]/.test(ch) ? ch : 'R';
+  const first = Array.from(cleaned).find((ch) => /[\p{L}\p{N}]/u.test(ch));
+  return first ? first.toLocaleUpperCase() : 'R';
 }
 
 export function entryKindLabel(kind: EntryKind): string {
@@ -307,6 +307,79 @@ export function entryKindLabel(kind: EntryKind): string {
     case 'collection':
       return 'List';
   }
+}
+
+export function releaseTypeLabel(
+  releaseType: string | null | undefined,
+  fallbackKind?: EntryKind,
+): string {
+  switch (releaseType?.trim().toLowerCase()) {
+    case 'album':
+      return 'Album';
+    case 'ep':
+      return 'EP';
+    case 'single':
+      return 'Single';
+    case 'live':
+      return 'Live';
+    case 'compilation':
+      return 'Compilation';
+    default:
+      return fallbackKind ? entryKindLabel(fallbackKind) : 'Album';
+  }
+}
+
+export function releaseTypePluralLabel(releaseType: string): string {
+  switch (releaseType.trim().toLowerCase()) {
+    case 'album':
+      return 'Albums';
+    case 'ep':
+      return 'EPs';
+    case 'single':
+      return 'Singles';
+    case 'live':
+      return 'Live';
+    case 'compilation':
+      return 'Compilations';
+    default:
+      return 'Other';
+  }
+}
+
+export function releaseTypeSortRank(releaseType: string | null | undefined): number {
+  switch (releaseType?.trim().toLowerCase()) {
+    case 'album':
+      return 0;
+    case 'ep':
+      return 1;
+    case 'live':
+      return 2;
+    case 'compilation':
+      return 3;
+    case 'single':
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+const KNOWN_LIST_SLUG_LABELS: Record<string, string> = {
+  movies: 'Movies',
+  tv: 'TV',
+  books: 'Books',
+  albums: 'Albums',
+  artists: 'Artists',
+  games: 'Games',
+  podcasts: 'Podcasts',
+  papers: 'Papers',
+  articles: 'Articles',
+  videos: 'Videos',
+  starred: 'Starred',
+};
+
+export function listSlugLabel(slug: string): string {
+  const clean = slug.trim().toLowerCase();
+  return KNOWN_LIST_SLUG_LABELS[clean] ?? 'List';
 }
 
 export function entryKindListTitle(kind: EntryKind): string {
