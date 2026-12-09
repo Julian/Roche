@@ -22,6 +22,7 @@
         >
           <Icons name={link.icon} size={14} />
           <span>{link.label}</span>
+          <span class="sr-only"> (opens in new tab)</span>
         </a>
       </li>
     {/each}

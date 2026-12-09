@@ -415,6 +415,14 @@ impl<'a> CatalogService<'a> {
         Ok(self.repo.update_entry(id, input).await?)
     }
 
+    pub async fn replace_entry_metadata_keys(
+        &self,
+        id: &str,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<bool, AppError> {
+        Ok(self.repo.replace_entry_metadata_keys(id, patch).await?)
+    }
+
     pub async fn merge_entries(
         &self,
         duplicate_id: &str,

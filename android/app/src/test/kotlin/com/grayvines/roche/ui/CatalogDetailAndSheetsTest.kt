@@ -36,12 +36,15 @@ class CatalogDetailAndSheetsTest {
         assertEquals(2, tracks[1].number)
 
         val artistMeta =
-            """{"discography":[{"title":"In Rainbows","release_year":2007,"thumbnail_url":"https://cdn.example.com/ir.jpg","apple_music_id":"1109714933"}]}"""
+            """{"discography":[{"title":"In Rainbows","release_year":2007,"thumbnail_url":"https://cdn.example.com/ir.jpg","apple_music_id":"1109714933"},{"title":"Into the Flame","release_year":2011,"release_type":"ep"}]}"""
         val discog = extractArtistDiscography(artistMeta)
-        assertEquals(1, discog.size)
+        assertEquals(2, discog.size)
         assertEquals("In Rainbows", discog[0].title)
         assertEquals(2007, discog[0].releaseYear)
+        assertEquals("album", discog[0].releaseType)
         assertEquals("https://cdn.example.com/ir.jpg", discog[0].thumbnailUrl)
+        assertEquals("Into the Flame", discog[1].title)
+        assertEquals("ep", discog[1].releaseType)
     }
 
     @Test

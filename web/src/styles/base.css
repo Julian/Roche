@@ -186,8 +186,17 @@ a:hover {
   .rail-icon-btn,
   .inbox-star-btn,
   .rank-controls .btn-small,
-  .player-icon-btn {
+  .player-icon-btn,
+  .btn-danger-quiet {
     min-width: 44px;
+    min-height: 44px;
+  }
+  .reader-back-link,
+  .log-edit-details summary,
+  .bio-toggle-btn,
+  .rail-merge-panel summary {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 }

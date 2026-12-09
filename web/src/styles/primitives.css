@@ -181,6 +181,18 @@
   border-color: var(--rule);
 }
 
+.btn-danger {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--accent-on-fill);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
+  color: var(--accent-on-fill);
+}
+
 .btn-danger-quiet {
   border-color: transparent;
   color: var(--ink-soft);

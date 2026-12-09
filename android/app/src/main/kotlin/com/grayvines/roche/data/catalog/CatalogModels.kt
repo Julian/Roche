@@ -67,6 +67,7 @@ data class DiscographyAlbumItem(
     val releaseYear: Int? = null,
     val thumbnailUrl: String? = null,
     val appleMusicId: String? = null,
+    val releaseType: String = "album",
 )
 
 data class MusicTrackLaunchRequest(

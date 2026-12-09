@@ -2457,3 +2457,138 @@ async fn test_queues_payload_hydrates_entry_durations_for_queued_youtube_video()
         read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
     assert_eq!(payload_local["entry_durations"][&video.id], 935);
 }
+
+#[tokio::test]
+async fn test_artist_detail_payload_excludes_songs_from_tracks_and_discography_dedup() {
+    let (db, app) = setup_web_app(Config::default()).await;
+    let (cookie, _csrf) = login_browser(&db, &app).await;
+
+    let artist = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Artist),
+            title: "Matt Corby".to_owned(),
+            summary: Some("Australian singer-songwriter.".to_owned()),
+            metadata: Some(serde_json::json!({
+                "subtitle": "Australian singer-songwriter",
+                "discography_version": 2,
+                "discography": [
+                    {
+                        "title": "Everything's Fine",
+                        "release_year": 2023,
+                        "release_type": "album",
+                        "apple_music_id": "166000001"
+                    },
+                    {
+                        "title": "Resolution",
+                        "release_year": 2013,
+                        "release_type": "ep",
+                        "apple_music_id": "166000002"
+                    },
+                    {
+                        "title": "Telluric",
+                        "release_year": 2016,
+                        "release_type": "album",
+                        "apple_music_id": "166000003"
+                    }
+                ]
+            })),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    // Owned studio album (matches Telluric via apple_music_id and title)
+    let owned_album = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Album),
+            title: "Telluric".to_owned(),
+            creators: vec!["Matt Corby".to_owned()],
+            release_year: Some(2016),
+            parent_collection_id: Some(artist.id.clone()),
+            identifiers: vec![crate::db::EntryIdentifier {
+                scheme: "apple_music".to_owned(),
+                value: "166000003".to_owned(),
+            }],
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    // Owned Song whose title matches the external "Resolution" EP — must NOT leak into tracks,
+    // must NOT appear in detail.children, and must NOT suppress the "Resolution" EP!
+    let _title_song = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Song),
+            title: "Resolution".to_owned(),
+            creators: vec!["Matt Corby".to_owned()],
+            parent_collection_id: Some(artist.id.clone()),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    let payload = read_body_json(
+        get_authed(&app, &format!("/api/v1/catalog/entries/{}/detail", artist.id), &cookie).await,
+    )
+    .await;
+
+    assert_eq!(payload["tracks"].as_array().unwrap().len(), 0);
+    assert_eq!(payload["artist_subtitle"], "Australian singer-songwriter");
+    let children = payload["detail"]["children"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["id"], owned_album.id);
+    assert_eq!(payload["child_release_types"][&owned_album.id], "album");
+
+    let ext = payload["external_discography"].as_array().unwrap();
+    assert_eq!(ext.len(), 2);
+    assert_eq!(ext[0]["title"], "Everything's Fine");
+    assert_eq!(ext[0]["release_type"], "album");
+    assert_eq!(ext[1]["title"], "Resolution");
+    assert_eq!(ext[1]["release_type"], "ep");
+
+    // Owning a same-title Single (or Book) must NOT merge into the Studio Album or hide it,
+    // and owning the Studio Album must NOT hide a same-title external Single.
+    let single = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Album),
+            title: "Telluric".to_owned(),
+            creators: vec!["Matt Corby".to_owned()],
+            release_year: Some(2016),
+            parent_collection_id: Some(artist.id.clone()),
+            metadata: Some(serde_json::json!({"release_type": "single"})),
+            identifiers: vec![crate::db::EntryIdentifier {
+                scheme: "apple_music".to_owned(),
+                value: "166000099".to_owned(),
+            }],
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    assert_ne!(single.id, owned_album.id, "single must not collide with same-title studio album");
+
+    let _book = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Book),
+            title: "Everything's Fine".to_owned(),
+            creators: vec!["Matt Corby".to_owned()],
+            parent_collection_id: Some(artist.id.clone()),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    let payload2 = read_body_json(
+        get_authed(&app, &format!("/api/v1/catalog/entries/{}/detail", artist.id), &cookie).await,
+    )
+    .await;
+    let ext2 = payload2["external_discography"].as_array().unwrap();
+    assert!(
+        ext2.iter().any(|a| a["title"] == "Everything's Fine" && a["release_type"] == "album"),
+        "a Book child sharing an album title must not suppress the external album"
+    );
+}
