@@ -3,7 +3,6 @@
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
-import com.grayvines.roche.data.local.CollectionDao
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.KindCountRow
@@ -11,6 +10,7 @@ import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ranking.EpRankingEngine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -19,10 +19,14 @@ import kotlinx.serialization.json.Json
 internal data class BandedSourceDescriptor(
     val collectionId: String,
     val totalCount: Int,
+    val allTotalCount: Int,
+    val defaultStatus: ListStatusFilter,
+    val comparedJson: String?,
     val kindCounts: List<Pair<EntryKind, Int>>,
     val isPriorityScoped: Boolean,
 )
 
+@Suppress("ComplexInterface")
 internal interface BandedSourceAdapter {
     val descriptor: BandedSourceDescriptor
 
@@ -32,11 +36,31 @@ internal interface BandedSourceAdapter {
 
     suspend fun containsEntry(raw: EntryEntity): Boolean
 
-    suspend fun countZeroBand(kindFilters: Set<EntryKind>, excludeIds: List<String>): Int
-
-    suspend fun fetchZeroBandSlice(
+    suspend fun countZeroBand(
+        status: ListStatusFilter,
         kindFilters: Set<EntryKind>,
         excludeIds: List<String>,
+        comparedJsonOverride: String? = descriptor.comparedJson,
+    ): Int
+
+    suspend fun fetchZeroBandSlice(
+        status: ListStatusFilter,
+        kindFilters: Set<EntryKind>,
+        excludeIds: List<String>,
+        offset: Int,
+        limit: Int,
+        comparedJsonOverride: String? = descriptor.comparedJson,
+    ): List<EntryEntity>
+
+    suspend fun loadKindCounts(
+        status: ListStatusFilter,
+        comparedJsonOverride: String?,
+    ): List<Pair<EntryKind, Int>>
+
+    suspend fun countUnengaged(kindFilters: Set<EntryKind>): Int
+
+    suspend fun fetchUnengagedSlice(
+        kindFilters: Set<EntryKind>,
         offset: Int,
         limit: Int,
     ): List<EntryEntity>
@@ -58,16 +82,28 @@ internal interface BandedSourceAdapter {
     ): List<EntryEntity>
 }
 
+@Suppress("LongParameterList")
 internal class DynamicKindBandedSource(
     private val dao: RocheDao,
     collectionId: String,
     private val kind: EntryKind,
+    private val defaultStatus: ListStatusFilter,
+    private val ruleConsumedOnly: Boolean,
+    private val comparedIds: Set<String>,
     private val totalCount: Int,
+    private val allTotalCount: Int,
 ) : BandedSourceAdapter {
+    private val comparedJson: String? = encodeOptionalSqlJsonArray(comparedIds.toList())
+    private val poolStatusWire: String =
+        if (ruleConsumedOnly) ListStatusFilter.CONSUMED.wireValue else defaultStatus.wireValue
+
     override val descriptor: BandedSourceDescriptor =
         BandedSourceDescriptor(
             collectionId = collectionId,
             totalCount = totalCount,
+            allTotalCount = allTotalCount,
+            defaultStatus = defaultStatus,
+            comparedJson = comparedJson,
             kindCounts = if (totalCount > 0) listOf(kind to totalCount) else emptyList(),
             isPriorityScoped = false,
         )
@@ -82,33 +118,113 @@ internal class DynamicKindBandedSource(
         if (candidateIds.isEmpty()) return emptyList()
         val result = ArrayList<ComparedMemberStub>()
         for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            for (row in dao.getConsumedKindStubsByIds(kind.wireValue, chunk)) {
+            val rows =
+                if (ruleConsumedOnly) {
+                    dao.getConsumedKindStubsByIds(kind.wireValue, chunk)
+                } else {
+                    dao.getActiveKindStubsByIds(kind.wireValue, chunk)
+                }
+            for (row in rows) {
                 result.add(ComparedMemberStub(row.id, EntryKind.fromWireValue(row.kind), row.title))
             }
         }
         return result
     }
 
-    override suspend fun containsEntry(raw: EntryEntity): Boolean =
-        EntryKind.fromWireValue(raw.kind) == kind && dao.hasConsumedLogForEntry(raw.id)
+    override suspend fun containsEntry(raw: EntryEntity): Boolean {
+        if (EntryKind.fromWireValue(raw.kind) != kind) return false
+        return when {
+            ruleConsumedOnly -> dao.hasConsumedLogForEntry(raw.id)
+            defaultStatus == ListStatusFilter.ENGAGED ->
+                raw.id in comparedIds || dao.hasEngagedStatusForEntry(raw.id)
+            else -> true
+        }
+    }
 
-    override suspend fun countZeroBand(kindFilters: Set<EntryKind>, excludeIds: List<String>): Int =
-        if (kindFilters.isNotEmpty() && kind !in kindFilters) {
-            0
-        } else {
-            (totalCount - excludeIds.size).coerceAtLeast(0)
+    override suspend fun countZeroBand(
+        status: ListStatusFilter,
+        kindFilters: Set<EntryKind>,
+        excludeIds: List<String>,
+        comparedJsonOverride: String?,
+    ): Int =
+        when {
+            kindFilters.isNotEmpty() && kind !in kindFilters -> 0
+            ruleConsumedOnly && status == ListStatusFilter.STARTED -> 0
+            ruleConsumedOnly || status == defaultStatus ->
+                (totalCount - excludeIds.size).coerceAtLeast(0)
+            else -> countFilteredKindZeroBand(status, excludeIds, comparedJsonOverride)
         }
 
+    private suspend fun countFilteredKindZeroBand(
+        status: ListStatusFilter,
+        excludeIds: List<String>,
+        comparedJsonOverride: String?,
+    ): Int {
+        val modeCount =
+            dao.countKindEntriesByStatus(kind.wireValue, status.wireValue, comparedJsonOverride)
+        if (excludeIds.isEmpty()) return modeCount
+        val excludedMatching =
+            filterEntryIdsByStatusChunked(dao, excludeIds.toHashSet(), status, comparedJsonOverride)
+                .size
+        return (modeCount - excludedMatching).coerceAtLeast(0)
+    }
+
     override suspend fun fetchZeroBandSlice(
+        status: ListStatusFilter,
         kindFilters: Set<EntryKind>,
         excludeIds: List<String>,
         offset: Int,
         limit: Int,
+        comparedJsonOverride: String?,
     ): List<EntryEntity> {
         if (kindFilters.isNotEmpty() && kind !in kindFilters) return emptyList()
-        return dao.getConsumedKindEntriesPage(
+        if (ruleConsumedOnly && status == ListStatusFilter.STARTED) return emptyList()
+        val effectiveMode =
+            if (ruleConsumedOnly) ListStatusFilter.CONSUMED.wireValue else status.wireValue
+        return dao.getKindEntriesPageByStatus(
             kind = kind.wireValue,
+            statusMode = effectiveMode,
+            comparedJson = comparedJsonOverride,
             excludedJson = encodeOptionalSqlJsonArray(excludeIds),
+            limit = limit,
+            offset = offset,
+        )
+    }
+
+    override suspend fun loadKindCounts(
+        status: ListStatusFilter,
+        comparedJsonOverride: String?,
+    ): List<Pair<EntryKind, Int>> {
+        val count =
+            when {
+                ruleConsumedOnly && status == ListStatusFilter.STARTED -> 0
+                ruleConsumedOnly -> totalCount
+                status == defaultStatus -> totalCount
+                status == ListStatusFilter.ALL -> allTotalCount
+                else ->
+                    dao.countKindEntriesByStatus(
+                        kind.wireValue,
+                        status.wireValue,
+                        comparedJsonOverride,
+                    )
+            }
+        return if (count > 0) listOf(kind to count) else emptyList()
+    }
+
+    override suspend fun countUnengaged(kindFilters: Set<EntryKind>): Int {
+        if (kindFilters.isNotEmpty() && kind !in kindFilters) return 0
+        return dao.countUnengagedKindEntries(kind.wireValue, comparedJson)
+    }
+
+    override suspend fun fetchUnengagedSlice(
+        kindFilters: Set<EntryKind>,
+        offset: Int,
+        limit: Int,
+    ): List<EntryEntity> {
+        if (kindFilters.isNotEmpty() && kind !in kindFilters) return emptyList()
+        return dao.getUnengagedKindEntriesPage(
+            kind = kind.wireValue,
+            comparedJson = comparedJson,
             limit = limit,
             offset = offset,
         )
@@ -121,38 +237,54 @@ internal class DynamicKindBandedSource(
     ): EntryEntity? {
         val excludedJson = encodeOptionalSqlJsonArray(excludeIds)
         return if (forward) {
-            dao.getConsumedKindNext(kind.wireValue, raw.title, raw.id, excludedJson)
+            dao.getKindNextByStatus(
+                kind.wireValue,
+                raw.title,
+                raw.id,
+                poolStatusWire,
+                comparedJson,
+                excludedJson,
+            )
         } else {
-            dao.getConsumedKindPrev(kind.wireValue, raw.title, raw.id, excludedJson)
+            dao.getKindPrevByStatus(
+                kind.wireValue,
+                raw.title,
+                raw.id,
+                poolStatusWire,
+                comparedJson,
+                excludedJson,
+            )
         }
     }
 
     override suspend fun countZeroBandBefore(raw: EntryEntity, excludeIds: List<String>): Int =
-        dao.countConsumedKindBefore(
+        dao.countKindBeforeByStatus(
             kind = kind.wireValue,
             title = raw.title,
             id = raw.id,
+            statusMode = poolStatusWire,
+            comparedJson = comparedJson,
             excludedJson = encodeOptionalSqlJsonArray(excludeIds),
         )
 
     override suspend fun sampleRandomEntries(limit: Int): List<EntryEntity> =
-        dao.getRandomConsumedKindEntries(kind.wireValue, limit)
+        dao.getRandomKindEntriesByStatus(kind.wireValue, poolStatusWire, comparedJson, limit)
 
     override suspend fun loadRankExtraEntries(
         comparedIds: Set<String>,
         focusEntryId: String?,
         alreadyLoadedIds: Set<String>,
     ): List<EntryEntity> {
-        val kindCompared = loadComparedConsumedIds(comparedIds)
+        val kindCompared = loadComparedIdsForKind(comparedIds)
         val missingIds = LinkedHashSet<String>()
         for (id in kindCompared) {
             if (id !in alreadyLoadedIds) missingIds.add(id)
         }
-        if (
+        val shouldAddFocus =
             focusEntryId != null &&
                 focusEntryId !in alreadyLoadedIds &&
-                dao.hasConsumedLogForEntry(focusEntryId)
-        ) {
+                isFocusAllowed(focusEntryId)
+        if (shouldAddFocus) {
             missingIds.add(focusEntryId)
         }
         return loadEntriesByIdsChunked(missingIds.toList()).filter {
@@ -160,11 +292,20 @@ internal class DynamicKindBandedSource(
         }
     }
 
-    private suspend fun loadComparedConsumedIds(comparedIds: Set<String>): List<String> {
+    private suspend fun isFocusAllowed(entryId: String): Boolean =
+        !ruleConsumedOnly || dao.hasConsumedLogForEntry(entryId)
+
+    private suspend fun loadComparedIdsForKind(comparedIds: Set<String>): List<String> {
         if (comparedIds.isEmpty()) return emptyList()
         val result = ArrayList<String>()
         for (chunk in comparedIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            for (row in dao.getConsumedEntryKindsByIds(chunk)) {
+            val rows =
+                if (ruleConsumedOnly) {
+                    dao.getConsumedEntryKindsByIds(chunk)
+                } else {
+                    dao.getActiveEntryKindsByIds(chunk)
+                }
+            for (row in rows) {
                 if (row.kind == kind.wireValue) {
                     result.add(row.id)
                 }
@@ -183,14 +324,19 @@ internal class DynamicKindBandedSource(
     }
 }
 
+@Suppress("LongParameterList")
 internal class ManualCollectionBandedSource(
     private val dao: RocheDao,
     spec: CollectionSpecEntity,
-    private val hasGenerator: Boolean,
+    private val defaultStatus: ListStatusFilter,
+    private val comparedIds: Set<String>,
     private val totalCount: Int,
+    private val allTotalCount: Int,
     kindCounts: List<Pair<EntryKind, Int>>,
 ) : BandedSourceAdapter {
     private val collectionId: String = spec.collectionId
+    private val comparedJson: String? = encodeOptionalSqlJsonArray(comparedIds.toList())
+    private val poolStatusWire: String = defaultStatus.wireValue
     private val isPriorityScoped: Boolean =
         CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT ||
             spec.collectionId == UP_NEXT_COLLECTION_ID
@@ -199,6 +345,9 @@ internal class ManualCollectionBandedSource(
         BandedSourceDescriptor(
             collectionId = collectionId,
             totalCount = totalCount,
+            allTotalCount = allTotalCount,
+            defaultStatus = defaultStatus,
+            comparedJson = comparedJson,
             kindCounts = kindCounts,
             isPriorityScoped = isPriorityScoped,
         )
@@ -224,7 +373,13 @@ internal class ManualCollectionBandedSource(
         if (candidateIds.isEmpty()) return emptyList()
         val result = ArrayList<ComparedMemberStub>()
         for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            for (row in dao.getCollectionMemberStubsIn(collectionId, chunk, hasGenerator)) {
+            for (row in
+                dao.getColStubsByStatus(
+                    collectionId,
+                    chunk,
+                    poolStatusWire,
+                    comparedJson,
+                )) {
                 result.add(ComparedMemberStub(row.id, EntryKind.fromWireValue(row.kind), row.title))
             }
         }
@@ -233,38 +388,87 @@ internal class ManualCollectionBandedSource(
 
     override suspend fun containsEntry(raw: EntryEntity): Boolean {
         if (dao.hasCollectionMembership(collectionId, raw.id) <= 0) return false
-        return !hasGenerator || dao.hasConsumedLogForEntry(raw.id)
+        return defaultStatus != ListStatusFilter.ENGAGED ||
+            raw.id in comparedIds ||
+            dao.hasEngagedStatusForEntry(raw.id)
     }
 
-    override suspend fun countZeroBand(kindFilters: Set<EntryKind>, excludeIds: List<String>): Int {
-        if (kindFilters.isEmpty()) {
+    override suspend fun countZeroBand(
+        status: ListStatusFilter,
+        kindFilters: Set<EntryKind>,
+        excludeIds: List<String>,
+        comparedJsonOverride: String?,
+    ): Int {
+        if (kindFilters.isEmpty() && status == defaultStatus) {
             return (totalCount - excludeIds.size).coerceAtLeast(0)
         }
-        return dao.countCollectionEntriesByKinds(
+        val kindsJson =
+            kindFilters
+                .takeIf { it.isNotEmpty() }
+                ?.let { encodeSqlStringJsonArray(it.map { k -> k.wireValue }) }
+        return dao.countColByKindsStatus(
             collectionId = collectionId,
-            consumedOnly = hasGenerator,
-            kindsJson = encodeSqlStringJsonArray(kindFilters.map { it.wireValue }),
+            statusMode = status.wireValue,
+            comparedJson = comparedJsonOverride,
+            kindsJson = kindsJson,
             excludedJson = encodeOptionalSqlJsonArray(excludeIds),
         )
     }
 
     override suspend fun fetchZeroBandSlice(
+        status: ListStatusFilter,
         kindFilters: Set<EntryKind>,
         excludeIds: List<String>,
         offset: Int,
         limit: Int,
+        comparedJsonOverride: String?,
     ): List<EntryEntity> {
         val kindsJson =
-            if (kindFilters.isEmpty()) {
-                null
-            } else {
-                encodeSqlStringJsonArray(kindFilters.map { it.wireValue })
-            }
-        return dao.getCollectionEntriesPage(
+            kindFilters
+                .takeIf { it.isNotEmpty() }
+                ?.let { encodeSqlStringJsonArray(it.map { k -> k.wireValue }) }
+        return dao.getColPageByStatus(
             collectionId = collectionId,
-            consumedOnly = hasGenerator,
+            statusMode = status.wireValue,
+            comparedJson = comparedJsonOverride,
             kindsJson = kindsJson,
             excludedJson = encodeOptionalSqlJsonArray(excludeIds),
+            limit = limit,
+            offset = offset,
+        )
+    }
+
+    override suspend fun loadKindCounts(
+        status: ListStatusFilter,
+        comparedJsonOverride: String?,
+    ): List<Pair<EntryKind, Int>> =
+        if (status == defaultStatus) {
+            descriptor.kindCounts
+        } else {
+            loadManualKindCounts(dao, collectionId, status, comparedJsonOverride)
+        }
+
+    override suspend fun countUnengaged(kindFilters: Set<EntryKind>): Int {
+        val kindsJson =
+            kindFilters
+                .takeIf { it.isNotEmpty() }
+                ?.let { encodeSqlStringJsonArray(it.map { k -> k.wireValue }) }
+        return dao.countUnengagedCol(collectionId, comparedJson, kindsJson)
+    }
+
+    override suspend fun fetchUnengagedSlice(
+        kindFilters: Set<EntryKind>,
+        offset: Int,
+        limit: Int,
+    ): List<EntryEntity> {
+        val kindsJson =
+            kindFilters
+                .takeIf { it.isNotEmpty() }
+                ?.let { encodeSqlStringJsonArray(it.map { k -> k.wireValue }) }
+        return dao.getUnengagedColPage(
+            collectionId = collectionId,
+            comparedJson = comparedJson,
+            kindsJson = kindsJson,
             limit = limit,
             offset = offset,
         )
@@ -277,23 +481,38 @@ internal class ManualCollectionBandedSource(
     ): EntryEntity? {
         val excludedJson = encodeOptionalSqlJsonArray(excludeIds)
         return if (forward) {
-            dao.getCollectionEntryNext(collectionId, raw.title, raw.id, hasGenerator, excludedJson)
+            dao.getColNextByStatus(
+                collectionId,
+                raw.title,
+                raw.id,
+                poolStatusWire,
+                comparedJson,
+                excludedJson,
+            )
         } else {
-            dao.getCollectionEntryPrev(collectionId, raw.title, raw.id, hasGenerator, excludedJson)
+            dao.getColPrevByStatus(
+                collectionId,
+                raw.title,
+                raw.id,
+                poolStatusWire,
+                comparedJson,
+                excludedJson,
+            )
         }
     }
 
     override suspend fun countZeroBandBefore(raw: EntryEntity, excludeIds: List<String>): Int =
-        dao.countCollectionEntriesBefore(
+        dao.countColBeforeByStatus(
             collectionId = collectionId,
             title = raw.title,
             id = raw.id,
-            consumedOnly = hasGenerator,
+            statusMode = poolStatusWire,
+            comparedJson = comparedJson,
             excludedJson = encodeOptionalSqlJsonArray(excludeIds),
         )
 
     override suspend fun sampleRandomEntries(limit: Int): List<EntryEntity> =
-        dao.getRandomCollectionEntries(collectionId, limit, consumedOnly = hasGenerator)
+        dao.getRandomColByStatus(collectionId, poolStatusWire, comparedJson, limit)
 
     override suspend fun loadRankExtraEntries(
         comparedIds: Set<String>,
@@ -304,29 +523,36 @@ internal class ManualCollectionBandedSource(
         for (id in comparedIds) {
             if (id !in alreadyLoadedIds) missingIds.add(id)
         }
-        if (focusEntryId != null && focusEntryId !in alreadyLoadedIds) {
-            missingIds.add(focusEntryId)
+        val extra = loadMembersInChunked(missingIds, poolStatusWire).toMutableList()
+        if (
+            focusEntryId != null &&
+                focusEntryId !in alreadyLoadedIds &&
+                extra.none { it.id == focusEntryId }
+        ) {
+            extra.addAll(loadMembersInChunked(listOf(focusEntryId), ListStatusFilter.ALL.wireValue))
         }
-        return loadMembersInChunked(missingIds)
+        return extra
     }
 
-    private suspend fun loadMembersInChunked(candidateIds: Collection<String>): List<EntryEntity> {
+    private suspend fun loadMembersInChunked(
+        candidateIds: Collection<String>,
+        statusMode: String,
+    ): List<EntryEntity> {
         if (candidateIds.isEmpty()) return emptyList()
         val result = ArrayList<EntryEntity>()
         for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            result.addAll(
-                dao.getCollectionMembersIn(collectionId, chunk, consumedOnly = hasGenerator)
-            )
+            result.addAll(dao.getColMembersByStatus(collectionId, chunk, statusMode, comparedJson))
         }
         return result
     }
 }
 
 @Suppress("DataClassContainsFunctions")
-private data class BandedRankingContext(
+internal data class BandedRankingContext(
     val collectionId: String,
     val totalCount: Int,
     val kindCounts: List<Pair<EntryKind, Int>>,
+    val scopeComparedIds: List<String>,
     val comparedScores: Map<String, EpRankingEngine.Score>,
     val bands: ComparedStubBands,
     val quantiles: VirtualQuantileResult,
@@ -384,28 +610,147 @@ internal class BandedRankingEngine(
     private val epScoreCache: EpScoreCache?,
 ) {
     suspend fun loadPage(
+        statusFilter: ListStatusFilter?,
         tierFilter: Char?,
         kindFilters: Set<EntryKind>,
         limit: Int,
         offset: Int,
     ): CatalogCollectionPageResult {
         val ctx = buildContext()
-        if (kindFilters.isNotEmpty() && ctx.kindCounts.none { it.first in kindFilters }) {
-            return CatalogCollectionPageResult(
-                collectionId = ctx.collectionId,
-                entries = emptyList(),
-                totalCount = ctx.totalCount,
-                filteredTotalCount = 0,
-                tierCounts = ctx.tierCounts,
-                kindCounts = ctx.kindCounts,
-                hasMore = false,
+        val desc = source.descriptor
+        val effectiveStatus =
+            if (desc.isPriorityScoped) ListStatusFilter.ALL else statusFilter ?: desc.defaultStatus
+        val isExpandingToAll =
+            desc.defaultStatus == ListStatusFilter.ENGAGED &&
+                effectiveStatus == ListStatusFilter.ALL
+        val statusNarrowsPool = effectiveStatus != desc.defaultStatus && !isExpandingToAll
+        val (allowedCompared, overrides) =
+            resolvePageOverrides(ctx, desc, effectiveStatus, statusNarrowsPool)
+        if (kindFilters.isNotEmpty() && overrides.kindCounts.none { it.first in kindFilters }) {
+            return emptyFilteredPage(
+                ctx,
+                desc,
+                effectiveStatus,
+                overrides.tierCounts,
+                overrides.kindCounts,
             )
         }
-        if (tierFilter != null && tierFilter != ctx.defaultTier) {
-            return buildTierOnlyPage(ctx, tierFilter, kindFilters, limit, offset)
+        return if (tierFilter != null && tierFilter != ctx.defaultTier) {
+            buildTierOnlyPage(
+                ctx = ctx,
+                effectiveStatus = effectiveStatus,
+                allowedCompared = allowedCompared,
+                overrides = overrides,
+                tierFilter = tierFilter,
+                kindFilters = kindFilters,
+                limit = limit,
+                offset = offset,
+            )
+        } else {
+            loadZeroBandPage(
+                ctx = ctx,
+                effectiveStatus = effectiveStatus,
+                isExpandingToAll = isExpandingToAll,
+                statusNarrowsPool = statusNarrowsPool,
+                allowedCompared = allowedCompared,
+                overrides = overrides,
+                tierFilter = tierFilter,
+                kindFilters = kindFilters,
+                limit = limit,
+                offset = offset,
+            )
         }
-        return loadZeroBandPage(ctx, tierFilter, kindFilters, limit, offset)
     }
+
+    private suspend fun resolvePageOverrides(
+        ctx: BandedRankingContext,
+        desc: BandedSourceDescriptor,
+        effectiveStatus: ListStatusFilter,
+        statusNarrowsPool: Boolean,
+    ): Pair<Set<String>?, PageDisplayOverrides> {
+        val effectiveComparedJson = resolveEffectiveComparedJson(desc, ctx, effectiveStatus)
+        val displayKindCounts =
+            if (effectiveStatus == desc.defaultStatus) {
+                ctx.kindCounts
+            } else {
+                source.loadKindCounts(effectiveStatus, effectiveComparedJson)
+            }
+        val allowedCompared =
+            if (statusNarrowsPool) {
+                filterEntryIdsByStatusChunked(
+                    dao = dao,
+                    ids = ctx.comparedScores.keys,
+                    status = effectiveStatus,
+                    comparedJson = effectiveComparedJson,
+                )
+            } else {
+                null
+            }
+        val displayTierCounts =
+            computeDisplayTierCounts(
+                ctx,
+                effectiveStatus,
+                statusNarrowsPool,
+                allowedCompared,
+                effectiveComparedJson,
+            )
+        return allowedCompared to
+            PageDisplayOverrides(
+                comparedJson = effectiveComparedJson,
+                tierCounts = displayTierCounts,
+                kindCounts = displayKindCounts,
+            )
+    }
+
+    private suspend fun computeDisplayTierCounts(
+        ctx: BandedRankingContext,
+        effectiveStatus: ListStatusFilter,
+        statusNarrowsPool: Boolean,
+        allowedCompared: Set<String>?,
+        effectiveComparedJson: String?,
+    ): Map<Char, Int> {
+        if (!statusNarrowsPool || !ctx.hasTierComparisons) return ctx.tierCounts
+        val counts = LinkedHashMap<Char, Int>()
+        for (id in ctx.comparedScores.keys) {
+            if (allowedCompared == null || id in allowedCompared) {
+                ctx.tierFor(id)?.let { t -> counts[t] = (counts[t] ?: 0) + 1 }
+            }
+        }
+        val defaultTier = ctx.defaultTier
+        if (defaultTier != null && ctx.totalCount > ctx.comparedScores.size) {
+            val uncomparedMatching =
+                source.countZeroBand(
+                    status = effectiveStatus,
+                    kindFilters = emptySet(),
+                    excludeIds = ctx.comparedScores.keys.toList(),
+                    comparedJsonOverride = effectiveComparedJson,
+                )
+            if (uncomparedMatching > 0) {
+                counts[defaultTier] = (counts[defaultTier] ?: 0) + uncomparedMatching
+            }
+        }
+        return counts
+    }
+
+    private fun emptyFilteredPage(
+        ctx: BandedRankingContext,
+        desc: BandedSourceDescriptor,
+        effectiveStatus: ListStatusFilter,
+        tierCounts: Map<Char, Int>,
+        kindCounts: List<Pair<EntryKind, Int>>,
+    ): CatalogCollectionPageResult =
+        CatalogCollectionPageResult(
+            collectionId = ctx.collectionId,
+            entries = emptyList(),
+            totalCount = ctx.totalCount,
+            allTotalCount = desc.allTotalCount,
+            filteredTotalCount = 0,
+            statusFilter = effectiveStatus,
+            defaultStatusFilter = desc.defaultStatus,
+            tierCounts = tierCounts,
+            kindCounts = kindCounts,
+            hasMore = false,
+        )
 
     suspend fun resolveSettlement(
         entryId: String,
@@ -501,6 +846,7 @@ internal class BandedRankingEngine(
             collectionId = desc.collectionId,
             totalCount = desc.totalCount,
             kindCounts = desc.kindCounts,
+            scopeComparedIds = scope.comparedIds,
             comparedScores = comparedScores,
             bands = bands,
             quantiles = quantiles,
@@ -510,17 +856,23 @@ internal class BandedRankingEngine(
         )
     }
 
+    @Suppress("LongParameterList")
     private suspend fun buildTierOnlyPage(
         ctx: BandedRankingContext,
+        effectiveStatus: ListStatusFilter,
+        allowedCompared: Set<String>?,
+        overrides: PageDisplayOverrides,
         tierFilter: Char,
         kindFilters: Set<EntryKind>,
         limit: Int,
         offset: Int,
     ): CatalogCollectionPageResult {
+        val desc = source.descriptor
         val matched =
             (ctx.bands.bandAbove + ctx.bands.bandZeroCompared + ctx.bands.bandBelow).filter { stub
                 ->
-                ctx.matchesStubFilters(stub, tierFilter, kindFilters)
+                (allowedCompared == null || stub.id in allowedCompared) &&
+                    ctx.matchesStubFilters(stub, tierFilter, kindFilters)
             }
         val sliceStubs =
             if (offset >= matched.size) {
@@ -536,136 +888,147 @@ internal class BandedRankingEngine(
             collectionId = ctx.collectionId,
             entries = slice,
             totalCount = ctx.totalCount,
+            allTotalCount = desc.allTotalCount,
             filteredTotalCount = matched.size,
-            tierCounts = ctx.tierCounts,
-            kindCounts = ctx.kindCounts,
+            statusFilter = effectiveStatus,
+            defaultStatusFilter = desc.defaultStatus,
+            tierCounts = overrides.tierCounts,
+            kindCounts = overrides.kindCounts,
             hasMore = offset + sliceStubs.size < matched.size,
         )
     }
 
+    @Suppress("LongParameterList")
     private suspend fun loadZeroBandPage(
         ctx: BandedRankingContext,
+        effectiveStatus: ListStatusFilter,
+        isExpandingToAll: Boolean,
+        statusNarrowsPool: Boolean,
+        allowedCompared: Set<String>?,
+        overrides: PageDisplayOverrides,
         tierFilter: Char?,
         kindFilters: Set<EntryKind>,
         limit: Int,
         offset: Int,
     ): CatalogCollectionPageResult {
-        val isFiltered = tierFilter != null || kindFilters.isNotEmpty()
-        val aboveRanked =
-            filterBandWithIndices(ctx, ctx.bands.bandAbove, tierFilter, kindFilters).mapIndexed {
-                ordinalIdx,
-                (globalIdx, stub) ->
-                (if (isFiltered) ordinalIdx + 1 else globalIdx + 1) to stub.id
-            }
-        val excludeIds = buildZeroBandExclusions(ctx, tierFilter)
-        val zeroTotal = source.countZeroBand(kindFilters, excludeIds)
-        val belowBaseGlobal = ctx.totalCount - ctx.bands.bandBelow.size + 1
-        val belowRanked =
-            filterBandWithIndices(ctx, ctx.bands.bandBelow, tierFilter, kindFilters).mapIndexed {
-                ordinalIdx,
-                (globalIdx, stub) ->
-                val rank =
-                    if (isFiltered) {
-                        aboveRanked.size + zeroTotal + ordinalIdx + 1
-                    } else {
-                        belowBaseGlobal + globalIdx
-                    }
-                rank to stub.id
-            }
-        val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size
-        val pageEntries =
-            assembleBandedSlice(
-                ctx = ctx,
+        val desc = source.descriptor
+        val criteria =
+            BandFilterCriteria(
+                tierFilter = tierFilter,
                 kindFilters = kindFilters,
-                isFiltered = isFiltered,
-                aboveRanked = aboveRanked,
-                belowRanked = belowRanked,
-                excludeIds = excludeIds,
-                zeroTotal = zeroTotal,
-                limit = limit,
-                offset = offset,
+                allowedIds = allowedCompared,
+                isFiltered = tierFilter != null || kindFilters.isNotEmpty() || statusNarrowsPool,
             )
-        return CatalogCollectionPageResult(
-            collectionId = ctx.collectionId,
-            entries = pageEntries,
-            totalCount = ctx.totalCount,
-            filteredTotalCount = filteredTotal,
-            tierCounts = ctx.tierCounts,
-            kindCounts = ctx.kindCounts,
-            hasMore = offset + pageEntries.size < filteredTotal,
+        val zeroStatus = if (isExpandingToAll) desc.defaultStatus else effectiveStatus
+        val aboveRanked = rankBandEntries(ctx, ctx.bands.bandAbove, criteria, 1, 1)
+        val excludeIds = buildZeroBandExclusions(ctx, tierFilter)
+        val zeroTotal =
+            source.countZeroBand(zeroStatus, kindFilters, excludeIds, overrides.comparedJson)
+        val belowRanked =
+            rankBandEntries(
+                ctx,
+                ctx.bands.bandBelow,
+                criteria,
+                aboveRanked.size + zeroTotal + 1,
+                ctx.totalCount - ctx.bands.bandBelow.size + 1,
+            )
+        val unengagedTotal =
+            if (isExpandingToAll && tierFilter == null) source.countUnengaged(kindFilters) else 0
+        val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size + unengagedTotal
+        val slices =
+            fetchFourBandSlices(
+                zeroStatus,
+                overrides.comparedJson,
+                kindFilters,
+                aboveRanked,
+                belowRanked,
+                excludeIds,
+                zeroTotal,
+                unengagedTotal,
+                limit,
+                offset,
+            )
+        val comparedIds = slices.aboveSlice.map { it.second } + slices.belowSlice.map { it.second }
+        val pageEntries =
+            buildFourBandResult(
+                ctx,
+                hydrateLiveEntriesById(comparedIds),
+                criteria.isFiltered,
+                aboveRanked.size,
+                aboveRanked.size + zeroTotal + belowRanked.size,
+                slices,
+            )
+        return buildCollectionPageResult(
+            ctx,
+            desc,
+            pageEntries,
+            filteredTotal,
+            effectiveStatus,
+            overrides,
+            offset,
         )
     }
 
     @Suppress("LongParameterList")
-    private suspend fun assembleBandedSlice(
-        ctx: BandedRankingContext,
+    private suspend fun fetchFourBandSlices(
+        zeroStatus: ListStatusFilter,
+        comparedJson: String?,
         kindFilters: Set<EntryKind>,
-        isFiltered: Boolean,
         aboveRanked: List<Pair<Int, String>>,
         belowRanked: List<Pair<Int, String>>,
         excludeIds: List<String>,
         zeroTotal: Int,
+        unengagedTotal: Int,
         limit: Int,
         offset: Int,
-    ): List<RankedCatalogEntry> {
-        val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size
-        val initCap = minOf(limit, (filteredTotal - offset).coerceAtLeast(0), MAX_SLICE_INIT_CAP)
+    ): FourBandSlices {
         var cursor = offset
         var remaining = limit
+        val aboveSlice = takeRankedWindow(aboveRanked, cursor, remaining)
+        remaining -= aboveSlice.size
+        cursor += aboveSlice.size
 
-        val aboveSlice =
-            if (remaining > 0 && cursor < aboveRanked.size) {
-                val takeCount = minOf(remaining, aboveRanked.size - cursor)
-                val slice = aboveRanked.subList(cursor, cursor + takeCount)
-                remaining -= takeCount
-                cursor += takeCount
-                slice
-            } else {
-                emptyList()
-            }
         val zeroStartOffset = (cursor - aboveRanked.size).coerceAtLeast(0)
         val zeroDomain =
             if (remaining > 0 && zeroStartOffset < zeroTotal) {
-                val zeroRaw =
-                    source.fetchZeroBandSlice(kindFilters, excludeIds, zeroStartOffset, remaining)
-                val hydrated = hydrateDomainEntriesFromDao(dao, zeroRaw)
-                remaining -= hydrated.size
-                cursor += hydrated.size
-                hydrated
+                val raw =
+                    source.fetchZeroBandSlice(
+                        zeroStatus,
+                        kindFilters,
+                        excludeIds,
+                        zeroStartOffset,
+                        remaining,
+                        comparedJson,
+                    )
+                hydrateDomainEntriesFromDao(dao, raw)
             } else {
                 emptyList()
             }
+        remaining -= zeroDomain.size
+        cursor += zeroDomain.size
+
         val belowStartOffset = (cursor - aboveRanked.size - zeroTotal).coerceAtLeast(0)
-        val belowSlice =
-            if (remaining > 0 && belowStartOffset < belowRanked.size) {
-                val takeCount = minOf(remaining, belowRanked.size - belowStartOffset)
-                belowRanked.subList(belowStartOffset, belowStartOffset + takeCount)
+        val belowSlice = takeRankedWindow(belowRanked, belowStartOffset, remaining)
+        remaining -= belowSlice.size
+        cursor += belowSlice.size
+
+        val unengagedBase = aboveRanked.size + zeroTotal + belowRanked.size
+        val unengagedStartOffset = (cursor - unengagedBase).coerceAtLeast(0)
+        val unengagedDomain =
+            if (remaining > 0 && unengagedStartOffset < unengagedTotal) {
+                val raw = source.fetchUnengagedSlice(kindFilters, unengagedStartOffset, remaining)
+                hydrateDomainEntriesFromDao(dao, raw)
             } else {
                 emptyList()
             }
-
-        val comparedIdsToHydrate = ArrayList<String>(aboveSlice.size + belowSlice.size)
-        for ((_, id) in aboveSlice) comparedIdsToHydrate.add(id)
-        for ((_, id) in belowSlice) comparedIdsToHydrate.add(id)
-        val hydratedCompared = hydrateLiveEntriesById(comparedIdsToHydrate)
-
-        val result = ArrayList<RankedCatalogEntry>(initCap)
-        for ((rank, id) in aboveSlice) {
-            hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
-        }
-        val zeroRankBase =
-            if (isFiltered) {
-                aboveRanked.size + zeroStartOffset + 1
-            } else {
-                ctx.bands.bandAbove.size + zeroStartOffset + 1
-            }
-        zeroDomain.forEachIndexed { idx, entry ->
-            result.add(ctx.toRanked(entry, zeroRankBase + idx))
-        }
-        for ((rank, id) in belowSlice) {
-            hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
-        }
-        return result
+        return FourBandSlices(
+            aboveSlice = aboveSlice,
+            zeroStartOffset = zeroStartOffset,
+            zeroDomain = zeroDomain,
+            belowSlice = belowSlice,
+            unengagedStartOffset = unengagedStartOffset,
+            unengagedDomain = unengagedDomain,
+        )
     }
 
     private suspend fun hydrateLiveEntriesById(ids: List<String>): Map<String, CatalogEntryItem> {
@@ -733,7 +1096,13 @@ internal class BandedRankingEngine(
                 }
             ctx.zeroBandTotalCount > 0 ->
                 source
-                    .fetchZeroBandSlice(emptySet(), ctx.nonZeroBandIds, 0, 1)
+                    .fetchZeroBandSlice(
+                        source.descriptor.defaultStatus,
+                        emptySet(),
+                        ctx.nonZeroBandIds,
+                        0,
+                        1,
+                    )
                     .firstOrNull()
                     ?.let { nextRaw ->
                         val nextDomain = hydrateDomainEntriesFromDao(dao, listOf(nextRaw)).single()
@@ -759,6 +1128,7 @@ internal class BandedRankingEngine(
             ctx.zeroBandTotalCount > 0 ->
                 source
                     .fetchZeroBandSlice(
+                        source.descriptor.defaultStatus,
                         emptySet(),
                         ctx.nonZeroBandIds,
                         ctx.zeroBandTotalCount - 1,
@@ -808,15 +1178,6 @@ internal class BandedRankingEngine(
         }
     }
 
-    private fun filterBandWithIndices(
-        ctx: BandedRankingContext,
-        stubs: List<ComparedMemberStub>,
-        tierFilter: Char?,
-        kindFilters: Set<EntryKind>,
-    ): List<Pair<Int, ComparedMemberStub>> = stubs.mapIndexedNotNull { idx, stub ->
-        if (ctx.matchesStubFilters(stub, tierFilter, kindFilters)) idx to stub else null
-    }
-
     private suspend fun resolveTargetScores(
         snapshot: ScopeOrderingsSnapshot,
         targetIds: Collection<String>,
@@ -831,19 +1192,99 @@ internal class BandedRankingEngine(
                 persistToSqlite = true,
             ) ?: EpRankingEngine.inferScores(targetIds.toList(), snapshot.orderings)
         }
+}
 
-    private fun buildZeroBandExclusions(
-        ctx: BandedRankingContext,
-        tierFilter: Char?,
-    ): List<String> {
-        if (tierFilter == null) return ctx.nonZeroBandIds
-        val extra =
-            ctx.bands.bandZeroCompared.filter { ctx.tierFor(it.id) != tierFilter }.map { it.id }
-        return if (extra.isEmpty()) ctx.nonZeroBandIds else ctx.nonZeroBandIds + extra
+internal data class BandFilterCriteria(
+    val tierFilter: Char?,
+    val kindFilters: Set<EntryKind>,
+    val allowedIds: Set<String>?,
+    val isFiltered: Boolean,
+)
+
+internal fun rankBandEntries(
+    ctx: BandedRankingContext,
+    stubs: List<ComparedMemberStub>,
+    criteria: BandFilterCriteria,
+    filteredBase: Int,
+    globalBase: Int,
+): List<Pair<Int, String>> {
+    val matched = stubs.mapIndexedNotNull { idx, stub ->
+        val statusOk = criteria.allowedIds == null || stub.id in criteria.allowedIds
+        if (statusOk && ctx.matchesStubFilters(stub, criteria.tierFilter, criteria.kindFilters)) {
+            idx to stub
+        } else {
+            null
+        }
+    }
+    return matched.mapIndexed { ordinalIdx, (globalIdx, stub) ->
+        val rank = if (criteria.isFiltered) filteredBase + ordinalIdx else globalBase + globalIdx
+        rank to stub.id
     }
 }
 
-private fun buildColdScopeSnapshot(
+internal fun takeRankedWindow(
+    source: List<Pair<Int, String>>,
+    startOffset: Int,
+    remaining: Int,
+): List<Pair<Int, String>> {
+    if (remaining <= 0 || startOffset >= source.size) return emptyList()
+    val takeCount = minOf(remaining, source.size - startOffset)
+    return source.subList(startOffset, startOffset + takeCount)
+}
+
+@Suppress("LongParameterList")
+internal fun buildFourBandResult(
+    ctx: BandedRankingContext,
+    hydratedCompared: Map<String, CatalogEntryItem>,
+    isFiltered: Boolean,
+    aboveSize: Int,
+    unengagedBase: Int,
+    slices: FourBandSlices,
+): List<RankedCatalogEntry> {
+    val totalOut =
+        slices.aboveSlice.size +
+            slices.zeroDomain.size +
+            slices.belowSlice.size +
+            slices.unengagedDomain.size
+    val result = ArrayList<RankedCatalogEntry>(minOf(totalOut, MAX_SLICE_INIT_CAP))
+    slices.aboveSlice.forEach { (rank, id) ->
+        hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
+    }
+    val zeroRankBase =
+        if (isFiltered) {
+            aboveSize + slices.zeroStartOffset + 1
+        } else {
+            ctx.bands.bandAbove.size + slices.zeroStartOffset + 1
+        }
+    slices.zeroDomain.forEachIndexed { idx, entry ->
+        result.add(ctx.toRanked(entry, zeroRankBase + idx))
+    }
+    slices.belowSlice.forEach { (rank, id) ->
+        hydratedCompared[id]?.let { result.add(ctx.toRanked(it, rank)) }
+    }
+    slices.unengagedDomain.forEachIndexed { idx, entry ->
+        result.add(
+            RankedCatalogEntry(
+                entry = entry,
+                rank = unengagedBase + slices.unengagedStartOffset + idx + 1,
+                mean = 0.0,
+                variance = 1.0,
+                scoreOutOfTen = 5.0,
+                tier = null,
+                isUnranked = true,
+            )
+        )
+    }
+    return result
+}
+
+internal fun buildZeroBandExclusions(ctx: BandedRankingContext, tierFilter: Char?): List<String> {
+    if (tierFilter == null) return ctx.nonZeroBandIds
+    val extra = ctx.bands.bandZeroCompared.filter { ctx.tierFor(it.id) != tierFilter }.map { it.id }
+    return if (extra.isEmpty()) ctx.nonZeroBandIds else ctx.nonZeroBandIds + extra
+}
+
+internal fun buildColdScopeSnapshot(
     comparisons: List<com.grayvines.roche.data.local.ComparisonEntity>,
     redirects: MergeRedirectIndex,
 ): ScopeOrderingsSnapshot {
@@ -859,12 +1300,63 @@ private fun buildColdScopeSnapshot(
     )
 }
 
+internal data class PageDisplayOverrides(
+    val comparedJson: String?,
+    val tierCounts: Map<Char, Int>,
+    val kindCounts: List<Pair<EntryKind, Int>>,
+)
+
+internal fun resolveEffectiveComparedJson(
+    desc: BandedSourceDescriptor,
+    ctx: BandedRankingContext,
+    effectiveStatus: ListStatusFilter,
+): String? =
+    when {
+        desc.comparedJson != null -> desc.comparedJson
+        !desc.isPriorityScoped && effectiveStatus == ListStatusFilter.ENGAGED ->
+            encodeOptionalSqlJsonArray(ctx.scopeComparedIds)
+        else -> null
+    }
+
+@Suppress("LongParameterList")
+internal fun buildCollectionPageResult(
+    ctx: BandedRankingContext,
+    desc: BandedSourceDescriptor,
+    pageEntries: List<RankedCatalogEntry>,
+    filteredTotal: Int,
+    effectiveStatus: ListStatusFilter,
+    overrides: PageDisplayOverrides,
+    offset: Int,
+): CatalogCollectionPageResult =
+    CatalogCollectionPageResult(
+        collectionId = ctx.collectionId,
+        entries = pageEntries,
+        totalCount = ctx.totalCount,
+        allTotalCount = desc.allTotalCount,
+        filteredTotalCount = filteredTotal,
+        statusFilter = effectiveStatus,
+        defaultStatusFilter = desc.defaultStatus,
+        tierCounts = overrides.tierCounts,
+        kindCounts = overrides.kindCounts,
+        hasMore = offset + pageEntries.size < filteredTotal,
+    )
+
+internal data class FourBandSlices(
+    val aboveSlice: List<Pair<Int, String>>,
+    val zeroStartOffset: Int,
+    val zeroDomain: List<CatalogEntryItem>,
+    val belowSlice: List<Pair<Int, String>>,
+    val unengagedStartOffset: Int,
+    val unengagedDomain: List<CatalogEntryItem>,
+)
+
 internal suspend fun loadManualKindCounts(
-    dao: CollectionDao,
+    dao: RocheDao,
     collectionId: String,
-    hasGenerator: Boolean,
+    status: ListStatusFilter,
+    comparedJson: String?,
 ): List<Pair<EntryKind, Int>> =
-    coalesceKindCounts(dao.getCollectionKindCounts(collectionId, consumedOnly = hasGenerator))
+    coalesceKindCounts(dao.getColKindCountsByStatus(collectionId, status.wireValue, comparedJson))
 
 internal fun coalesceKindCounts(rows: List<KindCountRow>): List<Pair<EntryKind, Int>> {
     val sums = LinkedHashMap<EntryKind, Int>(rows.size)

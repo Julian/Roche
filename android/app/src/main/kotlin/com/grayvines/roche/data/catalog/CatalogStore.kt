@@ -38,6 +38,7 @@ import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.time.Instant
@@ -158,6 +159,7 @@ class CatalogStore(
     @Suppress("LongParameterList")
     suspend fun loadCollectionPage(
         collectionIdOrSlug: String,
+        statusFilter: ListStatusFilter? = null,
         tierFilter: Char? = null,
         kindFilter: EntryKind? = null,
         kindFilters: Set<EntryKind> = emptySet(),
@@ -172,6 +174,7 @@ class CatalogStore(
             dao = dao,
             spec = spec,
             epScoreCache = epScoreCache,
+            statusFilter = statusFilter,
             tierFilter = tierFilter,
             kindFilter = kindFilter,
             kindFilters = kindFilters,
@@ -1319,7 +1322,8 @@ class CatalogStore(
             val role = CollectionRole.fromWireValue(spec.role)
             val isPriorityScoped =
                 role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
-            val memberCount = if (includeMemberCount) resolveCollectionMemberCount(dao, spec) else 0
+            val memberCount =
+                if (includeMemberCount) resolveCollectionMemberCount(dao, spec, epScoreCache) else 0
             CollectionRankMeta(
                 collectionId = spec.collectionId,
                 slug = spec.slug ?: spec.collectionId,

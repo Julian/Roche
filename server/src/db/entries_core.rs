@@ -63,6 +63,84 @@ pub const IS_CONSUMED_ENTRY_SQL: &str = "EXISTS (
     WHERE cl_c.entry_id = e.id AND cl_c.status = 'consumed'
 )";
 
+/// Canonical SQL predicate checking whether an entry (aliased as `e`) has been started (without a
+/// superseding `'abandoned'` log) or finished — directly via `consumption_log`, or implicitly for
+/// an album via any actively started or finished non-merged child song.
+pub const IS_ENGAGED_ENTRY_SQL: &str = "(EXISTS (
+    SELECT 1 FROM consumption_log cl_e
+    WHERE cl_e.entry_id = e.id
+      AND (
+          cl_e.status = 'consumed'
+          OR (
+              cl_e.status = 'started'
+              AND NOT EXISTS (
+                  SELECT 1 FROM consumption_log cl_ab
+                  WHERE cl_ab.entry_id = cl_e.entry_id
+                    AND cl_ab.status = 'abandoned'
+                    AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', cl_e.ts)
+              )
+          )
+      )
+) OR (e.kind = 'album' AND EXISTS (
+    SELECT 1
+    FROM collection_entries ce_tr
+    JOIN entries e_tr ON e_tr.id = ce_tr.entry_id
+    JOIN consumption_log cl_tr ON cl_tr.entry_id = e_tr.id
+    WHERE ce_tr.collection_id = e.id
+      AND e_tr.kind = 'song'
+      AND e_tr.merged_into_id IS NULL
+      AND (
+          cl_tr.status = 'consumed'
+          OR (
+              cl_tr.status = 'started'
+              AND NOT EXISTS (
+                  SELECT 1 FROM consumption_log cl_tab
+                  WHERE cl_tab.entry_id = cl_tr.entry_id
+                    AND cl_tab.status = 'abandoned'
+                    AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_tab.ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', cl_tr.ts)
+              )
+          )
+      )
+)))";
+
+/// Canonical SQL predicate checking whether an entry (aliased as `e`) is actively started
+/// (directly without a superseding `'abandoned'` log, or via an actively started/finished child
+/// track on an album) and NOT yet finished (`'consumed'`).
+pub const IS_STARTED_ONLY_ENTRY_SQL: &str = "(NOT EXISTS (
+    SELECT 1 FROM consumption_log cl_c
+    WHERE cl_c.entry_id = e.id AND cl_c.status = 'consumed'
+) AND (EXISTS (
+    SELECT 1 FROM consumption_log cl_s
+    WHERE cl_s.entry_id = e.id
+      AND cl_s.status = 'started'
+      AND NOT EXISTS (
+          SELECT 1 FROM consumption_log cl_ab
+          WHERE cl_ab.entry_id = cl_s.entry_id
+            AND cl_ab.status = 'abandoned'
+            AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', cl_s.ts)
+      )
+) OR (e.kind = 'album' AND EXISTS (
+    SELECT 1
+    FROM collection_entries ce_tr
+    JOIN entries e_tr ON e_tr.id = ce_tr.entry_id
+    JOIN consumption_log cl_tr ON cl_tr.entry_id = e_tr.id
+    WHERE ce_tr.collection_id = e.id
+      AND e_tr.kind = 'song'
+      AND e_tr.merged_into_id IS NULL
+      AND (
+          cl_tr.status = 'consumed'
+          OR (
+              cl_tr.status = 'started'
+              AND NOT EXISTS (
+                  SELECT 1 FROM consumption_log cl_tab
+                  WHERE cl_tab.entry_id = cl_tr.entry_id
+                    AND cl_tab.status = 'abandoned'
+                    AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_tab.ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', cl_tr.ts)
+              )
+          )
+      )
+))))";
+
 /// Canonical SQL predicate matching unread, non-consumed inbox items (aliased as `e` joined to
 /// `entry_state es`).
 pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(

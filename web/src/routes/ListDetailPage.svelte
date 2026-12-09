@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { api, ApiError, buildQuery } from '../lib/api/client';
-  import type { CatalogEntry, ListDetailPayload } from '../lib/api/types';
+  import type { CatalogEntry, ListDetailPayload, ListStatusFilter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { ALL_SEARCHABLE_KINDS, entryKindLabel, parseCsvList } from '../lib/utils/format';
@@ -16,6 +16,12 @@
   let { slug }: Props = $props();
 
   const TIERS = ['S', 'A', 'B', 'C', 'D'] as const;
+  const STATUS_OPTIONS: ReadonlyArray<{ value: ListStatusFilter; label: string }> = [
+    { value: 'engaged', label: 'Started / Finished' },
+    { value: 'consumed', label: 'Finished' },
+    { value: 'started', label: 'Started' },
+    { value: 'all', label: 'All' },
+  ];
 
   let data = $state<ListDetailPayload | null>(null);
   let loading = $state(true);
@@ -30,6 +36,15 @@
   let genBusy = $state(false);
 
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let statusParam = $derived.by<ListStatusFilter | ''>(() => {
+    const raw = (router.route.query.get('status') ?? '').trim().toLowerCase();
+    if (raw === 'engaged' || raw === 'consumed' || raw === 'started' || raw === 'all') {
+      return raw;
+    }
+    if (raw === 'active') return 'engaged';
+    if (raw === 'finished') return 'consumed';
+    return '';
+  });
   let tierParam = $derived((router.route.query.get('tier') ?? '').toUpperCase());
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
@@ -39,7 +54,36 @@
   );
   let isEditableManual = $derived(isManualList && !data?.view.collection.has_generator);
   let rankedMode = $derived((data?.view.comparison_count ?? 0) > 0);
-  let isFiltered = $derived(Boolean(tierParam || kindParam || qParam));
+  let activeStatus = $derived<ListStatusFilter>(
+    data?.view.is_priority_scope
+      ? 'all'
+      : statusParam || data?.default_status_filter || 'all',
+  );
+  let isStatusNonDefault = $derived(
+    Boolean(data && activeStatus !== data.default_status_filter),
+  );
+  let isFiltered = $derived(Boolean(tierParam || kindParam || qParam || isStatusNonDefault));
+  let countBadgeText = $derived.by(() => {
+    if (!data) return '';
+    const loadedStatusNonDefault = data.status_filter !== data.default_status_filter;
+    const loadedFiltered = Boolean(tierParam || kindParam || qParam || loadedStatusNonDefault);
+    if (
+      data.status_filter === 'all' &&
+      data.default_status_filter === 'engaged' &&
+      !tierParam &&
+      !kindParam &&
+      !qParam
+    ) {
+      return String(data.total_matching);
+    }
+    if (loadedFiltered) {
+      const baseTotal =
+        data.status_filter === 'all' && !tierParam ? data.all_total : data.full_total;
+      if (baseTotal === 0) return String(data.total_matching);
+      return `${data.total_matching} of ${baseTotal}`;
+    }
+    return String(data.full_total);
+  });
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let loadController: AbortController | null = null;
   let destroyed = false;
@@ -62,17 +106,23 @@
 
   function buildListHref(overrides: {
     page?: number | null;
+    status?: ListStatusFilter | null;
     tier?: string | null;
     kind?: string | null;
     q?: string | null;
   }): string {
     const canonSlug = data?.view.collection.slug ?? slug;
     const nextPage = overrides.page !== undefined ? overrides.page : pageParam;
+    const defaultStatus = data?.default_status_filter;
+    const nextStatus = overrides.status !== undefined ? overrides.status : statusParam || null;
+    const emittedStatus =
+      nextStatus && nextStatus !== defaultStatus ? nextStatus : undefined;
     const nextTier = overrides.tier !== undefined ? overrides.tier : tierParam;
     const nextKind = overrides.kind !== undefined ? overrides.kind : kindParam;
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
+      status: emittedStatus,
       tier: nextTier || undefined,
       kind: nextKind || undefined,
       q: nextQ || undefined,
@@ -95,6 +145,7 @@
     try {
       const qs = buildQuery({
         page: pageParam,
+        status: statusParam || undefined,
         tier: tierParam || undefined,
         kind: kindParam || undefined,
         q: qParam || undefined,
@@ -123,6 +174,7 @@
   $effect(() => {
     void slug;
     void pageParam;
+    void statusParam;
     void tierParam;
     void kindParam;
     void qParam;
@@ -227,7 +279,7 @@
         <div class="list-detail-title-group">
           <h2>{col.title}</h2>
           <span class="list-count-badge">
-            {isFiltered ? `${data.total_matching} of ${data.full_total}` : data.full_total}
+            {countBadgeText}
           </span>
         </div>
 
@@ -251,22 +303,56 @@
         </p>
       {/if}
 
+      {#if col.role !== 'want'}
+        <div class="pill-bar" role="group" aria-label="Filter by status">
+          {#each STATUS_OPTIONS as opt (opt.value)}
+            {@const clearsTier = opt.value === 'all' && data.default_status_filter === 'engaged'}
+            <a
+              class="pill"
+              class:is-active={activeStatus === opt.value}
+              aria-current={activeStatus === opt.value ? 'true' : undefined}
+              href={buildListHref({
+                status: opt.value,
+                tier: clearsTier ? null : undefined,
+                page: 1,
+              })}
+            >
+              {#if opt.value === 'engaged' && data.default_status_filter === 'engaged'}
+                {opt.label} ({data.full_total})
+              {:else if opt.value === 'all' && data.default_status_filter === 'engaged'}
+                {opt.label} ({data.all_total})
+              {:else}
+                {opt.label}
+              {/if}
+            </a>
+          {/each}
+        </div>
+      {/if}
+
       <div class="list-toolbar">
         {#if rankedMode}
+          {@const snapStatusForTier =
+            data.default_status_filter === 'engaged' && activeStatus === 'all' ? null : undefined}
           <div class="pill-bar mt-0 mb-0" role="group" aria-label="Filter by tier">
             <a
               class="pill"
               class:is-active={!tierParam}
+              aria-current={!tierParam ? 'true' : undefined}
               href={buildListHref({ tier: null, page: 1 })}
             >
-              All
+              All tiers
             </a>
             {#each TIERS as t, idx (t)}
-              {#if (data.full_tier_counts[idx] ?? 0) > 0}
+              {#if (data.full_tier_counts[idx] ?? 0) > 0 || tierParam === t}
                 <a
                   class="pill tier-{t}"
                   class:is-active={tierParam === t}
-                  href={buildListHref({ tier: tierParam === t ? null : t, page: 1 })}
+                  aria-current={tierParam === t ? 'true' : undefined}
+                  href={buildListHref({
+                    status: snapStatusForTier,
+                    tier: tierParam === t ? null : t,
+                    page: 1,
+                  })}
                 >
                   {t} ({data.full_tier_counts[idx]})
                 </a>
@@ -286,11 +372,12 @@
         </form>
       </div>
 
-      {#if data.kind_counts.length > 1}
-        <div class="pill-bar" aria-label="Filter by media type">
+      {#if data.kind_counts.length > 1 || Boolean(kindParam)}
+        <div class="pill-bar" role="group" aria-label="Filter by media type">
           <a
             class="pill"
             class:is-active={!kindParam}
+            aria-current={!kindParam ? 'true' : undefined}
             href={buildListHref({ kind: null, page: 1 })}
           >
             All types
@@ -299,6 +386,7 @@
             <a
               class="pill"
               class:is-active={kindParam === kind}
+              aria-current={kindParam === kind ? 'true' : undefined}
               href={buildListHref({ kind: kindParam === kind ? null : kind, page: 1 })}
             >
               {entryKindLabel(kind)} ({count})
@@ -316,8 +404,20 @@
       />
 
       {#if displayedRows.length === 0}
-        {#if data.full_total === 0}
+        {#if data.all_total === 0}
           <p class="empty">No works in this list yet.</p>
+        {:else if data.status_filter === 'engaged' && data.full_total === 0 && !tierParam && !kindParam && !qParam}
+          <div class="list-empty-filter">
+            <p class="empty mt-0 mb-sm">
+              No started or finished works yet ({data.all_total} in list).
+            </p>
+            <a
+              class="btn btn-small btn-ghost"
+              href={buildListHref({ status: 'all', tier: null, page: 1 })}
+            >
+              Show all ({data.all_total})
+            </a>
+          </div>
         {:else}
           <div class="list-empty-filter">
             <p class="empty mt-0 mb-sm">No entries match the current filter.</p>
@@ -328,7 +428,9 @@
                 onclick={() => {
                   localFilter = '';
                   if (isFiltered) {
-                    router.navigate(buildListHref({ tier: null, kind: null, q: null, page: 1 }));
+                    router.navigate(
+                      buildListHref({ status: null, tier: null, kind: null, q: null, page: 1 }),
+                    );
                   }
                 }}
               >
@@ -376,9 +478,17 @@
           <div class="tier-bars">
             {#each TIERS as t, idx (t)}
               {@const cnt = data.full_tier_counts[idx] ?? 0}
+              {@const snapStatus =
+                data.default_status_filter === 'engaged' && activeStatus === 'all'
+                  ? null
+                  : undefined}
               <a
                 class="tier-bar-row"
-                href={buildListHref({ tier: tierParam === t ? null : t, page: 1 })}
+                href={buildListHref({
+                  status: snapStatus,
+                  tier: tierParam === t ? null : t,
+                  page: 1,
+                })}
               >
                 <span class="tier-pill tier-{t}">{t}</span>
                 <progress value={cnt} max={Math.max(1, data.full_total)}></progress>
@@ -399,7 +509,11 @@
               Start Ranking
             </a>
           {:else}
-            <p class="meta mb-0">Add at least 2 entries to rank.</p>
+            <p class="meta mb-0">
+              {data.default_status_filter === 'engaged'
+                ? 'Start or finish at least 2 works to rank.'
+                : 'Add at least 2 entries to rank.'}
+            </p>
           {/if}
         </section>
       {/if}

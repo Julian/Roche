@@ -123,6 +123,28 @@ enum class EntryKind(
     }
 }
 
+enum class ListStatusFilter(val wireValue: String, val displayLabel: String) {
+    ENGAGED("engaged", "Started / Finished"),
+    CONSUMED(ConsumptionStatus.CONSUMED.wireValue, ConsumptionStatus.CONSUMED.displayLabel),
+    STARTED(ConsumptionStatus.STARTED.wireValue, ConsumptionStatus.STARTED.displayLabel),
+    ALL("all", "All");
+
+    companion object {
+        fun fromWireValueOrNull(raw: String?): ListStatusFilter? {
+            val clean = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+            return when (clean) {
+                ENGAGED.wireValue,
+                "active" -> ENGAGED
+                CONSUMED.wireValue,
+                "finished" -> CONSUMED
+                STARTED.wireValue -> STARTED
+                ALL.wireValue -> ALL
+                else -> null
+            }
+        }
+    }
+}
+
 enum class CollectionRole(val wireValue: String) {
     LIST("list"),
     WANT("want"),

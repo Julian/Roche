@@ -518,7 +518,7 @@
           {entry.kind === 'artist'
             ? 'Fetching artist bio & discography…'
             : entry.kind === 'album'
-              ? 'Fetching album tracklist…'
+              ? 'Fetching album artwork & tracklist…'
               : entry.kind === 'paper'
                 ? 'Discovering paper metadata…'
                 : 'Refreshing metadata…'}
@@ -851,21 +851,33 @@
           <h3 class="mt-0">Rankings</h3>
           <ul class="rail-simple-list">
             {#each data.appearances as app (app.slug)}
+              {@const canRankApp = app.rank !== null ? app.total >= 2 : app.total >= 1}
               <li class="ranking-app-row">
                 <div>
                   <a href={`/lists/${encodeURIComponent(app.slug)}`}>{app.title}</a>
-                  <div class="text-faint ranking-sub">#{app.rank} of {app.total}</div>
+                  <div class="text-faint ranking-sub">
+                    {#if app.rank !== null}
+                      #{app.rank} of {app.total}
+                    {:else if app.total > 0}
+                      Unranked · {app.total} in list
+                    {:else}
+                      Not yet ranked
+                    {/if}
+                  </div>
                 </div>
                 <div class="flex-row flex-center">
                   {#if app.tier}
                     <span class="tier-pill tier-{app.tier}">{app.tier}</span>
                   {/if}
-                  <a
-                    class="btn btn-small btn-ghost"
-                    href={`/rank/${encodeURIComponent(app.slug)}?focus=${encodeURIComponent(entry.id)}`}
-                  >
-                    Rank
-                  </a>
+                  {#if canRankApp}
+                    <a
+                      class="btn btn-small btn-ghost"
+                      aria-label={`Rank in ${app.title}`}
+                      href={`/rank/${encodeURIComponent(app.slug)}?focus=${encodeURIComponent(entry.id)}`}
+                    >
+                      Rank
+                    </a>
+                  {/if}
                 </div>
               </li>
             {/each}

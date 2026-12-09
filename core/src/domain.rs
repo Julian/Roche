@@ -690,6 +690,77 @@ pub fn matches_dynamic_collection_rule(
     true
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListStatusFilter {
+    /// Started or finished (including implied-started albums with a started/finished track),
+    /// plus entries that already have global comparisons in this list.
+    Engaged,
+    /// Explicitly finished (`consumed`).
+    Consumed,
+    /// Started (directly or via a started/finished track on an album), not yet finished.
+    Started,
+    /// All entries in the list regardless of consumption status.
+    #[default]
+    All,
+}
+
+impl ListStatusFilter {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Engaged => "engaged",
+            Self::Consumed => "consumed",
+            Self::Started => "started",
+            Self::All => "all",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_query(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "engaged" | "active" => Some(Self::Engaged),
+            "consumed" | "finished" => Some(Self::Consumed),
+            "started" => Some(Self::Started),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+/// Returns the default UI and ranking-pool status filter for a collection.
+///
+/// - Want queues always show all members.
+/// - Generator lists and single-kind built-in dynamic lists with no extra predicates
+///   (`{"kind":"<k>"}`, with no `kinds`, `consumed`, `status`, `release_year`, or `creator`)
+///   default to [`ListStatusFilter::Engaged`].
+/// - Custom manual lists (e.g. `Starred`) and custom dynamic lists with extra predicates
+///   default to [`ListStatusFilter::All`].
+#[must_use]
+pub fn default_list_status_filter(
+    role: CollectionRole,
+    rule_json: Option<&str>,
+    has_generator: bool,
+) -> ListStatusFilter {
+    if role == CollectionRole::Want {
+        return ListStatusFilter::All;
+    }
+    if has_generator {
+        return ListStatusFilter::Engaged;
+    }
+    if let Some(rule) = parse_dynamic_collection_rule(rule_json)
+        && rule.kind.is_some()
+        && rule.kinds.is_empty()
+        && rule.consumed.is_none()
+        && rule.status.is_none()
+        && rule.release_year.is_none()
+        && rule.creator.as_deref().map(str::trim).is_none_or(str::is_empty)
+    {
+        return ListStatusFilter::Engaged;
+    }
+    ListStatusFilter::All
+}
+
 #[must_use]
 pub fn is_want_to_read_base_slug(base_slug: &str) -> bool {
     matches!(base_slug, "read" | "article" | "articles" | "paper" | "papers")
@@ -854,5 +925,56 @@ mod tests {
         );
         assert_eq!(HexColor::from_stored_tolerant(Some("   ")), None);
         assert_eq!(HexColor::from_stored_tolerant(None), None);
+    }
+
+    #[test]
+    fn test_list_status_filter_parse_and_defaults() {
+        assert_eq!(ListStatusFilter::parse_query("engaged"), Some(ListStatusFilter::Engaged));
+        assert_eq!(ListStatusFilter::parse_query(" ACTIVE "), Some(ListStatusFilter::Engaged));
+        assert_eq!(ListStatusFilter::parse_query("consumed"), Some(ListStatusFilter::Consumed));
+        assert_eq!(ListStatusFilter::parse_query("Finished"), Some(ListStatusFilter::Consumed));
+        assert_eq!(ListStatusFilter::parse_query("started"), Some(ListStatusFilter::Started));
+        assert_eq!(ListStatusFilter::parse_query("all"), Some(ListStatusFilter::All));
+        assert_eq!(ListStatusFilter::parse_query("bogus"), None);
+
+        // Want queues always default to All even if generator flag were set.
+        assert_eq!(
+            default_list_status_filter(CollectionRole::Want, None, false),
+            ListStatusFilter::All
+        );
+        assert_eq!(
+            default_list_status_filter(CollectionRole::Want, None, true),
+            ListStatusFilter::All
+        );
+        // Generator lists default to Engaged.
+        assert_eq!(
+            default_list_status_filter(CollectionRole::List, None, true),
+            ListStatusFilter::Engaged
+        );
+        // Plain custom manual lists default to All.
+        assert_eq!(
+            default_list_status_filter(CollectionRole::List, None, false),
+            ListStatusFilter::All
+        );
+        // Built-in single-kind dynamic lists default to Engaged.
+        assert_eq!(
+            default_list_status_filter(CollectionRole::List, Some(r#"{"kind":"album"}"#), false),
+            ListStatusFilter::Engaged
+        );
+        // Custom dynamic lists with any extra predicate default to All.
+        for rule in [
+            r#"{"kind":"album","consumed":true}"#,
+            r#"{"kind":"album","status":"started"}"#,
+            r#"{"kind":"movie","release_year":1999}"#,
+            r#"{"kind":"movie","creator":"Christopher Nolan"}"#,
+            r#"{"creator":"Christopher Nolan"}"#,
+            r#"{"kinds":["movie","tv"]}"#,
+        ] {
+            assert_eq!(
+                default_list_status_filter(CollectionRole::List, Some(rule), false),
+                ListStatusFilter::All,
+                "expected All default for rule {rule}"
+            );
+        }
     }
 }

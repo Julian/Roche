@@ -9,6 +9,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ListStatusFilter
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -83,6 +84,7 @@ data class RankedCatalogEntry(
     val scoreOutOfTen: Double,
     val tier: Char?,
     val addedAt: String? = null,
+    val isUnranked: Boolean = false,
 )
 
 enum class WantQueueSort(val shortLabel: String, val menuLabel: String) {
@@ -124,7 +126,7 @@ data class GlobalTierIndex(
 data class CatalogListAppearance(
     val collectionId: String,
     val title: String,
-    val rank: Int,
+    val rank: Int?,
     val totalCount: Int,
     val tier: Char?,
     val isDynamic: Boolean,
@@ -154,7 +156,10 @@ data class CatalogCollectionPageResult(
     val collectionId: String,
     val entries: List<RankedCatalogEntry> = emptyList(),
     val totalCount: Int = 0,
+    val allTotalCount: Int = totalCount,
     val filteredTotalCount: Int = totalCount,
+    val statusFilter: ListStatusFilter = ListStatusFilter.ALL,
+    val defaultStatusFilter: ListStatusFilter = ListStatusFilter.ALL,
     val tierCounts: Map<Char, Int> = emptyMap(),
     val kindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     val hasMore: Boolean = false,

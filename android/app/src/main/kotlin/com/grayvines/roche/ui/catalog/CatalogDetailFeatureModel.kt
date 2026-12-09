@@ -307,7 +307,7 @@ internal fun buildCatalogDetailModel(entryId: String, state: MainUiState): Catal
     return CatalogDetailModel(
         entry = entry,
         appearances = appearances,
-        primaryAppearance = appearances.firstOrNull(),
+        primaryAppearance = pickPrimaryAppearance(appearances),
         matchingArtistId = loadedDetail?.matchingArtistId,
         diaryLogs = diaryLogs,
         diaryLogsTotalCount = loadedDetailLogs?.totalCount ?: diaryLogs.size,
@@ -323,6 +323,13 @@ internal fun buildCatalogDetailModel(entryId: String, state: MainUiState): Catal
         addableManualLists = addableManualLists,
     )
 }
+
+private fun pickPrimaryAppearance(
+    appearances: List<CatalogListAppearance>
+): CatalogListAppearance? =
+    appearances.firstOrNull { it.rank != null }
+        ?: appearances.firstOrNull { it.totalCount >= 1 }
+        ?: appearances.firstOrNull()
 
 internal fun resolveCatalogEntryById(entryId: String, state: MainUiState): CatalogEntryItem? =
     state.catalogDetail?.entry?.takeIf { it.id == entryId }

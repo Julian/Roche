@@ -10,7 +10,7 @@ use super::{LIST_PAGE_SIZE, ViewHydrationInput};
 use crate::{
     api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
     db::{CatalogEntry, CollectionGeneratorState, CollectionSummary},
-    domain::EntryKind,
+    domain::{EntryKind, ListStatusFilter},
     service::{
         RankedCollectionFilter, RankedCollectionView, ResolveAddListEntryOutcome, RocheService,
     },
@@ -133,6 +133,8 @@ pub(in crate::api) struct ListDetailQuery {
     #[serde(default)]
     page: Option<usize>,
     #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
     tier: Option<String>,
     #[serde(default)]
     kind: Option<String>,
@@ -144,8 +146,11 @@ pub(in crate::api) struct ListDetailQuery {
 pub(in crate::api) struct ListDetailPayload {
     view: RankedCollectionView,
     is_dynamic: bool,
+    status_filter: ListStatusFilter,
+    default_status_filter: ListStatusFilter,
     total_matching: usize,
     full_total: usize,
+    all_total: usize,
     full_tier_counts: [usize; 5],
     kind_counts: Vec<(EntryKind, usize)>,
     page_num: usize,
@@ -163,6 +168,7 @@ pub(in crate::api) async fn list_detail_get(
     ProblemPath(slug): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<ListDetailQuery>,
 ) -> Result<Json<ListDetailPayload>, ApiError> {
+    let active_status = q.status.as_deref().and_then(ListStatusFilter::parse_query);
     let active_tier = q
         .tier
         .as_deref()
@@ -179,7 +185,12 @@ pub(in crate::api) async fn list_detail_get(
         .and_then(|k| EntryKind::parse_flexible(k).ok());
     let active_q = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let filter = RankedCollectionFilter { tier: active_tier, kind: active_kind, query: active_q };
+    let filter = RankedCollectionFilter {
+        status: active_status,
+        tier: active_tier,
+        kind: active_kind,
+        query: active_q,
+    };
     let page = service
         .catalog()
         .get_ranked_collection_page(
@@ -217,8 +228,11 @@ pub(in crate::api) async fn list_detail_get(
     Ok(Json(ListDetailPayload {
         view: page.view,
         is_dynamic,
+        status_filter: page.status_filter,
+        default_status_filter: page.default_status_filter,
         total_matching: page.total_matching,
         full_total: page.full_total,
+        all_total: page.all_total,
         full_tier_counts: page.full_tier_counts,
         kind_counts: page.kind_counts,
         page_num: page.page_num,

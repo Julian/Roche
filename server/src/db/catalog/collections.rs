@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use roche_core::domain::{is_want_to_read_base_slug, parse_dynamic_collection_rule};
+use roche_core::domain::{
+    ListStatusFilter, default_list_status_filter, is_want_to_read_base_slug,
+    parse_dynamic_collection_rule,
+};
 
 use super::{
     CatalogRepo,
@@ -62,27 +65,62 @@ impl CatalogRepo<'_> {
 
         // Load member counts via SQL `GROUP BY` aggregates instead of materializing tens of
         // thousands of entry IDs (e.g. 30k songs + 5k starred items) into Rust RAM.
-        let consumed_counts_by_kind = Self::count_consumed_entries_by_kind_in_tx(tx.conn()).await?;
-        let manual_non_gen_ids: Vec<&str> = rows
+        let global_compared_ids: Vec<String> =
+            global_comp_indices_by_entry.keys().cloned().collect();
+        let has_simple_consumed_rule = rows
             .iter()
-            .filter(|r| !r.is_dynamic() && !r.has_generator)
-            .map(|r| r.id.as_str())
-            .collect();
-        let manual_gen_ids: Vec<&str> = rows
-            .iter()
-            .filter(|r| !r.is_dynamic() && r.has_generator)
-            .map(|r| r.id.as_str())
-            .collect();
-        let mut manual_counts =
-            Self::count_manual_members_by_col_in_tx(tx.conn(), &manual_non_gen_ids, false).await?;
+            .any(|r| extract_simple_consumed_kind_rule(r.rule_json.as_deref()).is_some());
+        let has_simple_all_kind_rule = rows.iter().any(|r| {
+            default_list_status_filter(r.collection_role, r.rule_json.as_deref(), r.has_generator)
+                == ListStatusFilter::Engaged
+                && extract_simple_all_kind_rule(r.rule_json.as_deref()).is_some()
+        });
+        let consumed_counts_by_kind = if has_simple_consumed_rule {
+            Self::count_consumed_entries_by_kind_in_tx(tx.conn()).await?
+        } else {
+            HashMap::new()
+        };
+        let engaged_counts_by_kind = if has_simple_all_kind_rule {
+            Self::count_engaged_entries_by_kind_in_tx(tx.conn(), &global_compared_ids).await?
+        } else {
+            HashMap::new()
+        };
+        let mut manual_all_ids: Vec<&str> = Vec::new();
+        let mut manual_engaged_ids: Vec<&str> = Vec::new();
+        for r in &rows {
+            if r.is_dynamic() {
+                continue;
+            }
+            if default_list_status_filter(
+                r.collection_role,
+                r.rule_json.as_deref(),
+                r.has_generator,
+            ) == ListStatusFilter::Engaged
+            {
+                manual_engaged_ids.push(r.id.as_str());
+            } else {
+                manual_all_ids.push(r.id.as_str());
+            }
+        }
+        let mut manual_counts = Self::count_manual_members_by_col_in_tx(
+            tx.conn(),
+            &manual_all_ids,
+            ListStatusFilter::All,
+            &[],
+        )
+        .await?;
         manual_counts.extend(
-            Self::count_manual_members_by_col_in_tx(tx.conn(), &manual_gen_ids, true).await?,
+            Self::count_manual_members_by_col_in_tx(
+                tx.conn(),
+                &manual_engaged_ids,
+                ListStatusFilter::Engaged,
+                &global_compared_ids,
+            )
+            .await?,
         );
 
         // Load metadata + memberships ONLY for entries that actually appear in global comparisons
         // (typically dozens/hundreds, never 30k uncompared songs) so `comparison_count` is exact.
-        let global_compared_ids: Vec<String> =
-            global_comp_indices_by_entry.keys().cloned().collect();
         let (compared_entry_meta, compared_statuses, compared_manual_cols) =
             Self::load_compared_entry_memberships_in_tx(tx.conn(), &global_compared_ids).await?;
 
@@ -118,13 +156,29 @@ impl CatalogRepo<'_> {
 
         let mut out = Vec::with_capacity(rows.len());
         for raw in rows {
+            let default_status = default_list_status_filter(
+                raw.collection_role,
+                raw.rule_json.as_deref(),
+                raw.has_generator,
+            );
             let member_count = if raw.is_dynamic() {
-                if let Some(simple_kind) =
+                if default_status == ListStatusFilter::Engaged
+                    && let Some(simple_kind) =
+                        extract_simple_all_kind_rule(raw.rule_json.as_deref())
+                {
+                    engaged_counts_by_kind.get(&simple_kind).copied().unwrap_or(0)
+                } else if let Some(simple_kind) =
                     extract_simple_consumed_kind_rule(raw.rule_json.as_deref())
                 {
                     consumed_counts_by_kind.get(&simple_kind).copied().unwrap_or(0)
                 } else {
-                    Self::count_dynamic_members_in_tx(tx.conn(), &raw).await?
+                    Self::count_dynamic_members_in_tx(
+                        tx.conn(),
+                        &raw,
+                        default_status,
+                        &global_compared_ids,
+                    )
+                    .await?
                 }
             } else {
                 manual_counts.get(&raw.id).copied().unwrap_or(0)
@@ -165,11 +219,7 @@ impl CatalogRepo<'_> {
                 let mut matched_comps: HashSet<usize> = HashSet::new();
                 if let Some(eids) = compared_manual_cols.get(&raw.id) {
                     for eid in eids {
-                        let eligible = !raw.has_generator
-                            || compared_statuses.get(eid).is_some_and(|st| {
-                                st.contains(&crate::db::types::ConsumptionStatus::Consumed)
-                            });
-                        if eligible && let Some(indices) = global_comp_indices_by_entry.get(eid) {
+                        if let Some(indices) = global_comp_indices_by_entry.get(eid) {
                             matched_comps.extend(indices.iter().copied());
                         }
                     }
@@ -901,10 +951,42 @@ impl CatalogRepo<'_> {
         Ok(raw.into_summary(member_ids.len(), comp_count))
     }
 
+    pub(super) async fn load_global_compared_entry_ids_in_tx(
+        conn: &mut SqliteConnection,
+    ) -> CatalogResult<Vec<String>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT ordering_json FROM comparisons WHERE scope_collection_id IS NULL",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out = Vec::new();
+        for json in rows {
+            if let Ok(ord) = serde_json::from_str::<Vec<Vec<String>>>(&json) {
+                for id in ord.into_iter().flat_map(IntoIterator::into_iter) {
+                    if seen.insert(id.clone()) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) async fn resolve_rankable_member_ids_in_tx(
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
     ) -> CatalogResult<Vec<String>> {
+        let default_status = default_list_status_filter(
+            col.collection_role,
+            col.rule_json.as_deref(),
+            col.has_generator,
+        );
+        let compared_ids = if default_status == ListStatusFilter::Engaged {
+            Self::load_global_compared_entry_ids_in_tx(&mut *conn).await?
+        } else {
+            Vec::new()
+        };
         if col.is_dynamic() {
             let Some(rule) = parse_dynamic_collection_rule(col.rule_json.as_deref()) else {
                 return Ok(Vec::new());
@@ -915,35 +997,20 @@ impl CatalogRepo<'_> {
                  WHERE e.merged_into_id IS NULL",
             );
             append_dynamic_rule_sql_filters(&mut qb, &rule);
+            append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
             Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
-        } else if col.has_generator {
-            Ok(sqlx::query_scalar!(
-                r#"SELECT e.id as "id!"
-                   FROM collection_entries ce
-                   JOIN entries e ON e.id = ce.entry_id
-                   WHERE ce.collection_id = ?
-                     AND e.merged_into_id IS NULL
-                     AND EXISTS (
-                         SELECT 1 FROM consumption_log cl
-                         WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                     )
-                   ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC"#,
-                &col.id,
-            )
-            .fetch_all(&mut *conn)
-            .await?)
         } else {
-            Ok(sqlx::query_scalar!(
-                r#"SELECT e.id as "id!"
-                   FROM collection_entries ce
-                   JOIN entries e ON e.id = ce.entry_id
-                   WHERE ce.collection_id = ? AND e.merged_into_id IS NULL
-                   ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC"#,
-                &col.id,
-            )
-            .fetch_all(&mut *conn)
-            .await?)
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT e.id
+                 FROM collection_entries ce
+                 JOIN entries e ON e.id = ce.entry_id
+                 WHERE ce.collection_id = ",
+            );
+            qb.push_bind(&col.id).push(" AND e.merged_into_id IS NULL");
+            append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
+            qb.push(" ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC");
+            Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
         }
     }
 
@@ -951,6 +1018,16 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
     ) -> CatalogResult<Vec<CatalogEntry>> {
+        let default_status = default_list_status_filter(
+            col.collection_role,
+            col.rule_json.as_deref(),
+            col.has_generator,
+        );
+        let compared_ids = if default_status == ListStatusFilter::Engaged {
+            Self::load_global_compared_entry_ids_in_tx(&mut *conn).await?
+        } else {
+            Vec::new()
+        };
         let raw_rows: Vec<RawEntryRow> = if col.is_dynamic() {
             let Some(rule) = parse_dynamic_collection_rule(col.rule_json.as_deref()) else {
                 return Ok(Vec::new());
@@ -961,34 +1038,21 @@ impl CatalogRepo<'_> {
                 " FROM entries e WHERE e.merged_into_id IS NULL"
             ));
             append_dynamic_rule_sql_filters(&mut qb, &rule);
+            append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(" ORDER BY LOWER(e.title) ASC, e.id ASC");
             qb.build_query_as().fetch_all(&mut *conn).await?
         } else {
-            let sql = if col.has_generator {
-                concat!(
-                    "SELECT ",
-                    raw_entry_columns!(e),
-                    " FROM collection_entries ce
-                     JOIN entries e ON e.id = ce.entry_id
-                     WHERE ce.collection_id = ?
-                       AND e.merged_into_id IS NULL
-                       AND EXISTS (
-                           SELECT 1 FROM consumption_log cl
-                           WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                       )
-                     ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC"
-                )
-            } else {
-                concat!(
-                    "SELECT ",
-                    raw_entry_columns!(e),
-                    " FROM collection_entries ce
-                     JOIN entries e ON e.id = ce.entry_id
-                     WHERE ce.collection_id = ? AND e.merged_into_id IS NULL
-                     ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC"
-                )
-            };
-            sqlx::query_as(sql).bind(&col.id).fetch_all(&mut *conn).await?
+            let mut qb = QueryBuilder::<Sqlite>::new(concat!(
+                "SELECT ",
+                raw_entry_columns!(e),
+                " FROM collection_entries ce
+                  JOIN entries e ON e.id = ce.entry_id
+                  WHERE ce.collection_id = "
+            ));
+            qb.push_bind(&col.id).push(" AND e.merged_into_id IS NULL");
+            append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
+            qb.push(" ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC");
+            qb.build_query_as().fetch_all(&mut *conn).await?
         };
 
         Self::hydrate_entries_in_tx(&mut *conn, raw_rows).await
@@ -1030,11 +1094,11 @@ impl CatalogRepo<'_> {
                       AND TRIM(e.thumbnail_url) != ''",
                 );
                 if col.has_generator {
-                    qb.push(" AND ").push(crate::db::entries_core::IS_CONSUMED_ENTRY_SQL).push(
-                        " ORDER BY (
+                    qb.push(" AND ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL).push(
+                        " ORDER BY COALESCE((
                                 SELECT MAX(cl.ts) FROM consumption_log cl
-                                WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-                              ) DESC, e.title ASC LIMIT ",
+                                WHERE cl.entry_id = e.id AND cl.status IN ('consumed', 'started')
+                              ), e.updated_at) DESC, e.title ASC LIMIT ",
                     );
                 } else {
                     qb.push(
@@ -1075,6 +1139,9 @@ impl CatalogRepo<'_> {
                    AND TRIM(e.thumbnail_url) != ''",
             );
             append_dynamic_rule_sql_filters(&mut qb, rule);
+            if rule.consumed.is_none() && rule.status.is_none() {
+                qb.push(" AND ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL);
+            }
             qb.push(" ORDER BY e.updated_at DESC, e.id ASC LIMIT ").push_bind(limit_i64);
             return Ok(qb.build_query_as().fetch_all(&mut *conn).await?);
         }
@@ -1152,35 +1219,58 @@ impl CatalogRepo<'_> {
         Ok(rows.into_iter().map(|(k, c)| (k, usize::try_from(c).unwrap_or(0))).collect())
     }
 
+    pub(super) async fn count_engaged_entries_by_kind_in_tx(
+        conn: &mut SqliteConnection,
+        compared_ids: &[String],
+    ) -> CatalogResult<HashMap<EntryKind, usize>> {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT e.kind, COUNT(*)
+             FROM entries e
+             WHERE e.merged_into_id IS NULL",
+        );
+        append_list_status_filter_sql(&mut qb, ListStatusFilter::Engaged, compared_ids);
+        qb.push(" GROUP BY e.kind");
+        let rows: Vec<(EntryKind, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
+        Ok(rows.into_iter().map(|(k, c)| (k, usize::try_from(c).unwrap_or(0))).collect())
+    }
+
     pub(super) async fn count_manual_members_by_col_in_tx(
         conn: &mut SqliteConnection,
         col_ids: &[&str],
-        require_consumed: bool,
+        status: ListStatusFilter,
+        compared_ids: &[String],
     ) -> CatalogResult<HashMap<String, usize>> {
-        let suffix = if require_consumed {
-            format!(
-                ") AND {} GROUP BY ce.collection_id",
-                crate::db::entries_core::IS_CONSUMED_ENTRY_SQL
-            )
-        } else {
-            ") GROUP BY ce.collection_id".to_owned()
-        };
-        let rows: Vec<(String, i64)> = crate::db::query_util::fetch_chunked_by_ids(
-            &mut *conn,
-            col_ids,
-            "SELECT ce.collection_id, COUNT(*)
-             FROM collection_entries ce
-             JOIN entries e ON e.id = ce.entry_id
-             WHERE e.merged_into_id IS NULL AND ce.collection_id IN (",
-            &suffix,
-        )
-        .await?;
-        Ok(rows.into_iter().map(|(cid, cnt)| (cid, usize::try_from(cnt).unwrap_or(0))).collect())
+        if col_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out: HashMap<String, usize> = HashMap::new();
+        for chunk in col_ids.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT ce.collection_id, COUNT(*)
+                 FROM collection_entries ce
+                 JOIN entries e ON e.id = ce.entry_id
+                 WHERE e.merged_into_id IS NULL AND ce.collection_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for &cid in chunk {
+                sep.push_bind(cid);
+            }
+            sep.push_unseparated(")");
+            append_list_status_filter_sql(&mut qb, status, compared_ids);
+            qb.push(" GROUP BY ce.collection_id");
+            let rows: Vec<(String, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
+            for (cid, cnt) in rows {
+                out.insert(cid, usize::try_from(cnt).unwrap_or(0));
+            }
+        }
+        Ok(out)
     }
 
     pub(super) async fn count_dynamic_members_in_tx(
         conn: &mut SqliteConnection,
         raw: &RawCollectionRow,
+        status: ListStatusFilter,
+        compared_ids: &[String],
     ) -> CatalogResult<usize> {
         let Some(rule) = parse_dynamic_collection_rule(raw.rule_json.as_deref()) else {
             return Ok(0);
@@ -1189,6 +1279,7 @@ impl CatalogRepo<'_> {
             "SELECT COUNT(*) FROM entries e WHERE e.merged_into_id IS NULL",
         );
         append_dynamic_rule_sql_filters(&mut qb, &rule);
+        append_list_status_filter_sql(&mut qb, status, compared_ids);
         let cnt: i64 = qb.build_query_scalar().fetch_one(&mut *conn).await?;
         Ok(usize::try_from(cnt).unwrap_or(0))
     }
@@ -1272,6 +1363,20 @@ impl CatalogRepo<'_> {
     }
 }
 
+fn extract_simple_all_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
+    let rule = parse_dynamic_collection_rule(rule_json)?;
+    if rule.consumed.is_none()
+        && rule.kinds.is_empty()
+        && rule.status.is_none()
+        && rule.release_year.is_none()
+        && rule.creator.as_deref().map(str::trim).is_none_or(str::is_empty)
+    {
+        rule.kind
+    } else {
+        None
+    }
+}
+
 fn extract_simple_consumed_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
     let rule = parse_dynamic_collection_rule(rule_json)?;
     if rule.consumed == Some(true)
@@ -1283,6 +1388,57 @@ fn extract_simple_consumed_kind_rule(rule_json: Option<&str>) -> Option<EntryKin
         rule.kind
     } else {
         None
+    }
+}
+
+pub(super) fn push_entry_id_in_list(qb: &mut QueryBuilder<Sqlite>, ids: &[String]) {
+    if ids.len() <= 450 {
+        qb.push("e.id IN (");
+        let mut sep = qb.separated(", ");
+        for id in ids {
+            sep.push_bind(id.clone());
+        }
+        sep.push_unseparated(")");
+    } else {
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let json_array = serde_json::to_string(&refs).unwrap_or_else(|_| "[]".to_owned());
+        qb.push("e.id IN (SELECT value FROM json_each(").push_bind(json_array).push("))");
+    }
+}
+
+pub(super) fn append_list_status_filter_sql(
+    qb: &mut QueryBuilder<Sqlite>,
+    status: ListStatusFilter,
+    engaged_compared_ids: &[String],
+) {
+    match status {
+        ListStatusFilter::All => {}
+        ListStatusFilter::Consumed => {
+            qb.push(" AND ").push(crate::db::entries_core::IS_CONSUMED_ENTRY_SQL);
+        }
+        ListStatusFilter::Started => {
+            qb.push(" AND ").push(crate::db::entries_core::IS_STARTED_ONLY_ENTRY_SQL);
+        }
+        ListStatusFilter::Engaged => {
+            if engaged_compared_ids.is_empty() {
+                qb.push(" AND ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL);
+            } else {
+                qb.push(" AND (").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL).push(" OR ");
+                push_entry_id_in_list(qb, engaged_compared_ids);
+                qb.push(")");
+            }
+        }
+    }
+}
+
+pub(super) fn append_unengaged_filter_sql(
+    qb: &mut QueryBuilder<Sqlite>,
+    engaged_compared_ids: &[String],
+) {
+    qb.push(" AND NOT ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL);
+    if !engaged_compared_ids.is_empty() {
+        qb.push(" AND NOT ");
+        push_entry_id_in_list(qb, engaged_compared_ids);
     }
 }
 

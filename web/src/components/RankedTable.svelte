@@ -48,7 +48,13 @@
       {@const isTierBreak = rankedMode && idx > 0 && row.tier !== prevTier}
       {@const hasReader = readerItemIds.has(row.entry.id)}
       <tr class:tier-break={isTierBreak}>
-        <td class="rank-col">{row.rank}</td>
+        <td class="rank-col">
+          {#if row.is_unranked}
+            <span class="text-faint">—</span>
+          {:else}
+            {row.rank}
+          {/if}
+        </td>
         {#if rankedMode}
           <td class="tier-col">
             {#if row.tier}
@@ -99,7 +105,11 @@
         </td>
         {#if rankedMode}
           <td class="score">
-            <ScoreMark score={row.score} barPct={row.bar_pct} tier={row.tier} />
+            {#if row.is_unranked}
+              <span class="text-faint">—</span>
+            {:else}
+              <ScoreMark score={row.score} barPct={row.bar_pct} tier={row.tier} />
+            {/if}
           </td>
         {/if}
         {#if showRemove}

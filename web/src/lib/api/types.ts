@@ -259,6 +259,7 @@ export interface RankedEntryRow {
   tier: 'S' | 'A' | 'B' | 'C' | 'D' | null;
   bar_pct: number;
   added_at?: string | null;
+  is_unranked?: boolean;
 }
 
 export interface RankedCollectionView {
@@ -277,10 +278,12 @@ export interface EntryDetailView {
   has_consumed_log: boolean;
 }
 
+export type ListStatusFilter = 'engaged' | 'consumed' | 'started' | 'all';
+
 export interface EntryListAppearance {
   slug: string;
   title: string;
-  rank: number;
+  rank: number | null;
   total: number;
   tier: 'S' | 'A' | 'B' | 'C' | 'D' | null;
 }
@@ -542,8 +545,11 @@ export interface ListsOverviewPayload {
 export interface ListDetailPayload {
   view: RankedCollectionView;
   is_dynamic: boolean;
+  status_filter: ListStatusFilter;
+  default_status_filter: ListStatusFilter;
   total_matching: number;
   full_total: number;
+  all_total: number;
   full_tier_counts: [number, number, number, number, number];
   kind_counts: Array<[EntryKind, number]>;
   page_num: number;

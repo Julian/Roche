@@ -16,6 +16,60 @@ internal const val CONSUMED_LOG_EXISTS_EXPR =
     "EXISTS (SELECT 1 FROM consumption_log cl " +
         "WHERE cl.entryId = e.id AND cl.status = 'consumed')"
 
+private const val ACTIVE_STARTED_PREDICATE_ON_CL_E =
+    "(cl_e.status = 'consumed' OR (cl_e.status = 'started' AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_ab " +
+        "WHERE cl_ab.entryId = cl_e.entryId AND cl_ab.status = 'abandoned' " +
+        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_e.ts))))"
+
+private const val ACTIVE_STARTED_PREDICATE_ON_CL_TR =
+    "(cl_tr.status = 'consumed' OR (cl_tr.status = 'started' AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_tab " +
+        "WHERE cl_tab.entryId = cl_tr.entryId AND cl_tab.status = 'abandoned' " +
+        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_tab.ts) >= " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_tr.ts))))"
+
+internal const val ALBUM_ENGAGED_TRACK_EXISTS_EXPR =
+    "(e.kind = 'album' AND EXISTS (" +
+        "SELECT 1 FROM collection_entries ce_tr " +
+        "INNER JOIN entries e_tr ON e_tr.id = ce_tr.entryId " +
+        "INNER JOIN consumption_log cl_tr ON cl_tr.entryId = e_tr.id " +
+        "WHERE ce_tr.collectionId = e.id " +
+        "AND e_tr.kind = 'song' " +
+        "AND COALESCE(e_tr.mergedIntoId, '') = '' " +
+        "AND $ACTIVE_STARTED_PREDICATE_ON_CL_TR" +
+        "))"
+
+internal const val ENGAGED_ENTRY_EXISTS_EXPR =
+    "(EXISTS (SELECT 1 FROM consumption_log cl_e " +
+        "WHERE cl_e.entryId = e.id AND $ACTIVE_STARTED_PREDICATE_ON_CL_E) " +
+        "OR $ALBUM_ENGAGED_TRACK_EXISTS_EXPR)"
+
+internal const val STARTED_ONLY_ENTRY_EXISTS_EXPR =
+    "(NOT $CONSUMED_LOG_EXISTS_EXPR AND (" +
+        "EXISTS (SELECT 1 FROM consumption_log cl_s " +
+        "WHERE cl_s.entryId = e.id AND cl_s.status = 'started' AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_ab " +
+        "WHERE cl_ab.entryId = cl_s.entryId AND cl_ab.status = 'abandoned' " +
+        "AND strftime('%Y-%m-%dT%H:%M:%fZ', cl_ab.ts) >= " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', cl_s.ts))) " +
+        "OR $ALBUM_ENGAGED_TRACK_EXISTS_EXPR))"
+
+internal const val ENGAGED_OR_COMPARED_EXPR =
+    "($ENGAGED_ENTRY_EXISTS_EXPR OR " +
+        "(:comparedJson IS NOT NULL AND e.id IN (SELECT value FROM json_each(:comparedJson))))"
+
+internal const val LIST_STATUS_FILTER_PREDICATE =
+    "(:statusMode = 'all' " +
+        "OR (:statusMode = 'engaged' AND $ENGAGED_OR_COMPARED_EXPR) " +
+        "OR (:statusMode = 'consumed' AND $CONSUMED_LOG_EXISTS_EXPR) " +
+        "OR (:statusMode = 'started' AND $STARTED_ONLY_ENTRY_EXISTS_EXPR))"
+
+internal const val UNENGAGED_ENTRY_PREDICATE =
+    "(NOT $ENGAGED_ENTRY_EXISTS_EXPR AND " +
+        "(:comparedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:comparedJson))))"
+
 internal const val CATALOG_SEARCH_KINDS_IN =
     "('album', 'artist', 'movie', 'tv', 'book', 'game', 'song')"
 

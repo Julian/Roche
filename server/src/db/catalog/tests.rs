@@ -109,8 +109,9 @@ async fn test_upfront_dedup_edition_merging_artist_synthesis_and_song_vs_album_r
     assert_eq!(sinatra_remaster.id, sinatra_orig.id);
     assert_eq!(sinatra_remaster.title, "In The Wee Small Hours");
 
-    // 2. Consuming a single `song` on an unheard album engages `artist` ("Duke Ellington")
-    //    but NEVER marks the parent `album` ("Ellington at Newport") consumed!
+    // 2. Consuming a single `song` on an unheard album engages `artist` ("Duke Ellington"),
+    //    implies the parent `album` ("Ellington at Newport") is started, and NEVER marks the
+    //    parent album as consumed!
     let track = catalog
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
@@ -130,10 +131,28 @@ async fn test_upfront_dedup_edition_merging_artist_synthesis_and_song_vs_album_r
         artists_ranked.rows.iter().any(|r| r.entry.title == "Duke Ellington"),
         "Consuming a song must engage its synthesized Artist entry"
     );
-    let albums_ranked = catalog_svc.get_ranked_collection("albums", false).await.unwrap();
+    let albums_consumed = catalog_svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &crate::service::RankedCollectionFilter {
+                status: Some(roche_core::domain::ListStatusFilter::Consumed),
+                ..Default::default()
+            },
+            0,
+            50,
+            false,
+        )
+        .await
+        .unwrap();
     assert!(
-        albums_ranked.rows.is_empty(),
+        albums_consumed.view.rows.is_empty(),
         "Consuming a single song must NEVER mark its parent album as consumed"
+    );
+    let albums_default = catalog_svc.get_ranked_collection("albums", false).await.unwrap();
+    assert!(
+        albums_default.rows.iter().any(|r| r.entry.id == newport.id),
+        "Consuming a track must imply its parent album is started in the default Albums list"
     );
     let gen_state = catalog.get_collection_generator(&pool.id).await.unwrap();
     assert_eq!(gen_state.consumed_count, 0);
@@ -1081,9 +1100,11 @@ async fn test_export_catalog_snapshot_includes_full_graph_and_excludes_merged() 
     );
 
     let exported_list = snap.collections.iter().find(|c| c.id == list.id).unwrap();
+    let live_list = catalog.get_collection_summary(&list.id).await.unwrap();
     assert_eq!(exported_list.color, Some(crate::db::HexColor::parse("#3b82f6").unwrap()));
     assert!(exported_list.has_generator);
-    assert_eq!(exported_list.member_count, 1);
+    assert_eq!(exported_list.member_count, live_list.member_count);
+    assert_eq!(exported_list.member_count, 2);
     assert_eq!(exported_list.comparison_count, 1);
 
     assert!(snap.collection_entries.iter().any(|ce| {
@@ -2107,7 +2128,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
     assert!(page_meta.present_member_ids.contains(&nolan.id));
     assert!(!page_meta.present_member_ids.contains(&piaf.id));
     let slice = catalog
-        .load_collection_zero_band_slice("dyn-nolan", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-nolan",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![nolan.id.as_str()]);
@@ -2118,7 +2149,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-bjork", "bjork-works", r#"{"creator":"björk"}"#).await;
     let bjork_slice = catalog
-        .load_collection_zero_band_slice("dyn-bjork", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-bjork",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2128,7 +2169,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-alvaro", "alvaro-works", r#"{"creator":"álvaro garcía"}"#).await;
     let alvaro_slice = catalog
-        .load_collection_zero_band_slice("dyn-alvaro", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-alvaro",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2138,7 +2189,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-tolstoy", "tolstoy-works", r#"{"creator":"толстой"}"#).await;
     let tolstoy_slice = catalog
-        .load_collection_zero_band_slice("dyn-tolstoy", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-tolstoy",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2148,7 +2209,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-plato", "plato-works", r#"{"creator":"πλάτων"}"#).await;
     let plato_slice = catalog
-        .load_collection_zero_band_slice("dyn-plato", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-plato",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2158,7 +2229,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-glob-meta", "glob-meta-works", r#"{"creator":"édith*?[1]"}"#).await;
     let glob_slice = catalog
-        .load_collection_zero_band_slice("dyn-glob-meta", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-glob-meta",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2190,7 +2271,17 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
 
     seed_dyn(&db, "dyn-pct", "percent-works", r#"{"creator":"100% Pure_"}"#).await;
     let pct_slice = catalog
-        .load_collection_zero_band_slice("dyn-pct", false, None, None, &HashSet::new(), 10, 0)
+        .load_collection_zero_band_slice(
+            "dyn-pct",
+            false,
+            roche_core::domain::ListStatusFilter::All,
+            &[],
+            None,
+            None,
+            &HashSet::new(),
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(

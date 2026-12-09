@@ -520,7 +520,9 @@ internal fun HeroCompactRankBadge(
 ) {
     if (appearance == null) return
     val colors = LocalRocheColors.current
-    val canRank = appearance.totalCount >= 2
+    val canRank =
+        if (appearance.rank != null) appearance.totalCount >= 2 else appearance.totalCount >= 1
+    if (appearance.rank == null && !canRank) return
     val clickMod =
         if (canRank) {
             Modifier.minimumInteractiveComponentSize()
@@ -543,8 +545,9 @@ internal fun HeroCompactRankBadge(
             TierBadgePill(tier = appearance.tier)
         }
         Text(
-            text = "#${appearance.rank}",
-            color = colors.textSecondary,
+            text = appearance.rank?.let { "#$it" } ?: "Rank",
+            color =
+                if (appearance.rank == null && canRank) colors.accentBlue else colors.textSecondary,
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
         )
@@ -650,7 +653,7 @@ private fun CatalogListLinkButton(
                 }
             }
             Text(
-                text = "#${appearance.rank}",
+                text = appearance.rank?.let { "#$it" } ?: "Unranked",
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
@@ -858,7 +861,10 @@ internal fun startFocusedRank(
     entryId: String,
     onAction: (MainAction) -> Unit,
 ) {
-    if (appearance == null || appearance.totalCount < 2) return
+    if (appearance == null) return
+    val canRank =
+        if (appearance.rank != null) appearance.totalCount >= 2 else appearance.totalCount >= 1
+    if (!canRank) return
     onAction(MainAction.StartRankingSession(appearance.collectionId, entryId))
 }
 

@@ -154,12 +154,12 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
     let scifi_row = scifi_view.rows.iter().find(|r| r.entry.id == stalker.id).unwrap();
 
     assert_eq!(appearances[0].slug, "movies");
-    assert_eq!(appearances[0].rank, movies_row.rank);
+    assert_eq!(appearances[0].rank, Some(movies_row.rank));
     assert_eq!(appearances[0].total, movies_view.rows.len());
     assert_eq!(appearances[0].tier, movies_row.tier);
 
     assert_eq!(appearances[1].slug, "sci_fi");
-    assert_eq!(appearances[1].rank, scifi_row.rank);
+    assert_eq!(appearances[1].rank, Some(scifi_row.rank));
     assert_eq!(appearances[1].total, scifi_view.rows.len());
     assert_eq!(appearances[1].tier, scifi_row.tier);
 }
@@ -196,7 +196,7 @@ async fn test_ep_score_cache_reuses_and_invalidates_and_filtered_collection_coun
         .get_ranked_collection_page(
             "movies",
             false,
-            &RankedCollectionFilter { tier: Some('S'), kind: None, query: None },
+            &RankedCollectionFilter { status: None, tier: Some('S'), kind: None, query: None },
             1,
             50,
             true,
@@ -354,7 +354,12 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
         .get_ranked_collection_page(
             "starred",
             false,
-            &RankedCollectionFilter { tier: None, kind: Some(EntryKind::Book), query: None },
+            &RankedCollectionFilter {
+                status: None,
+                tier: None,
+                kind: Some(EntryKind::Book),
+                query: None,
+            },
             1,
             50,
             true,
@@ -529,6 +534,7 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and_unclamped_page() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -565,7 +571,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
         .get_ranked_collection_page(
             "books",
             false,
-            &RankedCollectionFilter { tier: None, kind: None, query: Some("[") },
+            &RankedCollectionFilter { status: None, tier: None, kind: None, query: Some("[") },
             1,
             50,
             true,
@@ -579,7 +585,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
         .get_ranked_collection_page(
             "books",
             false,
-            &RankedCollectionFilter { tier: None, kind: None, query: Some("\"") },
+            &RankedCollectionFilter { status: None, tier: None, kind: None, query: Some("\"") },
             1,
             50,
             true,
@@ -593,7 +599,12 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
         .get_ranked_collection_page(
             "books",
             false,
-            &RankedCollectionFilter { tier: None, kind: None, query: Some("herbert") },
+            &RankedCollectionFilter {
+                status: None,
+                tier: None,
+                kind: None,
+                query: Some("herbert"),
+            },
             1,
             50,
             true,
@@ -626,12 +637,30 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
     large_exclude.insert(ids[4].clone());
     let repo = db.catalog();
     let cnt = repo
-        .count_collection_zero_band_filtered("books", false, None, None, &large_exclude)
+        .count_collection_zero_band_filtered(
+            "books",
+            false,
+            crate::domain::ListStatusFilter::Engaged,
+            &[],
+            None,
+            None,
+            &large_exclude,
+        )
         .await
         .unwrap();
     assert_eq!(cnt, 3);
     let slice = repo
-        .load_collection_zero_band_slice("books", false, None, None, &large_exclude, 10, 0)
+        .load_collection_zero_band_slice(
+            "books",
+            false,
+            crate::domain::ListStatusFilter::Engaged,
+            &[],
+            None,
+            None,
+            &large_exclude,
+            10,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(slice.len(), 3);
@@ -1864,4 +1893,478 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
     assert!(!hydrated.contains_key(&e_dup.id), "merged tombstone must not be hydrated");
     assert!(!hydrated.contains_key(&e_unstarred.id), "non-member must not be hydrated");
     assert!(added.contains_key(&e_keep.id));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_started_from_tracks()
+{
+    use crate::domain::ListStatusFilter;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let finished = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Kind of Blue".to_owned(),
+            creators: vec!["Miles Davis".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let started_direct = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "In Rainbows".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let started_via_track = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Kid A".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let unstarted = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Amnesiac".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let track = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Everything In Its Right Place".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            parent_collection_id: Some(started_via_track.id.clone()),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    svc.log_consumption(&finished.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.log_consumption(&started_direct.id, ConsumptionStatus::Started, None, None).await.unwrap();
+    // Playing/finishing a track implies its parent album is started (without marking the album finished).
+    svc.log_consumption(&track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.append_comparison(
+        None,
+        &[vec![finished.id.clone()], vec![started_direct.id.clone()]],
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 1. Default status filter on `albums` is Engaged (finished + started + implied-started = 3 of 4).
+    let engaged_page = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(engaged_page.default_status_filter, ListStatusFilter::Engaged);
+    assert_eq!(engaged_page.status_filter, ListStatusFilter::Engaged);
+    assert_eq!(engaged_page.full_total, 3);
+    assert_eq!(engaged_page.all_total, 4);
+    assert_eq!(engaged_page.total_matching, 3);
+    let engaged_ids: HashSet<&str> =
+        engaged_page.view.rows.iter().map(|r| r.entry.id.as_str()).collect();
+    assert!(engaged_ids.contains(finished.id.as_str()));
+    assert!(engaged_ids.contains(started_direct.id.as_str()));
+    assert!(engaged_ids.contains(started_via_track.id.as_str()));
+    assert!(!engaged_ids.contains(unstarted.id.as_str()));
+
+    // 2. Consumed filter shows only directly finished album.
+    let consumed_page = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Consumed),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(consumed_page.total_matching, 1);
+    assert_eq!(consumed_page.view.rows[0].entry.id, finished.id);
+
+    // 3. Started filter shows both directly-started and track-implied-started albums, excluding finished.
+    let started_page = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Started),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started_page.total_matching, 2);
+    let started_ids: HashSet<&str> =
+        started_page.view.rows.iter().map(|r| r.entry.id.as_str()).collect();
+    assert!(started_ids.contains(started_direct.id.as_str()));
+    assert!(started_ids.contains(started_via_track.id.as_str()));
+
+    // 4. All filter includes the unstarted album after the ranked pool with `tier: None`.
+    let all_page = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter { status: Some(ListStatusFilter::All), ..Default::default() },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_page.total_matching, 4);
+    assert_eq!(all_page.full_total, 3);
+    let unstarted_row = all_page.view.rows.iter().find(|r| r.entry.id == unstarted.id).unwrap();
+    assert_eq!(unstarted_row.rank, 4);
+    assert_eq!(unstarted_row.tier, None);
+    assert!(unstarted_row.is_unranked);
+
+    // 5. Unstarted album STILL appears in `load_entry_ranked_appearances` with `rank: None`
+    //    and can be focus-ranked via `prepare_rank_session` and `select_next_cluster`.
+    let unstarted_detail = svc.get_entry_detail(&unstarted.id).await.unwrap().unwrap();
+    let apps = svc.load_entry_ranked_appearances(&unstarted_detail).await;
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].slug, "albums");
+    assert_eq!(apps[0].rank, None);
+    assert_eq!(apps[0].total, 3);
+
+    let session = svc
+        .prepare_rank_session(
+            "albums",
+            false,
+            Some(&unstarted.id),
+            false,
+            false,
+            3,
+            0,
+            0,
+            3,
+            &HashSet::new(),
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!(!session.focus_missing);
+    assert!(session.cluster.entries.iter().any(|e| e.id == unstarted.id));
+
+    let (_col, cluster_entries, _scores) = svc
+        .select_next_cluster(
+            "albums",
+            false,
+            &ClusterSelectFilter {
+                focus_ids: vec![unstarted.id.clone()],
+                max_k: 3,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(cluster_entries.iter().any(|e| e.id == unstarted.id));
+
+    // 6. Once compared, the unstarted album joins the Engaged ranking pool with a real rank & tier.
+    svc.append_comparison(None, &[vec![unstarted.id.clone()], vec![finished.id.clone()]], None)
+        .await
+        .unwrap();
+    let after_rank = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_rank.full_total, 4);
+    assert_eq!(after_rank.view.rows[0].entry.id, unstarted.id);
+    assert_eq!(after_rank.view.rows[0].tier, Some('S'));
+    assert!(!after_rank.view.rows[0].is_unranked);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
+    use chrono::TimeZone;
+    use roche_core::domain::ListStatusFilter;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let a_win = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Alpha Winner".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_zero = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Beta Zero".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_lose = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Gamma Loser".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_unstarted = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Delta Unstarted".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_abandoned = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Epsilon Abandoned".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_merged_track_host = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Zeta Merged Track Host".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    // `a_win` has BOTH a consumed child track AND its own consumed log -> Finished, NOT Started.
+    let win_track = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Win Track".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            parent_collection_id: Some(a_win.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.log_consumption(&win_track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.log_consumption(&a_win.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    // `a_zero` is started via a `started` child song.
+    let zero_track = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Zero Track".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            parent_collection_id: Some(a_zero.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.log_consumption(&zero_track.id, ConsumptionStatus::Started, None, None).await.unwrap();
+
+    // `a_lose` is consumed.
+    svc.log_consumption(&a_lose.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    // `a_abandoned` was started then later abandoned -> NOT in Engaged or Started.
+    let t1 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let t2 = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    svc.log_consumption(&a_abandoned.id, ConsumptionStatus::Started, None, Some(t1)).await.unwrap();
+    svc.log_consumption(&a_abandoned.id, ConsumptionStatus::Abandoned, None, Some(t2))
+        .await
+        .unwrap();
+
+    // `a_merged_track_host` has a child track tombstoned via `merged_into_id` -> NOT implied started.
+    let merged_track = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Merged Dup Track".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            parent_collection_id: Some(a_merged_track_host.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.log_consumption(&merged_track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&win_track.id)
+        .bind(&merged_track.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Compare `a_win > a_lose` so `a_win` is Band 1 (above), `a_zero` is Band 2 (zero), `a_lose` is Band 3 (below).
+    svc.append_comparison(None, &[vec![a_win.id.clone()], vec![a_lose.id.clone()]], None)
+        .await
+        .unwrap();
+
+    // Multi-page 4-band pagination (`limit = 1`) under `status=all` must step cleanly across all 6 albums.
+    let mut seen_ids = Vec::new();
+    let mut unranked_flags = Vec::new();
+    for page in 1..=6 {
+        let p = svc
+            .get_ranked_collection_page(
+                "albums",
+                false,
+                &RankedCollectionFilter {
+                    status: Some(ListStatusFilter::All),
+                    ..Default::default()
+                },
+                page,
+                1,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(p.total_matching, 6);
+        assert_eq!(p.full_total, 3);
+        assert_eq!(p.all_total, 6);
+        assert_eq!(p.view.rows.len(), 1);
+        seen_ids.push(p.view.rows[0].entry.id.clone());
+        unranked_flags.push(p.view.rows[0].is_unranked);
+    }
+    assert_eq!(&seen_ids[0..3], &[a_win.id.clone(), a_zero.id.clone(), a_lose.id.clone()]);
+    assert_eq!(&unranked_flags[0..3], &[false, false, false]);
+    assert_eq!(&unranked_flags[3..6], &[true, true, true]);
+    assert!(seen_ids[3..6].contains(&a_unstarted.id));
+    assert!(seen_ids[3..6].contains(&a_abandoned.id));
+    assert!(seen_ids[3..6].contains(&a_merged_track_host.id));
+
+    // `Started` filter must include ONLY `a_zero` (excluding `a_win` which is also consumed,
+    // `a_abandoned`, and `a_merged_track_host`), and status-scoped `full_tier_counts` sums to 1.
+    let started_only = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Started),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started_only.total_matching, 1);
+    assert_eq!(started_only.view.rows[0].entry.id, a_zero.id);
+    assert_eq!(started_only.full_tier_counts.iter().sum::<usize>(), 1);
+
+    // `status=all` + `tier=S` excludes Band 4 unengaged rows.
+    let all_tier_s = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::All),
+                tier: Some('S'),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_tier_s.total_matching, 1);
+    assert_eq!(all_tier_s.view.rows[0].entry.id, a_win.id);
+
+    // Mixed-kind generator list: switching to `status=all` exposes unengaged kinds in `kind_counts`,
+    // and export snapshot `member_count` matches live Engaged pool count.
+    let gen_col = svc
+        .create_manual_collection(
+            "Mixed Draw",
+            Some("mixed-draw"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let book = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Unstarted Book".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry(&gen_col.id, &a_win.id, None).await.unwrap();
+    db.catalog().add_collection_entry(&gen_col.id, &book.id, None).await.unwrap();
+    db.catalog().set_collection_generator_enabled(&gen_col.id, true).await.unwrap();
+
+    let gen_engaged = svc
+        .get_ranked_collection_page(
+            "mixed-draw",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(gen_engaged.full_total, 1);
+    assert_eq!(gen_engaged.all_total, 2);
+    assert_eq!(gen_engaged.kind_counts, vec![(EntryKind::Album, 1)]);
+
+    let gen_all = svc
+        .get_ranked_collection_page(
+            "mixed-draw",
+            false,
+            &RankedCollectionFilter { status: Some(ListStatusFilter::All), ..Default::default() },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(gen_all.total_matching, 2);
+    assert_eq!(gen_all.kind_counts.len(), 2);
+
+    let snapshot = db.catalog().export_catalog_snapshot().await.unwrap();
+    let exported_albums =
+        snapshot.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    let exported_gen = snapshot.collections.iter().find(|c| c.id == gen_col.id).unwrap();
+    assert_eq!(exported_albums.member_count, 3);
+    assert_eq!(exported_gen.member_count, 1);
 }

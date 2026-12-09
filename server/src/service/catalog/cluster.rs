@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     db::{CatalogEntry, CatalogRepo, CollectionSummary},
+    domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
         MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
         rescale_to_quantiles_with_uncompared, select_cluster_prioritized_refs, tier_label,
@@ -78,6 +79,14 @@ impl CatalogService<'_> {
     {
         let mut inputs = self.repo.load_collection_rankable_ids(slug_or_id, want).await?;
         let is_priority = inputs.is_priority_scope;
+        let focus_clean = focus_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(fid) = focus_clean
+            && !inputs.member_ids.iter().any(|id| id == fid)
+            && self.repo.is_entry_in_full_collection(slug_or_id, want, fid).await?
+        {
+            inputs.member_ids.push(fid.to_owned());
+            inputs.collection.member_count = inputs.member_ids.len();
+        }
         let total_rows = inputs.member_ids.len();
         let member_set: HashSet<&str> = inputs.member_ids.iter().map(String::as_str).collect();
 
@@ -87,7 +96,6 @@ impl CatalogService<'_> {
             count_relevant_comparisons_with_set(&member_set, &scope.orderings);
         inputs.collection.comparison_count = relevant_comparison_count;
 
-        let focus_clean = focus_id.map(str::trim).filter(|s| !s.is_empty());
         let focus_in_col = focus_clean.is_some_and(|fid| member_set.contains(fid));
         let initial_focus_missing = focus_clean.is_some() && !focus_in_col;
         let need_cluster_if_focus_ok = !(done
@@ -115,10 +123,22 @@ impl CatalogService<'_> {
             if focus_in_col {
                 let manual_col_id =
                     (!inputs.collection.is_dynamic()).then_some(inputs.collection.id.as_str());
+                let default_status = default_list_status_filter(
+                    inputs.collection.role,
+                    inputs.collection.rule_json.as_deref(),
+                    inputs.collection.has_generator,
+                );
+                let engaged_ids: &[String] = if default_status == ListStatusFilter::Engaged {
+                    &scope.compared_ids
+                } else {
+                    &[]
+                };
                 let row = self
                     .compute_focus_ranked_row(
                         slug_or_id,
                         want,
+                        default_status,
+                        engaged_ids,
                         manual_col_id,
                         fid,
                         is_priority,
@@ -197,6 +217,8 @@ impl CatalogService<'_> {
         &self,
         slug_or_id: &str,
         want: bool,
+        default_status: ListStatusFilter,
+        engaged_compared_ids: &[String],
         manual_col_id: Option<&str>,
         focus_id: &str,
         is_priority: bool,
@@ -267,6 +289,8 @@ impl CatalogService<'_> {
                 .count_collection_entries_alpha_before(
                     slug_or_id,
                     want,
+                    default_status,
+                    engaged_compared_ids,
                     &target_ascii_lower,
                     focus_id,
                 )
@@ -284,7 +308,15 @@ impl CatalogService<'_> {
                 .clamp(1, total_rows.max(1))
         };
 
-        Ok(Some(RankedEntryRow { rank, entry: focus_entry, score, tier, bar_pct, added_at }))
+        Ok(Some(RankedEntryRow {
+            rank,
+            entry: focus_entry,
+            score,
+            tier,
+            bar_pct,
+            added_at,
+            is_unranked: false,
+        }))
     }
 
     async fn materialize_prioritized_cluster(
@@ -375,6 +407,7 @@ impl CatalogService<'_> {
         .await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn select_next_cluster_with_retries<F>(
         &self,
         slug_or_id: &str,
@@ -386,6 +419,7 @@ impl CatalogService<'_> {
     where
         F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
     {
+        let seed_pool = self.resolve_cluster_seed_pool(filter).await?;
         let has_creator_filter =
             filter.by_creator.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
         if has_creator_filter {
@@ -399,6 +433,32 @@ impl CatalogService<'_> {
             inputs.collection.comparison_count =
                 count_relevant_comparisons_with_set(&all_member_set, &scope.orderings);
 
+            if !filter.focus_ids.is_empty()
+                && let Some(ref focus_ids) = seed_pool
+            {
+                let mut seen_missing = HashSet::new();
+                let mut missing_focus = Vec::new();
+                for fid in focus_ids {
+                    if !all_member_set.contains(fid.as_str())
+                        && seen_missing.insert(fid.as_str())
+                        && self
+                            .repo
+                            .is_entry_in_full_collection(&inputs.collection.id, is_priority, fid)
+                            .await?
+                    {
+                        missing_focus.push(fid.clone());
+                    }
+                }
+                if !missing_focus.is_empty() {
+                    let mut hydrated = self.repo.load_entries_by_ids(&missing_focus).await?;
+                    for fid in missing_focus {
+                        if let Some(entry) = hydrated.remove(&fid) {
+                            inputs.members.push(entry);
+                        }
+                    }
+                }
+            }
+
             let members = self.filter_cluster_members(inputs.members, filter).await?;
             let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
             let filtered_set: HashSet<&str> = filtered_ids.iter().map(String::as_str).collect();
@@ -409,7 +469,6 @@ impl CatalogService<'_> {
                 .cloned()
                 .collect();
             let scope_scores = self.infer_scores_for_targets(&scope, &compared_in_filtered).await?;
-            let seed_pool = self.resolve_cluster_seed_pool(filter).await?;
             let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
             let by_id: HashMap<String, CatalogEntry> =
                 members.into_iter().map(|e| (e.id.clone(), e)).collect();
@@ -447,6 +506,22 @@ impl CatalogService<'_> {
             count_relevant_comparisons_with_set(&all_member_set, &scope.orderings);
 
         let mut member_ids = inputs.member_ids;
+        if !filter.focus_ids.is_empty()
+            && let Some(ref focus_ids) = seed_pool
+        {
+            let mut existing: HashSet<String> = member_ids.iter().cloned().collect();
+            for fid in focus_ids {
+                if !existing.contains(fid)
+                    && self
+                        .repo
+                        .is_entry_in_full_collection(&inputs.collection.id, is_priority, fid)
+                        .await?
+                    && existing.insert(fid.clone())
+                {
+                    member_ids.push(fid.clone());
+                }
+            }
+        }
         if let Some(raw_parent_id) =
             filter.from_parent_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
@@ -462,7 +537,6 @@ impl CatalogService<'_> {
             .collect();
         let scope_scores = self.infer_scores_for_targets(&scope, &compared_in_filtered).await?;
 
-        let seed_pool = self.resolve_cluster_seed_pool(filter).await?;
         let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
         let mut acceptor = LazyHydrateClusterAcceptor {
             repo: self.repo,
