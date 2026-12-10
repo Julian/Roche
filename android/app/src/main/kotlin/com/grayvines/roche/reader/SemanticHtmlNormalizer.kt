@@ -516,12 +516,14 @@ internal fun sanitizeRocheHtml(
     val workingDoc = Jsoup.parseBodyFragment(rawHtml, cleanBase)
     workingDoc.outputSettings().prettyPrint(false)
     val body = workingDoc.body()
+    rewriteVideoEmbeds(body, cleanBase)
     body.select(DANGEROUS_PRE_STRIP_QUERY).remove()
     liftSemanticStylesAndClasses(body, cssClassRules)
     val cleaned = Jsoup.clean(body.html(), cleanBase, ROCHE_HTML_SAFELIST).trim()
     val needsIdPass = "id=" in cleaned || "ID=" in cleaned
     val needsMathPass = containsMathMlAttrTag(cleaned)
-    if (!needsIdPass && !needsMathPass) return cleaned
+    val needsFigureClassPass = "class=" in cleaned || "CLASS=" in cleaned
+    if (!needsIdPass && !needsMathPass && !needsFigureClassPass) return cleaned
     val postDoc = Jsoup.parseBodyFragment(cleaned, cleanBase)
     postDoc.outputSettings().prettyPrint(false)
     if (needsIdPass) {
@@ -537,7 +539,27 @@ internal fun sanitizeRocheHtml(
     if (needsMathPass) {
         sanitizeMathMlAttributes(postDoc.body())
     }
+    if (needsFigureClassPass) {
+        sanitizeFigureClasses(postDoc.body())
+    }
     return postDoc.body().html().trim()
+}
+
+private fun sanitizeFigureClasses(root: Element) {
+    for (figure in root.select("figure[class]")) {
+        val kept =
+            figure
+                .attr(ATTR_CLASS)
+                .split(WHITESPACE_SPLIT_REGEX)
+                .map { it.lowercase(Locale.US) }
+                .filter { it in ALLOWED_FIGURE_CLASSES }
+                .distinct()
+        if (kept.isEmpty()) {
+            figure.removeAttr(ATTR_CLASS)
+        } else {
+            figure.attr(ATTR_CLASS, kept.joinToString(" "))
+        }
+    }
 }
 
 internal fun selectArticleContainer(doc: Document): Element {
@@ -552,15 +574,73 @@ internal fun selectArticleContainer(doc: Document): Element {
             }
         }
     }
+    rewriteVideoEmbeds(doc.body(), doc.baseUri())
     return pickRichestElement(doc.select(EXPLICIT_ARTICLE_BODY_QUERY))
         ?: pickRichestElement(doc.select(TAG_ARTICLE))
-        ?: doc.selectFirst("main")
-        ?: doc.selectFirst("[role=main]")
-        ?: doc.body()
+        ?: pickRichestElement(doc.select("main, [role=main]"))
+        ?: selectFallbackArticleContainer(doc)
+}
+
+private fun selectFallbackArticleContainer(doc: Document): Element {
+    val body = doc.body()
+    val rootScore = containerContentScore(body)
+    val genericWrapper =
+        pickRichestElement(
+                doc.select(GENERIC_CONTENT_CONTAINER_QUERY).filter {
+                    it.normalName() in CONTAINER_ELEMENT_TAGS
+                }
+            )
+            ?.takeIf { containerContentScore(it) * FALLBACK_MIN_SHARE_DENOM >= rootScore }
+    val semanticPost =
+        pickRichestElement(
+            doc.select(SEMANTIC_POST_CONTAINER_QUERY).filter {
+                it.normalName() in CONTAINER_ELEMENT_TAGS
+            }
+        )
+    return when {
+        genericWrapper != null ->
+            selectFromGenericWrapper(genericWrapper, semanticPost, rootScore) ?: body
+        semanticPost != null &&
+            containerContentScore(semanticPost) * FALLBACK_MIN_SHARE_DENOM >= rootScore ->
+            semanticPost
+        else -> body
+    }
+}
+
+private fun selectFromGenericWrapper(
+    wrapper: Element,
+    semanticPost: Element?,
+    rootScore: Int,
+): Element? {
+    val wrapperScore = containerContentScore(wrapper)
+    val innerPost =
+        pickRichestElement(
+            wrapper.select(SEMANTIC_POST_CONTAINER_QUERY).filter {
+                it.normalName() in CONTAINER_ELEMENT_TAGS
+            }
+        )
+    return when {
+        innerPost != null &&
+            containerContentScore(innerPost) * WRAPPER_INNER_SHARE_DENOM >= wrapperScore ->
+            innerPost
+        semanticPost != null &&
+            containerContentScore(semanticPost) * POST_OVER_WRAPPER_DENOM >= wrapperScore ->
+            semanticPost
+        wrapperScore * WRAPPER_INNER_SHARE_DENOM >= rootScore -> wrapper
+        else -> null
+    }
 }
 
 private fun pickRichestElement(candidates: List<Element>): Element? =
-    candidates.maxByOrNull { it.text().length }?.takeIf { it.text().isNotBlank() }
+    candidates.maxByOrNull(::containerContentScore)?.takeIf { containerContentScore(it) > 0 }
+
+private fun containerContentScore(element: Element): Int {
+    val textScore = element.text().trim().length
+    val imgBonus = element.select("img").size * IMG_CONTAINER_SCORE_BONUS
+    val videoBonus =
+        element.select("figure.$VIDEO_EMBED_FIGURE_CLASS").size * VIDEO_CONTAINER_SCORE_BONUS
+    return textScore + imgBonus + videoBonus
+}
 
 private fun buildRocheHtmlSafelist(): Safelist =
     addSafeMathMl(
@@ -573,22 +653,23 @@ private fun buildRocheHtmlSafelist(): Safelist =
                 "details",
                 TAG_DFN,
                 TAG_FIGCAPTION,
-                "figure",
+                TAG_FIGURE,
                 TAG_FOOTER,
                 TAG_HEADER,
                 "hr",
                 TAG_INS,
                 "kbd",
-                "main",
+                TAG_MAIN,
                 "mark",
                 TAG_S,
                 "samp",
-                "section",
+                TAG_SECTION,
                 "summary",
                 "time",
                 "var",
             )
             .addAttributes(":all", "id")
+            .addAttributes(TAG_FIGURE, ATTR_CLASS)
             .addAttributes("ol", "start")
             .addAttributes("abbr", "title")
             .addAttributes("td", "colspan", "rowspan")
@@ -617,12 +698,15 @@ private const val TAG_DEL = "del"
 private const val TAG_DFN = "dfn"
 private const val TAG_EM = "em"
 private const val TAG_FIGCAPTION = "figcaption"
+private const val TAG_FIGURE = "figure"
 private const val TAG_FOOTER = "footer"
 private const val TAG_HEADER = "header"
 private const val TAG_INS = "ins"
+private const val TAG_MAIN = "main"
 private const val TAG_MATH = "math"
 private const val TAG_PRE = "pre"
 private const val TAG_S = "s"
+private const val TAG_SECTION = "section"
 private const val TAG_SMALL = "small"
 private const val TAG_STRIKE = "strike"
 private const val TAG_STRONG = "strong"
@@ -647,24 +731,51 @@ private val CSS_COMMENT_REGEX = Regex("""/\*[\s\S]*?\*/""")
 private val CSS_COMBINATOR_SPLIT_REGEX = Regex("""[\s>+~]+""")
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
 
+private const val IMG_CONTAINER_SCORE_BONUS = 40
+private const val VIDEO_CONTAINER_SCORE_BONUS = 80
+private const val FALLBACK_MIN_SHARE_DENOM = 5
+private const val WRAPPER_INNER_SHARE_DENOM = 3
+private const val POST_OVER_WRAPPER_DENOM = 2
+private val CONTAINER_ELEMENT_TAGS = setOf("div", TAG_SECTION, TAG_ARTICLE, TAG_MAIN)
+private val ALLOWED_FIGURE_CLASSES = setOf(VIDEO_EMBED_FIGURE_CLASS, "paper-equation")
+
 private const val DANGEROUS_PRE_STRIP_QUERY =
     "script, style, noscript, template, svg, iframe, object, embed, " +
         "noembed, noframes, xmp, textarea, plaintext, title, head, annotation, annotation-xml"
 
 private const val WEBPAGE_BOILERPLATE_QUERY =
-    "script, style, noscript, template, svg, nav, aside, form, iframe, object, embed, " +
-        "#comments, #respond, #sidebar, #likes-other-gravatars, " +
-        ".comments-area, .comment-list, .comment-respond, .wp-block-comments, " +
-        ".wp-block-latest-comments, .wp-block-post-comments-form, " +
+    "script, style, noscript, template, svg, nav, aside, form, dialog, object, embed, " +
+        "#comments, #comment-section, #comments-section, #comments-area, #comment-list, " +
+        "#comment-form, #respond, #disqus_thread, #utterances, #giscus, #commento, #isso-thread, " +
+        "#sidebar, #site-header, #site-footer, #site-navigation, #site-nav, #main-nav, " +
+        "#primary-nav, #logo-container, #menu-container, #cookie-banner, #cookie-notice, " +
+        "#video-lightbox, #likes-other-gravatars, " +
+        ".comments, .comments-area, .comment-section, .comments-section, .comment-list, " +
+        ".comment-respond, .comment-form, .comments-wrapper, .comment-thread, .post-comments, " +
+        ".article-comments, .entry-comments, .disqus-thread, .thread-end-disclaimer, " +
+        ".wp-block-comments, .wp-block-latest-comments, .wp-block-post-comments-form, " +
+        ".modal, .modal-dialog, .modal-backdrop, " +
+        ".post-actions, .entry-actions, .article-actions, .post-tabs, .post-meta, .entry-meta, " +
         ".sharedaddy, .sd-sharing, .jetpack-likes-widget-wrapper, " +
         ".jp-relatedposts, .jp-relatedposts-i2, .pp-read-next, .related-posts, " +
-        ".share-buttons, .social-share, .site-header, .site-footer, " +
-        ".sidebar, .widget-area, .breadcrumb, .breadcrumbs, [role=navigation], " +
-        "[role=banner], [role=contentinfo], [role=complementary], [role=search], [role=dialog]"
+        ".related-articles, .more-stories, .share-menu, .share-dropdown, .share-buttons, " +
+        ".share-links, .social-share, .social-links, .site-header, .site-footer, .logo-grid, " +
+        ".sidebar, .widget-area, .breadcrumb, .breadcrumbs, .cookie-banner, .cookie-notice, " +
+        ".cookie-consent, .newsletter-signup, .subscribe-box, " +
+        "[role=navigation], [role=banner], [role=contentinfo], [role=complementary], " +
+        "[role=search], [role=dialog], [role=alertdialog], [aria-modal=true]"
 
 private const val EXPLICIT_ARTICLE_BODY_QUERY =
     ".entry-content, .post-content, .wp-block-post-content, .article-content, " +
-        ".article-body, .post-body, .story-body, [itemprop=articleBody]"
+        ".article-body, .post-body, .story-body, .markdown-body, .post-full-content, " +
+        ".gh-content, .available-content, [itemprop=articleBody]"
+
+private const val SEMANTIC_POST_CONTAINER_QUERY =
+    ".post, .hentry, .blog-post, .single-post, .post-entry, .article, .story"
+
+private const val GENERIC_CONTENT_CONTAINER_QUERY =
+    "#content, #main-content, #content-container, #main, #article, #post, " +
+        ".main-content, .content-container"
 
 private val SKIPPED_SELECTOR_CONTEXTS =
     setOf(
@@ -760,7 +871,7 @@ private val SEMANTIC_BLOCK_TAGS =
         "dl",
         "dt",
         TAG_FIGCAPTION,
-        "figure",
+        TAG_FIGURE,
         TAG_FOOTER,
         "form",
         "h1",
@@ -773,12 +884,12 @@ private val SEMANTIC_BLOCK_TAGS =
         "hgroup",
         "hr",
         "li",
-        "main",
+        TAG_MAIN,
         "nav",
         "ol",
         "p",
         TAG_PRE,
-        "section",
+        TAG_SECTION,
         "summary",
         "table",
         "tbody",

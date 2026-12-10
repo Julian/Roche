@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -43,7 +46,10 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.isYoutubeUrl
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.components.LocalThumbnailLoader
 import com.grayvines.roche.ui.components.drawArticleImagePlaceholder
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
@@ -116,44 +122,50 @@ private fun RenderLoadedInlineImage(
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
+    val onOpenVideo = LocalOnOpenVideo.current
     val shape = RocheShapes.Card
+    val videoLinkUrl = block.linkUrl?.takeIf { block.isVideoEmbed }
     val aspectRatio =
         (bitmap.width.toFloat() / bitmap.height.toFloat().coerceAtLeast(1f)).coerceIn(
             MIN_INLINE_ASPECT_RATIO,
             MAX_INLINE_ASPECT_RATIO,
         )
-    val zoomModifier =
-        if (onZoomImage != null) {
-            val desc =
-                block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap to zoom" }
-                    ?: "Article image. Tap to zoom"
-            Modifier.clickable { onZoomImage(bitmap, block) }
-                .semantics {
-                    role = Role.Button
-                    contentDescription = desc
-                }
+    val sizeModifier =
+        if (videoLinkUrl != null) {
+            Modifier.fillMaxWidth().heightIn(max = 420.dp).aspectRatio(aspectRatio)
         } else {
-            Modifier
+            Modifier.fillMaxWidth().aspectRatio(aspectRatio)
         }
     Column(
         modifier = Modifier.fillMaxWidth().testTag(READER_INLINE_IMAGE_TAG),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier =
-                Modifier.fillMaxWidth()
-                    .aspectRatio(aspectRatio)
+                sizeModifier
                     .clip(shape)
                     .background(colors.surfaceElevated)
                     .border(width = 1.dp, color = colors.border, shape = shape)
-                    .then(zoomModifier)
+                    .articleImageInteraction(
+                        bitmap = bitmap,
+                        block = block,
+                        videoLinkUrl = videoLinkUrl,
+                        onOpenVideo = onOpenVideo,
+                        onOpenUrl = onOpenUrl,
+                        onZoomImage = onZoomImage,
+                    ),
         ) {
             Image(
                 bitmap = bitmap,
-                contentDescription = if (onZoomImage != null) null else block.alt,
+                contentDescription =
+                    if (videoLinkUrl != null || onZoomImage != null) null else block.alt,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (videoLinkUrl != null) {
+                VideoEmbedPlayBadge()
+            }
         }
         if (!block.captionHtml.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -163,6 +175,79 @@ private fun RenderLoadedInlineImage(
                 baseUrl = baseUrl,
                 onOpenUrl = onOpenUrl,
             )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun Modifier.articleImageInteraction(
+    bitmap: ImageBitmap,
+    block: ArticleBlock.ImageBlock,
+    videoLinkUrl: String?,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
+    onOpenUrl: ((String) -> Unit)?,
+    onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)?,
+): Modifier =
+    when {
+        videoLinkUrl != null -> {
+            val desc =
+                block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap to watch video" }
+                    ?: "Embedded video. Tap to watch"
+            clickable {
+                if (isYoutubeUrl(videoLinkUrl) && onOpenVideo != null) {
+                    onOpenVideo(
+                        SmartTubeVideoRequest(
+                            url = videoLinkUrl,
+                            title = block.alt?.takeIf { it.isNotBlank() } ?: "Video",
+                        )
+                    )
+                } else {
+                    onOpenUrl?.invoke(videoLinkUrl)
+                }
+            }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = desc
+                }
+        }
+        onZoomImage != null -> {
+            val desc =
+                block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap to zoom" }
+                    ?: "Article image. Tap to zoom"
+            clickable { onZoomImage(bitmap, block) }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = desc
+                }
+        }
+        else -> {
+            this
+        }
+    }
+
+@Composable
+private fun VideoEmbedPlayBadge() {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.size(56.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f))
+                .border(
+                    width = 1.5.dp,
+                    color = Color.White.copy(alpha = 0.85f),
+                    shape = CircleShape,
+                ),
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val triangle =
+                Path().apply {
+                    moveTo(size.width * 0.28f, size.height * 0.16f)
+                    lineTo(size.width * 0.86f, size.height * 0.50f)
+                    lineTo(size.width * 0.28f, size.height * 0.84f)
+                    close()
+                }
+            drawPath(path = triangle, color = Color.White)
         }
     }
 }

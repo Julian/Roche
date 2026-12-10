@@ -43,6 +43,8 @@ internal sealed interface ArticleBlock {
         val captionPlainText: String? = null,
         val width: Int? = null,
         val height: Int? = null,
+        val linkUrl: String? = null,
+        val isVideoEmbed: Boolean = false,
     ) : ArticleBlock
 }
 
@@ -729,6 +731,7 @@ internal fun parseFigureElement(
     baseUrl: String?,
     out: MutableList<ArticleBlock>,
 ) {
+    val isVideoEmbed = figure.hasClass(VIDEO_EMBED_FIGURE_CLASS)
     val figcaption = figure.selectFirst(TAG_FIGCAPTION)
     val (explicitCaption, trailingCaptionBlocks) = splitFigcaptionContent(figcaption, baseUrl)
     val withoutCaption = figure.clone()
@@ -737,27 +740,61 @@ internal fun parseFigureElement(
     val images = withoutCaption.select(TAG_IMG).mapNotNull { parseImgElement(it, baseUrl) }
     val hasCompositeBlocks = withoutCaption.selectFirst(COMPOSITE_FIGURE_QUERY) != null
     if (images.isNotEmpty() && !hasCompositeBlocks) {
-        val fallbackCaption =
-            if (explicitCaption == null) {
-                normalizeDomInlineContent(withoutCaption).takeIf { it.plainText.isNotEmpty() }
-            } else {
-                null
-            }
-        val effectiveCaptionHtml = explicitCaption?.html ?: fallbackCaption?.html
-        val effectiveCaptionText = explicitCaption?.plainText ?: fallbackCaption?.plainText
-        images.forEachIndexed { index, img ->
-            val attach = index == images.lastIndex
-            out.add(
-                img.copy(
-                    captionHtml = if (attach) effectiveCaptionHtml else null,
-                    captionPlainText = if (attach) effectiveCaptionText else null,
-                )
-            )
-        }
+        appendSimpleFigureImages(
+            images = images,
+            withoutCaption = withoutCaption,
+            figcaption = figcaption,
+            explicitCaption = explicitCaption,
+            isVideoEmbed = isVideoEmbed,
+            baseUrl = baseUrl,
+            out = out,
+        )
     } else {
         appendCompositeFigureBlocks(withoutCaption, explicitCaption, baseUrl, out)
     }
     out.addAll(trailingCaptionBlocks)
+}
+
+@Suppress("LongParameterList")
+private fun appendSimpleFigureImages(
+    images: List<ArticleBlock.ImageBlock>,
+    withoutCaption: Element,
+    figcaption: Element?,
+    explicitCaption: NormalizedInlineContent?,
+    isVideoEmbed: Boolean,
+    baseUrl: String?,
+    out: MutableList<ArticleBlock>,
+) {
+    val figureVideoLink =
+        if (isVideoEmbed) extractFigureVideoLinkUrl(withoutCaption, figcaption, baseUrl) else null
+    val fallbackCaption =
+        if (explicitCaption == null) {
+            normalizeDomInlineContent(withoutCaption).takeIf { it.plainText.isNotEmpty() }
+        } else {
+            null
+        }
+    val effectiveCaptionHtml = explicitCaption?.html ?: fallbackCaption?.html
+    val effectiveCaptionText = explicitCaption?.plainText ?: fallbackCaption?.plainText
+    images.forEachIndexed { index, img ->
+        val attach = index == images.lastIndex
+        out.add(
+            img.copy(
+                captionHtml = if (attach) effectiveCaptionHtml else null,
+                captionPlainText = if (attach) effectiveCaptionText else null,
+                linkUrl = img.linkUrl ?: figureVideoLink,
+                isVideoEmbed = isVideoEmbed,
+            )
+        )
+    }
+}
+
+private fun extractFigureVideoLinkUrl(
+    withoutCaption: Element,
+    figcaption: Element?,
+    baseUrl: String?,
+): String? {
+    val anchor = withoutCaption.selectFirst("a[href]") ?: figcaption?.selectFirst("a[href]")
+    return anchor?.attr("href")?.let { resolveSafeAnchorHref(it, baseUrl) }
 }
 
 internal fun splitFigcaptionContent(

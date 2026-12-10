@@ -25,6 +25,7 @@ import {
   safeHttpHref,
   safeLocalReturnTo,
   statusBadgeClass,
+  stripMathDelimiters,
 } from './format';
 
 describe('format utilities', () => {
@@ -204,5 +205,17 @@ describe('format utilities', () => {
     expect(faviconInitial('Ólafur Arnalds')).toBe('Ó');
     expect(faviconInitial('坂本龍一')).toBe('坂');
     expect(faviconInitial('The Beatles')).toBe('B');
+  });
+
+  it('strips inline math delimiters and balanced sub/sup tags cleanly', () => {
+    expect(stripMathDelimiters('Measuring CO<sub>2</sub> in 10<sup>6</sup> stars')).toBe(
+      'Measuring CO2 in 106 stars',
+    );
+    expect(stripMathDelimiters('Bounds $o(n log n)$ and H<SUB>2</SUB>O')).toBe(
+      'Bounds o(n log n) and H2O',
+    );
+    expect(stripMathDelimiters('Keep <sub class="x">2</sub> and <Markup>')).toBe(
+      'Keep <sub class="x">2</sub> and <Markup>',
+    );
   });
 });

@@ -25,6 +25,7 @@
   import { highlightCodeBlocks } from '../lib/utils/highlight';
   import {
     addItemToQueue,
+    attachProseVideoEmbedHandlers,
     extractYouTubeVideoId,
     isVideoItem,
     isYouTubeUrl,
@@ -343,8 +344,18 @@
     });
     tocItems = nextToc.length >= 2 ? nextToc : [];
 
+    const cleanupVideoEmbeds = attachProseVideoEmbedHandlers(
+      proseEl,
+      () => data?.detail.title,
+      (e, target) => {
+        if (!smartTube.activeDevice) return;
+        smartTube.handleYouTubeLinkClick(e, target);
+      },
+    );
+
+    let obs: IntersectionObserver | null = null;
     if (nextToc.length >= 2 && typeof IntersectionObserver !== 'undefined') {
-      const obs = new IntersectionObserver(
+      obs = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             if (entry.isIntersecting) {
@@ -356,8 +367,11 @@
         { rootMargin: '-15% 0px -70% 0px' },
       );
       for (const h of headings) obs.observe(h);
-      return () => obs.disconnect();
     }
+    return () => {
+      cleanupVideoEmbeds();
+      obs?.disconnect();
+    };
   });
 
   onMount(() => {

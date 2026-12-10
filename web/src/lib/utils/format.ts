@@ -505,7 +505,10 @@ export function feedTypeLabel(ft: FeedType): string {
 }
 
 export function stripMathDelimiters(text: string): string {
-  return text.replace(/\$\$([^$]+)\$\$/g, '$1').replace(/\$([^$]+)\$/g, '$1');
+  return text
+    .replace(/\$\$([^$]+)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .replace(/<(sub|sup)>([^<]{1,64})<\/\1>/gi, '$2');
 }
 
 export function clampExcerpt(text: string | null | undefined, maxChars = 220): string {

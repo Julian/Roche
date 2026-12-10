@@ -8,6 +8,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     formatCommentsLabel,
@@ -17,7 +18,7 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
-  import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import { attachProseVideoEmbedHandlers, isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
 
@@ -174,8 +175,18 @@
     });
     tocItems = nextToc.length >= 2 ? nextToc : [];
 
+    const cleanupVideoEmbeds = attachProseVideoEmbedHandlers(
+      proseEl,
+      () => data?.view.item.title,
+      (e, target) => {
+        if (!smartTube.activeDevice) return;
+        smartTube.handleYouTubeLinkClick(e, target);
+      },
+    );
+
+    let obs: IntersectionObserver | null = null;
     if (nextToc.length >= 2 && typeof IntersectionObserver !== 'undefined') {
-      const obs = new IntersectionObserver(
+      obs = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             if (entry.isIntersecting) {
@@ -187,8 +198,11 @@
         { rootMargin: '-15% 0px -70% 0px' },
       );
       for (const h of headings) obs.observe(h);
-      return () => obs.disconnect();
     }
+    return () => {
+      cleanupVideoEmbeds();
+      obs?.disconnect();
+    };
   });
 
   onMount(() => {

@@ -5,6 +5,104 @@ use crate::html_escape::{escape_html, push_escaped_html};
 const MAX_INLINE_MATH_LEN: usize = 240;
 const MAX_DISPLAY_MATH_LEN: usize = 2048;
 const MAX_MATH_DEPTH: usize = 16;
+const MAX_INLINE_SCRIPT_TAG_LEN: usize = 64;
+
+enum ScriptTagKind {
+    Sub,
+    Sup,
+}
+
+enum ScriptTagSegment<'a> {
+    Plain(&'a str),
+    Script { kind: ScriptTagKind, inner: &'a str },
+}
+
+fn match_inline_script_tag(text: &str, start: usize) -> Option<(ScriptTagKind, &str, usize)> {
+    let rest = text.get(start..)?;
+    let prefix = rest.as_bytes().get(..5)?;
+    let (kind, close_tag) = if prefix.eq_ignore_ascii_case(b"<sub>") {
+        (ScriptTagKind::Sub, "</sub>")
+    } else if prefix.eq_ignore_ascii_case(b"<sup>") {
+        (ScriptTagKind::Sup, "</sup>")
+    } else {
+        return None;
+    };
+    let inner_start = start + 5;
+    let remaining = text.get(inner_start..)?;
+    let max_window_bytes =
+        MAX_INLINE_SCRIPT_TAG_LEN.saturating_mul(4).saturating_add(close_tag.len());
+    let search_limit = remaining.floor_char_boundary(remaining.len().min(max_window_bytes));
+    let window = &remaining[..search_limit];
+    let rel_close = window
+        .as_bytes()
+        .windows(close_tag.len())
+        .position(|w| w.eq_ignore_ascii_case(close_tag.as_bytes()))?;
+    let inner = &window[..rel_close];
+    if inner.is_empty() || inner.chars().count() > MAX_INLINE_SCRIPT_TAG_LEN || inner.contains('<')
+    {
+        return None;
+    }
+    Some((kind, inner, inner_start + rel_close + close_tag.len()))
+}
+
+fn for_each_inline_script_segment<'a>(
+    text: &'a str,
+    mut on_segment: impl FnMut(ScriptTagSegment<'a>),
+) {
+    if !text.contains('<') {
+        if !text.is_empty() {
+            on_segment(ScriptTagSegment::Plain(text));
+        }
+        return;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && let Some((kind, inner, next_i)) = match_inline_script_tag(text, i)
+        {
+            if plain_start < i {
+                on_segment(ScriptTagSegment::Plain(&text[plain_start..i]));
+            }
+            on_segment(ScriptTagSegment::Script { kind, inner });
+            i = next_i;
+            plain_start = next_i;
+        } else {
+            i += 1;
+        }
+    }
+    if plain_start < text.len() {
+        on_segment(ScriptTagSegment::Plain(&text[plain_start..]));
+    }
+}
+
+fn push_plain_with_inline_scripts(out: &mut String, raw: &str) {
+    for_each_inline_script_segment(raw, |seg| match seg {
+        ScriptTagSegment::Plain(text) => push_escaped_html(out, text),
+        ScriptTagSegment::Script { kind, inner } => {
+            let tag = match kind {
+                ScriptTagKind::Sub => "sub",
+                ScriptTagKind::Sup => "sup",
+            };
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            push_escaped_html(out, inner);
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+        }
+    });
+}
+
+fn push_stripped_inline_scripts(out: &mut String, raw: &str) {
+    for_each_inline_script_segment(raw, |seg| match seg {
+        ScriptTagSegment::Plain(text) | ScriptTagSegment::Script { inner: text, .. } => {
+            out.push_str(text);
+        }
+    });
+}
 
 enum MathSegment<'a> {
     Plain(&'a str),
@@ -49,18 +147,18 @@ fn for_each_math_segment(text: &str, mut on_segment: impl FnMut(MathSegment<'_>)
     }
 }
 
-/// Renders text containing optional `$...$` inline math or `$$...$$` display math into
-/// HTML-escaped prose with native HTML5 `MathML` (`<math>`).
+/// Renders inline `$...$` / `$$...$$` math and safe `<sub>`/`<sup>` tags into HTML.
 ///
-/// Ordinary currency values like `$5` or `$5 and $10` are left untouched as escaped text.
+/// Ordinary currency values like `$5` or `$5 and $10` and all unrecognized or attributed HTML tags
+/// are left untouched as escaped text.
 #[must_use]
 pub fn render_inline_math_html(text: &str) -> String {
-    if !text.contains('$') {
+    if !text.contains('$') && !text.contains('<') {
         return escape_html(text);
     }
     let mut out = String::with_capacity(text.len() + 32);
     for_each_math_segment(text, |segment| match segment {
-        MathSegment::Plain(raw) => push_escaped_html(&mut out, raw),
+        MathSegment::Plain(raw) => push_plain_with_inline_scripts(&mut out, raw),
         MathSegment::Math { expr, display } => {
             out.push_str(&render_latex_expr_to_mathml(expr, display));
         }
@@ -68,16 +166,17 @@ pub fn render_inline_math_html(text: &str) -> String {
     out
 }
 
-/// Strips `$...$` / `$$...$$` delimiters and converts basic LaTeX commands to clean Unicode plain
-/// text suitable for `<title>`, `alt` attributes, search indexing, and sorting.
+/// Strips inline `$...$` / `$$...$$` math delimiters and safe `<sub>`/`<sup>` tags into plain text.
+///
+/// Suitable for `<title>`, `alt` attributes, search indexing, and sorting.
 #[must_use]
 pub fn strip_inline_math_delimiters(text: &str) -> String {
-    if !text.contains('$') {
+    if !text.contains('$') && !text.contains('<') {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
     for_each_math_segment(text, |segment| match segment {
-        MathSegment::Plain(raw) => out.push_str(raw),
+        MathSegment::Plain(raw) => push_stripped_inline_scripts(&mut out, raw),
         MathSegment::Math { expr, .. } => out.push_str(&latex_expr_to_plain_text(expr)),
     });
     out
@@ -1043,6 +1142,41 @@ mod tests {
         assert!(!rendered_currency.contains("<math>"));
         assert!(rendered_currency.contains("$5 today and $10 tomorrow"));
         assert!(rendered_currency.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn test_render_inline_math_html_preserves_safe_sub_and_sup_tags_and_escapes_unsafe_markup() {
+        assert_eq!(
+            render_inline_math_html(
+                "Measuring CO<sub>2</sub> & H<sub>2</sub>O in 10<sup>6</sup> stars"
+            ),
+            "Measuring CO<sub>2</sub> &amp; H<sub>2</sub>O in 10<sup>6</sup> stars"
+        );
+        assert_eq!(
+            render_inline_math_html("Mixed <SUB>a & b</SUB> and $x^2$"),
+            "Mixed <sub>a &amp; b</sub> and <math><msup><mi>x</mi><mn>2</mn></msup></math>"
+        );
+        assert_eq!(
+            strip_inline_math_delimiters("Measuring CO<sub>2</sub> in 10<sup>6</sup> stars"),
+            "Measuring CO2 in 106 stars"
+        );
+        // Attributed, nested, unclosed, empty, or unknown tags must remain escaped.
+        let unsafe_title = r#"<sub onclick="x">2</sub> <sub><script>1</script></sub> <sub>unclosed <sub></sub> <Markup>"#;
+        let rendered = render_inline_math_html(unsafe_title);
+        assert!(!rendered.contains("<sub>"));
+        assert!(!rendered.contains("<script>"));
+        assert!(rendered.contains("&lt;sub onclick="));
+        assert!(rendered.contains("&lt;Markup&gt;"));
+
+        // Multi-byte UTF-8 characters near `<` must never panic on byte-boundary slicing.
+        for multibyte in ["Cost < 10€", "x < 20×y", "<ab🚀>", "<xy“quote”>"] {
+            let escaped = render_inline_math_html(multibyte);
+            assert!(escaped.contains("&lt;"), "expected escaped `<` for {multibyte}: {escaped}");
+            assert_eq!(strip_inline_math_delimiters(multibyte), multibyte);
+        }
+        // Multi-byte UTF-8 characters inside `<sub>` count by Unicode scalar chars (not bytes).
+        let greek_sub = format!("A<sub>{}</sub>", "α".repeat(40));
+        assert_eq!(render_inline_math_html(&greek_sub), greek_sub);
     }
 
     #[test]

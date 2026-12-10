@@ -10,6 +10,9 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.unit.em
 
 private const val MAX_INLINE_MATH_LEN = 256
+private const val MAX_INLINE_SCRIPT_TAG_LEN = 64
+private const val SCRIPT_OPEN_TAG_LEN = 5
+private const val SCRIPT_CLOSE_TAG_LEN = 6
 private const val SCRIPT_FONT_SCALE = 0.78f
 private const val CMD_MATHBB = "mathbb"
 private const val CMD_SQRT = "sqrt"
@@ -260,37 +263,136 @@ private class AnnotatedMathSink(private val builder: AnnotatedString.Builder) : 
 }
 
 /**
- * Strips inline `$...$` LaTeX delimiters into clean Unicode text (safe for currency like `$5 and
- * $10`).
+ * Strips inline `$...$` LaTeX delimiters and balanced attribute-free `<sub>`/`<sup>` tags into
+ * clean Unicode text (safe for currency like `$5 and $10`).
  */
 internal fun stripInlineMathDelimiters(text: String): String {
-    if ('$' !in text) return text
+    if ('$' !in text && '<' !in text) return text
     val out = StringBuilder(text.length)
     scanMathSegments(text) { segment, isMath ->
         if (isMath) {
             out.append(latexExprToPlainText(segment))
         } else {
-            out.append(segment)
+            scanInlineScriptTags(segment) { part, _ -> out.append(part) }
         }
     }
     return out.toString()
 }
 
 /**
- * Renders inline `$...$` LaTeX segments into a styled Compose [AnnotatedString] with italic math
- * variables, upright operators, Unicode symbols, and super/subscripts.
+ * Renders inline `$...$` LaTeX segments and balanced attribute-free `<sub>`/`<sup>` tags into a
+ * styled Compose [AnnotatedString] with italic math variables, upright operators, Unicode symbols,
+ * and super/subscripts.
  */
 internal fun formatInlineMathAnnotated(text: String): AnnotatedString {
-    if ('$' !in text) return AnnotatedString(text)
+    if ('$' !in text && '<' !in text) return AnnotatedString(text)
     return buildAnnotatedString {
         val sink = AnnotatedMathSink(this)
         scanMathSegments(text) { segment, isMath ->
             if (isMath) {
                 emitMathExpr(segment, sink)
             } else {
-                append(segment)
+                appendPlainWithInlineScripts(this, segment)
             }
         }
+    }
+}
+
+private enum class InlineScriptKind {
+    PLAIN,
+    SUB,
+    SUP,
+}
+
+private fun appendPlainWithInlineScripts(
+    builder: AnnotatedString.Builder,
+    raw: String,
+) {
+    scanInlineScriptTags(raw) { part, kind ->
+        when (kind) {
+            InlineScriptKind.PLAIN -> {
+                builder.append(part)
+            }
+            InlineScriptKind.SUB,
+            InlineScriptKind.SUP -> {
+                val start = builder.length
+                builder.append(part)
+                val shift =
+                    if (kind == InlineScriptKind.SUP) {
+                        BaselineShift.Superscript
+                    } else {
+                        BaselineShift.Subscript
+                    }
+                builder.addStyle(
+                    SpanStyle(fontSize = SCRIPT_FONT_SCALE.em, baselineShift = shift),
+                    start,
+                    builder.length,
+                )
+            }
+        }
+    }
+}
+
+private inline fun scanInlineScriptTags(
+    text: String,
+    emit: (segment: String, kind: InlineScriptKind) -> Unit,
+) {
+    if ('<' !in text) {
+        if (text.isNotEmpty()) emit(text, InlineScriptKind.PLAIN)
+        return
+    }
+    var i = 0
+    var plainStart = 0
+    while (i < text.length) {
+        val matched = if (text[i] == '<') matchInlineScriptTag(text, i) else null
+        if (matched != null) {
+            if (plainStart < i) {
+                emit(text.substring(plainStart, i), InlineScriptKind.PLAIN)
+            }
+            emit(matched.inner, matched.kind)
+            i = matched.nextIdx
+            plainStart = matched.nextIdx
+        } else {
+            i++
+        }
+    }
+    if (plainStart < text.length) {
+        emit(text.substring(plainStart), InlineScriptKind.PLAIN)
+    }
+}
+
+private data class MatchedScriptTag(
+    val kind: InlineScriptKind,
+    val inner: String,
+    val nextIdx: Int,
+)
+
+private fun matchInlineScriptTag(text: String, start: Int): MatchedScriptTag? {
+    val kind =
+        when {
+            text.regionMatches(start, "<sub>", 0, SCRIPT_OPEN_TAG_LEN, ignoreCase = true) ->
+                InlineScriptKind.SUB
+            text.regionMatches(start, "<sup>", 0, SCRIPT_OPEN_TAG_LEN, ignoreCase = true) ->
+                InlineScriptKind.SUP
+            else -> null
+        } ?: return null
+    val closeTag = if (kind == InlineScriptKind.SUB) "</sub>" else "</sup>"
+    val innerStart = start + SCRIPT_OPEN_TAG_LEN
+    val searchEnd =
+        minOf(text.length, innerStart + MAX_INLINE_SCRIPT_TAG_LEN + SCRIPT_CLOSE_TAG_LEN)
+    val relClose = text.substring(innerStart, searchEnd).indexOf(closeTag, ignoreCase = true)
+    val valid =
+        relClose in 1..MAX_INLINE_SCRIPT_TAG_LEN &&
+            '<' !in text.substring(innerStart, innerStart + relClose)
+    return if (valid) {
+        val closeIdx = innerStart + relClose
+        MatchedScriptTag(
+            kind = kind,
+            inner = text.substring(innerStart, closeIdx),
+            nextIdx = closeIdx + SCRIPT_CLOSE_TAG_LEN,
+        )
+    } else {
+        null
     }
 }
 
