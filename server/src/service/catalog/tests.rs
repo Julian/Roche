@@ -2368,3 +2368,155 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     assert_eq!(exported_albums.member_count, 3);
     assert_eq!(exported_gen.member_count, 1);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_abandoned_album_not_implied_started_by_child_song_and_export_parity() {
+    use chrono::TimeZone;
+    use roche_core::domain::ListStatusFilter;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let album = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Skipped Album".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let song = svc
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Single Track".to_owned(),
+            creators: vec!["Artist".to_owned()],
+            parent_collection_id: Some(album.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+
+    let t1 = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap();
+    let t2_later = Utc.with_ymd_and_hms(2026, 12, 2, 15, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap();
+    svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t1)).await.unwrap();
+    svc.log_consumption(&album.id, ConsumptionStatus::Abandoned, None, Some(t2)).await.unwrap();
+    // Even a subsequent child-track play does not undo an explicit album abandon.
+    svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t2_later)).await.unwrap();
+
+    // Abandoned album in a generator list: counts as abandoned in pool, NOT engaged.
+    let gen_col = svc
+        .create_manual_collection("Draw Test", Some("draw-test"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry(&gen_col.id, &album.id, None).await.unwrap();
+    db.catalog().set_collection_generator_enabled(&gen_col.id, true).await.unwrap();
+    let gen_state = db.catalog().get_collection_generator(&gen_col.id).await.unwrap();
+    assert_eq!(gen_state.abandoned_count, 1);
+    assert_eq!(gen_state.remaining_count, 0);
+
+    // Abandoned album must NOT be implied-started by its consumed child song.
+    let engaged = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(engaged.full_total, 0);
+    assert_eq!(engaged.all_total, 1);
+
+    let started = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Started),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.total_matching, 0);
+
+    let snapshot = db.catalog().export_catalog_snapshot().await.unwrap();
+    let exported_albums =
+        snapshot.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    let exported_gen = snapshot.collections.iter().find(|c| c.id == gen_col.id).unwrap();
+    assert_eq!(exported_albums.member_count, 0);
+    assert_eq!(exported_gen.member_count, 0);
+
+    // Explicitly re-starting the album after abandoning re-engages it directly.
+    svc.log_consumption(&album.id, ConsumptionStatus::Started, None, Some(t3)).await.unwrap();
+    let re_engaged = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(re_engaged.full_total, 1);
+    let re_started = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Started),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(re_started.total_matching, 1);
+    let snapshot_after = db.catalog().export_catalog_snapshot().await.unwrap();
+    let exported_after =
+        snapshot_after.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    assert_eq!(exported_after.member_count, 1);
+
+    // Consumed + abandoned album remains Engaged (not Started) and matches export.
+    svc.log_consumption(&album.id, ConsumptionStatus::Consumed, None, Some(t3)).await.unwrap();
+    let consumed_engaged = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter::default(),
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(consumed_engaged.full_total, 1);
+    let consumed_started = svc
+        .get_ranked_collection_page(
+            "albums",
+            false,
+            &RankedCollectionFilter {
+                status: Some(ListStatusFilter::Started),
+                ..Default::default()
+            },
+            1,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(consumed_started.total_matching, 0);
+}

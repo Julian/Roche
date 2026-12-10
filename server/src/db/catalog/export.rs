@@ -204,7 +204,11 @@ fn summarize_exported_collections(
         let child_id = ce.entry_id.as_str();
         let child_engaged =
             consumed_ids.contains(child_id) || active_started_ids.contains(child_id);
-        if child_engaged && song_ids.contains(child_id) && album_ids.contains(col_id) {
+        if child_engaged
+            && song_ids.contains(child_id)
+            && album_ids.contains(col_id)
+            && !max_abandoned_ts_by_entry.contains_key(col_id)
+        {
             implied_started_album_ids.insert(col_id);
         }
     }

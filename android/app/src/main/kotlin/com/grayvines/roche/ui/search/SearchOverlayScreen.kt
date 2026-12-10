@@ -79,6 +79,7 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -545,8 +546,15 @@ private fun SearchListMatchRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
+        val countText =
+            if (list.hasGenerator && list.poolTotalCount > 0) {
+                val completed = list.poolCompletedCount.coerceIn(0, list.poolTotalCount)
+                "${formatIntegerCount(completed)} / ${formatIntegerCount(list.poolTotalCount)}"
+            } else {
+                "${formatIntegerCount(list.entryCount)} items"
+            }
         Text(
-            text = "${list.entryCount} items",
+            text = countText,
             color = colors.textMuted,
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
