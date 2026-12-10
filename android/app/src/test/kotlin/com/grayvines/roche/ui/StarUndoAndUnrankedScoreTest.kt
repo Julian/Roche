@@ -121,7 +121,8 @@ class StarUndoAndUnrankedScoreTest {
             viewModel.dispatch(MainAction.ToggleStar("item-star-1"))
             val afterUnstar =
                 viewModel.uiState.first { state ->
-                    state.undoEvent?.kind == UndoActionKind.RestoreEntryStar("item-star-1")
+                    state.undoEvent?.kind == UndoActionKind.RestoreEntryStar("item-star-1") &&
+                        state.allEntries.firstOrNull { it.id == "item-star-1" }?.isFavorite == false
                 }
             assertFalse(afterUnstar.allEntries.first { it.id == "item-star-1" }.isFavorite)
 

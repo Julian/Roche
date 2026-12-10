@@ -186,6 +186,7 @@ class MainUiSlicesTest {
 
         vm.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.Only(EntryKind.BOOK)))
         vm.diaryState.first { it.diary.kindFilter == DiaryKindFilter.Only(EntryKind.BOOK) }
+        advanceUntilIdle()
 
         assertEquals(shellBefore, shell.count.get())
         assertEquals(boardsBefore, boards.count.get())
@@ -572,14 +573,16 @@ class MainUiSlicesTest {
         )
 
     private fun TestScope.collectSlice(flow: StateFlow<*>): Job =
-        backgroundScope.launch(UnconfinedTestDispatcher()) { flow.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { flow.collect {} }
 
     private data class RecordedEmissions<T>(val items: CopyOnWriteArrayList<T>, val job: Job)
 
     private fun <T> TestScope.recordEmissions(flow: StateFlow<T>): RecordedEmissions<T> {
         val items = CopyOnWriteArrayList<T>()
         val job =
-            backgroundScope.launch(UnconfinedTestDispatcher()) { flow.collect { items.add(it) } }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                flow.collect { items.add(it) }
+            }
         return RecordedEmissions(items, job)
     }
 
@@ -625,7 +628,7 @@ class MainUiSlicesTest {
     private fun <T> TestScope.countEmissions(flow: StateFlow<T>): EmissionCounter {
         val counter = AtomicInteger(0)
         val job =
-            backgroundScope.launch(UnconfinedTestDispatcher()) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 flow.collect { counter.incrementAndGet() }
             }
         return EmissionCounter(counter, job)
