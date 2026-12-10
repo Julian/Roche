@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -152,6 +153,7 @@ internal constructor(
     suspend fun connect(deviceId: String): Result<PairedSmartTubeDevice> {
         val device =
             _state.value.devices.firstOrNull { it.id == deviceId }
+                ?: store.state.first().devices.firstOrNull { it.id == deviceId }
                 ?: return Result.failure(SmartTubeUserException("Linked TV not found"))
         _state.update { it.copy(isConnecting = true, lastError = null) }
         val result = runSuspendCatching {
@@ -159,7 +161,12 @@ internal constructor(
             val online = client.checkAvailability(refreshed.loungeToken, refreshed.screenId)
             store.setConnectedDeviceId(refreshed.id)
             _state.update { current ->
+                val updatedDevices =
+                    current.devices.filterNot {
+                        it.id == refreshed.id || it.screenId == refreshed.screenId
+                    } + refreshed
                 current.copy(
+                    devices = updatedDevices,
                     connectedDeviceId = refreshed.id,
                     availabilityByDeviceId =
                         current.availabilityByDeviceId + (refreshed.id to online),

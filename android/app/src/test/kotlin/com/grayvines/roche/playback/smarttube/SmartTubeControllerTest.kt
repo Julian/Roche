@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -306,6 +307,7 @@ class SmartTubeControllerTest {
                 tokenExpiresAtMs = 9_000_000_000_000L,
             )
         harness.store.upsertDevice(device)
+        harness.controller.state.first { it.devices.any { d -> d.id == device.id } }
         val connected = harness.controller.connect(device.id)
         assertTrue(connected.isSuccess)
         assertEquals(device.id, harness.controller.state.value.connectedDevice?.id)
