@@ -326,6 +326,7 @@ class RocheNavigationTest {
 
             val liveItem = vm.uiState.value.boardItemsByBoardId["board-1"]!!.first()
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
+            vm.uiState.first { it.selectedBoardReaderBoardId == "board-1" }
             vm.dispatch(
                 MainAction.DismissBoardItem(
                     "board-1",
@@ -334,13 +335,17 @@ class RocheNavigationTest {
                     closeReaderIfOpen = true,
                 )
             )
-            val afterDismiss = vm.uiState.first { it.selectedBoardReaderBoardId == null }
+            val afterDismiss =
+                vm.uiState.first {
+                    it.selectedBoardReaderBoardId == null && it.retainedBoardReader != null
+                }
             assertEquals(
                 RocheNavKey.BoardReader("board-1", "story-1"),
                 afterDismiss.retainedBoardReader?.key,
             )
 
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
+            vm.uiState.first { it.selectedBoardReaderBoardId == "board-1" }
             vm.dispatch(MainAction.DeleteBoard("board-1"))
             val afterDelete = vm.uiState.first { it.boards.isEmpty() }
             assertNull(afterDelete.selectedBoardReaderBoardId)
