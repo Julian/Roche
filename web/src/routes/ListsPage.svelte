@@ -60,7 +60,11 @@
   });
 
   let totalActiveLists = $derived(
-    (data?.collections ?? []).filter((c) => c.member_count > 0).length,
+    (data?.collections ?? []).filter((c) => {
+      if (c.member_count > 0) return true;
+      const gen = data?.generators[c.id];
+      return Boolean(gen && (gen.enabled || gen.consumed_count + gen.abandoned_count > 0));
+    }).length,
   );
   let totalEntries = $derived(
     (data?.collections ?? [])
@@ -291,7 +295,13 @@
                 <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
                   {col.title}
                 </a>
-                <span class="list-count-badge">{col.member_count}</span>
+                <span class="list-count-badge">
+                  {#if gen && gen.total_pool > 0}
+                    {Math.min(gen.consumed_count + gen.abandoned_count, gen.total_pool)} / {gen.total_pool}
+                  {:else}
+                    {col.member_count}
+                  {/if}
+                </span>
                 {#if gen?.enabled}
                   <span class="badge">Draw Active</span>
                 {/if}

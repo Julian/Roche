@@ -293,7 +293,8 @@ private suspend fun buildManualOverviewSummary(
     val hasGenerator = genEntity != null
     val agg = ctx.manualAggregatesByColId[spec.collectionId]
     val poolTotal = agg?.totalCount ?: 0
-    val poolCompleted = (agg?.consumedCount ?: 0) + (agg?.abandonedCount ?: 0)
+    val poolCompleted =
+        ((agg?.consumedCount ?: 0) + (agg?.abandonedCount ?: 0)).coerceAtMost(poolTotal)
     val entryCount =
         if (hasGenerator) {
             ctx.dao.countColMembersByStatus(
@@ -320,6 +321,7 @@ private suspend fun buildManualOverviewSummary(
         isPriorityScoped = isWant,
         hasGenerator = hasGenerator,
         generatorEnabled = genEntity?.enabled == true,
+        poolCompletedCount = poolCompleted,
         poolTotalCount = poolTotal,
         poolRemainingCount = (poolTotal - poolCompleted).coerceAtLeast(0),
         previewThumbnails = previews,

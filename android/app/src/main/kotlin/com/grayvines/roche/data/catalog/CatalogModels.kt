@@ -110,6 +110,7 @@ data class CatalogListSummary(
     val isPriorityScoped: Boolean,
     val hasGenerator: Boolean = false,
     val generatorEnabled: Boolean = false,
+    val poolCompletedCount: Int = 0,
     val poolTotalCount: Int = 0,
     val poolRemainingCount: Int = 0,
     val previewThumbnails: List<CatalogThumbnailPreview> = emptyList(),

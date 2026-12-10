@@ -132,8 +132,15 @@ internal suspend fun reconcilePeerSyncResponse(
                 nowIso = nowIso,
                 nowMs = syncNowMs,
             )
-        applyIncomingTombstonesInTx(txCtx, response.tombstones)
+        val deferred = applyEntryTombstonesInTx(txCtx, response.tombstones)
         val mergedEntries = mergeIncomingEntriesInTx(txCtx, response)
+        val remainingEntryDeletes =
+            applyGraphTombstonesInTx(
+                txCtx = txCtx,
+                tombstones = response.tombstones,
+                redirects = mergedEntries.redirects,
+                deferred = deferred,
+            )
         mergeIncomingGraphEdgesInTx(
             txCtx = txCtx,
             catalogStore = catalogStore,
@@ -141,6 +148,7 @@ internal suspend fun reconcilePeerSyncResponse(
             redirects = mergedEntries.redirects,
             suppressedEntryIds = mergedEntries.suppressedEntryIds,
         )
+        finalizeDeferredEntryDeletes(txCtx, remainingEntryDeletes)
         mergeIncomingBoardsInTx(txCtx = txCtx, response = response)
     }
 }
@@ -315,10 +323,6 @@ private class TombstoneBatchCache(private val txCtx: SyncTransactionContext) {
         txCtx.invalidateKnownEntry(entryId)
     }
 
-    fun onMembershipDeleted(collectionId: String, entryId: String) {
-        membershipsByEntry[entryId]?.remove(collectionId)
-    }
-
     suspend fun onEntryDeleted(entryId: String) {
         txCtx.onSpecDeleted(entryId)
         refreshItemAfterDelete(entryId)
@@ -398,11 +402,28 @@ private class TombstoneBatchCache(private val txCtx: SyncTransactionContext) {
     }
 }
 
-private suspend fun applyIncomingTombstonesInTx(
+private data class DeferredEntryDelete(
+    val rawKey: String,
+    val deletedAt: String,
+    val tombHlc: String,
+)
+
+private data class DeferredItemCleanup(
+    val entryId: String,
+    val tombHlc: String,
+)
+
+private data class DeferredTombstoneCleanups(
+    val entryDeletes: MutableList<DeferredEntryDelete> = ArrayList(),
+    val itemCleanups: MutableList<DeferredItemCleanup> = ArrayList(),
+)
+
+private suspend fun applyEntryTombstonesInTx(
     txCtx: SyncTransactionContext,
     tombstones: List<SyncTombstoneDto>,
-) {
-    if (tombstones.isEmpty()) return
+): DeferredTombstoneCleanups {
+    val deferred = DeferredTombstoneCleanups()
+    if (tombstones.isEmpty()) return deferred
     val cache = TombstoneBatchCache(txCtx)
     for (tomb in tombstones) {
         val rawKey = tomb.naturalKey.trim()
@@ -410,29 +431,53 @@ private suspend fun applyIncomingTombstonesInTx(
         val tombHlc = txCtx.resolveHlc(tomb.hlc, tomb.deletedAt)
         val deletedAt = tomb.deletedAt.ifBlank { txCtx.nowIso }
         when (tomb.entityType.trim().lowercase(Locale.ROOT)) {
-            TOMBSTONE_ENTITY_FEED -> applyFeedTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
-            TOMBSTONE_ENTITY_ITEM -> applyItemTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
+            TOMBSTONE_ENTITY_FEED ->
+                applyFeedTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.itemCleanups)
+            TOMBSTONE_ENTITY_ITEM ->
+                applyItemTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.itemCleanups)
             TOMBSTONE_ENTITY_TAG -> applyTagTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
+            TOMBSTONE_ENTITY_ENTRY ->
+                applyEntryTombstone(txCtx, cache, rawKey, deletedAt, tombHlc, deferred.entryDeletes)
+            TOMBSTONE_TYPE_BOARD -> applyBoardTombstoneInTx(txCtx, rawKey, deletedAt, tombHlc)
+        }
+    }
+    return deferred
+}
+
+private suspend fun applyGraphTombstonesInTx(
+    txCtx: SyncTransactionContext,
+    tombstones: List<SyncTombstoneDto>,
+    redirects: MergeRedirectIndex,
+    deferred: DeferredTombstoneCleanups,
+): List<DeferredEntryDelete> {
+    for (tomb in tombstones) {
+        val rawKey = tomb.naturalKey.trim()
+        if (rawKey.isEmpty()) continue
+        val tombHlc = txCtx.resolveHlc(tomb.hlc, tomb.deletedAt)
+        val deletedAt = tomb.deletedAt.ifBlank { txCtx.nowIso }
+        when (tomb.entityType.trim().lowercase(Locale.ROOT)) {
             TOMBSTONE_ENTITY_COLLECTION_ENTRY ->
-                applyCollectionEntryTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
+                applyCollectionEntryTombstone(txCtx, redirects, rawKey, deletedAt, tombHlc)
             TOMBSTONE_ENTITY_COLLECTION_GENERATOR ->
-                applyGeneratorTombstone(txCtx, rawKey, deletedAt, tombHlc)
+                applyGeneratorTombstone(txCtx, redirects, rawKey, deletedAt, tombHlc)
             TOMBSTONE_ENTITY_CONSUMPTION_LOG ->
                 applyConsumptionLogTombstone(txCtx, rawKey, deletedAt, tombHlc)
             TOMBSTONE_ENTITY_COMPARISON ->
                 applyComparisonTombstone(txCtx, rawKey, deletedAt, tombHlc)
-            TOMBSTONE_ENTITY_ENTRY -> applyEntryTombstone(txCtx, cache, rawKey, deletedAt, tombHlc)
-            TOMBSTONE_TYPE_BOARD -> applyBoardTombstoneInTx(txCtx, rawKey, deletedAt, tombHlc)
         }
     }
+    finalizeDeferredItemCleanups(txCtx, deferred.itemCleanups)
+    return finalizeDeferredEntryDeletes(txCtx, deferred.entryDeletes)
 }
 
+@Suppress("LongParameterList")
 private suspend fun applyFeedTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
     rawKey: String,
     deletedAt: String,
     tombHlc: String,
+    deferredItems: MutableList<DeferredItemCleanup>,
 ) {
     val dao = txCtx.dao
     val canonKey = feedNaturalKey(rawKey)
@@ -441,22 +486,30 @@ private suspend fun applyFeedTombstone(
         val entryHlc = dao.getEntryById(match.collectionId)?.hlc
         val liveHlc = maxHlc(match.hlc, entryHlc)
         if (compareHlc(liveHlc, tombHlc) > 0) return
+        val memberIds = dao.getCollectionMemberships(match.collectionId).map { it.entryId }
         dao.deleteFeedPreservingHistory(
             feedId = match.collectionId,
             recordTombstones = false,
             hlcOverride = tombHlc,
         )
+        for (memberId in memberIds) {
+            if (dao.getEntryById(memberId) != null) {
+                deferredItems.add(DeferredItemCleanup(memberId, tombHlc))
+            }
+        }
         cache.onFeedDeleted(match.collectionId, canonKey, match.feedUrl)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_FEED, canonKey, deletedAt, tombHlc)
 }
 
+@Suppress("LongParameterList")
 private suspend fun applyItemTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
     rawKey: String,
     deletedAt: String,
     tombHlc: String,
+    deferredItems: MutableList<DeferredItemCleanup>,
 ) {
     val dao = txCtx.dao
     val parts = rawKey.split('\u0000')
@@ -478,6 +531,9 @@ private suspend fun applyItemTombstone(
             recordTombstones = false,
             hlcOverride = tombHlc,
         )
+        if (dao.getEntryById(cand.id) != null) {
+            deferredItems.add(DeferredItemCleanup(cand.id, tombHlc))
+        }
         cache.refreshItemAfterDelete(cand.id)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_ITEM, canonKey, deletedAt, tombHlc)
@@ -508,9 +564,20 @@ private suspend fun applyTagTombstone(
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_TAG, canonKey, deletedAt, tombHlc)
 }
 
+private suspend fun resolveTombstoneTargetId(
+    dao: RocheDao,
+    redirects: MergeRedirectIndex,
+    rawId: String,
+): String {
+    val clean = rawId.trim()
+    if (clean.isEmpty()) return ""
+    val remapped = redirects.resolve(clean).ifBlank { clean }
+    return followMergedIdInDao(dao, remapped) ?: remapped
+}
+
 private suspend fun applyCollectionEntryTombstone(
     txCtx: SyncTransactionContext,
-    cache: TombstoneBatchCache,
+    redirects: MergeRedirectIndex,
     rawKey: String,
     deletedAt: String,
     tombHlc: String,
@@ -518,28 +585,44 @@ private suspend fun applyCollectionEntryTombstone(
     val dao = txCtx.dao
     val parts = rawKey.split('\u0000')
     if (parts.size != 2) return
-    val colId = followMergedIdInDao(dao, parts[0]) ?: parts[0].trim()
-    val entryId = followMergedIdInDao(dao, parts[1]) ?: parts[1].trim()
+    val rawCol = parts[0].trim()
+    val rawEntry = parts[1].trim()
+    val colId = resolveTombstoneTargetId(dao, redirects, rawCol)
+    val entryId = resolveTombstoneTargetId(dao, redirects, rawEntry)
+    if (colId.isEmpty() || entryId.isEmpty()) return
     val canonKey = collectionEntryNaturalKey(colId, entryId)
     val existing = dao.getCollectionEntry(colId, entryId)
     if (existing != null && compareHlc(existing.hlc, tombHlc) > 0) return
     dao.deleteCollectionEntry(colId, entryId)
-    cache.onMembershipDeleted(colId, entryId)
+    if (rawCol != colId || rawEntry != entryId) {
+        val rawExisting = dao.getCollectionEntry(rawCol, rawEntry)
+        if (rawExisting == null || compareHlc(rawExisting.hlc, tombHlc) <= 0) {
+            dao.deleteCollectionEntry(rawCol, rawEntry)
+        }
+    }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, canonKey, deletedAt, tombHlc)
 }
 
 private suspend fun applyGeneratorTombstone(
     txCtx: SyncTransactionContext,
+    redirects: MergeRedirectIndex,
     rawKey: String,
     deletedAt: String,
     tombHlc: String,
 ) {
     val dao = txCtx.dao
-    val colId = followMergedIdInDao(dao, rawKey) ?: rawKey.trim()
+    val cleanRaw = rawKey.trim()
+    val colId = resolveTombstoneTargetId(dao, redirects, cleanRaw)
     if (colId.isEmpty()) return
     val existing = dao.getCollectionGenerator(colId)
     if (existing != null && compareHlc(existing.hlc, tombHlc) > 0) return
     dao.deleteCollectionGenerator(colId)
+    if (cleanRaw != colId) {
+        val rawExisting = dao.getCollectionGenerator(cleanRaw)
+        if (rawExisting == null || compareHlc(rawExisting.hlc, tombHlc) <= 0) {
+            dao.deleteCollectionGenerator(cleanRaw)
+        }
+    }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, colId, deletedAt, tombHlc)
 }
 
@@ -577,12 +660,14 @@ private suspend fun isProtectedTombstoneTarget(dao: RocheDao, entryId: String): 
     return spec != null && (spec.isDynamic || spec.role in PROTECTED_TOMBSTONE_ROLES)
 }
 
+@Suppress("LongParameterList")
 private suspend fun applyEntryTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
     rawKey: String,
     deletedAt: String,
     tombHlc: String,
+    deferred: MutableList<DeferredEntryDelete>,
 ) {
     val dao = txCtx.dao
     if (isProtectedTombstoneTarget(dao, rawKey)) return
@@ -600,6 +685,7 @@ private suspend fun applyEntryTombstone(
             }
             dao.deleteEntryContentById(rawKey)
             cache.refreshItemAfterDelete(rawKey)
+            deferred.add(DeferredEntryDelete(rawKey, deletedAt, tombHlc))
             false
         } else {
             dao.deleteEntryCascade(rawKey)
@@ -609,6 +695,66 @@ private suspend fun applyEntryTombstone(
     if (shouldRecordTombstone) {
         txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_ENTRY, rawKey, deletedAt, tombHlc)
     }
+}
+
+private suspend fun finalizeDeferredItemCleanups(
+    txCtx: SyncTransactionContext,
+    deferredItems: List<DeferredItemCleanup>,
+) {
+    if (deferredItems.isEmpty()) return
+    val dao = txCtx.dao
+    val specsById = txCtx.specsById()
+    for (item in deferredItems) {
+        val entry = dao.getEntryById(item.entryId)
+        val state = dao.getEntryStateById(item.entryId)
+        val isEligible =
+            entry != null &&
+                entry.mergedIntoId.isNullOrBlank() &&
+                (state == null || compareHlc(state.hlc, item.tombHlc) <= 0)
+        if (isEligible) {
+            dao.deleteItemPreservingHistory(
+                itemId = item.entryId,
+                recordTombstones = false,
+                hlcOverride = item.tombHlc,
+                preloadedSpecsById = specsById,
+            )
+            txCtx.invalidateKnownEntry(item.entryId)
+        }
+    }
+}
+
+private suspend fun finalizeDeferredEntryDeletes(
+    txCtx: SyncTransactionContext,
+    deferredEntryDeletes: List<DeferredEntryDelete>,
+): List<DeferredEntryDelete> {
+    if (deferredEntryDeletes.isEmpty()) return emptyList()
+    val dao = txCtx.dao
+    val stillDeferred = ArrayList<DeferredEntryDelete>()
+    for (item in deferredEntryDeletes) {
+        val key = item.rawKey.trim()
+        val existing = key.takeIf { it.isNotEmpty() }?.let { dao.getEntryById(it) }
+        val isEligible =
+            key.isNotEmpty() &&
+                !isProtectedTombstoneTarget(dao, key) &&
+                existing?.mergedIntoId.isNullOrBlank() &&
+                (existing == null || compareHlc(existing.hlc, item.tombHlc) <= 0)
+        if (isEligible) {
+            if (!dao.entryHasCatalogHistory(key)) {
+                dao.deleteEntryCascade(key)
+                txCtx.onSpecDeleted(key)
+                txCtx.invalidateKnownEntry(key)
+                txCtx.upsertCleanTombstone(
+                    TOMBSTONE_ENTITY_ENTRY,
+                    key,
+                    item.deletedAt,
+                    item.tombHlc,
+                )
+            } else {
+                stillDeferred.add(item)
+            }
+        }
+    }
+    return stillDeferred
 }
 
 private val PROTECTED_TOMBSTONE_ROLES = setOf("system", "feed", "tag")
@@ -648,7 +794,8 @@ private suspend fun mergeIncomingEntriesInTx(
             response.collectionEntries.isNotEmpty() ||
                 response.consumptionLog.isNotEmpty() ||
                 response.comparisons.isNotEmpty() ||
-                response.collectionGenerators.isNotEmpty()
+                response.collectionGenerators.isNotEmpty() ||
+                response.tombstones.isNotEmpty()
         val mergeRedirects =
             if (needsRedirects) MergeRedirectIndex.load(dao) else MergeRedirectIndex.EMPTY
         return MergedIncomingEntriesResult(
@@ -777,9 +924,17 @@ private suspend fun foldIncomingAndDeferredMerges(
     if (pendingFolds.isEmpty()) return
     val dao = txCtx.dao
     val foldCache = DuplicateFoldBatchCache(dao)
+    val membershipTombstones = txCtx.tombstonesFor(TOMBSTONE_ENTITY_COLLECTION_ENTRY)
     for ((dupId, canonId) in pendingFolds) {
         if (dao.getEntryById(canonId) != null) {
-            foldMergedDuplicateInDao(dao, dupId, canonId, txCtx.nowIso, foldCache)
+            foldMergedDuplicateInDao(
+                dao = dao,
+                dupId = dupId,
+                canonId = canonId,
+                nowIso = txCtx.nowIso,
+                cache = foldCache,
+                collectionEntryTombstones = membershipTombstones,
+            )
             txCtx.refreshSpecIfLoaded(dupId)
         }
     }

@@ -934,12 +934,14 @@ internal class DuplicateFoldBatchCache(private val dao: RocheDao) {
                 .also { generatorsByColId = it }
 }
 
+@Suppress("LongParameterList")
 internal suspend fun foldMergedDuplicateInDao(
     dao: RocheDao,
     dupId: String,
     canonId: String,
     nowIso: String,
     cache: DuplicateFoldBatchCache? = null,
+    collectionEntryTombstones: MutableMap<String, TombstoneEntity> = HashMap(),
 ) {
     if (dupId == canonId || dao.getEntryById(canonId) == null) return
     val batch = cache ?: DuplicateFoldBatchCache(dao)
@@ -949,7 +951,7 @@ internal suspend fun foldMergedDuplicateInDao(
     dao.repointIdentifiersToEntry(dupId, canonId)
     mergeFoldedEntryContentInDao(dao = dao, dupId = dupId, canonId = canonId)
     mergeFoldedEntryStateInDao(dao = dao, dupId = dupId, canonId = canonId, nowIso = nowIso)
-    repointMergedMembershipsInDao(dao, dupId, canonId, nowIso)
+    repointMergedMembershipsInDao(dao, dupId, canonId, nowIso, collectionEntryTombstones)
     dao.repointConsumptionLogsToEntry(dupId, canonId)
     repointMergedComparisonsInDao(dao, dupId, canonId)
     val generators = batch.generatorsByColId()
@@ -1087,24 +1089,70 @@ private suspend fun repointMergedMembershipsInDao(
     dupId: String,
     canonId: String,
     nowIso: String,
+    collectionEntryTombstones: MutableMap<String, TombstoneEntity>,
 ) {
     val dupMemberships = dao.getMembershipsInvolvingEntry(dupId)
     if (dupMemberships.isEmpty()) return
-    val existingTargetKeys =
-        dao.getMembershipsInvolvingEntry(canonId).mapTo(HashSet()) { it.collectionId to it.entryId }
-    val migrated = ArrayList<CollectionEntryEntity>(dupMemberships.size)
-    for (mem in dupMemberships) {
-        val targetColId = if (mem.collectionId == dupId) canonId else mem.collectionId
-        val targetEntryId = if (mem.entryId == dupId) canonId else mem.entryId
-        if (targetColId != targetEntryId && existingTargetKeys.add(targetColId to targetEntryId)) {
-            migrated.add(
-                mem.copy(collectionId = targetColId, entryId = targetEntryId, addedAt = nowIso)
-            )
+    val existingTargetByKey =
+        dao.getMembershipsInvolvingEntry(canonId).associateByTo(HashMap()) {
+            it.collectionId to it.entryId
         }
+    val migrated = ArrayList<CollectionEntryEntity>(dupMemberships.size)
+    val clearedTombstoneKeys = ArrayList<String>()
+    for (mem in dupMemberships) {
+        planMergedMembershipMigration(
+            mem = mem,
+            dupId = dupId,
+            canonId = canonId,
+            nowIso = nowIso,
+            collectionEntryTombstones = collectionEntryTombstones,
+            existingTargetByKey = existingTargetByKey,
+            migrated = migrated,
+            clearedTombstoneKeys = clearedTombstoneKeys,
+        )
     }
     dao.deleteMergedDupMemberships(dupId)
+    for (natKey in clearedTombstoneKeys) {
+        dao.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, natKey)
+        collectionEntryTombstones.remove(natKey)
+    }
     if (migrated.isNotEmpty()) {
         dao.upsertCollectionEntries(migrated)
+    }
+}
+
+@Suppress("LongParameterList")
+private fun planMergedMembershipMigration(
+    mem: CollectionEntryEntity,
+    dupId: String,
+    canonId: String,
+    nowIso: String,
+    collectionEntryTombstones: Map<String, TombstoneEntity>,
+    existingTargetByKey: MutableMap<Pair<String, String>, CollectionEntryEntity>,
+    migrated: MutableList<CollectionEntryEntity>,
+    clearedTombstoneKeys: MutableList<String>,
+) {
+    val targetColId = if (mem.collectionId == dupId) canonId else mem.collectionId
+    val targetEntryId = if (mem.entryId == dupId) canonId else mem.entryId
+    if (targetColId == targetEntryId) return
+    val natKey = collectionEntryNaturalKey(targetColId, targetEntryId)
+    val tomb = collectionEntryTombstones[natKey]
+    if (tomb != null && compareHlc(tomb.hlc, mem.hlc) >= 0) return
+    if (tomb != null) {
+        clearedTombstoneKeys.add(natKey)
+    }
+    val key = targetColId to targetEntryId
+    val existingTarget = existingTargetByKey[key]
+    val next =
+        when {
+            existingTarget == null ->
+                mem.copy(collectionId = targetColId, entryId = targetEntryId, addedAt = nowIso)
+            compareHlc(mem.hlc, existingTarget.hlc) > 0 -> existingTarget.copy(hlc = mem.hlc)
+            else -> null
+        }
+    if (next != null) {
+        existingTargetByKey[key] = next
+        migrated.add(next)
     }
 }
 

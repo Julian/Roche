@@ -31,7 +31,10 @@ private const val ACTIVE_STARTED_PREDICATE_ON_CL_TR =
         "strftime('%Y-%m-%dT%H:%M:%fZ', cl_tr.ts))))"
 
 internal const val ALBUM_ENGAGED_TRACK_EXISTS_EXPR =
-    "(e.kind = 'album' AND EXISTS (" +
+    "(e.kind = 'album' AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_aab " +
+        "WHERE cl_aab.entryId = e.id AND cl_aab.status = 'abandoned'" +
+        ") AND EXISTS (" +
         "SELECT 1 FROM collection_entries ce_tr " +
         "INNER JOIN entries e_tr ON e_tr.id = ce_tr.entryId " +
         "INNER JOIN consumption_log cl_tr ON cl_tr.entryId = e_tr.id " +

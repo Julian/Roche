@@ -511,12 +511,7 @@ private fun ListOverviewTextColumn(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    val countLabel =
-        if (summary.hasGenerator && summary.poolTotalCount > 0) {
-            "${formatIntegerCount(summary.entryCount)} / ${formatIntegerCount(summary.poolTotalCount)}"
-        } else {
-            formatIntegerCount(summary.entryCount)
-        }
+    val countLabel = formatListOverviewCountLabel(summary)
     val subText = resolveOverviewSubtitle(summary)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
@@ -716,6 +711,23 @@ private fun ListsManagementOverlays(
     }
 }
 
+internal fun formatListOverviewCountLabel(summary: CatalogListSummary): String =
+    if (summary.hasGenerator && summary.poolTotalCount > 0) {
+        val completed = summary.poolCompletedCount.coerceIn(0, summary.poolTotalCount)
+        "${formatIntegerCount(completed)} / ${formatIntegerCount(summary.poolTotalCount)}"
+    } else {
+        formatIntegerCount(summary.entryCount)
+    }
+
+internal fun formatListContextCountSubtitle(list: CatalogListSummary): String =
+    if (list.hasGenerator && list.poolTotalCount > 0) {
+        val completed = list.poolCompletedCount.coerceIn(0, list.poolTotalCount)
+        "${formatIntegerCount(completed)} / ${formatIntegerCount(list.poolTotalCount)} completed"
+    } else {
+        val countNoun = if (list.entryCount == 1) "entry" else "entries"
+        "${formatIntegerCount(list.entryCount)} $countNoun"
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListContextActionSheet(
@@ -725,7 +737,6 @@ private fun ListContextActionSheet(
     onDelete: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val countNoun = if (list.entryCount == 1) "entry" else "entries"
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -744,7 +755,7 @@ private fun ListContextActionSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${formatIntegerCount(list.entryCount)} $countNoun",
+                    text = formatListContextCountSubtitle(list),
                     color = colors.textMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
