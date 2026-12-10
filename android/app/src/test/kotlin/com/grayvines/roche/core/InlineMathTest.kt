@@ -1,6 +1,7 @@
 package com.grayvines.roche.core
 
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.BaselineShift
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -77,5 +78,29 @@ class InlineMathTest {
             "sgn(x)+rank(A)+tr(B)",
             stripInlineMathDelimiters("""${'$'}\sgn(x)+\rank(A)+\tr(B)${'$'}"""),
         )
+    }
+
+    @Test
+    fun `inline sub and sup tags render as styled scripts and strip cleanly`() {
+        val title = "Measuring CO<sub>2</sub> and 10<sup>6</sup> stars"
+        val annotated = formatInlineMathAnnotated(title)
+        assertEquals("Measuring CO2 and 106 stars", annotated.text)
+        assertTrue(
+            annotated.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Subscript &&
+                    annotated.text.substring(it.start, it.end) == "2"
+            }
+        )
+        assertTrue(
+            annotated.spanStyles.any {
+                it.item.baselineShift == BaselineShift.Superscript &&
+                    annotated.text.substring(it.start, it.end) == "6"
+            }
+        )
+        assertEquals("Measuring CO2 and 106 stars", stripInlineMathDelimiters(title))
+
+        // Unclosed, attributed, nested, or unknown tags stay literal text.
+        val literal = """<sub class="x">2</sub> <sub>unclosed <Markup>"""
+        assertEquals(literal, formatInlineMathAnnotated(literal).text)
     }
 }

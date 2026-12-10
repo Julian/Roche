@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
-use roche_core::html_escape::push_escaped_html;
+use roche_core::{
+    html_escape::{escape_html, push_escaped_html},
+    media_urls::is_valid_youtube_video_id,
+    url_guard::resolve_and_validate_thumbnail_url,
+};
 use url::Url;
 
 use super::{
@@ -167,6 +171,26 @@ impl DomElement {
                 DomNode::Element(el) => el.text_len(),
             })
             .sum()
+    }
+
+    fn content_score(&self) -> usize {
+        self.text_len().saturating_add(self.media_bonus())
+    }
+
+    fn media_bonus(&self) -> usize {
+        let own = if self.tag == "img" {
+            40
+        } else if self.tag == "figure"
+            && self.attr("class").is_some_and(|c| c.split_whitespace().any(|t| t == "video-embed"))
+        {
+            80
+        } else {
+            0
+        };
+        self.children.iter().fold(own, |acc, child| match child {
+            DomNode::Element(el) => acc.saturating_add(el.media_bonus()),
+            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => acc,
+        })
     }
 }
 
@@ -508,6 +532,7 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
 /// HTML elements (`<em>`, `<strong>`, `<u>`, `<s>`, `<code>`, `<sup>`, `<sub>`, `<small>`).
 ///
 /// The returned HTML must still be passed through the final `ammonia` sanitizer pass.
+#[cfg(test)]
 #[must_use]
 pub fn preprocess_semantic_html(
     raw_html: &str,
@@ -518,8 +543,9 @@ pub fn preprocess_semantic_html(
 }
 
 /// Like [`preprocess_semantic_html`], and when `find_first_image` is `true`, also extracts the
-/// first valid raster thumbnail `<img>` URL from the normalized DOM tree before attributes or
-/// boilerplate are stripped — avoiding an extra `ammonia` pass over `raw_html`.
+/// first valid raster thumbnail `<img>` URL from the selected article DOM tree (after boilerplate
+/// stripping, video-embed rewriting, and primary container selection) — avoiding an extra `ammonia`
+/// pass over `raw_html`.
 #[must_use]
 pub(super) fn preprocess_semantic_html_with_thumbnail(
     raw_html: &str,
@@ -534,17 +560,24 @@ pub(super) fn preprocess_semantic_html_with_thumbnail(
         && !contains_ascii_case_insensitive(raw_html, b"class=")
         && !contains_ascii_case_insensitive(raw_html, b"style=")
         && !contains_ascii_case_insensitive(raw_html, b"hidden")
+        && !contains_ascii_case_insensitive(raw_html, b"<iframe")
+        && !contains_ascii_case_insensitive(raw_html, b"<lite-youtube")
+        && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
     {
         return (raw_html.to_owned(), None);
     }
 
     let normalized = run_structural_pre_pass(raw_html, extract_article);
     let mut root = parse_normalized_html_tree(&normalized);
+    if extract_article {
+        strip_page_boilerplate(&mut root, false);
+    }
+    rewrite_video_embeds(&mut root, base_url);
+    if extract_article {
+        root = select_primary_article_container(root);
+    }
     let first_thumbnail =
         find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
-    if extract_article {
-        root = extract_primary_article_root(root);
-    }
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
         transform_node(
@@ -598,6 +631,9 @@ fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> St
         "figure",
         "footer",
         "header",
+        "iframe",
+        "lite-vimeo",
+        "lite-youtube",
         "main",
         "mark",
         "section",
@@ -605,11 +641,30 @@ fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> St
         "time",
     ]);
     if include_page_chrome_tags {
-        builder.add_tags(["nav", "form"]);
+        builder.add_tags(["nav", "form", "dialog"]);
     }
-    builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
+    builder.add_tag_attributes("iframe", ["src", "data-src", "data-lazy-src", "title"]);
+    builder.add_tag_attributes(
+        "lite-youtube",
+        ["videoid", "poster", "title", "playlabel", "data-title"],
+    );
+    builder.add_tag_attributes(
+        "lite-vimeo",
+        ["videoid", "poster", "title", "playlabel", "data-title"],
+    );
+    builder.add_clean_content_tags(
+        PROSE_CLEAN_CONTENT_TAGS.into_iter().filter(|&tag| tag != "iframe"),
+    );
     configure_safe_mathml(&mut builder);
-    builder.add_generic_attributes(["class", "style", "id", "hidden", "role", "itemprop"]);
+    builder.add_generic_attributes([
+        "class",
+        "style",
+        "id",
+        "hidden",
+        "role",
+        "itemprop",
+        "aria-modal",
+    ]);
     builder.url_relative(ammonia::UrlRelative::PassThrough);
     builder.link_rel(None);
     builder.clean(raw_html).to_string()
@@ -688,9 +743,239 @@ pub(super) fn parse_normalized_html_tree(html: &str) -> Vec<DomNode> {
     stack.pop().map_or_else(Vec::new, |root| root.children)
 }
 
-fn extract_primary_article_root(mut nodes: Vec<DomNode>) -> Vec<DomNode> {
-    strip_page_boilerplate(&mut nodes, false);
+struct RecognizedVideoEmbed {
+    watch_url: String,
+    poster_url: Option<String>,
+    provider_label: &'static str,
+    title: Option<String>,
+}
 
+fn rewrite_video_embeds(nodes: &mut Vec<DomNode>, base_url: Option<&Url>) {
+    let mut idx = 0usize;
+    while idx < nodes.len() {
+        let should_handle = matches!(
+            &nodes[idx],
+            DomNode::Element(el) if matches!(el.tag.as_str(), "iframe" | "lite-youtube" | "lite-vimeo")
+        );
+        if should_handle {
+            if let DomNode::Element(el) = &nodes[idx]
+                && let Some(embed) = recognize_video_embed(el, base_url)
+            {
+                nodes[idx] = DomNode::Element(build_video_embed_figure(embed));
+                idx += 1;
+            } else {
+                nodes.remove(idx);
+            }
+            continue;
+        }
+        if let DomNode::Element(el) = &mut nodes[idx] {
+            rewrite_video_embeds(&mut el.children, base_url);
+        }
+        idx += 1;
+    }
+}
+
+fn recognize_video_embed(el: &DomElement, base_url: Option<&Url>) -> Option<RecognizedVideoEmbed> {
+    match el.tag.as_str() {
+        "lite-youtube" => recognize_lite_youtube(el, base_url),
+        "lite-vimeo" => recognize_lite_vimeo(el, base_url),
+        "iframe" => recognize_video_iframe(el, base_url),
+        _ => None,
+    }
+}
+
+fn recognize_lite_youtube(el: &DomElement, base_url: Option<&Url>) -> Option<RecognizedVideoEmbed> {
+    let video_id = el.attr("videoid").map(str::trim)?;
+    if !is_valid_youtube_video_id(video_id) || video_id.eq_ignore_ascii_case("videoseries") {
+        return None;
+    }
+    let poster_url = el
+        .attr("poster")
+        .and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_url))
+        .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
+    let title = extract_clean_video_embed_title(el);
+    Some(RecognizedVideoEmbed {
+        watch_url: format!("https://www.youtube.com/watch?v={video_id}"),
+        poster_url,
+        provider_label: "YouTube",
+        title,
+    })
+}
+
+fn recognize_lite_vimeo(el: &DomElement, base_url: Option<&Url>) -> Option<RecognizedVideoEmbed> {
+    let video_id = el.attr("videoid").map(str::trim)?;
+    if !is_valid_vimeo_video_id(video_id) {
+        return None;
+    }
+    let poster_url =
+        el.attr("poster").and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_url));
+    let title = extract_clean_video_embed_title(el);
+    Some(RecognizedVideoEmbed {
+        watch_url: format!("https://vimeo.com/{video_id}"),
+        poster_url,
+        provider_label: "Vimeo",
+        title,
+    })
+}
+
+fn recognize_video_iframe(el: &DomElement, base_url: Option<&Url>) -> Option<RecognizedVideoEmbed> {
+    let title = extract_clean_video_embed_title(el);
+    for attr in ["src", "data-src", "data-lazy-src"] {
+        let Some(raw_src) = el
+            .attr(attr)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("about:blank"))
+        else {
+            continue;
+        };
+        if let Some(embed) = recognize_video_iframe_url(raw_src, base_url, title.clone()) {
+            return Some(embed);
+        }
+    }
+    None
+}
+
+fn recognize_video_iframe_url(
+    raw_src: &str,
+    base_url: Option<&Url>,
+    title: Option<String>,
+) -> Option<RecognizedVideoEmbed> {
+    let parsed = parse_embed_iframe_url(raw_src, base_url)?;
+    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+
+    if matches!(
+        host.as_str(),
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "youtube-nocookie.com"
+            | "www.youtube-nocookie.com"
+    ) {
+        let mut segments = parsed.path_segments()?;
+        let prefix = segments.next()?;
+        let candidate = segments.next()?;
+        if (prefix.eq_ignore_ascii_case("embed")
+            || prefix.eq_ignore_ascii_case("v")
+            || prefix.eq_ignore_ascii_case("shorts"))
+            && is_valid_youtube_video_id(candidate)
+            && !candidate.eq_ignore_ascii_case("videoseries")
+        {
+            return Some(RecognizedVideoEmbed {
+                watch_url: format!("https://www.youtube.com/watch?v={candidate}"),
+                poster_url: Some(format!("https://i.ytimg.com/vi/{candidate}/hqdefault.jpg")),
+                provider_label: "YouTube",
+                title,
+            });
+        }
+    } else if host == "player.vimeo.com" {
+        let mut segments = parsed.path_segments()?;
+        let prefix = segments.next()?;
+        let candidate = segments.next()?;
+        if prefix.eq_ignore_ascii_case("video") && is_valid_vimeo_video_id(candidate) {
+            return Some(RecognizedVideoEmbed {
+                watch_url: format!("https://vimeo.com/{candidate}"),
+                poster_url: None,
+                provider_label: "Vimeo",
+                title,
+            });
+        }
+    }
+
+    None
+}
+
+fn parse_embed_iframe_url(raw_src: &str, base_url: Option<&Url>) -> Option<Url> {
+    let parsed = if raw_src.starts_with("//") {
+        Url::parse(&format!("https:{raw_src}")).ok()?
+    } else {
+        match Url::parse(raw_src) {
+            Ok(url) => url,
+            Err(url::ParseError::RelativeUrlWithoutBase) => base_url?.join(raw_src).ok()?,
+            Err(_) => return None,
+        }
+    };
+    matches!(parsed.scheme(), "http" | "https").then_some(parsed)
+}
+
+fn is_valid_vimeo_video_id(candidate: &str) -> bool {
+    (1..=16).contains(&candidate.len()) && candidate.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn extract_clean_video_embed_title(el: &DomElement) -> Option<String> {
+    for attr in ["title", "playlabel", "data-title"] {
+        let Some(raw) = el.attr(attr) else {
+            continue;
+        };
+        let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        let lower = collapsed.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "play"
+                | "play video"
+                | "video"
+                | "video player"
+                | "embedded video"
+                | "youtube video player"
+                | "vimeo video player"
+        ) {
+            continue;
+        }
+        let truncated: String = collapsed.chars().take(160).collect();
+        return Some(truncated);
+    }
+    None
+}
+
+fn build_video_embed_figure(embed: RecognizedVideoEmbed) -> DomElement {
+    let default_action = format!("Watch on {}", embed.provider_label);
+    let caption_text = embed
+        .title
+        .as_ref()
+        .map_or_else(|| default_action.clone(), |title| format!("{title} · {default_action}"));
+    let alt_text = embed.title.unwrap_or(default_action);
+
+    let mut figure_children = Vec::new();
+    if let Some(poster_url) = embed.poster_url {
+        figure_children.push(DomNode::Element(DomElement {
+            tag: "a".to_owned(),
+            attrs: vec![("href".to_owned(), embed.watch_url.clone())],
+            children: vec![DomNode::Element(DomElement {
+                tag: "img".to_owned(),
+                attrs: vec![("src".to_owned(), poster_url), ("alt".to_owned(), alt_text)],
+                children: Vec::new(),
+            })],
+        }));
+    }
+    figure_children.push(DomNode::Element(DomElement {
+        tag: "figcaption".to_owned(),
+        attrs: Vec::new(),
+        children: vec![DomNode::Element(DomElement {
+            tag: "a".to_owned(),
+            attrs: vec![("href".to_owned(), embed.watch_url)],
+            children: vec![DomNode::RawText(escape_html(&caption_text))],
+        })],
+    }));
+
+    DomElement {
+        tag: "figure".to_owned(),
+        attrs: vec![("class".to_owned(), "video-embed".to_owned())],
+        children: figure_children,
+    }
+}
+
+fn nodes_content_score(nodes: &[DomNode]) -> usize {
+    nodes.iter().fold(0usize, |acc, node| match node {
+        DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => {
+            acc.saturating_add(t.split_whitespace().map(str::len).sum::<usize>())
+        }
+        DomNode::Element(el) => acc.saturating_add(el.content_score()),
+    })
+}
+
+fn select_primary_article_container(nodes: Vec<DomNode>) -> Vec<DomNode> {
     // 1. Prefer explicit article-body containers (e.g. WordPress `.entry-content`, `.wp-block-post-content`).
     if let Some(best) = find_best_container(&nodes, is_explicit_article_body) {
         return best.children;
@@ -704,6 +989,33 @@ fn extract_primary_article_root(mut nodes: Vec<DomNode>) -> Vec<DomNode> {
         el.tag == "main" || el.attr("role").is_some_and(|r| r.eq_ignore_ascii_case("main"))
     }) {
         return best.children;
+    }
+    // 4 & 5. Semantic single-post (`.post`, `.hentry`, ...) and generic content wrappers
+    // (`#content-container`, `#main-content`, ...), restricted to block containers and guarded so
+    // tiny stray promo cards cannot discard the actual article body.
+    let root_score = nodes_content_score(&nodes);
+    let generic_wrapper = find_best_container(&nodes, is_generic_content_container)
+        .filter(|el| el.content_score().saturating_mul(5) >= root_score);
+    let semantic_post = find_best_container(&nodes, is_semantic_post_container);
+
+    if let Some(wrapper) = generic_wrapper {
+        if let Some(inner_post) = find_best_container(&wrapper.children, is_semantic_post_container)
+            && inner_post.content_score().saturating_mul(3) >= wrapper.content_score()
+        {
+            return inner_post.children;
+        }
+        if let Some(post) = semantic_post
+            && post.content_score().saturating_mul(2) >= wrapper.content_score()
+        {
+            return post.children;
+        }
+        if wrapper.content_score().saturating_mul(3) >= root_score {
+            return wrapper.children;
+        }
+    } else if let Some(post) = semantic_post
+        && post.content_score().saturating_mul(5) >= root_score
+    {
+        return post.children;
     }
     nodes
 }
@@ -723,7 +1035,7 @@ fn strip_page_boilerplate(nodes: &mut Vec<DomNode>, inside_blockquote: bool) {
 }
 
 fn is_page_boilerplate_element(el: &DomElement, inside_blockquote: bool) -> bool {
-    if matches!(el.tag.as_str(), "nav" | "aside" | "form") {
+    if matches!(el.tag.as_str(), "nav" | "aside" | "form" | "dialog") {
         return true;
     }
     if !inside_blockquote && matches!(el.tag.as_str(), "header" | "footer") {
@@ -739,60 +1051,124 @@ fn is_page_boilerplate_element(el: &DomElement, inside_blockquote: bool) -> bool
             return true;
         }
     }
+    if el.attr("aria-modal").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+        return true;
+    }
     if let Some(role) = el.attr("role")
         && matches!(
             role.to_ascii_lowercase().as_str(),
-            "navigation" | "banner" | "contentinfo" | "complementary" | "search" | "dialog"
+            "navigation"
+                | "banner"
+                | "contentinfo"
+                | "complementary"
+                | "search"
+                | "dialog"
+                | "alertdialog"
         )
     {
         return true;
     }
-    if let Some(id) = el.attr("id") {
-        let l = id.to_ascii_lowercase();
-        if matches!(
-            l.as_str(),
-            "comments" | "respond" | "sidebar" | "footer" | "header" | "likes-other-gravatars"
-        ) {
-            return true;
-        }
+    if el.attr("id").is_some_and(is_boilerplate_id) {
+        return true;
     }
-    if let Some(cls) = el.attr("class") {
-        for raw_tok in cls.split_whitespace() {
-            let tok = raw_tok.to_ascii_lowercase();
-            if matches!(
-                tok.as_str(),
-                "comments-area"
-                    | "comment-list"
-                    | "comment-respond"
-                    | "wp-block-comments"
-                    | "wp-block-latest-comments"
-                    | "wp-block-post-comments-form"
-                    | "sharedaddy"
-                    | "sd-sharing"
-                    | "jetpack-likes-widget-wrapper"
-                    | "jp-relatedposts"
-                    | "jp-relatedposts-i2"
-                    | "pp-read-next"
-                    | "related-posts"
-                    | "share-buttons"
-                    | "social-share"
-                    | "site-header"
-                    | "site-footer"
-                    | "sidebar"
-                    | "widget-area"
-                    | "breadcrumb"
-                    | "breadcrumbs"
-                    | "ltx_page_logo"
-                    | "ltx_page_header"
-                    | "ltx_page_footer"
-                    | "ltx_pagination"
-                    | "ar5iv-footer"
-            ) {
-                return true;
-            }
-        }
-    }
-    false
+    el.attr("class").is_some_and(|cls| cls.split_whitespace().any(is_boilerplate_class))
+}
+
+fn is_boilerplate_id(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "comments"
+            | "comment-section"
+            | "comments-section"
+            | "comments-area"
+            | "comment-list"
+            | "comment-form"
+            | "respond"
+            | "disqus_thread"
+            | "utterances"
+            | "giscus"
+            | "commento"
+            | "isso-thread"
+            | "sidebar"
+            | "footer"
+            | "header"
+            | "site-header"
+            | "site-footer"
+            | "site-navigation"
+            | "site-nav"
+            | "main-nav"
+            | "primary-nav"
+            | "logo-container"
+            | "menu-container"
+            | "cookie-banner"
+            | "cookie-notice"
+            | "video-lightbox"
+            | "likes-other-gravatars"
+    )
+}
+
+fn is_boilerplate_class(raw_tok: &str) -> bool {
+    matches!(
+        raw_tok.to_ascii_lowercase().as_str(),
+        "comments"
+            | "comments-area"
+            | "comment-section"
+            | "comments-section"
+            | "comment-list"
+            | "comment-respond"
+            | "comment-form"
+            | "comments-wrapper"
+            | "comment-thread"
+            | "post-comments"
+            | "article-comments"
+            | "entry-comments"
+            | "disqus-thread"
+            | "thread-end-disclaimer"
+            | "wp-block-comments"
+            | "wp-block-latest-comments"
+            | "wp-block-post-comments-form"
+            | "modal"
+            | "modal-dialog"
+            | "modal-backdrop"
+            | "post-actions"
+            | "entry-actions"
+            | "article-actions"
+            | "post-tabs"
+            | "post-meta"
+            | "entry-meta"
+            | "sharedaddy"
+            | "sd-sharing"
+            | "jetpack-likes-widget-wrapper"
+            | "jp-relatedposts"
+            | "jp-relatedposts-i2"
+            | "pp-read-next"
+            | "related-posts"
+            | "related-articles"
+            | "more-stories"
+            | "share-menu"
+            | "share-dropdown"
+            | "share-buttons"
+            | "share-links"
+            | "social-share"
+            | "social-links"
+            | "site-header"
+            | "site-footer"
+            | "logo-grid"
+            | "sidebar"
+            | "widget-area"
+            | "breadcrumb"
+            | "breadcrumbs"
+            | "cookie-banner"
+            | "cookie-notice"
+            | "cookie-consent"
+            | "newsletter-signup"
+            | "subscribe-box"
+            | "ltx_page_logo"
+            | "ltx_page_header"
+            | "ltx_page_footer"
+            | "ltx_pagination"
+            | "ar5iv-footer"
+    )
 }
 
 fn is_explicit_article_body(el: &DomElement) -> bool {
@@ -812,7 +1188,50 @@ fn is_explicit_article_body(el: &DomElement) -> bool {
                 | "article-body"
                 | "post-body"
                 | "story-body"
+                | "markdown-body"
+                | "post-full-content"
+                | "gh-content"
+                | "available-content"
         )
+    })
+}
+
+fn is_container_tag(tag: &str) -> bool {
+    matches!(tag, "div" | "section" | "article" | "main")
+}
+
+fn is_semantic_post_container(el: &DomElement) -> bool {
+    if !is_container_tag(&el.tag) {
+        return false;
+    }
+    let Some(cls) = el.attr("class") else {
+        return false;
+    };
+    cls.split_whitespace().any(|tok| {
+        matches!(
+            tok.to_ascii_lowercase().as_str(),
+            "post" | "hentry" | "blog-post" | "single-post" | "post-entry" | "article" | "story"
+        )
+    })
+}
+
+fn is_generic_content_container(el: &DomElement) -> bool {
+    if !is_container_tag(&el.tag) {
+        return false;
+    }
+    if let Some(id) = el.attr("id")
+        && matches!(
+            id.to_ascii_lowercase().as_str(),
+            "content" | "main-content" | "content-container" | "main" | "article" | "post"
+        )
+    {
+        return true;
+    }
+    let Some(cls) = el.attr("class") else {
+        return false;
+    };
+    cls.split_whitespace().any(|tok| {
+        matches!(tok.to_ascii_lowercase().as_str(), "main-content" | "content-container")
     })
 }
 
@@ -833,7 +1252,7 @@ fn collect_best_container<F: Fn(&DomElement) -> bool + Copy>(
     for node in nodes {
         if let DomNode::Element(el) = node {
             if predicate(el) {
-                let score = el.text_len();
+                let score = el.content_score();
                 if score > 0 && best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
                     *best = Some((score, el.clone()));
                 }
@@ -885,7 +1304,7 @@ fn transform_node(
 
     // Preserve presentation MathML subtrees untouched; `ammonia` sanitizes tags & attributes downstream.
     if el.tag == "math" {
-        el.remove_attrs(&["class", "style", "hidden", "role", "itemprop"]);
+        el.remove_attrs(&["class", "style", "hidden", "role", "itemprop", "aria-modal"]);
         out.push(DomNode::Element(el));
         return;
     }
@@ -894,13 +1313,15 @@ fn transform_node(
     effective.merge_over(own);
 
     let preserved_class = match el.tag.as_str() {
-        "figure"
-            if el
-                .attr("class")
-                .is_some_and(|c| c.split_whitespace().any(|t| t == "paper-equation")) =>
-        {
-            Some("paper-equation")
-        }
+        "figure" => el.attr("class").and_then(|c| {
+            if c.split_whitespace().any(|t| t == "video-embed") {
+                Some("video-embed")
+            } else if c.split_whitespace().any(|t| t == "paper-equation") {
+                Some("paper-equation")
+            } else {
+                None
+            }
+        }),
         "span"
             if el
                 .attr("class")
@@ -911,7 +1332,7 @@ fn transform_node(
         _ => None,
     };
 
-    el.remove_attrs(&["class", "style", "hidden", "role", "itemprop"]);
+    el.remove_attrs(&["class", "style", "hidden", "role", "itemprop", "aria-modal"]);
     if let Some(cls) = preserved_class {
         el.attrs.push(("class".to_owned(), cls.to_owned()));
     }

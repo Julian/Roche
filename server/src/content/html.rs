@@ -67,7 +67,14 @@ impl HtmlSanitizer {
 
     #[must_use]
     pub fn clean_with_base(html: &str, base_url: Option<&Url>) -> String {
-        let prepared = semantic_html::preprocess_semantic_html(html, &HashMap::new(), false);
+        let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
+        let (prepared, _) = semantic_html::preprocess_semantic_html_with_thumbnail(
+            html,
+            &HashMap::new(),
+            false,
+            valid_base,
+            false,
+        );
         Self::sanitize_prepared_html(&prepared, base_url)
     }
 
@@ -79,7 +86,7 @@ impl HtmlSanitizer {
         builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
         builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
         configure_safe_mathml(&mut builder);
-        builder.add_allowed_classes("figure", ["paper-equation"]);
+        builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
         builder.add_allowed_classes("span", ["paper-eqno"]);
         builder.add_generic_attributes(["id"]);
         builder.set_tag_attribute_value("img", "referrerpolicy", "no-referrer");
@@ -1373,5 +1380,205 @@ mod tests {
         let snap_priv =
             HtmlSanitizer::extract_snapshot_with_base(html_dom_thumb, Some(&private_base));
         assert!(!snap_priv.content_html.contains("figures/chart.png"));
+    }
+
+    const KOTTKE_SINGLE_POST_FIXTURE: &str = r##"<!DOCTYPE html>
+        <html lang="en">
+          <head>
+            <title>For their track Idioteque on Kid A, Radiohead pulled samples...</title>
+            <meta name="description" content="For their track Idioteque on Kid A, Radiohead pulled samples from a 1976 album." />
+          </head>
+          <body>
+            <div class="grid-container">
+              <div class="grid-item" id="logo-container">
+                <div class="logo-grid">
+                  <div aria-hidden="true" class="logo-grid-item"><a href="/"><img src="/images/2024/logo-colors/color-26.jpg" alt="go to homepage"></a></div>
+                  <div class="logo-grid-item"><img src="/images/2024/logo-colors/circle-mask.png" alt="go to homepage"></div>
+                </div>
+              </div>
+              <div class="grid-item" id="menu-container">
+                <label id="menu-label"><div id="burger">MENU</div></label>
+                <nav><ul><li><a href="/">Home</a></li></ul></nav>
+              </div>
+              <div class="grid-item" id="boring-container">
+                <div class="boring-title">Advertise here with Carbon Ads</div>
+              </div>
+              <div class="grid-item" id="extras-container">
+                <div id="socials"><h3>Socials &amp; More</h3></div>
+              </div>
+              <div class="grid-item" id="content-container">
+                <div id="video-lightbox" class="lightbox hidden"><iframe id="lightbox-iframe" src=""></iframe></div>
+                <div class="post">
+                  <div class="post-meta">posted <time datetime="2026-12-10T15:40:00Z">19m ago</time> by Jason Kottke</div>
+                  <p>For their track Idioteque on Kid A, Radiohead <a href="https://www.youtube.com/shorts/vYV02ObXmlA">pulled samples</a> from <a href="https://www.youtube.com/playlist?list=OLAK5uy_k9CXKTNKZW6CEOSH1KgXz1B8sw0eAQdfs">a 1976 album</a>.</p>
+                  <div class="url-card">
+                    <div><lite-youtube videoid="vYV02ObXmlA" posterquality="maxresdefault" short poster="https://i.ytimg.com/vi/vYV02ObXmlA/oardefault.jpg"></lite-youtube></div>
+                    <a href="https://www.youtube.com/watch?v=vYV02ObXmlA" target="_blank" style="text-decoration: none;" aria-hidden="true"><div class="url-card-content">
+                      <div class="url-card-title">The rare samples in Radiohead’s “Idioteque”<span class="url-card-url"> · youtube.com</span></div>
+                    </div></a>
+                  </div>
+                  <div class="post-actions">
+                    <a href="#" class="fave">Fave · 0</a>
+                    <div class="share-menu"><div class="share-dropdown"><a href="/copy">Copy link</a></div></div>
+                  </div>
+                </div>
+                <div class="post-tabs">
+                  <div class="rcmt-tabs"><button type="button">Comments 0</button><button type="button">Related Posts 5</button></div>
+                  <div id="rcmt-tab1">
+                    <div id="comment-section">
+                      <h3>Comments 0</h3>
+                      <div id="modal4" class="modal"><p>If you feel like this comment goes against guidelines.</p></div>
+                      <div class="thread-end-disclaimer"><p>In order to comment or fave, you need to be a member.</p></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="modal1" class="modal"><p>Neverending login loop of death</p></div>
+            <div id="modal3" class="modal"><p>You cannot comment or reply to this thread.</p></div>
+          </body>
+        </html>"##;
+
+    #[test]
+    fn test_extract_snapshot_selects_single_post_preserves_lite_youtube_and_strips_chrome_modals_and_comments()
+     {
+        let base = Url::parse("https://kottke.org/26/12/0050065-pulled-samples").unwrap();
+        let snap =
+            HtmlSanitizer::extract_snapshot_with_base(KOTTKE_SINGLE_POST_FIXTURE, Some(&base));
+        assert!(snap.content_html.contains("Radiohead"), "body missing: {}", snap.content_html);
+        assert!(
+            snap.content_html.contains(r#"<figure class="video-embed">"#),
+            "video-embed figure missing: {}",
+            snap.content_html
+        );
+        assert!(
+            snap.content_html.contains("https://www.youtube.com/watch?v=vYV02ObXmlA"),
+            "youtube watch link missing: {}",
+            snap.content_html
+        );
+        assert!(
+            snap.content_html.contains("https://i.ytimg.com/vi/vYV02ObXmlA/oardefault.jpg"),
+            "youtube poster missing: {}",
+            snap.content_html
+        );
+        assert!(snap.content_html.contains("Watch on YouTube"));
+        assert!(snap.content_html.contains("The rare samples in Radiohead"));
+        // Fallback DOM thumbnail must pick the video poster inside the article, not header logo images.
+        assert_eq!(
+            snap.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/vYV02ObXmlA/oardefault.jpg")
+        );
+        for forbidden in [
+            "logo-colors",
+            "circle-mask.png",
+            "MENU",
+            "Carbon Ads",
+            "Socials",
+            "19m ago",
+            "Fave",
+            "Copy link",
+            "Comments 0",
+            "goes against guidelines",
+            "need to be a member",
+            "login loop",
+            "cannot comment",
+            "<lite-youtube",
+            "<iframe",
+        ] {
+            assert!(
+                !snap.content_html.contains(forbidden),
+                "unexpected boilerplate '{forbidden}' in: {}",
+                snap.content_html
+            );
+        }
+
+        // Re-cleaning is idempotent and preserves <figure class="video-embed"> without duplicating
+        // wrappers (ignore ammonia's randomized HashMap order for injected <img> attrs).
+        let re_cleaned = HtmlSanitizer::clean_with_base(&snap.content_html, Some(&base));
+        let strip_img_meta = |s: &str| {
+            s.replace(r#" referrerpolicy="no-referrer""#, "")
+                .replace(r#" loading="lazy""#, "")
+                .replace(r#" decoding="async""#, "")
+        };
+        assert_eq!(strip_img_meta(&snap.content_html), strip_img_meta(&re_cleaned));
+        assert!(re_cleaned.contains(r#"referrerpolicy="no-referrer""#));
+        assert!(re_cleaned.contains(r#"loading="lazy""#));
+        assert!(re_cleaned.contains(r#"decoding="async""#));
+    }
+
+    #[test]
+    fn test_clean_preserves_youtube_and_vimeo_embeds_and_strips_untrusted_iframes() {
+        let base = Url::parse("https://blog.example.org/posts/demo").unwrap();
+        let raw = r#"
+            <lite-youtube videoid="dQw4w9WgXcQ" title="Rick &amp; Roll &lt;HD&gt;">fallback_secret</lite-youtube>
+            <lite-vimeo videoid="123456789" poster="https://cdn.example.org/v.jpg" title="Vimeo Film"></lite-vimeo>
+            <iframe src="https://www.youtube-nocookie.com/embed/aircAruvnKk" title="YouTube video player">yt_inner</iframe>
+            <iframe src="about:blank" data-src="//www.youtube.com/embed/vYV02ObXmlA">lazy_inner</iframe>
+            <iframe src="https://example.org/placeholder.html" data-src="https://www.youtube.com/embed/9bZkp7q19f0">placeholder_inner</iframe>
+            <iframe src="https://player.vimeo.com/video/987654321" title="Demo Talk">vimeo_inner</iframe>
+            <iframe src="https://www.youtube.com/embed/videoseries?list=PL123">playlist_inner</iframe>
+            <iframe src="https://evil.example/embed/1">iframe_secret</iframe>
+            <lite-youtube videoid="bad/id" poster="http://127.0.0.1/p.jpg">bad_yt</lite-youtube>
+        "#;
+        let cleaned = HtmlSanitizer::clean_with_base(raw, Some(&base));
+        assert!(cleaned.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(cleaned.contains("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
+        assert!(cleaned.contains("Rick &amp; Roll &lt;HD&gt; · Watch on YouTube"));
+        assert!(cleaned.contains("https://vimeo.com/123456789"));
+        assert!(cleaned.contains("https://cdn.example.org/v.jpg"));
+        assert!(cleaned.contains("Vimeo Film · Watch on Vimeo"));
+        assert!(cleaned.contains("https://www.youtube.com/watch?v=aircAruvnKk"));
+        assert!(cleaned.contains("https://www.youtube.com/watch?v=vYV02ObXmlA"));
+        assert!(cleaned.contains("https://www.youtube.com/watch?v=9bZkp7q19f0"));
+        assert!(cleaned.contains("https://vimeo.com/987654321"));
+        assert!(cleaned.contains("Demo Talk · Watch on Vimeo"));
+        for forbidden in [
+            "<iframe",
+            "<lite-youtube",
+            "<lite-vimeo",
+            "fallback_secret",
+            "yt_inner",
+            "lazy_inner",
+            "placeholder_inner",
+            "vimeo_inner",
+            "playlist_inner",
+            "videoseries",
+            "evil.example",
+            "iframe_secret",
+            "127.0.0.1",
+            "bad_yt",
+            "YouTube video player",
+        ] {
+            assert!(!cleaned.contains(forbidden), "unexpected '{forbidden}' in: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn test_extract_snapshot_guards_tier4_tier5_fallbacks_and_preserves_lightbox_images() {
+        let base = Url::parse("https://blog.example.org/compilers").unwrap();
+
+        // 1. `<h1 id="content">` skip-link target must NOT match Tier 5 and drop the essay;
+        //    and `<a class="lightbox"><img ...></a>` must NOT be stripped as boilerplate.
+        let heading_id_html = r#"<!DOCTYPE html><html><body>
+            <h1 id="content">How Compilers Work</h1>
+            <p>Compilers translate source programs into machine instructions through lexing, parsing, and optimization.</p>
+            <a class="lightbox" href="https://blog.example.org/diagram-full.png"><img src="https://blog.example.org/diagram.png" alt="Pipeline"></a>
+        </body></html>"#;
+        let snap1 = HtmlSanitizer::extract_snapshot_with_base(heading_id_html, Some(&base));
+        assert!(snap1.content_html.contains("machine instructions"));
+        assert!(snap1.content_html.contains("https://blog.example.org/diagram.png"));
+
+        // 2. A tiny stray `.story` promo card must NOT beat a long `#content` essay.
+        let long_body =
+            "Detailed technical analysis of compiler backends and register allocation. ".repeat(12);
+        let promo_html = format!(
+            r#"<!DOCTYPE html><html><body>
+                <div id="content"><p>{long_body}</p></div>
+                <div class="promo"><div class="story">Short promo</div></div>
+            </body></html>"#
+        );
+        let snap2 = HtmlSanitizer::extract_snapshot_with_base(&promo_html, Some(&base));
+        assert!(snap2.content_html.contains("register allocation"));
+        assert!(!snap2.content_html.contains("Short promo"));
     }
 }

@@ -248,3 +248,43 @@ export async function removeItemFromQueue(
     throw err;
   }
 }
+
+const VIDEO_EMBED_GENERIC_LABEL_RE = /^(?:watch on youtube|watch on vimeo|youtube video|vimeo video)$/i;
+const VIDEO_EMBED_SUFFIX_RE = /\s*·\s*Watch on (?:YouTube|Vimeo)$/i;
+
+export function resolveVideoEmbedTitle(
+  figure: Element | null,
+  fallbackTitle: string | null | undefined,
+): string {
+  const alt = figure?.querySelector('img')?.getAttribute('alt')?.trim() ?? '';
+  if (alt && !VIDEO_EMBED_GENERIC_LABEL_RE.test(alt)) return alt;
+  const rawCaption = figure?.querySelector('figcaption')?.textContent?.trim() ?? '';
+  const strippedCaption = rawCaption.replace(VIDEO_EMBED_SUFFIX_RE, '').trim();
+  if (strippedCaption && !VIDEO_EMBED_GENERIC_LABEL_RE.test(strippedCaption)) {
+    return strippedCaption;
+  }
+  return fallbackTitle?.trim() || 'Video';
+}
+
+export function attachProseVideoEmbedHandlers(
+  container: HTMLElement,
+  getFallbackTitle: () => string | null | undefined,
+  onYouTubeClick?: (e: MouseEvent, target: { url: string; title: string }) => void,
+): () => void {
+  for (const anchor of container.querySelectorAll<HTMLAnchorElement>('figure.video-embed a[href]')) {
+    if (!anchor.getAttribute('target')) {
+      anchor.setAttribute('target', '_blank');
+    }
+    anchor.setAttribute('rel', 'noopener noreferrer');
+  }
+  if (!onYouTubeClick) return () => {};
+  const onProseClick = (e: MouseEvent): void => {
+    const target = e.target instanceof Element ? e.target.closest('figure.video-embed a[href]') : null;
+    if (!(target instanceof HTMLAnchorElement)) return;
+    if (!extractYouTubeVideoId(target.href)) return;
+    const title = resolveVideoEmbedTitle(target.closest('figure.video-embed'), getFallbackTitle());
+    onYouTubeClick(e, { url: target.href, title });
+  };
+  container.addEventListener('click', onProseClick);
+  return () => container.removeEventListener('click', onProseClick);
+}
