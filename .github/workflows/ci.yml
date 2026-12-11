@@ -18,6 +18,9 @@ concurrency:
 
 permissions: {}
 
+env:
+  CARGO_NET_RETRY: "5"
+
 jobs:
   web:
     name: Web frontend (Svelte + TypeScript)
@@ -36,7 +39,11 @@ jobs:
           package_json_file: web/package.json
       - name: Install dependencies, type-check, test, and build SPA
         run: |
-          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          for attempt in 1 2 3; do
+            pnpm --dir web install --frozen-lockfile --ignore-scripts && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
           pnpm --dir web check
           pnpm --dir web test
           pnpm --dir web build
@@ -63,8 +70,16 @@ jobs:
           path: web/dist
       - name: Install pinned Rust toolchain and lint tools
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo install --locked prek cargo-deny cargo-machete
+          for attempt in 1 2 3; do
+            (rustup show active-toolchain || rustup toolchain install) && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
+          for attempt in 1 2 3; do
+            cargo install --locked prek cargo-deny cargo-machete && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
       - name: Run prek
         run: prek run --all-files --skip web-check
 
@@ -83,7 +98,12 @@ jobs:
           name: web-dist
           path: web/dist
       - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          for attempt in 1 2 3; do
+            (rustup show active-toolchain || rustup toolchain install) && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
       - name: Run tests
         env:
           SQLX_OFFLINE: "true"
@@ -104,7 +124,12 @@ jobs:
           name: web-dist
           path: web/dist
       - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          for attempt in 1 2 3; do
+            (rustup show active-toolchain || rustup toolchain install) && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
       - name: Build server release binary
         env:
           SQLX_OFFLINE: "true"
@@ -140,7 +165,11 @@ jobs:
       - name: Install Playwright and axe-core
         run: |
           chmod +x target/release/roche-server
-          pnpm --dir web-a11y install --frozen-lockfile --ignore-scripts
+          for attempt in 1 2 3; do
+            pnpm --dir web-a11y install --frozen-lockfile --ignore-scripts && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
           for attempt in 1 2 3; do
             ./web-a11y/node_modules/.bin/playwright install --only-shell --with-deps chromium && break
             test "$attempt" -lt 3 || exit 1
@@ -176,6 +205,15 @@ jobs:
         with:
           cache-read-only: ${{ github.ref_name != 'main' }}
           cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
+      - name: Prefetch Gradle distribution, plugins, and dependencies
+        run: |
+          extra_flags=""
+          for attempt in 1 2 3; do
+            ./android/gradlew -p android --no-configuration-cache prefetchDependencies $extra_flags && break
+            test "$attempt" -lt 3 || exit 1
+            extra_flags="--refresh-dependencies"
+            sleep 5
+          done
       - name: Formatting, detekt, lint, unit tests, release and test builds
         env:
           EXTRA_RELEASE_TASK: ${{ github.ref_type != 'tag' && ':app:assembleRelease' || '' }}
@@ -186,9 +224,30 @@ jobs:
           :baselineprofile:compileNonMinifiedReleaseKotlin
           :releasesmoke:compileReleaseKotlin
           $EXTRA_RELEASE_TASK
+      - name: Package Gradle distribution and dependencies for downstream release jobs
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        run: |
+          ./android/gradlew -p android --stop
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          tar -cf "$RUNNER_TEMP/gradle-deps.tar" \
+            -C "$gradle_home" \
+            --exclude='*.lock' \
+            --exclude='*.lck' \
+            --exclude='gc.properties' \
+            wrapper/dists \
+            caches/modules-2
+      - name: Upload Gradle distribution and dependencies
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/gradle-deps.tar
+          retention-days: 1
+          if-no-files-found: error
 
   instrumented:
     name: Instrumented tests (${{ matrix.device.name }})
+    needs: [checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -207,6 +266,19 @@ jobs:
         with:
           cache-read-only: true
           cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
+      - name: Download pre-fetched Gradle distribution and dependencies
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/android-gradle-deps
+      - name: Restore Gradle distribution and dependencies
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          tar -xf "$RUNNER_TEMP/android-gradle-deps/gradle-deps.tar" -C "$gradle_home"
+          rm -rf "$RUNNER_TEMP/android-gradle-deps"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -243,6 +315,7 @@ jobs:
   profile:
     name: Record the baseline profile
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -256,6 +329,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-disabled: true
+      - name: Download pre-fetched Gradle distribution and dependencies
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/android-gradle-deps
+      - name: Restore Gradle distribution and dependencies
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          tar -xf "$RUNNER_TEMP/android-gradle-deps/gradle-deps.tar" -C "$gradle_home"
+          rm -rf "$RUNNER_TEMP/android-gradle-deps"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -322,6 +406,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-disabled: true
+      - name: Download pre-fetched Gradle distribution and dependencies
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/android-gradle-deps
+      - name: Restore Gradle distribution and dependencies
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          tar -xf "$RUNNER_TEMP/android-gradle-deps/gradle-deps.tar" -C "$gradle_home"
+          rm -rf "$RUNNER_TEMP/android-gradle-deps"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
