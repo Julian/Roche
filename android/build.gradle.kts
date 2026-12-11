@@ -42,6 +42,22 @@ detekt {
     parallel = true
 }
 
+tasks.register("prefetchDependencies") {
+    group = "verification"
+    description =
+        "Resolves Gradle plugins and project dependency artifacts so cold CI runs can retry downloads before running checks."
+    notCompatibleWithConfigurationCache(
+        "Resolves all project configurations for cold-cache dependency prefetching"
+    )
+    doLast {
+        allprojects.forEach { proj ->
+            proj.configurations
+                .filter { it.isCanBeResolved }
+                .forEach { cfg -> cfg.incoming.artifactView { lenient(true) }.files.files }
+        }
+    }
+}
+
 // `./gradlew preflight`: what CI's checks job runs, formatted first rather than checked, for a
 // pass before committing. The git hooks stay fast and run none of this.
 tasks.register("preflight") {
