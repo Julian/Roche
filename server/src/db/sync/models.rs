@@ -340,6 +340,25 @@ pub struct PeerSyncResponse {
     pub boards: Vec<SyncBoardRecord>,
     #[serde(default)]
     pub board_item_states: Vec<SyncBoardItemStateRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_memberships_digest: Option<String>,
+}
+
+/// Authoritative live memberships for a single manual/want collection returned by
+/// `GET /api/v1/sync/collection-memberships` during anti-entropy reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCollectionMembershipGroup {
+    pub collection_id: String,
+    pub entry_ids: Vec<String>,
+}
+
+/// Snapshot of all live syncable manual/want collection memberships at `sync_seq`,
+/// used by peers to self-heal membership drift whenever `collection_memberships_digest` differs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCollectionMembershipsSnapshot {
+    pub sync_seq: i64,
+    pub digest: String,
+    pub collections: Vec<SyncCollectionMembershipGroup>,
 }
 
 /// Incoming peer sync entry whose HTML, summary excerpt, and thumbnail URL have already been

@@ -104,7 +104,7 @@ internal suspend fun reconcilePeerSyncResponse(
     localPeerId: String = DEFAULT_LOCAL_HLC_NODE,
     sentBatch: TrackedOutgoingSyncBatch = TrackedOutgoingSyncBatch(PeerSyncRequestDto(peerId = "")),
     catalogStore: CatalogStore? = null,
-) {
+): Map<String, String> {
     require(catalogStore == null || catalogStore.writeLock === writeLock) {
         "CatalogStore must share writeLock"
     }
@@ -115,7 +115,7 @@ internal suspend fun reconcilePeerSyncResponse(
     val syncNowMs = System.currentTimeMillis()
     val allRemoteHlcs = collectResponseHlcs(response)
 
-    writeLock.withWriteTx(dao) {
+    return writeLock.withWriteTx(dao) {
         dao.ensureStarredSpecExists()
         PersistedHlcClock.witnessInTx(
             dao = dao,
@@ -150,6 +150,7 @@ internal suspend fun reconcilePeerSyncResponse(
         )
         finalizeDeferredEntryDeletes(txCtx, remainingEntryDeletes)
         mergeIncomingBoardsInTx(txCtx = txCtx, response = response)
+        mergedEntries.idRemap
     }
 }
 
@@ -768,6 +769,7 @@ private enum class ItemTombstoneAction {
 private data class MergedIncomingEntriesResult(
     val redirects: MergeRedirectIndex,
     val suppressedEntryIds: Set<String>,
+    val idRemap: Map<String, String> = emptyMap(),
 )
 
 @Suppress("LongParameterList")
@@ -827,6 +829,7 @@ private suspend fun mergeIncomingEntriesInTx(
     return MergedIncomingEntriesResult(
         redirects = combinedRedirects,
         suppressedEntryIds = ctx.suppressedEntryIds,
+        idRemap = ctx.idRemap,
     )
 }
 

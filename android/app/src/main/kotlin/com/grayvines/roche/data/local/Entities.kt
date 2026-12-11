@@ -620,6 +620,14 @@ data class CollectionAggregateRow(
     val abandonedCount: Int,
 )
 
+data class SyncCollectionMembershipDigestRow(
+    val collectionId: String,
+    val entryId: String,
+    val entryUrl: String?,
+    val isMembershipDirty: Boolean,
+    val isCollectionDirty: Boolean,
+)
+
 data class EntryThumbnailRow(
     val id: String,
     val kind: String,

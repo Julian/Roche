@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use roche_core::boards::{BoardOrderMode, BoardType};
+use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
@@ -12,7 +13,8 @@ use super::{
     models::{
         MAX_PEER_SYNC_PAGE_BYTES, MAX_SYNC_INLINE_HTML_BYTES, PeerSyncResponse,
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-        SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
+        SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
+        SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
         SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState,
         SyncFeedSource,
     },
@@ -255,26 +257,30 @@ impl SyncRepo<'_> {
 
         let active_peers = Self::list_active_peers_in_tx(tx.conn(), now).await?;
         if effective_since >= clock.current_seq {
-            return Ok(empty_peer_sync_response(
+            return Self::finish_empty_peer_sync_response(
+                tx,
                 clock.current_seq,
                 server_hlc,
                 now,
                 reset_required,
                 active_peers,
-            ));
+            )
+            .await;
         }
 
         let candidates =
             Self::probe_outgoing_candidates_in_tx(tx.conn(), effective_since, max_page_changes)
                 .await?;
         if candidates.is_empty() {
-            return Ok(empty_peer_sync_response(
+            return Self::finish_empty_peer_sync_response(
+                tx,
                 clock.current_seq,
                 server_hlc,
                 now,
                 reset_required,
                 active_peers,
-            ));
+            )
+            .await;
         }
 
         let (mut cutoff_seq, mut has_more, mut used_bytes) = compute_sync_page_cutoff(
@@ -306,6 +312,11 @@ impl SyncRepo<'_> {
             has_more = true;
             used_bytes = sum_candidate_bytes_up_to(&candidates, cutoff_seq);
         };
+        let collection_memberships_digest = if !has_more && !reset_required {
+            Self::load_collection_memberships_digest_in_tx(tx.conn()).await?
+        } else {
+            None
+        };
         tx.commit().await?;
 
         Ok(PeerSyncResponse {
@@ -324,7 +335,138 @@ impl SyncRepo<'_> {
             tombstones: delta.tombstones,
             boards: delta.boards,
             board_item_states: delta.board_item_states,
+            collection_memberships_digest,
         })
+    }
+
+    /// Returns the authoritative snapshot of all live syncable manual/want collection
+    /// memberships along with the current `sync_seq` and canonical SHA-256 digest.
+    pub async fn list_collection_memberships_snapshot(
+        &self,
+    ) -> Result<SyncCollectionMembershipsSnapshot> {
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let sync_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(tx.conn())
+            .await?;
+        let mut hasher = Sha256::new();
+        let mut collections: Vec<SyncCollectionMembershipGroup> = Vec::new();
+        let mut total_rows = 0usize;
+        let mut last_key: Option<(String, String)> = None;
+        loop {
+            let chunk = Self::fetch_live_manual_memberships_chunk_in_tx(
+                tx.conn(),
+                last_key.as_ref().map(|(c, e)| (c.as_str(), e.as_str())),
+            )
+            .await?;
+            if chunk.is_empty() {
+                break;
+            }
+            let chunk_len = chunk.len();
+            if total_rows.saturating_add(chunk_len) > MAX_SNAPSHOT_MEMBERSHIPS {
+                return Err(crate::db::DbError::InvalidInput(format!(
+                    "Collection memberships snapshot exceeds limit ({MAX_SNAPSHOT_MEMBERSHIPS})"
+                )));
+            }
+            total_rows += chunk_len;
+            last_key = chunk.last().cloned();
+            for (collection_id, entry_id) in chunk {
+                update_memberships_hasher(&mut hasher, &collection_id, &entry_id);
+                if let Some(last) = collections.last_mut()
+                    && last.collection_id == collection_id
+                {
+                    last.entry_ids.push(entry_id);
+                } else {
+                    collections.push(SyncCollectionMembershipGroup {
+                        collection_id,
+                        entry_ids: vec![entry_id],
+                    });
+                }
+            }
+            if chunk_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
+                break;
+            }
+        }
+        tx.commit().await?;
+
+        let digest = hex::encode(hasher.finalize());
+        Ok(SyncCollectionMembershipsSnapshot { sync_seq, digest, collections })
+    }
+
+    async fn finish_empty_peer_sync_response(
+        mut tx: crate::db::ReadTx<'_>,
+        sync_seq: i64,
+        server_hlc: String,
+        now: DateTime<Utc>,
+        reset_required: bool,
+        active_peers: Vec<PeerNode>,
+    ) -> Result<PeerSyncResponse> {
+        let collection_memberships_digest = if reset_required {
+            None
+        } else {
+            Self::load_collection_memberships_digest_in_tx(tx.conn()).await?
+        };
+        tx.commit().await?;
+        Ok(empty_peer_sync_response(
+            sync_seq,
+            server_hlc,
+            now,
+            reset_required,
+            active_peers,
+            collection_memberships_digest,
+        ))
+    }
+
+    async fn load_collection_memberships_digest_in_tx(
+        conn: &mut SqliteConnection,
+    ) -> Result<Option<String>> {
+        let mut hasher = Sha256::new();
+        let mut total_rows = 0usize;
+        let mut last_key: Option<(String, String)> = None;
+        loop {
+            let chunk = Self::fetch_live_manual_memberships_chunk_in_tx(
+                conn,
+                last_key.as_ref().map(|(c, e)| (c.as_str(), e.as_str())),
+            )
+            .await?;
+            if chunk.is_empty() {
+                break;
+            }
+            let chunk_len = chunk.len();
+            if total_rows.saturating_add(chunk_len) > MAX_SNAPSHOT_MEMBERSHIPS {
+                return Ok(None);
+            }
+            total_rows += chunk_len;
+            last_key = chunk.last().cloned();
+            for (collection_id, entry_id) in &chunk {
+                update_memberships_hasher(&mut hasher, collection_id, entry_id);
+            }
+            if chunk_len < MEMBERSHIP_SCAN_CHUNK_SIZE {
+                break;
+            }
+        }
+        Ok(Some(hex::encode(hasher.finalize())))
+    }
+
+    async fn fetch_live_manual_memberships_chunk_in_tx(
+        conn: &mut SqliteConnection,
+        after: Option<(&str, &str)>,
+    ) -> Result<Vec<(String, String)>> {
+        let limit = i64::try_from(MEMBERSHIP_SCAN_CHUNK_SIZE).unwrap_or(4096);
+        let rows: Vec<(String, String)> = if let Some((col_id, entry_id)) = after {
+            sqlx::query_as(LIVE_MANUAL_COLLECTION_MEMBERSHIPS_AFTER_SQL)
+                .bind(col_id)
+                .bind(col_id)
+                .bind(entry_id)
+                .bind(limit)
+                .fetch_all(&mut *conn)
+                .await?
+        } else {
+            sqlx::query_as(LIVE_MANUAL_COLLECTION_MEMBERSHIPS_FIRST_SQL)
+                .bind(limit)
+                .fetch_all(&mut *conn)
+                .await?
+        };
+        Ok(rows)
     }
 
     async fn probe_outgoing_candidates_in_tx(
@@ -1086,12 +1228,67 @@ async fn load_feed_source_map(
         .collect())
 }
 
+const MEMBERSHIP_SCAN_CHUNK_SIZE: usize = 4_096;
+const MAX_SNAPSHOT_MEMBERSHIPS: usize = 250_000;
+
+const LIVE_MANUAL_COLLECTION_MEMBERSHIPS_FIRST_SQL: &str = "
+    SELECT ce.collection_id, ce.entry_id
+    FROM collection_entries ce
+    JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+    JOIN entries c ON c.id = ce.collection_id
+    JOIN entries e ON e.id = ce.entry_id
+    WHERE cs.collection_role IN ('list', 'want')
+      AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
+      AND (c.merged_into_id IS NULL OR c.merged_into_id = '')
+      AND (e.merged_into_id IS NULL OR e.merged_into_id = '')
+    ORDER BY ce.collection_id COLLATE BINARY ASC, ce.entry_id COLLATE BINARY ASC
+    LIMIT ?
+";
+
+const LIVE_MANUAL_COLLECTION_MEMBERSHIPS_AFTER_SQL: &str = "
+    SELECT ce.collection_id, ce.entry_id
+    FROM collection_entries ce
+    JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+    JOIN entries c ON c.id = ce.collection_id
+    JOIN entries e ON e.id = ce.entry_id
+    WHERE cs.collection_role IN ('list', 'want')
+      AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
+      AND (c.merged_into_id IS NULL OR c.merged_into_id = '')
+      AND (e.merged_into_id IS NULL OR e.merged_into_id = '')
+      AND (
+          ce.collection_id COLLATE BINARY > ?
+          OR (ce.collection_id COLLATE BINARY = ? AND ce.entry_id COLLATE BINARY > ?)
+      )
+    ORDER BY ce.collection_id COLLATE BINARY ASC, ce.entry_id COLLATE BINARY ASC
+    LIMIT ?
+";
+
+fn update_memberships_hasher(hasher: &mut Sha256, collection_id: &str, entry_id: &str) {
+    hasher.update(collection_id.as_bytes());
+    hasher.update([0x1F]);
+    hasher.update(entry_id.as_bytes());
+    hasher.update(*b"\n");
+}
+
+/// Computes the canonical SHA-256 hex digest over sorted `(collection_id, entry_id)` pairs.
+///
+/// Mirrors Android's `computeMembershipsDigest` byte-for-byte.
+#[must_use]
+pub fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
+    let mut hasher = Sha256::new();
+    for (collection_id, entry_id) in pairs {
+        update_memberships_hasher(&mut hasher, collection_id, entry_id);
+    }
+    hex::encode(hasher.finalize())
+}
+
 fn empty_peer_sync_response(
     sync_seq: i64,
     server_hlc: String,
     sync_timestamp: DateTime<Utc>,
     reset_required: bool,
     active_peers: Vec<PeerNode>,
+    collection_memberships_digest: Option<String>,
 ) -> PeerSyncResponse {
     PeerSyncResponse {
         server_peer_id: SERVER_PEER_ID.to_owned(),
@@ -1109,6 +1306,7 @@ fn empty_peer_sync_response(
         tombstones: Vec::new(),
         boards: Vec::new(),
         board_item_states: Vec::new(),
+        collection_memberships_digest,
     }
 }
 

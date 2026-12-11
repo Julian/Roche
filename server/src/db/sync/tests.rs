@@ -7180,3 +7180,367 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
             .unwrap();
     assert_eq!(moved_hlc, url_change_hlc, "must not mint spurious HLC defending old host fallback");
 }
+
+#[tokio::test]
+async fn test_collection_memberships_digest_and_snapshot_anti_entropy() {
+    // Cross-stack golden vectors shared with Android PeerSyncAntiEntropyTest
+    assert_eq!(
+        compute_collection_memberships_digest(&[]),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        compute_collection_memberships_digest(&[
+            ("col-a".to_owned(), "entry-1".to_owned()),
+            ("col-a".to_owned(), "entry-2".to_owned()),
+            ("col-b".to_owned(), "entry-3".to_owned()),
+        ]),
+        "ef8a21591a30d190f2fe54f0fb20ced13da3b0a9bf8eb4fbfd8a2a6e08e50b4a"
+    );
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+
+    let list = catalog
+        .create_manual_collection("1001 Albums", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let album_1 = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Kind of Blue".to_owned(),
+            creators: vec!["Miles Davis".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let album_2 = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "In Rainbows".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let album_dup = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "In Rainbows Alternate".to_owned(),
+            creators: vec!["Radiohead".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    catalog.add_collection_entry(&list.id, &album_1.id, None).await.unwrap();
+    catalog.add_collection_entry(&list.id, &album_2.id, None).await.unwrap();
+    catalog.add_collection_entry(&list.id, &album_dup.id, None).await.unwrap();
+    catalog.add_collection_entry(STARRED_COLLECTION_ID, &album_1.id, None).await.unwrap();
+
+    // Feed and tag memberships must NOT appear in manual/want/system anti-entropy digest/snapshot
+    let feed = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse("https://example.com/feed.xml").unwrap(), None, None)
+        .await
+        .unwrap();
+    let post_url = Url::parse("https://example.com/post-1").unwrap();
+    let item = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Feed Post",
+            url: &post_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    db.tags().add_to_item(&item.id, "jazz").await.unwrap();
+
+    // Merge duplicate album so only live non-merged members remain
+    catalog.merge_entries(&album_dup.id, &album_2.id).await.unwrap();
+
+    // 1. Paginated response (has_more = true) omits digest until caught up
+    let (partial, _) = db
+        .sync()
+        .merge_peer_state_with_limit(
+            &PeerSyncRequest {
+                peer_id: "peer-ae".to_owned(),
+                since_seq: 0,
+                ..PeerSyncRequest::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(partial.has_more);
+    assert!(partial.collection_memberships_digest.is_none());
+
+    // 2. Caught-up response includes digest matching the snapshot
+    let (caught_up, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-ae".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!caught_up.has_more);
+    assert!(!caught_up.reset_required);
+    let digest = caught_up.collection_memberships_digest.clone().expect("digest on caught-up sync");
+
+    let snapshot = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert_eq!(snapshot.digest, digest);
+    assert_eq!(snapshot.sync_seq, caught_up.sync_seq);
+    assert_eq!(snapshot.collections.len(), 2, "only manual list and Starred (no feed/tag/dynamic)");
+    let list_group = snapshot.collections.iter().find(|g| g.collection_id == list.id).unwrap();
+    let mut expected_list_ids = vec![album_1.id.clone(), album_2.id.clone()];
+    expected_list_ids.sort();
+    assert_eq!(list_group.entry_ids, expected_list_ids);
+    let starred_group =
+        snapshot.collections.iter().find(|g| g.collection_id == STARRED_COLLECTION_ID).unwrap();
+    assert_eq!(starred_group.entry_ids, vec![album_1.id.clone()]);
+
+    // 3. Idle delta sync (since_seq == current_seq, empty delta) STILL carries the digest
+    let (idle, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-ae".to_owned(),
+            since_seq: caught_up.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(idle.entries.is_empty());
+    assert!(idle.collection_entries.is_empty());
+    assert_eq!(idle.collection_memberships_digest.as_deref(), Some(digest.as_str()));
+
+    // 4. Cursor-out-of-range reset_required response omits digest
+    let (reset_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-ae".to_owned(),
+            since_seq: caught_up.sync_seq + 500,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(reset_resp.reset_required);
+    assert!(reset_resp.collection_memberships_digest.is_none());
+
+    // 5. Removing an album from the list changes the digest and updates the snapshot
+    catalog.remove_collection_entry(&list.id, &album_1.id).await.unwrap();
+    let after_remove = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert_ne!(after_remove.digest, digest);
+    let updated_list =
+        after_remove.collections.iter().find(|g| g.collection_id == list.id).unwrap();
+    assert_eq!(updated_list.entry_ids, vec![album_2.id]);
+}
+
+#[tokio::test]
+async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+    let now = Utc::now().to_rfc3339();
+    let hlc = HlcTimestamp::from_datetime(Utc::now(), "test").encode();
+
+    // Empty DB returns current sync_clock.current_seq, empty collections, and empty SHA-256 digest
+    let initial_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let empty_snap = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert_eq!(empty_snap.sync_seq, initial_seq);
+    assert_eq!(empty_snap.collections.len(), 0);
+    assert_eq!(
+        empty_snap.digest,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    // Create two manual lists with mixed-case IDs to exercise COLLATE BINARY ("col-B" < "col-a")
+    for (col_id, title) in [("col-B", "Upper List"), ("col-a", "Lower List")] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'collection', ?, ?, ?, ?)",
+        )
+        .bind(col_id)
+        .bind(title)
+        .bind(&now)
+        .bind(&now)
+        .bind(&hlc)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, ?, 'list')",
+        )
+        .bind(col_id)
+        .bind(col_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    // Empty manual list must be omitted from snapshot
+    let _empty_list = catalog
+        .create_manual_collection("Empty List", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+
+    let album = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Kind of Blue".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let song = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "So What".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let merged_entry = catalog
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Merged Album".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let merged_col = catalog
+        .create_manual_collection("Merged List", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+
+    // Live memberships: col-B, col-a, and Want to Read (all included)
+    catalog.add_collection_entry("col-B", &album.id, None).await.unwrap();
+    catalog.add_collection_entry("col-a", &album.id, None).await.unwrap();
+    catalog.add_collection_entry(WANT_TO_READ_COLLECTION_ID, &album.id, None).await.unwrap();
+
+    // Excluded memberships:
+    // 1. UP_NEXT_COLLECTION_ID (role = 'system')
+    catalog.add_collection_entry(UP_NEXT_COLLECTION_ID, &album.id, None).await.unwrap();
+    // 2. Album -> Song container (no collection_specs row)
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&album.id)
+    .bind(&song.id)
+    .bind(&now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    // 3. Dynamic list (rule_json IS NOT NULL) with stray collection_entries row
+    let dynamic_col_id: String = sqlx::query_scalar(
+        "SELECT collection_id FROM collection_specs WHERE rule_json IS NOT NULL LIMIT 1",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&dynamic_col_id)
+    .bind(&album.id)
+    .bind(&now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    // 4. Raw collection_entries rows whose entry or collection has merged_into_id IS NOT NULL
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&album.id)
+        .bind(&merged_entry.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = 'col-B' WHERE id = ?")
+        .bind(&merged_col.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+         VALUES ('col-B', ?, ?, ?), (?, ?, ?, ?)",
+    )
+    .bind(&merged_entry.id)
+    .bind(&now)
+    .bind(&hlc)
+    .bind(&merged_col.id)
+    .bind(&album.id)
+    .bind(&now)
+    .bind(&hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let snap = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    let mut expected_pairs = vec![
+        ("col-B".to_owned(), album.id.clone()),
+        ("col-a".to_owned(), album.id.clone()),
+        (WANT_TO_READ_COLLECTION_ID.to_owned(), album.id.clone()),
+    ];
+    expected_pairs.sort();
+    assert_eq!(snap.digest, compute_collection_memberships_digest(&expected_pairs));
+    let returned_col_ids: Vec<&str> =
+        snap.collections.iter().map(|g| g.collection_id.as_str()).collect();
+    // ASCII binary order: WANT_TO_READ UUID ('2'...) < "col-B" ('c','o','l','-','B') < "col-a"
+    assert_eq!(returned_col_ids, vec![WANT_TO_READ_COLLECTION_ID, "col-B", "col-a"]);
+
+    // Post-write digest consistency: ingesting a new membership in merge_peer_state reflects it immediately
+    let incoming_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(10), "android").encode();
+    let (resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-digest".to_owned(),
+            since_seq: snap.sync_seq,
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: "col-B".to_owned(),
+                entry_id: song.id.clone(),
+                position: None,
+                added_at: Utc::now(),
+                hlc: incoming_hlc,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!resp.has_more);
+    assert!(!resp.reset_required);
+    let post_snap = db.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert_eq!(resp.collection_memberships_digest.as_deref(), Some(post_snap.digest.as_str()));
+    assert_ne!(post_snap.digest, snap.digest);
+
+    // candidates.is_empty() branch: bump sync_clock without syncable rows -> digest still returned
+    let bumped_seq = post_snap.sync_seq + 5;
+    sqlx::query("UPDATE sync_clock SET current_seq = ? WHERE id = 1")
+        .bind(bumped_seq)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (empty_candidates_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-digest".to_owned(),
+            since_seq: post_snap.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        empty_candidates_resp.collection_memberships_digest.as_deref(),
+        Some(post_snap.digest.as_str())
+    );
+}

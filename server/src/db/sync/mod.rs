@@ -22,11 +22,14 @@ pub use hrw::{
     update_throughput_ewma,
 };
 #[allow(unused_imports)]
+pub use merge_out::compute_collection_memberships_digest;
+#[allow(unused_imports)]
 pub use models::{
     InsertedItemCandidate, MAX_PEER_SYNC_PAGE_BYTES, MAX_PEER_SYNC_PAGE_CHANGES,
     MAX_SYNC_INLINE_HTML_BYTES, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
     PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardItemStateRecord,
-    SyncBoardRecord, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord, SyncCollectionSpec,
+    SyncBoardRecord, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord,
+    SyncCollectionMembershipGroup, SyncCollectionMembershipsSnapshot, SyncCollectionSpec,
     SyncComparisonRecord, SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord,
     SyncEntryState, SyncFeedSource,
 };

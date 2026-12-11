@@ -166,6 +166,24 @@ interface CollectionDao {
     suspend fun getManualCollectionAggregates(): List<CollectionAggregateRow>
 
     @Query(
+        "SELECT ce.collectionId AS collectionId, " +
+            "ce.entryId AS entryId, " +
+            "e.url AS entryUrl, " +
+            "ce.isLocalDirty AS isMembershipDirty, " +
+            "c.isLocalDirty AS isCollectionDirty " +
+            "FROM collection_entries ce " +
+            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
+            "INNER JOIN entries c ON c.id = ce.collectionId " +
+            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "WHERE cs.role IN ('list', 'want') " +
+            "AND (cs.ruleJson IS NULL OR TRIM(cs.ruleJson) = '') " +
+            "AND (c.mergedIntoId IS NULL OR c.mergedIntoId = '') " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "ORDER BY ce.collectionId COLLATE BINARY ASC, ce.entryId COLLATE BINARY ASC"
+    )
+    suspend fun getSyncManualMemberships(): List<SyncCollectionMembershipDigestRow>
+
+    @Query(
         "SELECT e.* FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +

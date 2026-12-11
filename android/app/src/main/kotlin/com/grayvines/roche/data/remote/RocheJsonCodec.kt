@@ -220,6 +220,43 @@ internal fun parsePeerSyncResponseJson(raw: String): PeerSyncResponseDto {
             decoded.tombstones.filter {
                 it.entityType.isNotBlank() && it.naturalKey.isNotBlank()
             },
+        collectionMembershipsDigest = decoded.collectionMembershipsDigest.nullIfBlank(),
+    )
+}
+
+private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+internal fun parseMemberSnapshotJson(raw: String): SyncCollectionMembershipsSnapshotDto {
+    val decoded = runCatching {
+        rocheJson.decodeFromString(SyncCollectionMembershipsSnapshotDto.serializer(), raw)
+    }
+        .getOrElse { err ->
+            throw ApiProtocolException(
+                message =
+                    err.message ?: "Malformed JSON in /api/v1/sync/collection-memberships response",
+                cause = err,
+            )
+        }
+    val cleanDigest = decoded.digest.trim()
+    if (decoded.syncSeq < 0L || !SHA256_HEX_REGEX.matches(cleanDigest)) {
+        throw ApiProtocolException(
+            "Invalid or missing digest/sync_seq in /api/v1/sync/collection-memberships response"
+        )
+    }
+    return decoded.copy(
+        digest = cleanDigest,
+        collections =
+            decoded.collections.mapNotNull { group ->
+                val colId = group.collectionId.trim()
+                if (colId.isEmpty()) {
+                    null
+                } else {
+                    SyncCollectionMembershipGroupDto(
+                        collectionId = colId,
+                        entryIds = group.entryIds.map { it.trim() }.filter { it.isNotEmpty() },
+                    )
+                }
+            },
     )
 }
 

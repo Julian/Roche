@@ -237,6 +237,20 @@ data class PeerSyncResponseDto(
     val tombstones: List<SyncTombstoneDto> = emptyList(),
     val boards: List<SyncBoardDto> = emptyList(),
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
+    @SerialName("collection_memberships_digest") val collectionMembershipsDigest: String? = null,
+)
+
+@Serializable
+data class SyncCollectionMembershipGroupDto(
+    @SerialName("collection_id") val collectionId: String = "",
+    @SerialName("entry_ids") val entryIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class SyncCollectionMembershipsSnapshotDto(
+    @SerialName("sync_seq") val syncSeq: Long = 0L,
+    val digest: String = "",
+    val collections: List<SyncCollectionMembershipGroupDto> = emptyList(),
 )
 
 @Serializable

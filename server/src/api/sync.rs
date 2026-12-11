@@ -8,7 +8,7 @@ use super::{
     error::{ApiError, ProblemJson, ProblemQuery},
 };
 use crate::{
-    db::{PeerSyncRequest, PeerSyncResponse},
+    db::{PeerSyncRequest, PeerSyncResponse, SyncCollectionMembershipsSnapshot},
     service::{RocheService, SyncChanges, SyncStatus},
 };
 
@@ -52,4 +52,15 @@ pub(super) async fn sync_peer(
         service.spawn_ep_cache_warm();
     }
     Ok(Json(res))
+}
+
+pub(super) async fn sync_collection_memberships(
+    State(service): State<Arc<RocheService>>,
+    device: Option<Extension<AuthenticatedDevice>>,
+) -> Result<Json<SyncCollectionMembershipsSnapshot>, ApiError> {
+    let Extension(_device) = device.ok_or_else(|| {
+        ApiError::forbidden("Peer collection reconciliation requires a device bearer token")
+    })?;
+    let snapshot = service.sync().collection_memberships_snapshot().await?;
+    Ok(Json(snapshot))
 }
