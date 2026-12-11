@@ -5,7 +5,6 @@
     feed?: string | null;
     tag?: string | null;
     q?: string | null;
-    page?: number | null;
   }
 
   export const STATUS_TABS = [
@@ -89,7 +88,7 @@
       {#each STATUS_TABS as tab (tab.key)}
         <li>
           <a
-            href={buildHref({ status: tab.key, page: 1 })}
+            href={buildHref({ status: tab.key })}
             class:is-active={statusParam === tab.key}
             aria-current={statusParam === tab.key ? 'page' : undefined}
           >
@@ -109,7 +108,7 @@
       {#each FORMAT_OPTIONS as fmt (fmt.key)}
         <li>
           <a
-            href={buildHref({ kind: kindParam === fmt.key ? null : fmt.key, page: 1 })}
+            href={buildHref({ kind: kindParam === fmt.key ? null : fmt.key })}
             class:is-active={kindParam === fmt.key}
             aria-current={kindParam === fmt.key ? 'true' : undefined}
           >
@@ -142,7 +141,7 @@
             {@const label = feedLabel(feed)}
             <li>
               <a
-                href={buildHref({ feed: feedParam === feed.id ? null : feed.id, page: 1 })}
+                href={buildHref({ feed: feedParam === feed.id ? null : feed.id })}
                 class:is-active={feedParam === feed.id}
                 aria-current={feedParam === feed.id ? 'true' : undefined}
                 title={label}
@@ -173,7 +172,7 @@
       <div class="sidebar-tag-list">
         {#each visibleTags as tag (tag.id)}
           <a
-            href={buildHref({ tag: tagParam === tag.id ? null : tag.id, page: 1 })}
+            href={buildHref({ tag: tagParam === tag.id ? null : tag.id })}
             class="sidebar-tag-chip"
             class:is-active={tagParam === tag.id}
             aria-current={tagParam === tag.id ? 'true' : undefined}

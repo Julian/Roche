@@ -9,6 +9,12 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
   import {
+    computeNextInboxPage,
+    computeReloadWindowPerPage,
+    mergeAppendItems,
+    shouldAutoLoadMore,
+  } from '../lib/utils/infiniteScroll';
+  import {
     backfillYouTubeFeed,
     formatBackfillToast,
     isVideoItem,
@@ -40,6 +46,11 @@
   let tags = $state<Tag[]>([]);
   let totalUnread = $state(refresh.unreadCount);
   let streamLoading = $state(true);
+  let loadingMore = $state(false);
+  let loadMoreFailed = $state(false);
+  let minNextPage = $state(1);
+  let consecutiveZeroFresh = $state(0);
+  let streamStatusAnnouncement = $state('');
   let streamError = $state<string | null>(null);
   let hasLoadedStreamOnce = $state(false);
 
@@ -48,11 +59,16 @@
   let batchBusy = $state(false);
   let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
   let backfillBusyIds = $state<Set<string>>(new Set());
+  let streamSentinelEl = $state<HTMLDivElement | null>(null);
   let backfillSentinelEl = $state<HTMLDivElement | null>(null);
 
   let widgetsController: AbortController | null = null;
   let feedsTagsController: AbortController | null = null;
   let streamController: AbortController | null = null;
+  let loadMoreController: AbortController | null = null;
+  let streamEpoch = 0;
+  let removalVersion = 0;
+  let locallyRemovedIds = new Set<string>();
 
   let statusParam = $derived.by(() => {
     const raw = (router.route.query.get('status') ?? 'new').toLowerCase();
@@ -64,9 +80,6 @@
   let feedParam = $derived(router.route.query.get('feed') ?? '');
   let tagParam = $derived(router.route.query.get('tag') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
-  let pageParam = $derived(
-    Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1),
-  );
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let activeBackfillCursor = $derived(activeFeed ? (backfillByFeed[activeFeed.id] ?? null) : null);
@@ -102,7 +115,7 @@
     (kindParam ? 1 : 0) + (feedParam ? 1 : 0) + (tagParam ? 1 : 0),
   );
   let isDefaultView = $derived(
-    statusParam === 'new' && !feedParam && !hasNarrowingFilters && pageParam === 1,
+    statusParam === 'new' && !feedParam && !hasNarrowingFilters,
   );
 
   let readerIds = $derived(new Set(homeData?.reader_item_ids ?? []));
@@ -171,11 +184,21 @@
       : `${visibleStreamItems.length}${hasMore ? '+' : ''}`,
   );
 
+  let canAutoLoadMore = $derived(
+    shouldAutoLoadMore({
+      hasMore,
+      loading: streamLoading,
+      loadingMore,
+      failed: loadMoreFailed,
+      consecutiveZeroFresh,
+    }),
+  );
+
   let canAutoBackfill = $derived(
     shouldAutoBackfillYouTube({
       isYouTubeFeed: activeFeed?.feed_type === 'youtube',
       hasMoreDbPages: hasMore,
-      loading: streamLoading,
+      loading: streamLoading || loadingMore,
       isBackfilling: activeBackfillBusy,
       itemCount: items.length,
       hasNarrowingFilters,
@@ -192,14 +215,12 @@
     const nextFeed = overrides.feed !== undefined ? overrides.feed : feedParam;
     const nextTag = overrides.tag !== undefined ? overrides.tag : tagParam;
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
-    const nextPage = overrides.page !== undefined ? overrides.page : 1;
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
       kind: nextKind || undefined,
       feed: nextFeed || undefined,
       tag: nextTag || undefined,
       q: nextQ || undefined,
-      page: nextPage && nextPage > 1 ? nextPage : undefined,
     });
     return `/${qs}`;
   }
@@ -242,12 +263,54 @@
     }
   }
 
+  function buildStreamQuery(page: number, perPage: number): string {
+    const apiStatus =
+      statusParam === 'new'
+        ? 'unread'
+        : statusParam === 'finished'
+          ? 'finished'
+          : statusParam === 'dismissed'
+            ? 'dismissed'
+            : 'all';
+
+    let contentType: string | undefined;
+    let hasAudio: boolean | undefined;
+    let podcastOnly: boolean | undefined;
+    if (kindParam === 'podcast') {
+      podcastOnly = true;
+    } else if (kindParam === 'audio') {
+      hasAudio = true;
+    } else if (kindParam) {
+      contentType = kindParam;
+    }
+
+    return buildQuery({
+      status: apiStatus,
+      inbox_only: feedParam || tagParam ? undefined : true,
+      feed_id: feedParam || undefined,
+      tag_id: tagParam || undefined,
+      content_type: contentType,
+      has_audio: hasAudio,
+      podcast_only: podcastOnly,
+      search: qParam || undefined,
+      include_content: false,
+      page,
+      per_page: perPage,
+    });
+  }
+
   async function loadStream(options: {
     signal?: AbortSignal;
     preserveSelection?: boolean;
+    preserveLoadedWindow?: boolean;
     clearOnError?: boolean;
   } = {}): Promise<void> {
-    const { signal, preserveSelection = false, clearOnError = false } = options;
+    const {
+      signal,
+      preserveSelection = false,
+      preserveLoadedWindow = false,
+      clearOnError = false,
+    } = options;
     let localController: AbortController | null = null;
     if (!signal) {
       streamController?.abort();
@@ -256,49 +319,34 @@
     }
     const activeSignal = signal ?? localController!.signal;
 
+    loadMoreController?.abort();
+    loadMoreController = null;
+    loadingMore = false;
+    loadMoreFailed = false;
+    minNextPage = 1;
+    consecutiveZeroFresh = 0;
+    streamStatusAnnouncement = '';
+    locallyRemovedIds.clear();
+    streamEpoch += 1;
+    const expectedEpoch = streamEpoch;
+
+    const perPage = preserveLoadedWindow
+      ? computeReloadWindowPerPage(items.length, PER_PAGE)
+      : PER_PAGE;
+
     streamLoading = true;
     streamError = null;
     try {
-      const apiStatus =
-        statusParam === 'new'
-          ? 'unread'
-          : statusParam === 'finished'
-            ? 'finished'
-            : statusParam === 'dismissed'
-              ? 'dismissed'
-              : 'all';
-
-      let contentType: string | undefined;
-      let hasAudio: boolean | undefined;
-      let podcastOnly: boolean | undefined;
-      if (kindParam === 'podcast') {
-        podcastOnly = true;
-      } else if (kindParam === 'audio') {
-        hasAudio = true;
-      } else if (kindParam) {
-        contentType = kindParam;
-      }
-
-      const itemsQs = buildQuery({
-        status: apiStatus,
-        inbox_only: feedParam || tagParam ? undefined : true,
-        feed_id: feedParam || undefined,
-        tag_id: tagParam || undefined,
-        content_type: contentType,
-        has_audio: hasAudio,
-        podcast_only: podcastOnly,
-        search: qParam || undefined,
-        include_content: false,
-        page: pageParam,
-        per_page: PER_PAGE,
-      });
-
+      const itemsQs = buildStreamQuery(1, perPage);
       const pageData = await api.get<InboxPagePayload>(
         `/api/v1/items/inbox${itemsQs}`,
         activeSignal,
       );
-      if (activeSignal.aborted) return;
-      items = pageData.items;
+      if (activeSignal.aborted || streamEpoch !== expectedEpoch) return;
+      items =
+        locallyRemovedIds.size > 0
+          ? pageData.items.filter((item) => !locallyRemovedIds.has(item.id))
+          : pageData.items;
       streamTitleHtml = pageData.title_html ?? {};
       hasMore = pageData.has_more;
       hasLoadedStreamOnce = true;
@@ -307,6 +355,7 @@
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (streamEpoch !== expectedEpoch) return;
       if (clearOnError) {
         items = [];
         hasMore = false;
@@ -314,8 +363,91 @@
       hasLoadedStreamOnce = true;
       streamError = err instanceof ApiError ? err.message : 'Unable to load stream.';
     } finally {
-      if (!activeSignal.aborted) {
+      if (!activeSignal.aborted && streamEpoch === expectedEpoch) {
         streamLoading = false;
+      }
+    }
+  }
+
+  async function loadMoreStream(
+    options: { manual?: boolean } = {},
+  ): Promise<{ freshCount: number; completed: boolean }> {
+    const manual = Boolean(options.manual);
+    if (streamLoading || loadingMore) return { freshCount: 0, completed: false };
+    if (!hasMore && !manual) return { freshCount: 0, completed: false };
+    if (manual) {
+      loadMoreFailed = false;
+      consecutiveZeroFresh = 0;
+    }
+    const expectedEpoch = streamEpoch;
+    const removalsAtStart = removalVersion;
+    const requestedPage = computeNextInboxPage({
+      loadedCount: items.length,
+      perPage: PER_PAGE,
+      minNextPage,
+    });
+    loadMoreController?.abort();
+    const controller = new AbortController();
+    loadMoreController = controller;
+    loadingMore = true;
+    try {
+      const itemsQs = buildStreamQuery(requestedPage, PER_PAGE);
+      const pageData = await api.get<InboxPagePayload>(
+        `/api/v1/items/inbox${itemsQs}`,
+        controller.signal,
+      );
+      if (controller.signal.aborted || streamEpoch !== expectedEpoch) {
+        return { freshCount: 0, completed: false };
+      }
+      const merged = mergeAppendItems(
+        items,
+        pageData.items,
+        (item) => item.id,
+        locallyRemovedIds,
+      );
+      items = merged.items;
+      if (pageData.title_html) {
+        streamTitleHtml = { ...streamTitleHtml, ...pageData.title_html };
+      }
+      hasMore = pageData.has_more;
+      loadMoreFailed = false;
+      const hadConcurrentRemoval = removalVersion > removalsAtStart;
+      if (merged.fresh.length > 0) {
+        consecutiveZeroFresh = 0;
+        // Keep minNextPage non-decreasing during right-drift unless a local removal shifted offsets left.
+        minNextPage = hadConcurrentRemoval
+          ? Math.max(1, requestedPage - 1)
+          : Math.max(minNextPage, requestedPage);
+        streamStatusAnnouncement = pageData.has_more
+          ? `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}.`
+          : `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}. End of stream.`;
+      } else if (pageData.has_more) {
+        minNextPage = hadConcurrentRemoval
+          ? Math.max(1, requestedPage - 1)
+          : Math.max(minNextPage, requestedPage + 1);
+        consecutiveZeroFresh += 1;
+      } else {
+        minNextPage = 1;
+        consecutiveZeroFresh = 0;
+        streamStatusAnnouncement = 'End of stream.';
+      }
+      return { freshCount: merged.fresh.length, completed: true };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { freshCount: 0, completed: false };
+      }
+      if (streamEpoch !== expectedEpoch) return { freshCount: 0, completed: false };
+      loadMoreFailed = true;
+      toast.show(err instanceof ApiError ? err.message : 'Unable to load more items.', {
+        isError: true,
+      });
+      return { freshCount: 0, completed: false };
+    } finally {
+      if (loadMoreController === controller) {
+        loadMoreController = null;
+      }
+      if (!controller.signal.aborted && streamEpoch === expectedEpoch) {
+        loadingMore = false;
       }
     }
   }
@@ -325,12 +457,19 @@
   });
 
   $effect(() => {
+    if (router.route.query.has('page')) {
+      const sp = new URLSearchParams(router.route.query);
+      sp.delete('page');
+      router.replaceSearch(sp);
+    }
+  });
+
+  $effect(() => {
     void statusParam;
     void kindParam;
     void feedParam;
     void tagParam;
     void qParam;
-    void pageParam;
     streamController?.abort();
     const controller = new AbortController();
     streamController = controller;
@@ -359,6 +498,26 @@
   });
 
   $effect(() => {
+    const el = streamSentinelEl;
+    // Re-observe after zero-fresh advances (and whenever canAutoLoadMore flips false -> true).
+    void consecutiveZeroFresh;
+    if (!el || !canAutoLoadMore || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          void loadMoreStream();
+        }
+      },
+      { rootMargin: '360px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
     const el = backfillSentinelEl;
     const feed = activeFeed;
     if (!el || !feed || !canAutoBackfill || typeof IntersectionObserver === 'undefined') {
@@ -384,7 +543,7 @@
     const unsub = refresh.onRefreshComplete(() => {
       void loadHomeWidgets();
       void loadFeedsAndTags();
-      void loadStream({ preserveSelection: true });
+      void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
     });
     const onKeyDown = (e: KeyboardEvent) => {
       if (modals.anyOpen) return;
@@ -481,6 +640,7 @@
       widgetsController?.abort();
       feedsTagsController?.abort();
       streamController?.abort();
+      loadMoreController?.abort();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -495,7 +655,7 @@
 
   function handleSearchSubmit(e: SubmitEvent): void {
     e.preventDefault();
-    router.navigate(buildHomeHref({ q: searchDraft.trim() || null, page: 1 }));
+    router.navigate(buildHomeHref({ q: searchDraft.trim() || null }));
   }
 
   async function handleBatchDismiss(): Promise<void> {
@@ -558,9 +718,24 @@
       }
       const addedToFeed = response.inserted + (response.linked ?? 0);
       if (addedToFeed > 0) {
-        if (feedParam === feed.id) {
+        const viewingBackfilledStream =
+          feedParam === feed.id &&
+          !hasNarrowingFilters &&
+          (statusParam === 'new' || statusParam === 'all');
+        if (viewingBackfilledStream) {
+          const refreshStreamAfterBackfill = async (): Promise<void> => {
+            if (!streamLoading && !loadingMore && items.length >= PER_PAGE) {
+              const appendResult = await loadMoreStream({ manual: true });
+              if (appendResult.completed && appendResult.freshCount > 0) {
+                return;
+              }
+            }
+            // Fall back to a window reload when fewer than one page is loaded, another fetch
+            // was in flight, or backfilled items (e.g. playlists without published_at) sorted onto page 1.
+            await loadStream({ preserveSelection: true, preserveLoadedWindow: true });
+          };
           await Promise.all([
-            loadStream({ preserveSelection: true }),
+            refreshStreamAfterBackfill(),
             loadHomeWidgets(),
             loadFeedsAndTags(),
           ]);
@@ -618,7 +793,7 @@
     void Promise.all([
       loadHomeWidgets(),
       loadFeedsAndTags(),
-      loadStream({ preserveSelection: true }),
+      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
     ]);
   }
 
@@ -650,7 +825,7 @@
       };
     }
     if (statusParam === 'all') {
-      void loadStream({ preserveSelection: true });
+      void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
       void loadHomeWidgets();
       if (removed?.feed_id) {
         void loadFeedsAndTags();
@@ -658,6 +833,9 @@
       return;
     }
 
+    locallyRemovedIds.add(id);
+    removalVersion += 1;
+    minNextPage = 1;
     items = items.filter((i) => i.id !== id);
     if (statusParam === 'new' && removed && removed.feed_id && removed.status === 'unread') {
       const removedFeedId = removed.feed_id;
@@ -676,8 +854,9 @@
   }
 
   function handleStreamItemRestored(): void {
+    locallyRemovedIds.clear();
     void Promise.all([
-      loadStream({ preserveSelection: true }),
+      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
       loadHomeWidgets(),
       loadFeedsAndTags(),
     ]);
@@ -697,7 +876,7 @@
     }
     void Promise.all([
       loadHomeWidgets(),
-      loadStream({ preserveSelection: true }),
+      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
       completed?.feed_id ? loadFeedsAndTags() : Promise.resolve(),
     ]);
   }
@@ -724,7 +903,7 @@
               class="pill"
               class:is-active={statusParam === tab.key}
               aria-current={statusParam === tab.key ? 'page' : undefined}
-              href={buildHomeHref({ status: tab.key, page: 1 })}
+              href={buildHomeHref({ status: tab.key })}
             >
               {tab.key === 'new' ? `New (${totalUnread})` : tab.label}
             </a>
@@ -752,7 +931,7 @@
               value={kindParam}
               onchange={(e) => {
                 const val = (e.currentTarget as HTMLSelectElement).value;
-                router.navigate(buildHomeHref({ kind: val || null, page: 1 }));
+                router.navigate(buildHomeHref({ kind: val || null }));
               }}
             >
               <option value="">All formats</option>
@@ -771,7 +950,7 @@
                 value={feedParam}
                 onchange={(e) => {
                   const val = (e.currentTarget as HTMLSelectElement).value;
-                  router.navigate(buildHomeHref({ feed: val || null, page: 1 }));
+                  router.navigate(buildHomeHref({ feed: val || null }));
                 }}
               >
                 <option value="">All active feeds</option>
@@ -793,7 +972,7 @@
                 value={tagParam}
                 onchange={(e) => {
                   const val = (e.currentTarget as HTMLSelectElement).value;
-                  router.navigate(buildHomeHref({ tag: val || null, page: 1 }));
+                  router.navigate(buildHomeHref({ tag: val || null }));
                 }}
               >
                 <option value="">All tags</option>
@@ -903,29 +1082,29 @@
     {#if kindParam || feedParam || tagParam || qParam}
       <div class="pill-bar active-filters" aria-label="Active filters">
         {#if activeFeed}
-          <a class="pill is-active" href={buildHomeHref({ feed: null, page: 1 })}>
+          <a class="pill is-active" href={buildHomeHref({ feed: null })}>
             Feed: {feedLabel(activeFeed)} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
           </a>
         {/if}
         {#if kindParam}
           {@const kindLabel = formatOptionLabel(kindParam)}
-          <a class="pill is-active" href={buildHomeHref({ kind: null, page: 1 })}>
+          <a class="pill is-active" href={buildHomeHref({ kind: null })}>
             Format: {kindLabel} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
           </a>
         {/if}
         {#if activeTag}
-          <a class="pill is-active" href={buildHomeHref({ tag: null, page: 1 })}>
+          <a class="pill is-active" href={buildHomeHref({ tag: null })}>
             Tag: #{activeTag.name} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
           </a>
         {/if}
         {#if qParam}
-          <a class="pill is-active" href={buildHomeHref({ q: null, page: 1 })}>
+          <a class="pill is-active" href={buildHomeHref({ q: null })}>
             Query: “{qParam}” <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
           </a>
         {/if}
         <a
           class="link-btn"
-          href={buildHomeHref({ kind: null, feed: null, tag: null, q: null, page: 1 })}
+          href={buildHomeHref({ kind: null, feed: null, tag: null, q: null })}
         >
           Clear filters
         </a>
@@ -949,27 +1128,42 @@
       {:else if visibleStreamItems.length === 0}
         {#if showInProgress && !hasMore && items.length > 0 && totalUnread > 0}
           <p class="empty">All unread items are currently in progress above.</p>
-        {:else if statusParam === 'new' && hasMore}
-          <p class="empty">
-            All items on this page are cleared.
-            {#if pageParam === 1}
-              <button
-                type="button"
-                class="link-btn ml-xs"
-                onclick={() => void loadStream()}
-              >
-                Load next batch
-              </button>
+        {:else if hasMore}
+          <div class="inbox-empty-load-more" bind:this={streamSentinelEl}>
+            {#if loadingMore}
+              <p class="empty" role="status">Loading more…</p>
+            {:else if loadMoreFailed}
+              <p class="empty">
+                Unable to load more items.
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost ml-xs"
+                  onclick={() => void loadMoreStream({ manual: true })}
+                >
+                  Retry
+                </button>
+              </p>
+            {:else}
+              <p class="empty">
+                All shown items are cleared.
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost ml-xs"
+                  onclick={() => void loadMoreStream({ manual: true })}
+                >
+                  Load next batch
+                </button>
+              </p>
             {/if}
-          </p>
+          </div>
         {:else if statusParam === 'new' && activeFeed && !hasMore}
           <p class="empty">
             No unread items in {feedLabel(activeFeed)}.
-            <a href={buildHomeHref({ status: 'all', page: 1 })}>
+            <a href={buildHomeHref({ status: 'all' })}>
               Show all items in {feedLabel(activeFeed)}
             </a>
           </p>
-        {:else if statusParam === 'new' && !feedParam && !hasNarrowingFilters && !hasMore && pageParam === 1}
+        {:else if statusParam === 'new' && !feedParam && !hasNarrowingFilters && !hasMore}
           <p class="empty">
             All caught up! <a href="/feeds">Manage feeds</a> or browse <a href="/boards">Boards</a>.
           </p>
@@ -977,7 +1171,7 @@
           <p class="empty">
             No items match the current filters.
             {#if kindParam || feedParam || tagParam || qParam}
-              <a href={buildHomeHref({ kind: null, feed: null, tag: null, q: null, page: 1 })}>
+              <a href={buildHomeHref({ kind: null, feed: null, tag: null, q: null })}>
                 Clear filters
               </a>
             {/if}
@@ -1005,23 +1199,33 @@
         {/each}
       {/if}
 
-      {#if !waitingInitialPaint && (pageParam > 1 || hasMore)}
-        <nav class="pager" aria-label="Stream pagination">
-          {#if pageParam > 1}
-            <a class="btn btn-small btn-ghost" href={buildHomeHref({ page: pageParam - 1 })}>
-              ← Newer
-            </a>
-          {/if}
-          {#if hasMore}
-            <a class="btn btn-small btn-ghost" href={buildHomeHref({ page: pageParam + 1 })}>
-              Older →
-            </a>
-          {/if}
-        </nav>
+      {#if !waitingInitialPaint && !streamLoading && hasMore && visibleStreamItems.length > 0}
+        <div class="inbox-load-more-footer" bind:this={streamSentinelEl}>
+          <button
+            type="button"
+            class="btn btn-ghost inbox-load-more-btn"
+            aria-disabled={loadingMore || streamLoading}
+            aria-busy={loadingMore}
+            onclick={() => {
+              if (loadingMore || streamLoading) return;
+              void loadMoreStream({ manual: true });
+            }}
+          >
+            {#if loadingMore}
+              Loading more…
+            {:else if loadMoreFailed}
+              Retry loading more
+            {:else}
+              Load more
+            {/if}
+          </button>
+        </div>
       {/if}
+
+      <p class="sr-only" role="status" aria-live="polite">{streamStatusAnnouncement}</p>
     </div>
 
-    {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || items.length > 0 || activeBackfillBusy)}
+    {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
       {@const youtubeFeed = activeFeed}
       <div class="inbox-backfill-footer" bind:this={backfillSentinelEl}>
         {#if activeBackfillCursor?.loadedOnce && !activeBackfillCursor.hasMore}
@@ -1030,9 +1234,12 @@
           <button
             type="button"
             class="btn btn-ghost inbox-backfill-btn"
-            disabled={activeBackfillBusy}
+            aria-disabled={activeBackfillBusy || streamLoading || loadingMore}
             aria-busy={activeBackfillBusy}
-            onclick={() => void handleBackfillYouTube(youtubeFeed)}
+            onclick={() => {
+              if (activeBackfillBusy || streamLoading || loadingMore) return;
+              void handleBackfillYouTube(youtubeFeed);
+            }}
           >
             {#if activeBackfillBusy}
               Loading older videos…
@@ -1184,12 +1391,7 @@
     margin-top: 0.85rem;
   }
 
-  nav.pager {
-    display: flex;
-    gap: 0.5rem;
-    margin-top: 1.25rem;
-  }
-
+  .inbox-load-more-footer,
   .inbox-backfill-footer {
     display: flex;
     justify-content: center;
@@ -1203,6 +1405,7 @@
   }
 
   @media (pointer: coarse) {
+    .inbox-load-more-btn,
     .inbox-backfill-btn {
       min-height: 44px;
     }
