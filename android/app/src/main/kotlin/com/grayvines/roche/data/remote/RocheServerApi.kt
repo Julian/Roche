@@ -188,6 +188,30 @@ class RocheServerApi(
         return parsePeerSyncResponseJson(response.body)
     }
 
+    internal suspend fun fetchMembershipSnapshot(
+        serverUrl: String,
+        token: String,
+    ): SyncCollectionMembershipsSnapshotDto? {
+        val response =
+            executeServerRequest(
+                serverUrl = serverUrl,
+                request =
+                    HttpRequest(
+                        method = METHOD_GET,
+                        url = "${serverUrl.trimEnd('/')}/api/v1/sync/collection-memberships",
+                        headers = authHeaders(token),
+                    ),
+            )
+        if (
+            response.statusCode == HTTP_NOT_FOUND_CODE ||
+                response.statusCode == HTTP_METHOD_NOT_ALLOWED_CODE
+        ) {
+            return null
+        }
+        ensureSuccess(response)
+        return parseMemberSnapshotJson(response.body)
+    }
+
     internal suspend fun enrichCatalogEntry(
         serverUrl: String,
         token: String,

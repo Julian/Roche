@@ -2496,6 +2496,7 @@ async fn test_route_attached_timeout_policies() {
         ("GET", "/login", false, std_t),
         ("POST", "/api/v1/import/opml", true, long_t),
         ("POST", "/api/v1/sync/peer", true, long_t),
+        ("GET", "/api/v1/sync/collection-memberships", true, long_t),
         ("POST", "/api/v1/catalog/batch", true, long_t),
         ("POST", "/api/v1/refresh-all", true, long_t),
         ("POST", "/api/v1/feeds/refresh-all", true, long_t),
@@ -2530,6 +2531,7 @@ async fn test_route_attached_timeout_policies() {
         ("GET", "/api/v1/feeds", std_t),
         ("DELETE", "/api/v1/media/missing-id", std_t),
         ("POST", "/api/v1/sync/peer", long_t),
+        ("GET", "/api/v1/sync/collection-memberships", long_t),
         ("GET", "/api/v1/media/missing-id", None),
         ("GET", "/api/v1/items/missing-id/audio", None),
     ] {
@@ -3735,4 +3737,163 @@ async fn test_tv_devices_api_offline_mode_behavior() {
         serde_json::from_slice(&to_bytes(offline_pair.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert!(problem["detail"].as_str().unwrap().contains("offline mode"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    // 0. Invalid bearer token rejected with 401; valid token on empty DB returns empty snapshot
+    let bad_auth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sync/collection-memberships")
+                .header(header::AUTHORIZATION, "Bearer invalid-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_auth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let empty_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sync/collection-memberships")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.status(), StatusCode::OK);
+    let empty_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(empty_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let initial_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(empty_json["sync_seq"].as_i64().unwrap(), initial_seq);
+    assert_eq!(empty_json["collections"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        empty_json["digest"].as_str().unwrap(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    let list = db
+        .catalog()
+        .create_manual_collection("1001 Albums", None, crate::db::CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let album = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::db::EntryKind::Album),
+            title: "Blue Train".to_owned(),
+            creators: vec!["John Coltrane".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    db.catalog().add_collection_entry(&list.id, &album.id, None).await.unwrap();
+
+    // 1. Web session cookie must be rejected with 403 (device bearer token required)
+    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(serde_json::json!({ "pairing_code": code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie = login_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("roche_session="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let web_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sync/collection-memberships")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(web_resp.status(), StatusCode::FORBIDDEN);
+
+    // 2. Device bearer token succeeds and matches /api/v1/sync/peer digest
+    let peer_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/peer")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "peer_id": "android-ae-api",
+                        "since_seq": 0
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer_resp.status(), StatusCode::OK);
+    let peer_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(peer_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let peer_digest = peer_json["collection_memberships_digest"].as_str().unwrap();
+    let peer_seq = peer_json["sync_seq"].as_i64().unwrap();
+
+    let snap_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sync/collection-memberships")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap_resp.status(), StatusCode::OK);
+    let snap_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(snap_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(snap_json["sync_seq"].as_i64().unwrap(), peer_seq);
+    assert_eq!(snap_json["digest"].as_str().unwrap(), peer_digest);
+    let collections = snap_json["collections"].as_array().unwrap();
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0]["collection_id"].as_str().unwrap(), list.id);
+    assert_eq!(collections[0]["entry_ids"], serde_json::json!([album.id]));
 }

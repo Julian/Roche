@@ -67,6 +67,12 @@ internal fun shouldAdvanceSyncSeq(previousCursor: String?, candidateSeq: Long): 
     return prevParsed == null || candidateSeq >= prevParsed
 }
 
+internal data class SyncCycleOutcome(
+    val settings: Settings,
+    val latestPeers: List<PeerNodeDto>,
+    val caughtUp: Boolean = true,
+)
+
 @Suppress("LongParameterList")
 internal class PeerSyncCoordinator(
     private val dao: RocheDao,
@@ -92,11 +98,6 @@ internal class PeerSyncCoordinator(
         withContext(Dispatchers.Default) {
             syncAndPollInternal(currentSettings, initialWeightOverride, sinceSeqOverride)
         }
-
-    private data class SyncCycleOutcome(
-        val settings: Settings,
-        val latestPeers: List<PeerNodeDto>,
-    )
 
     private data class SyncRoundCallResult(
         val response: PeerSyncResponseDto,
@@ -159,22 +160,30 @@ internal class PeerSyncCoordinator(
         runFullSyncCycle(
             currentSettings = currentSettings,
             weightOverride = measuredWeight,
+            allowReconcile = false,
         )
     }
 
     private data class ContinuationOutcome(
         val settings: Settings,
         val resetTriggered: Boolean = false,
+        val caughtUp: Boolean = false,
+        val collectionMembershipsDigest: String? = null,
     )
 
+    @Suppress("LongParameterList")
     private suspend fun runFullSyncCycle(
         currentSettings: Settings,
         weightOverride: Double?,
         sinceSeqOverride: Long? = null,
         allowMidCycleReset: Boolean = true,
         isResetRetry: Boolean = false,
+        allowReconcile: Boolean = true,
+        idRemapSink: MutableMap<String, String>? = null,
     ): SyncCycleOutcome? {
         var workingSettings = currentSettings
+        val startingSinceSeq =
+            sinceSeqOverride ?: parseSyncSeqCursor(workingSettings.lastPeerSyncCursor)
         var didReset = false
         var initialRound =
             executeSinglePeerSyncRound(
@@ -182,6 +191,7 @@ internal class PeerSyncCoordinator(
                 weightOverride,
                 sinceSeqOverride,
                 isResetRetry = isResetRetry,
+                idRemapSink = idRemapSink,
             ) ?: return null
 
         if (initialRound.response.resetRequired) {
@@ -194,13 +204,18 @@ internal class PeerSyncCoordinator(
                     weightOverride,
                     sinceSeqOverride = 0L,
                     isResetRetry = true,
+                    idRemapSink = idRemapSink,
                 ) ?: return null
         }
 
         val initialPeers = initialRound.response.activePeers
         onPeersUpdated(initialPeers)
         return if (initialRound.response.resetRequired) {
-            SyncCycleOutcome(settings = workingSettings, latestPeers = initialPeers)
+            SyncCycleOutcome(
+                settings = workingSettings,
+                latestPeers = initialPeers,
+                caughtUp = false,
+            )
         } else {
             finishSyncCycle(
                 workingSettings = workingSettings,
@@ -208,16 +223,21 @@ internal class PeerSyncCoordinator(
                 initialPeers = initialPeers,
                 weightOverride = weightOverride,
                 allowMidCycleReset = allowMidCycleReset && !didReset,
+                allowReconcile = allowReconcile && !didReset && startingSinceSeq > 0L,
+                idRemapSink = idRemapSink,
             )
         }
     }
 
+    @Suppress("LongParameterList")
     private suspend fun finishSyncCycle(
         workingSettings: Settings,
         initialRound: SinglePeerSyncResult,
         initialPeers: List<PeerNodeDto>,
         weightOverride: Double?,
         allowMidCycleReset: Boolean,
+        allowReconcile: Boolean,
+        idRemapSink: MutableMap<String, String>? = null,
     ): SyncCycleOutcome? {
         var latestPeers = initialPeers
         val updatePeers: (List<PeerNodeDto>) -> Unit = { peers ->
@@ -225,27 +245,56 @@ internal class PeerSyncCoordinator(
             onPeersUpdated(peers)
         }
         val cont =
-            applyCursorAndContinuePages(workingSettings, initialRound, weightOverride, updatePeers)
+            applyCursorAndContinuePages(
+                workingSettings,
+                initialRound,
+                weightOverride,
+                updatePeers,
+                idRemapSink,
+            )
         return when {
-            cont.resetTriggered && allowMidCycleReset ->
+            cont.resetTriggered && allowMidCycleReset -> {
                 runFullSyncCycle(
                     cont.settings,
                     weightOverride,
                     sinceSeqOverride = 0L,
                     allowMidCycleReset = false,
                     isResetRetry = true,
+                    allowReconcile = false,
+                    idRemapSink = idRemapSink,
                 )
-            cont.resetTriggered -> SyncCycleOutcome(cont.settings, latestPeers)
-            else ->
-                SyncCycleOutcome(
-                    drainOverflowEntryPushes(
-                        cont.settings,
-                        initialRound,
-                        weightOverride,
-                        updatePeers,
-                    ),
-                    latestPeers,
-                )
+            }
+            cont.resetTriggered -> {
+                SyncCycleOutcome(cont.settings, latestPeers, caughtUp = false)
+            }
+            else -> {
+                val drain =
+                    drainOverflowEntryPushes(cont, initialRound, weightOverride, updatePeers)
+                val serverDigest = drain.collectionMembershipsDigest
+                val (finalSettings, refreshedPeers) =
+                    if (allowReconcile && drain.caughtUp && !serverDigest.isNullOrBlank()) {
+                        runPostDrainReconcile(
+                            dao,
+                            writeLock,
+                            serverApi,
+                            drain.settings,
+                            serverDigest,
+                        ) { curSettings, sinceSeq, remap ->
+                            runFullSyncCycle(
+                                currentSettings = curSettings,
+                                weightOverride = weightOverride,
+                                sinceSeqOverride = sinceSeq,
+                                allowMidCycleReset = false,
+                                isResetRetry = true,
+                                allowReconcile = false,
+                                idRemapSink = remap,
+                            )
+                        }
+                    } else {
+                        drain.settings to null
+                    }
+                SyncCycleOutcome(finalSettings, refreshedPeers ?: latestPeers, drain.caughtUp)
+            }
         }
     }
 
@@ -254,12 +303,15 @@ internal class PeerSyncCoordinator(
         round: SinglePeerSyncResult,
         weightOverride: Double?,
         onPagePeers: (List<PeerNodeDto>) -> Unit = onPeersUpdated,
+        idRemapSink: MutableMap<String, String>? = null,
     ): ContinuationOutcome {
         val firstResp = round.response
         var updatedSettings = advancePersistedSyncSeq(baseSettings, firstResp.syncSeq)
         var pageSeq = firstResp.syncSeq
         var hasMore = firstResp.hasMore && pageSeq > 0L
         var resetTriggered = false
+        var aborted = firstResp.hasMore && pageSeq <= 0L
+        var lastDigest = firstResp.collectionMembershipsDigest
         var page = 0
         while (hasMore && page < MAX_DELTA_CONTINUATION_PAGES) {
             val pageResp =
@@ -267,6 +319,7 @@ internal class PeerSyncCoordinator(
                     currentSettings = updatedSettings,
                     sinceSeq = pageSeq,
                     weightOverride = weightOverride,
+                    idRemapSink = idRemapSink,
                 )
             when {
                 pageResp?.resetRequired == true -> {
@@ -274,20 +327,30 @@ internal class PeerSyncCoordinator(
                     updatedSettings = updatedSettings.copy(lastPeerSyncCursor = "0")
                     resetTriggered = true
                     hasMore = false
+                    lastDigest = null
                 }
                 pageResp != null && pageResp.syncSeq > pageSeq -> {
                     onPagePeers(pageResp.activePeers)
                     updatedSettings = advancePersistedSyncSeq(updatedSettings, pageResp.syncSeq)
                     pageSeq = pageResp.syncSeq
                     hasMore = pageResp.hasMore
+                    lastDigest = pageResp.collectionMembershipsDigest
                 }
                 else -> {
+                    aborted = true
                     hasMore = false
+                    lastDigest = null
                 }
             }
             page++
         }
-        return ContinuationOutcome(settings = updatedSettings, resetTriggered = resetTriggered)
+        val caughtUp = !hasMore && !resetTriggered && !aborted
+        return ContinuationOutcome(
+            settings = updatedSettings,
+            resetTriggered = resetTriggered,
+            caughtUp = caughtUp,
+            collectionMembershipsDigest = if (caughtUp) lastDigest else null,
+        )
     }
 
     private suspend fun advancePersistedSyncSeq(
@@ -308,6 +371,7 @@ internal class PeerSyncCoordinator(
         currentSettings: Settings,
         sinceSeq: Long,
         weightOverride: Double?,
+        idRemapSink: MutableMap<String, String>? = null,
     ): PeerSyncResponseDto? {
         val effectiveWeight = if (networkTier == NetworkTier.OFFLINE) 0.0 else weightOverride
         val clientHlc = dao.getLocalSyncFlag(FLAG_LOCAL_HLC)
@@ -327,14 +391,16 @@ internal class PeerSyncCoordinator(
                 request = request,
             ) ?: return null
         if (!response.resetRequired) {
-            reconcilePeerSyncResponse(
-                dao = dao,
-                response = response,
-                writeLock = writeLock,
-                localPeerId = currentSettings.peerId,
-                sentBatch = TrackedOutgoingSyncBatch(request = request),
-                catalogStore = catalogStore,
-            )
+            val pageRemap =
+                reconcilePeerSyncResponse(
+                    dao = dao,
+                    response = response,
+                    writeLock = writeLock,
+                    localPeerId = currentSettings.peerId,
+                    sentBatch = TrackedOutgoingSyncBatch(request = request),
+                    catalogStore = catalogStore,
+                )
+            idRemapSink?.putAll(pageRemap)
         }
         return response
     }
@@ -348,6 +414,8 @@ internal class PeerSyncCoordinator(
         var maxPayloadBytes: Int,
         var maxEntries: Int,
         var serverMaxPayloadBytes: Int?,
+        var caughtUp: Boolean,
+        var collectionMembershipsDigest: String?,
     ) {
         fun updateAfterRound(
             nextRound: SinglePeerSyncResult,
@@ -391,7 +459,7 @@ internal class PeerSyncCoordinator(
 
         companion object {
             fun create(
-                initialSettings: Settings,
+                initialOutcome: ContinuationOutcome,
                 initialRound: SinglePeerSyncResult,
             ): OverflowDrainState {
                 val alreadySentIds = initialRound.sentEntryIds.toMutableSet()
@@ -417,32 +485,40 @@ internal class PeerSyncCoordinator(
                 val remainingIds =
                     initialRound.byteOverflowEntryIds - alreadySentIds - quarantinedIds
                 return OverflowDrainState(
-                    settings = initialSettings,
+                    settings = initialOutcome.settings,
                     alreadySentIds = alreadySentIds,
                     quarantinedIds = quarantinedIds,
                     remainingIds = remainingIds,
                     maxPayloadBytes = maxPayloadBytes,
                     maxEntries = maxEntries,
                     serverMaxPayloadBytes = initialServerCap,
+                    caughtUp = initialOutcome.caughtUp,
+                    collectionMembershipsDigest = initialOutcome.collectionMembershipsDigest,
                 )
             }
         }
     }
 
     private suspend fun drainOverflowEntryPushes(
-        initialSettings: Settings,
+        initialOutcome: ContinuationOutcome,
         initialRound: SinglePeerSyncResult,
         weightOverride: Double?,
         onPagePeers: (List<PeerNodeDto>) -> Unit,
-    ): Settings {
-        val state = OverflowDrainState.create(initialSettings, initialRound)
+    ): ContinuationOutcome {
+        val state = OverflowDrainState.create(initialOutcome, initialRound)
         var roundIdx = 0
         var keepDraining = state.remainingIds.isNotEmpty()
         while (keepDraining && roundIdx < MAX_OVERFLOW_PUSH_ROUNDS) {
             keepDraining = executeOverflowDrainStep(state, weightOverride, onPagePeers)
             roundIdx++
         }
-        return state.settings
+        val fullyDrained = state.caughtUp && state.remainingIds.isEmpty()
+        return ContinuationOutcome(
+            settings = state.settings,
+            caughtUp = fullyDrained,
+            collectionMembershipsDigest =
+                if (fullyDrained) state.collectionMembershipsDigest else null,
+        )
     }
 
     private suspend fun executeOverflowDrainStep(
@@ -463,10 +539,16 @@ internal class PeerSyncCoordinator(
                 maxPayloadBytes = state.maxPayloadBytes,
                 maxEntries = state.maxEntries,
             )
-        if (nextRound == null) return false
+        if (nextRound == null) {
+            state.caughtUp = false
+            state.collectionMembershipsDigest = null
+            return false
+        }
         if (nextRound.response.resetRequired) {
             onSyncCursorUpdated("0")
             state.settings = state.settings.copy(lastPeerSyncCursor = "0")
+            state.caughtUp = false
+            state.collectionMembershipsDigest = null
             onPagePeers(nextRound.response.activePeers)
             return false
         }
@@ -480,6 +562,8 @@ internal class PeerSyncCoordinator(
                 onPagePeers = onPagePeers,
             )
         state.settings = contOutcome.settings
+        state.caughtUp = contOutcome.caughtUp
+        state.collectionMembershipsDigest = contOutcome.collectionMembershipsDigest
         if (contOutcome.resetTriggered) return false
         return state.updateAfterRound(nextRound, prevCount, prevMaxPayloadBytes, prevMaxEntries)
     }
@@ -495,6 +579,7 @@ internal class PeerSyncCoordinator(
         quarantinedEntryIds: Set<String> = emptySet(),
         maxPayloadBytes: Int = MAX_PEER_SYNC_PAYLOAD_BYTES,
         maxEntries: Int = MAX_PEER_SYNC_ENTRIES,
+        idRemapSink: MutableMap<String, String>? = null,
     ): SinglePeerSyncResult? {
         val effectiveSinceSeq =
             sinceSeqOverride ?: parseSyncSeqCursor(currentSettings.lastPeerSyncCursor)
@@ -530,14 +615,16 @@ internal class PeerSyncCoordinator(
             } else {
                 tracked
             }
-        reconcilePeerSyncResponse(
-            dao = dao,
-            response = response,
-            writeLock = writeLock,
-            localPeerId = currentSettings.peerId,
-            sentBatch = effectiveTracked,
-            catalogStore = catalogStore,
-        )
+        val roundRemap =
+            reconcilePeerSyncResponse(
+                dao = dao,
+                response = response,
+                writeLock = writeLock,
+                localPeerId = currentSettings.peerId,
+                sentBatch = effectiveTracked,
+                catalogStore = catalogStore,
+            )
+        idRemapSink?.putAll(roundRemap)
         return SinglePeerSyncResult(
             response = response,
             sentEntryIds = effectiveTracked.sentEntryIds,
@@ -849,3 +936,42 @@ internal fun compute413RetryPayloadBudget(currentBudget: Int, serverMaxBytes: Lo
 
 internal fun isOversizedResponseError(error: Throwable): Boolean =
     error is ResponseTooLargeException
+
+@Suppress("LongParameterList")
+internal suspend fun runPostDrainReconcile(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    serverApi: RocheServerApi,
+    settings: Settings,
+    serverDigest: String,
+    runPull: suspend (Settings, Long, MutableMap<String, String>) -> SyncCycleOutcome?,
+): Pair<Settings, List<PeerNodeDto>?> {
+    var latestSettings = settings
+    var latestPeers: List<PeerNodeDto>? = null
+    val pullHook: suspend (Long) -> PullResyncResult = { sinceSeq ->
+        val remap = HashMap<String, String>()
+        val res = runPull(latestSettings, sinceSeq, remap)
+        if (res != null) {
+            latestSettings = res.settings
+            latestPeers = res.latestPeers
+        }
+        PullResyncResult(
+            caughtUp = res?.caughtUp == true,
+            syncSeq = parseSyncSeqCursor(latestSettings.lastPeerSyncCursor),
+            idRemap = remap,
+        )
+    }
+    reconcileMembershipsIfNeeded(
+        ctx =
+            ReconcileContext(
+                dao = dao,
+                writeLock = writeLock,
+                serverApi = serverApi,
+                settings = latestSettings,
+                hooks =
+                    ReconcileHooks(onDeltaCatchup = pullHook, onFullPullResync = { pullHook(0L) }),
+            ),
+        serverDigest = serverDigest,
+    )
+    return latestSettings to latestPeers
+}

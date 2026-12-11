@@ -63,16 +63,17 @@ pub use sync::{
     NetworkTier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
     PreparedSyncEntry, SERVER_PEER_ID, STARRED_COLLECTION_ID, SyncBoardItemRecord,
     SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
-    SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
+    SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
+    SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
     SyncRepo, SyncTombstone, THROUGHPUT_EWMA_ALPHA, UP_NEXT_COLLECTION_ID,
     WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, WANT_TO_READ_TITLE, board_natural_key,
     canonical_ordering_json, canonicalize_sync_url, collection_entry_natural_key,
-    compute_throughput_weight, deterministic_board_id, deterministic_comparison_id,
-    deterministic_consumption_log_id, deterministic_feed_id, deterministic_system_collection_id,
-    deterministic_title_entry_id, feed_phase_offset_secs, is_protected_system_collection_id,
-    next_phase_slot_at_or_after, next_scheduled_poll_epoch_secs, should_peer_poll_feed,
-    target_poll_interval_secs, update_throughput_ewma,
+    compute_collection_memberships_digest, compute_throughput_weight, deterministic_board_id,
+    deterministic_comparison_id, deterministic_consumption_log_id, deterministic_feed_id,
+    deterministic_system_collection_id, deterministic_title_entry_id, feed_phase_offset_secs,
+    is_protected_system_collection_id, next_phase_slot_at_or_after, next_scheduled_poll_epoch_secs,
+    should_peer_poll_feed, target_poll_interval_secs, update_throughput_ewma,
 };
 pub use tags::{ItemTag, Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};

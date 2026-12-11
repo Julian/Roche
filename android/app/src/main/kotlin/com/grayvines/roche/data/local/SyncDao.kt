@@ -27,6 +27,12 @@ interface SyncDao {
     suspend fun getDirtyTombstones(): List<TombstoneEntity>
 
     @Query(
+        "SELECT naturalKey FROM sync_tombstones " +
+            "WHERE entityType = :entityType AND isLocalDirty = 1"
+    )
+    suspend fun getDirtyTombstoneKeysByType(entityType: String): List<String>
+
+    @Query(
         "SELECT * FROM sync_tombstones " +
             "WHERE entityType = :entityType AND naturalKey = :naturalKey LIMIT 1"
     )

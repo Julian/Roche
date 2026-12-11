@@ -10,8 +10,8 @@ use crate::{
     content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
         ActivityEntry, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
-        PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord, SyncEntryRecord,
-        deterministic_feed_id,
+        PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot,
+        SyncEntryRecord, deterministic_feed_id,
     },
     domain::ItemStatus,
     feeds::FeedSource,
@@ -144,6 +144,12 @@ impl SyncService<'_> {
         }
 
         Ok(response)
+    }
+
+    pub async fn collection_memberships_snapshot(
+        &self,
+    ) -> Result<SyncCollectionMembershipsSnapshot, AppError> {
+        Ok(self.service.db.sync().list_collection_memberships_snapshot().await?)
     }
 }
 

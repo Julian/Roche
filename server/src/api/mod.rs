@@ -207,9 +207,13 @@ impl ApiRoutes {
                 .route("/api/v1/feeds/{id}/backfill", post(feeds::feeds_backfill))
                 .route("/api/v1/boards/refresh-all", post(boards::boards_refresh_all))
                 .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
-                // Exports
+                // Exports & sync snapshots
                 .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
                 .route("/api/v1/export/data", get(feeds::export_data))
+                .route(
+                    "/api/v1/sync/collection-memberships",
+                    get(sync::sync_collection_memberships),
+                )
                 // Reader extraction & catalog enrichment
                 .route("/api/v1/items/{id}/reader", get(views::item_reader_get))
                 .route(
