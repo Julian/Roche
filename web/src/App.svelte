@@ -10,6 +10,7 @@
   import { modals } from './lib/stores/modals.svelte';
   import { smartTube } from './lib/stores/smarttube.svelte';
   import { safeLocalReturnTo } from './lib/utils/format';
+  import { hasOpenAutoPopover } from './lib/utils/popover';
 
   import Masthead from './components/Masthead.svelte';
   import RefreshBanner from './components/RefreshBanner.svelte';
@@ -53,11 +54,8 @@
     const hasAudioBar = player.hasActiveTrack;
     const hasTvBar = auth.authenticated && smartTube.hasActivePlayback;
     const active = hasAudioBar || hasTvBar;
-    const dual = hasAudioBar && hasTvBar;
     document.body.classList.toggle('has-player-bar', active);
     document.documentElement.classList.toggle('has-player-bar', active);
-    document.body.classList.toggle('has-dual-bars', dual);
-    document.documentElement.classList.toggle('has-dual-bars', dual);
 
     if (!active || !bottomDockEl) {
       document.documentElement.style.setProperty('--bottom-dock-height', '0px');
@@ -112,7 +110,7 @@
     });
 
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (!auth.authenticated) return;
+      if (!auth.authenticated || hasOpenAutoPopover()) return;
       const target = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;

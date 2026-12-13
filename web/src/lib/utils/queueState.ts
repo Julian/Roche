@@ -7,7 +7,7 @@ export interface FinishedRowTarget {
 
 export type QueuePruneScope = 'all' | 'in_progress_only' | { queueId: string };
 
-export function inProgressRowEntryId(row: InProgressRow): string {
+function inProgressRowEntryId(row: InProgressRow): string {
   return row.source === 'item' ? row.item.id : row.entry.id;
 }
 

@@ -341,8 +341,6 @@ export interface AlbumTrack {
   entry_id: string | null;
 }
 
-export type ReleaseType = 'album' | 'ep' | 'single' | 'live' | 'compilation';
-
 export interface DiscographyAlbum {
   title: string;
   release_year: number | null;

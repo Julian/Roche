@@ -6,6 +6,7 @@
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { safeHttpHref } from '../lib/utils/format';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
     MAX_K_DEFAULT,
     MIN_K,
@@ -446,7 +447,7 @@
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen || errorMsg || !data || data.settled || busy) return;
+      if (modals.anyOpen || hasOpenAutoPopover() || errorMsg || !data || data.settled || busy) return;
       const target = e.target as HTMLElement | null;
       if (
         e.metaKey ||

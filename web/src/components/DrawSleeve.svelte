@@ -91,7 +91,7 @@
 
 {#if generator.enabled}
   {#if !drawn}
-    <section class="rail-block album-sleeve album-sleeve-single">
+    <section class="rail-block album-sleeve">
       <div>
         <div class="album-kicker">{generator.collection_title} Completed</div>
         <h2 class="album-title">All {generator.total_pool} Works Completed</h2>

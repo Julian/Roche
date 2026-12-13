@@ -8,6 +8,7 @@
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
     computeNextInboxPage,
     computeReloadWindowPerPage,
@@ -546,7 +547,7 @@
       void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
     });
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen) return;
+      if (modals.anyOpen || hasOpenAutoPopover()) return;
       const target = e.target as HTMLElement | null;
       if (
         e.metaKey ||

@@ -26,6 +26,7 @@
     shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
 
@@ -310,7 +311,7 @@
       void loadBoardsAndItems();
     });
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen) return;
+      if (modals.anyOpen || hasOpenAutoPopover()) return;
       if (e.key === 'Escape') {
         if (settingsDetailsEl?.open) {
           e.preventDefault();
@@ -950,7 +951,7 @@
                 aria-current={b.id === selectedBoard.id ? 'page' : undefined}
               >
                 <span class="sidebar-label">{b.title}</span>
-                <span class="sidebar-count js-board-sidebar-count">
+                <span class="sidebar-count">
                   {!b.is_active ? 'Paused' : Math.max(0, b.visible_count)}
                 </span>
               </a>
@@ -968,7 +969,7 @@
               class:is-active={viewMode === 'active'}
             >
               <span class="sidebar-label">Active</span>
-              <span class="sidebar-count js-board-active-count">{activeCount}</span>
+              <span class="sidebar-count">{activeCount}</span>
             </a>
           </li>
           <li>
@@ -977,7 +978,7 @@
               class:is-active={viewMode === 'dismissed'}
             >
               <span class="sidebar-label">Dismissed</span>
-              <span class="sidebar-count js-board-dismissed-count">{dismissedCount}</span>
+              <span class="sidebar-count">{dismissedCount}</span>
             </a>
           </li>
         </ul>
@@ -1218,7 +1219,7 @@
             {@const showProgress = !story.is_finished && storyProgress >= 0.03 && storyProgress < 0.98}
             {@const storyBusy = busyStoryIds.has(story.external_id)}
             <li
-              class="board-row js-kbd-row"
+              class="board-row"
               class:board-seen={Boolean(story.seen_at)}
               class:board-in-feed={isInFeed}
               class:is-kbd-selected={idx === selectedIdx}
@@ -1243,7 +1244,7 @@
               <div class="board-body">
                 <div class="board-title-line">
                   <a
-                    class="board-title js-kbd-open"
+                    class="board-title"
                     href={readerHref}
                     onclick={() => markFeedBackedStorySeen(story, story.board_id)}
                   >
@@ -1292,7 +1293,7 @@
                   {/if}
                   {#if discHref}
                     <a
-                      class="board-comments-link js-kbd-discuss"
+                      class="board-comments-link"
                       href={discHref}
                       target="_blank"
                       rel="noopener noreferrer"

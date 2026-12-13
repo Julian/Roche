@@ -1,13 +1,152 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { hasOpenAutoPopover, hasOpenModalDialog } from '../lib/utils/popover';
+
+  let regionEl = $state<HTMLDivElement | null>(null);
+  let politeAnnouncement = $state('');
+  let assertiveAnnouncement = $state('');
+  let announcedToastId = 0;
+  let lastSeenToastId = 0;
+
+  function isFocusInsideRegion(el: HTMLElement): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      document.activeElement !== null &&
+      el.contains(document.activeElement)
+    );
+  }
+
+  function syncToastPopover(
+    el: HTMLDivElement,
+    count: number,
+    shouldPromote: boolean,
+  ): void {
+    if (typeof el.showPopover !== 'function') return;
+    try {
+      if (count === 0) {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+        return;
+      }
+
+      // Never push into top layer over an active modal <dialog> (modal dialogs mark
+      // sibling top-layer popovers inert; we show cleanly as soon as the modal closes).
+      if (modals.anyOpen || hasOpenModalDialog()) {
+        if (el.matches(':popover-open') && !isFocusInsideRegion(el)) {
+          el.hidePopover();
+        }
+        return;
+      }
+
+      const isOpen = el.matches(':popover-open');
+      if (!isOpen) {
+        el.showPopover();
+      } else if (shouldPromote && hasOpenAutoPopover() && !isFocusInsideRegion(el)) {
+        el.hidePopover();
+        el.showPopover();
+      }
+    } catch {
+      // Ignore if popover state changed concurrently
+    }
+  }
+
+  $effect(() => {
+    const latest = toast.items.at(-1);
+    if (!latest) {
+      politeAnnouncement = '';
+      assertiveAnnouncement = '';
+      return;
+    }
+    if (latest.id <= announcedToastId) return;
+    announcedToastId = latest.id;
+    if (latest.isError) {
+      politeAnnouncement = '';
+      if (untrack(() => assertiveAnnouncement) === latest.message) {
+        assertiveAnnouncement = '';
+        queueMicrotask(() => {
+          if (announcedToastId === latest.id) {
+            assertiveAnnouncement = latest.message;
+          }
+        });
+      } else {
+        assertiveAnnouncement = latest.message;
+      }
+    } else {
+      assertiveAnnouncement = '';
+      if (untrack(() => politeAnnouncement) === latest.message) {
+        politeAnnouncement = '';
+        queueMicrotask(() => {
+          if (announcedToastId === latest.id) {
+            politeAnnouncement = latest.message;
+          }
+        });
+      } else {
+        politeAnnouncement = latest.message;
+      }
+    }
+  });
+
+  $effect(() => {
+    const el = regionEl;
+    const count = toast.items.length;
+    const latestId = toast.items.at(-1)?.id ?? 0;
+    void modals.anyOpen;
+    if (!el) return;
+    syncToastPopover(el, count, latestId > lastSeenToastId);
+    lastSeenToastId = Math.max(lastSeenToastId, latestId);
+  });
+
+  onMount(() => {
+    const onDocumentToggle = (e: Event) => {
+      const target = e.target;
+      if (
+        !(target instanceof HTMLElement) ||
+        target === regionEl ||
+        target.getAttribute('popover') !== 'auto'
+      ) {
+        return;
+      }
+      if ((e as ToggleEvent).newState === 'open' && regionEl && toast.items.length > 0) {
+        syncToastPopover(regionEl, toast.items.length, true);
+      }
+    };
+    const onDialogClose = (e: Event) => {
+      if (e.target instanceof HTMLDialogElement && regionEl && toast.items.length > 0) {
+        syncToastPopover(regionEl, toast.items.length, true);
+      }
+    };
+    document.addEventListener('toggle', onDocumentToggle, true);
+    document.addEventListener('close', onDialogClose, true);
+    return () => {
+      document.removeEventListener('toggle', onDocumentToggle, true);
+      document.removeEventListener('close', onDialogClose, true);
+    };
+  });
 </script>
 
-<div id="roche-toast-region" class="roche-toast-region">
+<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+  {politeAnnouncement}
+</div>
+<div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
+  {assertiveAnnouncement}
+</div>
+
+<div
+  bind:this={regionEl}
+  id="roche-toast-region"
+  popover="manual"
+  role="region"
+  aria-label="Notifications"
+  class="roche-toast-region"
+>
   {#each toast.items as item (item.id)}
     <div
       class="roche-toast"
       class:is-error={item.isError}
-      role={item.isError ? 'alert' : 'status'}
+      role="group"
       onmouseenter={() => toast.pause(item.id)}
       onmouseleave={() => toast.scheduleDismiss(item.id)}
       onfocusin={() => toast.pause(item.id)}
@@ -38,14 +177,28 @@
 <style>
   .roche-toast-region {
     position: fixed;
-    right: 1.25rem;
-    bottom: 1.25rem;
+    inset: auto 1.25rem 1.25rem auto;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
     z-index: 95;
-    display: flex;
     flex-direction: column;
     gap: 0.5rem;
     max-width: min(26rem, calc(100vw - 2rem));
     pointer-events: none;
+  }
+
+  .roche-toast-region:popover-open {
+    display: flex;
+  }
+
+  @supports not selector(:popover-open) {
+    .roche-toast-region {
+      display: flex;
+    }
   }
 
   :global(body.has-player-bar) .roche-toast-region {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeNavForRoute, canonicalizePath, matchRoute } from './router.svelte';
+import { activeNavForRoute, canonicalizePath, matchRoute, router } from './router.svelte';
 
 describe('canonicalizePath', () => {
   it('canonicalizes legacy /inbox, /starred, and /rank paths including trailing slashes', () => {
@@ -49,5 +49,31 @@ describe('matchRoute & activeNavForRoute', () => {
     expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Flists%2Fbooks'))).toBe(
       'lists',
     );
+  });
+
+  it('memoizes router.route via $derived and updates reactively when pathname/search change', () => {
+    const prevPath = router.pathname;
+    const prevSearch = router.search;
+    try {
+      router.pathname = '/lists/books';
+      router.search = '?q=design';
+      const first = router.route;
+      expect(first).toEqual({
+        name: 'list_detail',
+        slug: 'books',
+        query: expect.any(URLSearchParams),
+      });
+      expect(router.activeNav).toBe('lists');
+      expect(router.fullPath).toBe('/lists/books?q=design');
+
+      router.pathname = '/boards/hn-top';
+      router.search = '';
+      expect(router.route.name).toBe('boards');
+      expect(router.activeNav).toBe('boards');
+      expect(router.fullPath).toBe('/boards/hn-top');
+    } finally {
+      router.pathname = prevPath;
+      router.search = prevSearch;
+    }
   });
 });

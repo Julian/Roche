@@ -172,8 +172,7 @@
   border-color: var(--star-color);
 }
 
-.btn-icon.is-starred,
-.star-btn.is-starred {
+.btn-icon.is-starred {
   color: var(--star-color);
 }
 
@@ -677,14 +676,6 @@ li.board-row:focus-within .inbox-controls-subtle {
 }
 
 /* Shared Layout & Spacing Utilities */
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.75rem 1rem;
-}
-
 .list-detail-crumb {
   margin-bottom: 0.45rem;
 }
@@ -742,12 +733,9 @@ li.board-row:focus-within .inbox-controls-subtle {
 .mb-0 { margin-bottom: 0; }
 .mb-sm { margin-bottom: 0.6rem; }
 .mb-md { margin-bottom: 0.85rem; }
-.mb-lg { margin-bottom: 1.1rem; }
 .mb-xl { margin-bottom: 1.75rem; }
 .ml-xs { margin-left: 0.3rem; }
-.ml-sm { margin-left: 0.5rem; }
 
-.text-soft { color: var(--ink-soft); }
 .text-faint { color: var(--ink-faint); }
 
 .search-form {

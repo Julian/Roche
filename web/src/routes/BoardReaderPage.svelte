@@ -18,6 +18,7 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import { attachProseVideoEmbedHandlers, isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -294,7 +295,7 @@
     }, 4_000);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen) return;
+      if (modals.anyOpen || hasOpenAutoPopover()) return;
       const target = e.target as HTMLElement | null;
       if (
         e.metaKey ||
@@ -592,7 +593,7 @@
 {:else if data && item}
   <div class="reader-layout" class:no-toc={tocItems.length === 0}>
     <article
-      class="reader-article js-reader-root"
+      class="reader-article"
       data-board-reader="1"
       data-item-id={linkedEntryId ?? ''}
       data-reader-size={fontSizeIdx}

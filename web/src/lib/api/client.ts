@@ -3,26 +3,20 @@
 
 export class ApiError extends Error {
   readonly status: number;
-  readonly problemType: string;
   readonly title: string;
   readonly retryAfterSeconds: number | null;
-  readonly candidates: string[] | null;
 
   constructor(opts: {
     status: number;
     message: string;
-    problemType?: string;
     title?: string;
     retryAfterSeconds?: number | null;
-    candidates?: string[] | null;
   }) {
     super(opts.message);
     this.name = 'ApiError';
     this.status = opts.status;
-    this.problemType = opts.problemType ?? 'about:blank';
     this.title = opts.title ?? 'Request Failed';
     this.retryAfterSeconds = opts.retryAfterSeconds ?? null;
-    this.candidates = opts.candidates ?? null;
   }
 }
 
@@ -42,11 +36,9 @@ export function configureApiAuthBridge(next: AuthBridge): void {
   bridge = next;
 }
 
-export interface RequestOptions {
+interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
-  rawBody?: string;
-  contentType?: string;
   keepalive?: boolean;
   skipUnauthorizedHandler?: boolean;
   signal?: AbortSignal;
@@ -61,15 +53,12 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
       const parsed = JSON.parse(text) as {
         detail?: string;
         title?: string;
-        type?: string;
         retry_after_seconds?: number;
-        candidates?: string[];
       };
       const message = parsed.detail || parsed.title || `Request failed (${res.status})`;
       return new ApiError({
         status: res.status,
         message,
-        problemType: parsed.type,
         title: parsed.title,
         retryAfterSeconds:
           typeof parsed.retry_after_seconds === 'number'
@@ -77,7 +66,6 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
             : Number.isFinite(retryAfterHdr)
               ? retryAfterHdr
               : null,
-        candidates: Array.isArray(parsed.candidates) ? parsed.candidates : null,
       });
     } catch {
       // Non-JSON error body
@@ -108,12 +96,9 @@ async function performRequest<T>(
   }
 
   let body: BodyInit | undefined;
-  if (opts.rawBody !== undefined) {
-    body = opts.rawBody;
-    headers.set('Content-Type', opts.contentType ?? 'text/plain; charset=utf-8');
-  } else if (opts.body !== undefined) {
+  if (opts.body !== undefined) {
     body = JSON.stringify(opts.body);
-    headers.set('Content-Type', opts.contentType ?? 'application/json');
+    headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(path, {

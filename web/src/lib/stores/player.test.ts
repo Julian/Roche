@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import type { AudioQueueResponse, Feed, Item } from '../api/types';
+import { chromecast } from '../cast/chromecast.svelte';
 import { audioQueue } from './audioQueue.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
@@ -117,6 +118,8 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
   });
 
   afterEach(() => {
+    chromecast.isConnected = false;
+    chromecast.duration = 0;
     player.close();
     player.bindAudioElement(null);
     player.setSpeed(1, { rememberForPodcast: false });
@@ -496,5 +499,208 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.handleTimeUpdate();
     expect(audio.paused).toBe(true);
     expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(true);
+  });
+
+  it('syncs Media Session metadata, playback/position state, and action handlers when supported', async () => {
+    const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>();
+    const setPositionState = vi.fn();
+    const mockMediaSession = {
+      metadata: null as { title?: string; artist?: string; artwork?: MediaImage[] } | null,
+      playbackState: 'none' as MediaSessionPlaybackState,
+      setActionHandler: vi.fn((action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+        handlers.set(action, handler);
+      }),
+      setPositionState,
+    };
+    class MockMediaMetadata {
+      title: string;
+      artist: string;
+      artwork: MediaImage[];
+      constructor(init: MediaMetadataInit = {}) {
+        this.title = init.title ?? '';
+        this.artist = init.artist ?? '';
+        this.artwork = init.artwork ?? [];
+      }
+    }
+    vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
+    vi.stubGlobal('MediaMetadata', MockMediaMetadata);
+
+    const ep1 = makeQueuedEpisode('ep-ms-1', 'Media Session Ep 1', 1200);
+    ep1.thumbnail_url = 'https://cdn.example/art1.jpg';
+    const ep2 = makeQueuedEpisode('ep-ms-2', 'Media Session Ep 2', 900);
+    vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([ep1, ep2]));
+    vi.spyOn(api, 'put').mockResolvedValueOnce(queueRes([ep2, ep1]));
+    await audioQueue.load();
+
+    const audio = createMockAudio(1200, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playItem(ep1);
+
+    expect(mockMediaSession.metadata).toEqual({
+      title: 'Media Session Ep 1',
+      artist: 'Podcast Show',
+      artwork: [{ src: 'https://cdn.example/art1.jpg' }],
+    });
+    expect(setPositionState).toHaveBeenCalledWith({
+      duration: 1200,
+      playbackRate: 1,
+      position: 0,
+    });
+
+    player.handlePlay();
+    expect(mockMediaSession.playbackState).toBe('playing');
+
+    // Media Session pause & play handlers
+    handlers.get('pause')?.({ action: 'pause' });
+    expect(audio.paused).toBe(true);
+    player.handlePause();
+    expect(mockMediaSession.playbackState).toBe('paused');
+
+    handlers.get('play')?.({ action: 'play' });
+    expect(audio.paused).toBe(false);
+
+    // Media Session seekforward (+30s default), seekbackward (-15s default), and seekto
+    audio.currentTime = 100;
+    handlers.get('seekforward')?.({ action: 'seekforward' });
+    expect(audio.currentTime).toBe(130);
+    handlers.get('seekbackward')?.({ action: 'seekbackward' });
+    expect(audio.currentTime).toBe(115);
+    handlers.get('seekto')?.({ action: 'seekto', seekTime: 400 });
+    expect(audio.currentTime).toBe(400);
+
+    // Media Session nexttrack advances queue and refreshes metadata
+    handlers.get('nexttrack')?.({ action: 'nexttrack' });
+    expect(player.track?.itemId).toBe('ep-ms-2');
+    expect(mockMediaSession.metadata).toEqual({
+      title: 'Media Session Ep 2',
+      artist: 'Podcast Show',
+      artwork: [],
+    });
+
+    // Closing player clears metadata, state, and action handlers
+    player.close();
+    expect(mockMediaSession.metadata).toBeNull();
+    expect(mockMediaSession.playbackState).toBe('none');
+    expect(handlers.get('play')).toBeNull();
+    expect(handlers.get('pause')).toBeNull();
+    expect(handlers.get('nexttrack')).toBeNull();
+  });
+
+  it('clears Media Session position state on unknown duration, guards NaN positions, clamps Chromecast rate, and wires nexttrack dynamically', async () => {
+    const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>();
+    const setPositionState = vi.fn();
+    const mockMediaSession = {
+      metadata: null as { title?: string; artist?: string; artwork?: MediaImage[] } | null,
+      playbackState: 'none' as MediaSessionPlaybackState,
+      setActionHandler: vi.fn((action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+        handlers.set(action, handler);
+      }),
+      setPositionState,
+    };
+    vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
+
+    const audio = createMockAudio(1200, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // 1. With an empty queue, nexttrack is cleared (null) rather than a no-op button
+    player.playOrToggle({
+      itemId: 'ep-solo',
+      title: 'Solo Episode',
+      durationSeconds: 1200,
+    });
+    expect(handlers.get('nexttrack')).toBeNull();
+    expect(setPositionState).toHaveBeenLastCalledWith({
+      duration: 1200,
+      playbackRate: 1,
+      position: 0,
+    });
+
+    // 2. Switching to a track with duration: 0 resets OS position state via setPositionState()
+    setPositionState.mockClear();
+    player.playOrToggle({
+      itemId: 'ep-unknown-dur',
+      title: 'Unknown Duration Episode',
+      durationSeconds: 0,
+    });
+    expect(setPositionState).toHaveBeenCalledTimes(1);
+    expect(setPositionState).toHaveBeenCalledWith();
+
+    // 3. NaN currentTime falls back cleanly to 0 instead of throwing/passing NaN
+    audio.duration = 600;
+    audio.currentTime = Number.NaN;
+    if (player.track) {
+      player.track.duration = 600;
+      player.track.currentTime = Number.NaN;
+    }
+    setPositionState.mockClear();
+    player.handlePlay();
+    expect(setPositionState).toHaveBeenLastCalledWith({
+      duration: 600,
+      playbackRate: 1,
+      position: 0,
+    });
+
+    // 3b. Duration drift >= 1s during playback re-syncs Media Session position state
+    audio.currentTime = 120;
+    audio.duration = 605;
+    setPositionState.mockClear();
+    player.handleTimeUpdate();
+    expect(setPositionState).toHaveBeenCalledTimes(1);
+    expect(setPositionState).toHaveBeenLastCalledWith({
+      duration: 605,
+      playbackRate: 1,
+      position: 120,
+    });
+
+    // Sub-second duration jitter (< 1s) does not spam setPositionState on every timeupdate
+    audio.currentTime = 121;
+    audio.duration = 605.4;
+    setPositionState.mockClear();
+    player.handleTimeUpdate();
+    expect(setPositionState).not.toHaveBeenCalled();
+
+    // 4. Chromecast connected: switching to duration: 0 resets stale Cast position & pauses while
+    //    buffering; once Cast reports duration, playbackRate clamps to [0.5, 2]
+    vi.spyOn(chromecast, 'loadMedia').mockImplementation(() => {
+      chromecast.duration = 0;
+      return Promise.resolve(true);
+    });
+    vi.spyOn(chromecast, 'setPlaybackRate').mockImplementation(() => {});
+    vi.spyOn(chromecast, 'seekTo').mockImplementation(() => {});
+    vi.spyOn(chromecast, 'stopMedia').mockImplementation(() => {});
+    chromecast.isConnected = true;
+    chromecast.duration = 999; // Previous Cast episode's stale duration
+    player.setSpeed(2.5, { rememberForPodcast: false });
+    setPositionState.mockClear();
+    player.playOrToggle({
+      itemId: 'ep-cast',
+      title: 'Cast Episode',
+      audioUrl: 'https://cdn.example/cast.mp3',
+      durationSeconds: 0,
+    });
+    expect(setPositionState).toHaveBeenCalledTimes(1);
+    expect(setPositionState).toHaveBeenCalledWith();
+    expect(mockMediaSession.playbackState).toBe('paused');
+
+    // Once Cast reports the new episode's duration, position syncs with rate clamped to 2x
+    chromecast.duration = 1800;
+    setPositionState.mockClear();
+    player.seekBy(15);
+    expect(setPositionState).toHaveBeenLastCalledWith({
+      duration: 1800,
+      playbackRate: 2,
+      position: 15,
+    });
+
+    // 5. Loading Up Next dynamically enables nexttrack; resetting queue clears it back to null
+    const queued = makeQueuedEpisode('ep-next-up', 'Next Up', 900);
+    vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([queued]));
+    await audioQueue.load(true);
+    player.syncMediaSessionNextTrack();
+    expect(typeof handlers.get('nexttrack')).toBe('function');
+
+    audioQueue.reset();
+    player.syncMediaSessionNextTrack();
+    expect(handlers.get('nexttrack')).toBeNull();
   });
 });

@@ -2,51 +2,51 @@
    Verified against WCAG 2.1/2.2 AA contrast in both light and dark modes. */
 
 :root {
-  color-scheme: light;
-  --paper: #fbf7ed;
-  --paper-deep: #f3eddc;
-  --paper-input: #fffdf7;
-  --ink: #1a1611;
-  --ink-soft: #433c32;
-  --ink-faint: #635b4d;
-  --rule: #d8d0bd;
-  --rule-soft: #ebe5d3;
-  --control-border: #827968;
-  --link: #7c3512;
-  --link-hover: #471d05;
-  --accent: #8f1d18;
-  --accent-fill: #8f1d18;
-  --accent-fill-hover: #53120e;
+  color-scheme: light dark;
+  --paper: light-dark(#fbf7ed, #171411);
+  --paper-deep: light-dark(#f3eddc, #211d18);
+  --paper-input: light-dark(#fffdf7, #1c1814);
+  --ink: light-dark(#1a1611, #f3ede0);
+  --ink-soft: light-dark(#433c32, #cabfae);
+  --ink-faint: light-dark(#635b4d, #a19684);
+  --rule: light-dark(#d8d0bd, #3a3329);
+  --rule-soft: light-dark(#ebe5d3, #2b251e);
+  --control-border: light-dark(#827968, #7c7261);
+  --link: light-dark(#7c3512, #e69d67);
+  --link-hover: light-dark(#471d05, #f5c39b);
+  --accent: light-dark(#8f1d18, #e57068);
+  --accent-fill: light-dark(#8f1d18, #a52b24);
+  --accent-fill-hover: light-dark(#53120e, #87201a);
   --accent-on-fill: #fbf7ed;
-  --badge-bg: #f1ead8;
-  --shadow-art: rgba(26, 22, 17, 0.14);
+  --badge-bg: light-dark(#f1ead8, #2a241d);
+  --shadow-art: light-dark(rgba(26, 22, 17, 0.14), rgba(0, 0, 0, 0.45));
 
-  --tier-S: #7a5308;
-  --tier-A: #185a57;
-  --tier-B: #244f7a;
-  --tier-C: #634c26;
-  --tier-D: #8f1d18;
+  --tier-S: light-dark(#7a5308, #e3b852);
+  --tier-A: light-dark(#185a57, #5cc0bd);
+  --tier-B: light-dark(#244f7a, #78abd8);
+  --tier-C: light-dark(#634c26, #d4b483);
+  --tier-D: light-dark(#8f1d18, #e57f82);
 
-  --star-color: #7a5308;
-  --status-started: #244f7a;
-  --status-success: #185a57;
-  --status-danger: #8f1d18;
+  --star-color: light-dark(#7a5308, #e3b852);
+  --status-started: light-dark(#244f7a, #78abd8);
+  --status-success: light-dark(#185a57, #5cc0bd);
+  --status-danger: light-dark(#8f1d18, #e57f82);
 
-  --fav-tone-0-bg: #efe0d6;
-  --fav-tone-0-fg: #7c3512;
-  --fav-tone-0-bd: #d9bfa9;
-  --fav-tone-1-bg: #dce7d9;
-  --fav-tone-1-fg: #2f5727;
-  --fav-tone-1-bd: #bdd0b8;
-  --fav-tone-2-bg: #d9e4ef;
-  --fav-tone-2-fg: #234c75;
-  --fav-tone-2-bd: #b7cadc;
-  --fav-tone-3-bg: #f0dcda;
-  --fav-tone-3-fg: #8a1f1a;
-  --fav-tone-3-bd: #ddb8b4;
-  --fav-tone-4-bg: #ebe3d0;
-  --fav-tone-4-fg: #6e4a22;
-  --fav-tone-4-bd: #d6c8a8;
+  --fav-tone-0-bg: light-dark(#efe0d6, #36251c);
+  --fav-tone-0-fg: light-dark(#7c3512, #e8a472);
+  --fav-tone-0-bd: light-dark(#d9bfa9, #543a2b);
+  --fav-tone-1-bg: light-dark(#dce7d9, #213020);
+  --fav-tone-1-fg: light-dark(#2f5727, #8cc280);
+  --fav-tone-1-bd: light-dark(#bdd0b8, #354c33);
+  --fav-tone-2-bg: light-dark(#d9e4ef, #1e2c3a);
+  --fav-tone-2-fg: light-dark(#234c75, #7db1df);
+  --fav-tone-2-bd: light-dark(#b7cadc, #32485d);
+  --fav-tone-3-bg: light-dark(#f0dcda, #38201f);
+  --fav-tone-3-fg: light-dark(#8a1f1a, #ec7c74);
+  --fav-tone-3-bd: light-dark(#ddb8b4, #573331);
+  --fav-tone-4-bg: light-dark(#ebe3d0, #312a1d);
+  --fav-tone-4-fg: light-dark(#6e4a22, #d8b37b);
+  --fav-tone-4-bd: light-dark(#d6c8a8, #4d422e);
 
   --serif: Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text",
     Cambria, Georgia, serif;
@@ -65,100 +65,10 @@
   --reader-header-measure: 56rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --paper: #171411;
-    --paper-deep: #211d18;
-    --paper-input: #1c1814;
-    --ink: #f3ede0;
-    --ink-soft: #cabfae;
-    --ink-faint: #a19684;
-    --rule: #3a3329;
-    --rule-soft: #2b251e;
-    --control-border: #7c7261;
-    --link: #e69d67;
-    --link-hover: #f5c39b;
-    --accent: #e57068;
-    --accent-fill: #a52b24;
-    --accent-fill-hover: #87201a;
-    --accent-on-fill: #fbf7ed;
-    --badge-bg: #2a241d;
-    --shadow-art: rgba(0, 0, 0, 0.45);
-
-    --tier-S: #e3b852;
-    --tier-A: #5cc0bd;
-    --tier-B: #78abd8;
-    --tier-C: #d4b483;
-    --tier-D: #e57f82;
-
-    --star-color: #e3b852;
-    --status-started: #78abd8;
-    --status-success: #5cc0bd;
-    --status-danger: #e57f82;
-
-    --fav-tone-0-bg: #36251c;
-    --fav-tone-0-fg: #e8a472;
-    --fav-tone-0-bd: #543a2b;
-    --fav-tone-1-bg: #213020;
-    --fav-tone-1-fg: #8cc280;
-    --fav-tone-1-bd: #354c33;
-    --fav-tone-2-bg: #1e2c3a;
-    --fav-tone-2-fg: #7db1df;
-    --fav-tone-2-bd: #32485d;
-    --fav-tone-3-bg: #38201f;
-    --fav-tone-3-fg: #ec7c74;
-    --fav-tone-3-bd: #573331;
-    --fav-tone-4-bg: #312a1d;
-    --fav-tone-4-fg: #d8b37b;
-    --fav-tone-4-bd: #4d422e;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --paper: #171411;
-  --paper-deep: #211d18;
-  --paper-input: #1c1814;
-  --ink: #f3ede0;
-  --ink-soft: #cabfae;
-  --ink-faint: #a19684;
-  --rule: #3a3329;
-  --rule-soft: #2b251e;
-  --control-border: #7c7261;
-  --link: #e69d67;
-  --link-hover: #f5c39b;
-  --accent: #e57068;
-  --accent-fill: #a52b24;
-  --accent-fill-hover: #87201a;
-  --accent-on-fill: #fbf7ed;
-  --badge-bg: #2a241d;
-  --shadow-art: rgba(0, 0, 0, 0.45);
-
-  --tier-S: #e3b852;
-  --tier-A: #5cc0bd;
-  --tier-B: #78abd8;
-  --tier-C: #d4b483;
-  --tier-D: #e57f82;
-
-  --star-color: #e3b852;
-  --status-started: #78abd8;
-  --status-success: #5cc0bd;
-  --status-danger: #e57f82;
-
-  --fav-tone-0-bg: #36251c;
-  --fav-tone-0-fg: #e8a472;
-  --fav-tone-0-bd: #543a2b;
-  --fav-tone-1-bg: #213020;
-  --fav-tone-1-fg: #8cc280;
-  --fav-tone-1-bd: #354c33;
-  --fav-tone-2-bg: #1e2c3a;
-  --fav-tone-2-fg: #7db1df;
-  --fav-tone-2-bd: #32485d;
-  --fav-tone-3-bg: #38201f;
-  --fav-tone-3-fg: #ec7c74;
-  --fav-tone-3-bd: #573331;
-  --fav-tone-4-bg: #312a1d;
-  --fav-tone-4-fg: #d8b37b;
-  --fav-tone-4-bd: #4d422e;
 }
