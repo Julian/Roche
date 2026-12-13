@@ -973,41 +973,12 @@ fn is_named_operator_output(s: &str) -> bool {
 }
 
 fn named_operator_text(cmd: &str) -> Option<&'static str> {
-    Some(match cmd {
-        "log" => "log",
-        "ln" => "ln",
-        "lg" => "lg",
-        "exp" => "exp",
-        "sin" => "sin",
-        "cos" => "cos",
-        "tan" => "tan",
-        "lim" => "lim",
-        "limsup" => "lim sup",
-        "liminf" => "lim inf",
-        "min" => "min",
-        "max" => "max",
-        "mod" | "bmod" | "pmod" => "mod",
-        "dim" => "dim",
-        "det" => "det",
-        "deg" => "deg",
-        "gcd" => "gcd",
-        "lcm" => "lcm",
-        "sup" => "sup",
-        "inf" => "inf",
-        "arg" => "arg",
-        "ker" => "ker",
-        "hom" => "hom",
-        "diag" => "diag",
-        "wt" => "wt",
-        "sgn" => "sgn",
-        "supp" => "supp",
-        "rank" => "rank",
-        "tr" => "tr",
-        "poly" => "poly",
-        "polylog" => "polylog",
-        "Pr" => "Pr",
-        _ => return None,
-    })
+    match cmd {
+        "limsup" => Some("lim sup"),
+        "liminf" => Some("lim inf"),
+        "bmod" | "pmod" => Some("mod"),
+        other => crate::math_runs::canonical_latex_operator_word(other),
+    }
 }
 
 fn latex_symbol_text(cmd: &str) -> Option<&'static str> {

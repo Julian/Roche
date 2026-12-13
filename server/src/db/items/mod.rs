@@ -334,13 +334,10 @@ pub struct ItemFilter {
     pub is_read: Option<bool>,
     pub include_content: Option<bool>,
     pub search: Option<String>,
-    pub updated_after: Option<DateTime<Utc>>,
-    pub updated_after_item_id: Option<String>,
     pub sort: Option<ItemSortField>,
     pub order: Option<SortOrder>,
     pub page: Option<usize>,
     pub per_page: Option<usize>,
-    pub sort_updated_asc: bool,
 }
 
 pub struct ItemRepo<'a> {

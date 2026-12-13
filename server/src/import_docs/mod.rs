@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use governor::DefaultDirectRateLimiter;
 use roche_core::document_meta::{encode_doi_for_url_path, extract_arxiv_id_from_doi};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinSet};
@@ -43,6 +44,7 @@ use crate::{
     util::{
         hash::sha256_bytes_hex,
         media_urls::{extract_arxiv_id, strip_arxiv_version},
+        rate_limit::{interval_limiter, try_acquire_or_wait_once},
     },
 };
 
@@ -50,17 +52,22 @@ const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
 const MAX_IMPORT_CONCURRENCY: usize = 16;
 const MAX_ENRICH_FETCH_ATTEMPTS: u32 = 3;
 
+struct HostPacer {
+    limiter: Arc<DefaultDirectRateLimiter>,
+    backoff_until: Option<tokio::time::Instant>,
+}
+
 /// Per-host paced, transient-retry wrapper around [`SafeHttpClient`] for batch document
 /// enrichment so concurrent imports against Crossref, `DataCite`, and arXiv stay polite and
 /// recover cleanly from HTTP 429 / 5xx throttling.
 struct PoliteEnrichmentFetcher {
     client: SafeHttpClient,
-    next_slot_by_host: Mutex<HashMap<String, tokio::time::Instant>>,
+    pacers_by_host: Mutex<HashMap<String, HostPacer>>,
 }
 
 impl PoliteEnrichmentFetcher {
     fn new(client: SafeHttpClient) -> Self {
-        Self { client, next_slot_by_host: Mutex::new(HashMap::new()) }
+        Self { client, pacers_by_host: Mutex::new(HashMap::new()) }
     }
 
     const fn host_spacing(host: &str) -> Duration {
@@ -75,31 +82,52 @@ impl PoliteEnrichmentFetcher {
         }
     }
 
+    fn get_or_init_host<'a>(
+        pacers: &'a mut HashMap<String, HostPacer>,
+        host: &str,
+    ) -> &'a mut HostPacer {
+        if !pacers.contains_key(host) {
+            let limiter = interval_limiter(Self::host_spacing(host))
+                .expect("host_spacing is always non-zero");
+            pacers.insert(
+                host.to_owned(),
+                HostPacer { limiter: Arc::new(limiter), backoff_until: None },
+            );
+        }
+        pacers.get_mut(host).expect("host pacer was just inserted")
+    }
+
     async fn wait_for_host_slot(&self, host: &str) {
-        let spacing = Self::host_spacing(host);
-        let wait_until = {
-            let now = tokio::time::Instant::now();
-            let mut slots =
-                self.next_slot_by_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let slot = slots.get(host).copied().filter(|&t| t > now).unwrap_or(now);
-            slots.insert(host.to_owned(), slot + spacing);
-            drop(slots);
-            slot
-        };
-        if wait_until > tokio::time::Instant::now() {
-            tokio::time::sleep_until(wait_until).await;
+        loop {
+            let (limiter, backoff_until) = {
+                let mut pacers =
+                    self.pacers_by_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pacer = Self::get_or_init_host(&mut pacers, host);
+                let res = (Arc::clone(&pacer.limiter), pacer.backoff_until);
+                drop(pacers);
+                res
+            };
+            if let Some(deadline) = backoff_until
+                && deadline > tokio::time::Instant::now()
+            {
+                tokio::time::sleep_until(deadline).await;
+                continue;
+            }
+            if try_acquire_or_wait_once(&limiter).await {
+                return;
+            }
         }
     }
 
     fn push_host_backoff(&self, host: &str, backoff: Duration) {
         let target = tokio::time::Instant::now() + backoff;
-        let mut slots =
-            self.next_slot_by_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = slots.entry(host.to_owned()).or_insert(target);
-        if *entry < target {
-            *entry = target;
+        let mut pacers =
+            self.pacers_by_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pacer = Self::get_or_init_host(&mut pacers, host);
+        if pacer.backoff_until.is_none_or(|cur| cur < target) {
+            pacer.backoff_until = Some(target);
         }
-        drop(slots);
+        drop(pacers);
     }
 }
 

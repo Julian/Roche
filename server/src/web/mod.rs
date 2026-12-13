@@ -20,6 +20,8 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use axum_extra::TypedHeader;
+use headers::{ETag, HeaderMapExt as _, IfNoneMatch};
 use roche_core::html_escape::HtmlEscape;
 use serde::Deserialize;
 
@@ -37,7 +39,7 @@ mod spa_assets {
 
 struct CompiledAsset {
     asset: &'static spa_assets::EmbeddedAsset,
-    etag: HeaderValue,
+    etag: ETag,
 }
 
 fn asset_index() -> &'static HashMap<&'static str, CompiledAsset> {
@@ -50,8 +52,10 @@ fn asset_index() -> &'static HashMap<&'static str, CompiledAsset> {
             // Weak ETag per RFC 9110 §8.8.3.3 because `CompressionLayer` may serve gzip/br/zstd or
             // identity representations for the same underlying asset.
             let etag_raw = format!("W/\"{version}\"");
-            let etag = HeaderValue::from_str(&etag_raw)
-                .unwrap_or_else(|_| HeaderValue::from_static("W/\"roche\""));
+            let etag = etag_raw
+                .parse::<ETag>()
+                .or_else(|_| "W/\"roche\"".parse::<ETag>())
+                .expect("static weak ETag literal must parse");
             map.insert(asset.path, CompiledAsset { asset, etag });
         }
         map
@@ -93,23 +97,6 @@ pub fn router(service: Arc<RocheService>) -> Router<Arc<RocheService>> {
         .with_state(service)
 }
 
-fn strip_weak_etag_prefix(tag: &str) -> &str {
-    tag.strip_prefix("W/").unwrap_or(tag)
-}
-
-fn if_none_match_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    let Ok(expected) = etag.to_str() else {
-        return false;
-    };
-    let expected_opaque = strip_weak_etag_prefix(expected);
-    headers.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).any(|raw| {
-        raw.split(',').any(|candidate| {
-            let trimmed = candidate.trim();
-            trimmed == "*" || strip_weak_etag_prefix(trimmed) == expected_opaque
-        })
-    })
-}
-
 fn serve_embedded_path(path: &str, headers: &HeaderMap) -> Response {
     let Some(entry) = asset_index().get(path) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -120,21 +107,18 @@ fn serve_embedded_path(path: &str, headers: &HeaderMap) -> Response {
         HeaderValue::from_static("public, max-age=3600")
     };
     let vary = HeaderValue::from_static("Accept-Encoding");
-    if if_none_match_matches(headers, &entry.etag) {
+    if headers.typed_get::<IfNoneMatch>().is_some_and(|inm| !inm.precondition_passes(&entry.etag)) {
         return (
             StatusCode::NOT_MODIFIED,
-            [
-                (header::ETAG, entry.etag.clone()),
-                (header::CACHE_CONTROL, cache_control),
-                (header::VARY, vary),
-            ],
+            TypedHeader(entry.etag.clone()),
+            [(header::CACHE_CONTROL, cache_control), (header::VARY, vary)],
         )
             .into_response();
     }
     (
+        TypedHeader(entry.etag.clone()),
         [
             (header::CONTENT_TYPE, HeaderValue::from_static(entry.asset.content_type)),
-            (header::ETAG, entry.etag.clone()),
             (header::CACHE_CONTROL, cache_control),
             (header::VARY, vary),
         ],

@@ -12,9 +12,11 @@ roche-core = { version = "0.1.0", path = "../core", features = ["sqlx"] }
 # HTTP framework
 axum = { version = "0.8", features = ["macros"] }
 axum-extra = { version = "0.12", features = ["typed-header"] }
+cookie = "0.18"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 headers = "0.4"
 tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["io"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower-http = { version = "0.7", features = ["limit", "compression-full", "trace"] }
 
 # Database
@@ -28,7 +30,7 @@ serde_json = "1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.29", features = ["use-dev-tty"] }
 open = "5"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 
 # Auth & Crypto
 hmac = "0.13"
@@ -49,7 +51,12 @@ url = { version = "2", features = ["serde"] }
 ammonia = "4"
 
 # Utilities
+encoding_rs = "0.8"
+governor = { version = "0.10", default-features = false, features = ["std"] }
 hex = "0.4"
+mime_guess = { version = "2", default-features = false }
+moka = { version = "0.12", default-features = false, features = ["sync"] }
+tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
@@ -58,6 +65,9 @@ anyhow = "1"
 thiserror = "2"
 figment = { version = "0.10", features = ["toml", "env"] }
 zstd = { version = "0.14", default-features = false }
+
+[build-dependencies]
+mime_guess = { version = "2", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -171,8 +171,8 @@ impl Drop for WarmStateGuard {
 /// (e.g. `artists`) never re-solves unrelated components (e.g. hundreds of `albums`).
 #[derive(Debug, Clone)]
 pub struct EpScoreCache {
-    scopes: crate::util::cache::SyncBoundedLruCache<Option<String>, CachedScopeOrderings>,
-    components: crate::util::cache::SyncBoundedLruCache<ComponentDigest, ComponentScoresArc>,
+    scopes: moka::sync::Cache<Option<String>, CachedScopeOrderings>,
+    components: moka::sync::Cache<ComponentDigest, ComponentScoresArc>,
     in_flight: InFlightMap,
     semaphore: Arc<Semaphore>,
     next_gen: Arc<AtomicU64>,
@@ -191,8 +191,8 @@ impl EpScoreCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            scopes: crate::util::cache::SyncBoundedLruCache::new(MAX_CACHED_EP_SCOPES),
-            components: crate::util::cache::SyncBoundedLruCache::new(MAX_CACHED_EP_COMPONENTS),
+            scopes: moka::sync::Cache::new(MAX_CACHED_EP_SCOPES as u64),
+            components: moka::sync::Cache::new(MAX_CACHED_EP_COMPONENTS as u64),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_EP_RUNS)),
             next_gen: Arc::new(AtomicU64::new(1)),
@@ -255,7 +255,7 @@ impl EpScoreCache {
         revision: ScopeRevision,
     ) -> Option<ScopeOrderingsSnapshot> {
         let key = scope.map(ToOwned::to_owned);
-        self.scopes.get_if(&key, |entry| entry.revision == revision).map(|entry| entry.snapshot)
+        self.scopes.get(&key).filter(|entry| entry.revision == revision).map(|entry| entry.snapshot)
     }
 
     pub(super) fn insert_scope(
@@ -266,11 +266,13 @@ impl EpScoreCache {
         snapshot: ScopeOrderingsSnapshot,
     ) {
         let key = scope.map(ToOwned::to_owned);
-        self.scopes.insert_if(
-            key,
-            CachedScopeOrderings { revision, generation, snapshot },
-            |existing| existing.generation <= generation,
-        );
+        self.scopes.entry(key).and_compute_with(|maybe_entry| {
+            if maybe_entry.as_ref().is_some_and(|e| e.value().generation > generation) {
+                moka::ops::compute::Op::Nop
+            } else {
+                moka::ops::compute::Op::Put(CachedScopeOrderings { revision, generation, snapshot })
+            }
+        });
     }
 
     pub(super) fn get_component(&self, digest: ComponentDigest) -> Option<ComponentScoresArc> {

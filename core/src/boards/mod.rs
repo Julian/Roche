@@ -271,6 +271,27 @@ pub fn extract_discussions_with_hn_ids(
     merge_discussion_lists(&base, &extra)
 }
 
+fn merge_by_canonical_url<T>(
+    items: impl Iterator<Item = (String, T)>,
+    mut enrich: impl FnMut(&mut T, T),
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    let mut idx_by_url: HashMap<String, usize> = HashMap::new();
+    for (clean_url, item) in items {
+        let key = canonicalize_sync_url(&clean_url);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(&pos) = idx_by_url.get(&key) {
+            enrich(&mut out[pos], item);
+        } else {
+            idx_by_url.insert(key, out.len());
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// Performs a deduplicated set-union of discussion links keyed by canonicalized `url`, preserving
 /// `existing` order first and enriching blank fields (`source`, `external_id`, `label`) from
 /// `incoming`.
@@ -279,19 +300,12 @@ fn merge_discussion_lists(
     existing: &[DiscussionLink],
     incoming: &[DiscussionLink],
 ) -> Vec<DiscussionLink> {
-    let mut out: Vec<DiscussionLink> = Vec::with_capacity(existing.len() + incoming.len());
-    let mut idx_by_url: HashMap<String, usize> = HashMap::new();
-
-    for raw in existing.iter().chain(incoming.iter()) {
-        let Some(clean) = raw.normalized() else {
-            continue;
-        };
-        let key = canonicalize_sync_url(&clean.url);
-        if key.is_empty() {
-            continue;
-        }
-        if let Some(&pos) = idx_by_url.get(&key) {
-            let slot = &mut out[pos];
+    merge_by_canonical_url(
+        existing
+            .iter()
+            .chain(incoming.iter())
+            .filter_map(|raw| raw.normalized().map(|clean| (clean.url.clone(), clean))),
+        |slot, clean| {
             if slot.source.trim().is_empty() && !clean.source.is_empty() {
                 slot.source = clean.source;
             }
@@ -303,12 +317,8 @@ fn merge_discussion_lists(
             if slot.label.as_deref().is_none_or(|s| s.trim().is_empty()) && clean.label.is_some() {
                 slot.label = clean.label;
             }
-        } else {
-            idx_by_url.insert(key, out.len());
-            out.push(clean);
-        }
-    }
-    out
+        },
+    )
 }
 
 /// Unions `incoming` discussion links into `metadata_json["discussions"]`, preserving all other
@@ -340,53 +350,36 @@ pub(crate) fn merge_discussions_json_arrays(
     existing: &[serde_json::Value],
     incoming: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
-    let mut out: Vec<serde_json::Value> = Vec::with_capacity(existing.len() + incoming.len());
-    let mut idx_by_url: HashMap<String, usize> = HashMap::new();
-
-    for val in existing.iter().chain(incoming.iter()) {
-        let Some(obj) = val.as_object() else {
-            continue;
-        };
-        let Some(raw_url) = obj.get("url").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Ok(parsed_url) = parse_public_url(raw_url) else {
-            continue;
-        };
-        let clean_url = parsed_url.to_string();
-        let key = canonicalize_sync_url(&clean_url);
-        if key.is_empty() {
-            continue;
-        }
-        if let Some(&pos) = idx_by_url.get(&key) {
-            if let Some(target) = out[pos].as_object_mut() {
-                for field in ["source", "external_id", "label"] {
-                    let target_blank = target
+    merge_by_canonical_url(
+        existing.iter().chain(incoming.iter()).filter_map(|val| {
+            let obj = val.as_object()?;
+            let raw_url = obj.get("url").and_then(serde_json::Value::as_str)?;
+            let clean_url = parse_public_url(raw_url).ok()?.to_string();
+            let mut clean_obj = obj.clone();
+            clean_obj.insert("url".to_owned(), serde_json::Value::String(clean_url.clone()));
+            Some((clean_url, serde_json::Value::Object(clean_obj)))
+        }),
+        |slot, inc| {
+            let (Some(target), Some(inc_obj)) = (slot.as_object_mut(), inc.as_object()) else {
+                return;
+            };
+            for field in ["source", "external_id", "label"] {
+                let target_blank = target
+                    .get(field)
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty());
+                if target_blank
+                    && let Some(inc_str) = inc_obj
                         .get(field)
                         .and_then(serde_json::Value::as_str)
-                        .is_none_or(|s| s.trim().is_empty());
-                    if target_blank
-                        && let Some(inc_str) = obj
-                            .get(field)
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    {
-                        target.insert(
-                            field.to_owned(),
-                            serde_json::Value::String(inc_str.to_owned()),
-                        );
-                    }
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    target.insert(field.to_owned(), serde_json::Value::String(inc_str.to_owned()));
                 }
             }
-        } else {
-            let mut clean_obj = obj.clone();
-            clean_obj.insert("url".to_owned(), serde_json::Value::String(clean_url));
-            idx_by_url.insert(key, out.len());
-            out.push(serde_json::Value::Object(clean_obj));
-        }
-    }
-    out
+        },
+    )
 }
 
 #[cfg(test)]

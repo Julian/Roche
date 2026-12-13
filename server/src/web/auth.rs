@@ -4,6 +4,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority},
     response::{IntoResponse, Response},
 };
+use cookie::{Cookie as SetCookie, SameSite, time::Duration as CookieDuration};
+use headers::{Cookie as RequestCookies, HeaderMapExt as _};
 
 use crate::service::{RocheService, WEB_SESSION_MAX_AGE_SECS};
 
@@ -67,22 +69,14 @@ pub(super) fn redirect_see_other(location: &str) -> Response {
 
 #[must_use]
 pub fn extract_named_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
-    for val in headers.get_all(header::COOKIE) {
-        let Ok(raw) = val.to_str() else {
-            continue;
-        };
-        for part in raw.split(';') {
-            if let Some((name, value)) = part.trim().split_once('=')
-                && name.trim() == cookie_name
-            {
-                let clean = value.trim().trim_matches('"');
-                if !clean.is_empty() {
-                    return Some(clean.to_owned());
-                }
-            }
+    headers.typed_get::<RequestCookies>()?.iter().find_map(|(name, value)| {
+        if name == cookie_name {
+            let clean = value.trim_matches('"');
+            (!clean.is_empty()).then(|| clean.to_owned())
+        } else {
+            None
         }
-    }
-    None
+    })
 }
 
 /// Authenticates the incoming request's session cookie against `web_sessions`.
@@ -143,11 +137,14 @@ pub fn extract_rank_k_cookie(headers: &HeaderMap) -> Option<usize> {
 
 pub fn append_rank_k_set_cookie(resp: &mut Response, rank_k: usize, secure: bool) {
     let clamped = rank_k.clamp(crate::ranking::MIN_K, crate::ranking::MAX_K_DEFAULT);
-    let secure_part = if secure { "; Secure" } else { "" };
-    let val = format!(
-        "{RANK_K_COOKIE_NAME}={clamped}; Path=/; Max-Age={PREF_COOKIE_MAX_AGE_SECS}; SameSite=Lax{secure_part}"
+    let cookie = build_cookie(
+        RANK_K_COOKIE_NAME,
+        clamped.to_string(),
+        PREF_COOKIE_MAX_AGE_SECS,
+        false,
+        secure,
     );
-    append_set_cookie(resp, &val);
+    append_set_cookie(resp, &cookie.to_string());
 }
 
 /// Returns `Some` only when there is a single valid `Tailscale-User-Login` header value
@@ -234,9 +231,26 @@ pub fn is_valid_same_origin_fetch_metadata(headers: &HeaderMap) -> bool {
 }
 
 #[must_use]
+fn build_cookie<'a>(
+    name: &'a str,
+    value: impl Into<std::borrow::Cow<'a, str>>,
+    max_age_secs: u64,
+    http_only: bool,
+    secure: bool,
+) -> SetCookie<'a> {
+    let max_age = i64::try_from(max_age_secs).unwrap_or(i64::MAX);
+    SetCookie::build((name, value))
+        .path("/")
+        .http_only(http_only)
+        .same_site(SameSite::Lax)
+        .max_age(CookieDuration::seconds(max_age))
+        .secure(secure)
+        .build()
+}
+
+#[must_use]
 fn build_named_cookie(name: &str, value: &str, max_age_secs: u64, secure: bool) -> String {
-    let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure_attr}")
+    build_cookie(name, value, max_age_secs, true, secure).to_string()
 }
 
 pub fn append_session_set_cookies(

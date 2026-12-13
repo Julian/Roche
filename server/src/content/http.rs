@@ -1,5 +1,6 @@
 use std::{error::Error as _, net::SocketAddr, sync::Arc, time::Duration};
 
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use thiserror::Error;
 use url::Url;
@@ -179,12 +180,6 @@ enum FetchValidation {
     PdfMagic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Utf16Endian {
-    Little,
-    Big,
-}
-
 impl SafeHttpClient {
     pub fn new(timeout: Duration) -> Result<Self, HttpFetchError> {
         Self::build_client(
@@ -310,16 +305,26 @@ impl SafeHttpClient {
 
     #[must_use]
     pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
-        let decoded = match bytes {
-            [0xFF, 0xFE, rest @ ..] => Self::decode_utf16_slice(rest, Utf16Endian::Little),
-            [0xFE, 0xFF, rest @ ..] => Self::decode_utf16_slice(rest, Utf16Endian::Big),
-            [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0 => {
-                Self::decode_utf16_slice(bytes, Utf16Endian::Little)
+        let decoded = if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
+            enc.decode_without_bom_handling(&bytes[bom_len..]).0.into_owned()
+        } else {
+            match bytes {
+                [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0 => {
+                    UTF_16LE.decode_without_bom_handling(bytes).0.into_owned()
+                }
+                [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0 => {
+                    UTF_16BE.decode_without_bom_handling(bytes).0.into_owned()
+                }
+                _ => Self::sniff_declared_encoding(bytes).map_or_else(
+                    || {
+                        std::str::from_utf8(bytes).map_or_else(
+                            |_| WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
+                            str::to_owned,
+                        )
+                    },
+                    |declared| declared.decode_without_bom_handling(bytes).0.into_owned(),
+                ),
             }
-            [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0 => {
-                Self::decode_utf16_slice(bytes, Utf16Endian::Big)
-            }
-            _ => String::from_utf8_lossy(bytes).into_owned(),
         };
 
         let trimmed = decoded.trim_start_matches('\u{FEFF}').trim_start();
@@ -327,35 +332,216 @@ impl SafeHttpClient {
             && trimmed.starts_with("<?xml")
         {
             let prolog = &trimmed[..prolog_end + 2];
-            if prolog.to_ascii_lowercase().contains("utf-16") {
-                let normalized_prolog = Self::normalize_xml_prolog_encoding(prolog);
+            if let Some(normalized_prolog) = Self::normalize_xml_prolog_encoding(prolog) {
                 return format!("{normalized_prolog}{}", &trimmed[prolog_end + 2..]);
             }
         }
         trimmed.to_owned()
     }
 
-    fn decode_utf16_slice(bytes: &[u8], endian: Utf16Endian) -> String {
-        let units = bytes.as_chunks::<2>().0.iter().map(|pair| match endian {
-            Utf16Endian::Little => u16::from_le_bytes(*pair),
-            Utf16Endian::Big => u16::from_be_bytes(*pair),
-        });
-        char::decode_utf16(units).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    fn resolve_declared_encoding(label: &str) -> Option<&'static Encoding> {
+        let enc = Encoding::for_label(label.trim().as_bytes())?;
+        // Per WHATWG HTML §13.2.3.2, non-ASCII-compatible labels (such as UTF-16LE/BE) declared
+        // inside an ASCII-compatible byte stream are remapped to UTF-8 so mislabeled UTF-8
+        // documents are never decoded into UTF-16 garbage.
+        Some(if enc.is_ascii_compatible() { enc } else { UTF_8 })
     }
 
-    fn normalize_xml_prolog_encoding(prolog: &str) -> String {
-        let lower = prolog.to_ascii_lowercase();
-        if let Some(enc_idx) = lower.find("encoding")
-            && let Some(quote_offset) = prolog[enc_idx..].find(['"', '\''])
+    fn starts_with_ascii_tag(slice: &str, prefix: &str, allow_end_or_gt: bool) -> bool {
+        let Some(head) = slice.get(..prefix.len()) else {
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(prefix) {
+            return false;
+        }
+        match slice.as_bytes().get(prefix.len()) {
+            Some(&b) if b.is_ascii_whitespace() || b == b'/' => true,
+            Some(b'>') | None => allow_end_or_gt,
+            Some(_) => false,
+        }
+    }
+
+    fn sniff_declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+        let head = &bytes[..bytes.len().min(1024)];
+        let ascii: String =
+            head.iter().map(|&b| if b.is_ascii() { char::from(b) } else { ' ' }).collect();
+        let trimmed = ascii.trim_start();
+        if let Some(prolog_end) = trimmed.find("?>")
+            && trimmed.starts_with("<?xml")
+            && trimmed.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace)
+            && let Some((attrs, _)) = Self::parse_tag_attrs(&trimmed[5..prolog_end], false)
+            && let Some(&(_, label)) =
+                attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("encoding"))
         {
-            let quote_pos = enc_idx + quote_offset;
-            let quote_char = prolog.as_bytes()[quote_pos] as char;
-            if let Some(end_offset) = prolog[quote_pos + 1..].find(quote_char) {
-                let end_pos = quote_pos + 1 + end_offset;
-                return format!("{}UTF-8{}", &prolog[..=quote_pos], &prolog[end_pos..]);
+            return Self::resolve_declared_encoding(label);
+        }
+
+        let mut cursor = 0usize;
+        while let Some(rel) = ascii[cursor..].find('<') {
+            let tag_start = cursor + rel;
+            let rest = &ascii[tag_start..];
+            if let Some(after_comment_open) = rest.strip_prefix("<!--") {
+                let Some(end_rel) = after_comment_open.find("-->") else {
+                    break;
+                };
+                cursor = tag_start + 4 + end_rel + 3;
+                continue;
+            }
+            if Self::starts_with_ascii_tag(rest, "</head", true)
+                || Self::starts_with_ascii_tag(rest, "<body", true)
+            {
+                break;
+            }
+            if Self::starts_with_ascii_tag(rest, "<meta", false) {
+                let Some((attrs, consumed)) = Self::parse_tag_attrs(&rest[5..], true) else {
+                    break;
+                };
+                if let Some(label) = Self::extract_charset_from_meta_attrs(&attrs)
+                    && let Some(enc) = Self::resolve_declared_encoding(label)
+                {
+                    return Some(enc);
+                }
+                cursor = tag_start + 5 + consumed;
+                continue;
+            }
+            cursor = tag_start + 1;
+        }
+        None
+    }
+
+    fn parse_tag_attrs(
+        input: &str,
+        require_closing_gt: bool,
+    ) -> Option<(Vec<(&str, &str)>, usize)> {
+        let bytes = input.as_bytes();
+        let mut pos = 0usize;
+        let mut attrs = Vec::new();
+        while pos < bytes.len() {
+            while pos < bytes.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b'/') {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if bytes[pos] == b'>' {
+                return Some((attrs, pos + 1));
+            }
+            if bytes[pos] == b'=' {
+                pos += 1;
+                continue;
+            }
+            let name_start = pos;
+            while pos < bytes.len()
+                && !bytes[pos].is_ascii_whitespace()
+                && !matches!(bytes[pos], b'=' | b'>' | b'/')
+            {
+                pos += 1;
+            }
+            let name = &input[name_start..pos];
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() || bytes[pos] != b'=' {
+                continue;
+            }
+            pos += 1;
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if matches!(bytes[pos], b'"' | b'\'') {
+                let quote = bytes[pos];
+                pos += 1;
+                let val_start = pos;
+                while pos < bytes.len() && bytes[pos] != quote {
+                    pos += 1;
+                }
+                if pos >= bytes.len() {
+                    break;
+                }
+                attrs.push((name, &input[val_start..pos]));
+                pos += 1;
+            } else if bytes[pos] != b'>' {
+                let val_start = pos;
+                while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'>' {
+                    pos += 1;
+                }
+                let raw = &input[val_start..pos];
+                let val = if bytes.get(pos) == Some(&b'>') {
+                    raw.strip_suffix('/').unwrap_or(raw)
+                } else {
+                    raw
+                };
+                attrs.push((name, val));
             }
         }
-        prolog.to_owned()
+        (!require_closing_gt).then_some((attrs, pos))
+    }
+
+    fn extract_charset_from_meta_attrs<'a>(attrs: &[(&'a str, &'a str)]) -> Option<&'a str> {
+        if let Some(&(_, charset)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("charset")) {
+            let trimmed = charset.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+        let is_content_type = attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("http-equiv"))
+            .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("content-type"));
+        if !is_content_type {
+            return None;
+        }
+        let (_, content) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("content"))?;
+        Self::extract_charset_from_content_type(content)
+    }
+
+    fn extract_charset_from_content_type(content: &str) -> Option<&str> {
+        let lower = content.to_ascii_lowercase();
+        let bytes = content.as_bytes();
+        let mut search = 0usize;
+        while let Some(rel) = lower[search..].find("charset") {
+            let idx = search + rel;
+            let after_kw = idx + "charset".len();
+            search = after_kw;
+            if idx > 0 && bytes[idx - 1] != b';' && !bytes[idx - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let rest = content[after_kw..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let Some(after_eq) = rest.strip_prefix('=') else {
+                continue;
+            };
+            let val = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if let Some(quote) =
+                val.as_bytes().first().copied().filter(|&b| matches!(b, b'"' | b'\''))
+            {
+                let inner = &val[1..];
+                let end = inner.find(char::from(quote))?;
+                let label = inner[..end].trim();
+                return (!label.is_empty()).then_some(label);
+            }
+            let end = val.find(|c: char| c.is_ascii_whitespace() || c == ';').unwrap_or(val.len());
+            let label = val[..end].trim();
+            return (!label.is_empty()).then_some(label);
+        }
+        None
+    }
+
+    fn normalize_xml_prolog_encoding(prolog: &str) -> Option<String> {
+        let lower = prolog.to_ascii_lowercase();
+        let enc_idx = lower.find("encoding")?;
+        let quote_offset = prolog[enc_idx..].find(['"', '\''])?;
+        let quote_pos = enc_idx + quote_offset;
+        let quote_char = prolog.as_bytes()[quote_pos] as char;
+        let end_offset = prolog[quote_pos + 1..].find(quote_char)?;
+        let end_pos = quote_pos + 1 + end_offset;
+        let declared = prolog[quote_pos + 1..end_pos].trim();
+        if declared.eq_ignore_ascii_case("utf-8") || declared.eq_ignore_ascii_case("utf8") {
+            return None;
+        }
+        Some(format!("{}UTF-8{}", &prolog[..=quote_pos], &prolog[end_pos..]))
     }
 
     pub async fn fetch_html_text(
@@ -368,7 +554,7 @@ impl SafeHttpClient {
         if is_valid_pdf_bytes(&bytes) || bytes.contains(&0) {
             return Err(HttpFetchError::BinaryHtmlResponse { url: url.to_string() });
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(Self::decode_xml_or_text_bytes(&bytes))
     }
 
     pub async fn post_json_text(
@@ -558,6 +744,74 @@ mod tests {
         let decoded = SafeHttpClient::decode_xml_or_text_bytes(&utf16le);
         assert!(decoded.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(decoded.contains("<title>Petzold</title>"));
+    }
+
+    #[test]
+    fn test_decode_xml_or_text_bytes_handles_iso_8859_1_windows_1252_and_html_meta() {
+        // Declared ISO-8859-1 XML feed with café (0xE9) and em-dash (0x97 in Windows-1252)
+        let mut latin1_xml =
+            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><title>Caf".to_vec();
+        latin1_xml.push(0xE9);
+        latin1_xml.extend_from_slice(b" ");
+        latin1_xml.push(0x97);
+        latin1_xml.extend_from_slice(b" News</title></rss>");
+        let decoded_xml = SafeHttpClient::decode_xml_or_text_bytes(&latin1_xml);
+        assert!(decoded_xml.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
+        assert!(decoded_xml.contains("<title>Café — News</title>"), "got: {decoded_xml}");
+
+        // HTML with <meta charset="windows-1252"> and trademark (0x99) + curly quote (0x92)
+        let mut win1252_html =
+            b"<!doctype html><html><head><meta charset=\"windows-1252\"></head><body>Roche"
+                .to_vec();
+        win1252_html.push(0x99);
+        win1252_html.extend_from_slice(b" it");
+        win1252_html.push(0x92);
+        win1252_html.extend_from_slice(b"s live</body></html>");
+        let decoded_html = SafeHttpClient::decode_xml_or_text_bytes(&win1252_html);
+        assert!(decoded_html.contains("Roche™ it’s live"), "got: {decoded_html}");
+
+        // Undeclared non-UTF-8 bytes fall back to Windows-1252 rather than U+FFFD
+        let undeclared = b"Bj\xF6rk \x97 Post";
+        assert_eq!(SafeHttpClient::decode_xml_or_text_bytes(undeclared), "Björk — Post");
+    }
+
+    #[test]
+    fn test_decode_xml_or_text_bytes_html_meta_prescan_hardening() {
+        // 1. Valid UTF-8 HTML with charset=... inside a description meta tag stays UTF-8.
+        let desc_html = "<!doctype html><html><head><meta name=\"description\" content=\"Why charset=iso-8859-1 fails\"></head><body>Café — résumé</body></html>";
+        let decoded_desc = SafeHttpClient::decode_xml_or_text_bytes(desc_html.as_bytes());
+        assert!(decoded_desc.contains("Café — résumé"), "got: {decoded_desc}");
+
+        // 2. Non-charset attrs, <metadata>, HTML comments, and body <meta> tags are ignored.
+        let decoys_html = concat!(
+            "<!doctype html><html><head>",
+            "<meta data-charset=\"latin1\">",
+            "<metadata charset=\"latin1\">",
+            "<!-- <meta charset=\"latin1\"> -->",
+            "</head><body>",
+            "<meta charset=\"latin1\">",
+            "Café — résumé",
+            "</body></html>",
+        );
+        let decoded_decoys = SafeHttpClient::decode_xml_or_text_bytes(decoys_html.as_bytes());
+        assert!(decoded_decoys.contains("Café — résumé"), "got: {decoded_decoys}");
+
+        // 3. Valid UTF-8 HTML declaring <meta charset="utf-16"> is remapped to UTF-8.
+        let utf16_meta_html = "<!doctype html><html><head><meta charset=\"utf-16\"></head><body>Café — résumé</body></html>";
+        let decoded_utf16_meta =
+            SafeHttpClient::decode_xml_or_text_bytes(utf16_meta_html.as_bytes());
+        assert!(decoded_utf16_meta.contains("Café — résumé"), "got: {decoded_utf16_meta}");
+
+        // 4. Windows-1252 HTML with http-equiv="Content-Type" decodes as Windows-1252.
+        let mut http_equiv_html = b"<!doctype html><html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\"></head><body>Caf".to_vec();
+        http_equiv_html.push(0xE9);
+        http_equiv_html.extend_from_slice(b" Roche");
+        http_equiv_html.push(0x99);
+        http_equiv_html.extend_from_slice(b" it");
+        http_equiv_html.push(0x92);
+        http_equiv_html.extend_from_slice(b"s live</body></html>");
+        let decoded_http_equiv = SafeHttpClient::decode_xml_or_text_bytes(&http_equiv_html);
+        assert!(decoded_http_equiv.contains("Café Roche™ it’s live"), "got: {decoded_http_equiv}");
     }
 
     #[test]

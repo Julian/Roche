@@ -210,6 +210,79 @@ pub(super) fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<D
         .and_then(|dt| DateTime::from_timestamp(dt.timestamp().as_second(), 0))
 }
 
+fn parse_non_negative_digits(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<i64>().ok().filter(|&v| v >= 0)
+}
+
+fn parse_seconds_field(raw: &str, allow_fractional: bool) -> Option<(i64, i64)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.split_once('.') {
+        None => Some((parse_non_negative_digits(trimmed)?, 0)),
+        Some((sec_part, frac_part)) if allow_fractional => {
+            if frac_part.is_empty() || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let secs = parse_non_negative_digits(sec_part)?;
+            let mut ms: i64 = 0;
+            for (idx, b) in frac_part.bytes().take(3).enumerate() {
+                let digit = i64::from(b - b'0');
+                let scale = match idx {
+                    0 => 100,
+                    1 => 10,
+                    _ => 1,
+                };
+                ms += digit * scale;
+            }
+            Some((secs, ms))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Parses a non-negative clock / Normal Play Time (NPT) duration (`SS`, `MM:SS`, or `HH:MM:SS`,
+/// optionally with `.mmm` fractional seconds when `allow_fractional` is `true`) into
+/// `(total_whole_seconds, millis)`.
+///
+/// Validates `secs < 60` for `MM:SS` and `mins < 60 && secs < 60` for `HH:MM:SS`.
+#[must_use]
+pub(super) fn parse_clock_duration_parts(raw: &str, allow_fractional: bool) -> Option<(i64, i64)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    match parts.as_slice() {
+        [sec_str] => parse_seconds_field(sec_str, allow_fractional),
+        [min_str, sec_str] => {
+            let mins = parse_non_negative_digits(min_str)?;
+            let (secs, ms) = parse_seconds_field(sec_str, allow_fractional)?;
+            if secs >= 60 {
+                return None;
+            }
+            Some((mins.checked_mul(60)?.checked_add(secs)?, ms))
+        }
+        [hour_str, min_str, sec_str] => {
+            let hours = parse_non_negative_digits(hour_str)?;
+            let mins = parse_non_negative_digits(min_str)?;
+            let (secs, ms) = parse_seconds_field(sec_str, allow_fractional)?;
+            if mins >= 60 || secs >= 60 {
+                return None;
+            }
+            let h_secs = hours.checked_mul(3_600)?;
+            let m_secs = mins.checked_mul(60)?;
+            Some((h_secs.checked_add(m_secs)?.checked_add(secs)?, ms))
+        }
+        _ => None,
+    }
+}
+
 /// Returns `true` when `title` is a URL, channel ID, or generic fallback label for `feed_url`.
 ///
 /// Matches the raw feed URL, a matching `YouTube` channel/playlist URL or `UC...` channel ID,

@@ -1,15 +1,12 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::Duration,
 };
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     BACKUP_TMP_PREFIX, BackupOptions, BackupOutcome, RetentionPolicy, SQLITE_SIDECAR_SUFFIXES,
@@ -31,7 +28,7 @@ use crate::{
     util::{
         clock::now_utc,
         fs_perms::{
-            append_path_suffix, cleanup_stale_temp_entries, create_exclusive_private_dir,
+            append_path_suffix, cleanup_stale_temp_entries, create_private_tempdir_async,
             ensure_private_dir, normalize_lexical, tighten_private_file_if_exists,
         },
     },
@@ -40,15 +37,14 @@ use crate::{
 /// Test convenience wrapper around [`create_backup_from_db_with_cancel`] with cancellation disabled.
 #[cfg(test)]
 pub(super) async fn create_backup_from_db(db: &Db, opts: &BackupOptions) -> Result<BackupOutcome> {
-    let never_cancel = Arc::new(AtomicBool::new(false));
-    create_backup_from_db_with_cancel(db, opts, never_cancel).await
+    create_backup_from_db_with_cancel(db, opts, CancellationToken::new()).await
 }
 
 /// Creates a live, verified backup from an active [`Db`] handle with cooperative cancellation.
 pub async fn create_backup_from_db_with_cancel(
     db: &Db,
     opts: &BackupOptions,
-    cancel: Arc<AtomicBool>,
+    cancel: CancellationToken,
 ) -> Result<BackupOutcome> {
     create_backup_with_snapshotter(opts, None, cancel, |staging_db| async move {
         db.vacuum_into(&staging_db).await
@@ -73,13 +69,16 @@ pub async fn create_backup_from_path(
         .create_if_missing(false)
         .busy_timeout(Duration::from_secs(30));
     let pool = SqlitePoolOptions::new().max_connections(1).connect_with(connect_opts).await?;
-    let never_cancel = Arc::new(AtomicBool::new(false));
-    let res =
-        create_backup_with_snapshotter(opts, Some(database_path), never_cancel, |staging_db| {
+    let res = create_backup_with_snapshotter(
+        opts,
+        Some(database_path),
+        CancellationToken::new(),
+        |staging_db| {
             let pool_ref = &pool;
             async move { crate::db::vacuum_into_pool(pool_ref, &staging_db).await }
-        })
-        .await;
+        },
+    )
+    .await;
     pool.close().await;
     res
 }
@@ -91,8 +90,7 @@ pub(super) async fn run_periodic_backup_if_due(
     cfg: &BackupConfig,
     media_dir: &Path,
 ) -> Result<Option<BackupOutcome>> {
-    run_periodic_backup_if_due_with_cancel(db, cfg, media_dir, Arc::new(AtomicBool::new(false)))
-        .await
+    run_periodic_backup_if_due_with_cancel(db, cfg, media_dir, CancellationToken::new()).await
 }
 
 /// Runs an automatic periodic backup if enabled and due, honoring `cancel` during compression and
@@ -101,9 +99,9 @@ pub async fn run_periodic_backup_if_due_with_cancel(
     db: &Db,
     cfg: &BackupConfig,
     media_dir: &Path,
-    cancel: Arc<AtomicBool>,
+    cancel: CancellationToken,
 ) -> Result<Option<BackupOutcome>> {
-    if !cfg.enabled || cancel.load(Ordering::Acquire) {
+    if !cfg.enabled || cancel.is_cancelled() {
         return Ok(None);
     }
     let now = now_utc();
@@ -127,7 +125,7 @@ pub async fn run_periodic_backup_if_due_with_cancel(
 async fn create_backup_with_snapshotter<F, Fut>(
     opts: &BackupOptions,
     source_database_path: Option<&Path>,
-    cancel: Arc<AtomicBool>,
+    cancel: CancellationToken,
     snapshotter: F,
 ) -> Result<BackupOutcome>
 where
@@ -159,15 +157,15 @@ where
 
     // Always stage inside a dedicated `0700` temp subdirectory so `VACUUM INTO` never exposes a
     // world-readable `0644` database file even when `-o` points into `/tmp` or a shared mount.
-    let run_id = uuid::Uuid::new_v4();
-    let staging_dir = target_dir.join(format!("{BACKUP_TMP_PREFIX}{run_id}"));
-    create_exclusive_private_dir(&staging_dir).await?;
-    let staging_db = staging_dir.join("snapshot.db");
-    let staging_zst = staging_dir.join("snapshot.db.zst");
+    let staging_dir =
+        create_private_tempdir_async(Some(target_dir.clone()), BACKUP_TMP_PREFIX.to_owned())
+            .await?;
+    let staging_db = staging_dir.path().join("snapshot.db");
+    let staging_zst = staging_dir.path().join("snapshot.db.zst");
 
     let build_res: Result<(u64, u64)> = async {
         snapshotter(staging_db.clone()).await?;
-        if cancel.load(Ordering::Acquire) {
+        if cancel.is_cancelled() {
             anyhow::bail!("Backup cancelled during shutdown");
         }
         strip_derived_caches_from_snapshot(&staging_db).await?;
@@ -180,7 +178,7 @@ where
                 staging_db.clone(),
                 staging_zst.clone(),
                 opts.compression_level,
-                Arc::clone(&cancel),
+                cancel.clone(),
             )
             .await?;
             tokio::fs::rename(&staging_zst, &target_path).await?;
@@ -197,7 +195,7 @@ where
     }
     .await;
 
-    let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+    let _ = tokio::task::spawn_blocking(move || staging_dir.close()).await;
     let (uncompressed_bytes, final_bytes) = build_res?;
 
     let pruned = if is_managed && opts.prune {

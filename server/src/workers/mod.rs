@@ -1,12 +1,7 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::time::Duration;
 
 use anyhow::Result;
+use tokio_util::sync::CancellationToken;
 
 use crate::{config::BackupConfig, db::Db, media::MediaStore};
 
@@ -54,53 +49,32 @@ impl WorkerManager {
         Ok(())
     }
 
-    pub async fn run_all_until_shutdown(
-        &self,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<()> {
-        let cancel = Arc::new(AtomicBool::new(*shutdown.borrow()));
-        let cancel_flag = Arc::clone(&cancel);
-        let mut shutdown_for_cancel = shutdown.clone();
-        let cancel_watcher = tokio::spawn(async move {
-            while shutdown_for_cancel.changed().await.is_ok() {
-                if *shutdown_for_cancel.borrow() {
-                    cancel_flag.store(true, Ordering::Release);
-                    break;
-                }
-            }
-        });
-
+    pub async fn run_all_until_shutdown(&self, shutdown: CancellationToken) -> Result<()> {
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         loop {
-            if *shutdown.borrow_and_update() {
-                cancel.store(true, Ordering::Release);
+            if shutdown.is_cancelled() {
                 break;
             }
             tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
                 _ = interval.tick() => {
-                    if let Err(e) = self.run_once_with_cancel(&cancel).await {
+                    if let Err(e) = self.run_once_with_cancel(&shutdown).await {
                         tracing::error!(error = %e, "WorkerManager maintenance pass failed");
-                    }
-                }
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow_and_update() {
-                        cancel.store(true, Ordering::Release);
-                        break;
                     }
                 }
             }
         }
-        cancel_watcher.abort();
         Ok(())
     }
 
     #[cfg(test)]
     pub async fn run_once(&self) -> Result<()> {
-        let never_cancel = Arc::new(AtomicBool::new(false));
+        let never_cancel = CancellationToken::new();
         self.run_once_with_cancel(&never_cancel).await
     }
 
-    async fn run_once_with_cancel(&self, cancel: &Arc<AtomicBool>) -> Result<()> {
+    async fn run_once_with_cancel(&self, cancel: &CancellationToken) -> Result<()> {
         let (op_res, peer_res, media_res, session_res, board_state_res) = tokio::join!(
             self.run_op_pruner(),
             self.run_peer_pruner(),
@@ -110,11 +84,8 @@ impl WorkerManager {
         );
         // Run periodic backup after maintenance pruners finish so backups snapshot clean
         // post-prune state and never race `run_media_cleaner` over media files.
-        let backup_res = if cancel.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            self.run_periodic_backup(cancel).await
-        };
+        let backup_res =
+            if cancel.is_cancelled() { Ok(()) } else { self.run_periodic_backup(cancel).await };
         let mut first_err: Option<anyhow::Error> = None;
         for (worker, res) in [
             ("op_pruner", op_res),
@@ -137,7 +108,7 @@ impl WorkerManager {
         Ok(())
     }
 
-    async fn run_periodic_backup(&self, cancel: &Arc<AtomicBool>) -> Result<()> {
+    async fn run_periodic_backup(&self, cancel: &CancellationToken) -> Result<()> {
         let Some(ref cfg) = self.backup_config else {
             return Ok(());
         };
@@ -145,7 +116,7 @@ impl WorkerManager {
             &self.db,
             cfg,
             self.media_store.base_dir(),
-            Arc::clone(cancel),
+            cancel.clone(),
         )
         .await?
         {
@@ -282,12 +253,13 @@ mod tests {
         .unwrap();
 
         let workers = WorkerManager::new(db.clone(), 30, "/tmp/roche-test-media-shutdown");
-        let (tx, rx) = tokio::sync::watch::channel(true);
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
         let res =
-            tokio::time::timeout(Duration::from_secs(1), workers.run_all_until_shutdown(rx)).await;
-        assert!(res.is_ok(), "shutdown loop must exit immediately when shutdown starts as true");
+            tokio::time::timeout(Duration::from_secs(1), workers.run_all_until_shutdown(shutdown))
+                .await;
+        assert!(res.is_ok(), "shutdown loop must exit immediately when shutdown starts cancelled");
         assert!(res.unwrap().is_ok());
-        drop(tx);
 
         // Must exit before executing the initial maintenance tick.
         let count: i64 =

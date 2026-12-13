@@ -169,43 +169,49 @@ pub fn render_spans_as_latex<S: MathRunSpan>(
     expr
 }
 
+/// Upright Roman named mathematical operators (e.g. `log`, `sin`, `polylog`) shared across
+/// LaTeX emission and `MathML` / plain-text rendering.
+pub(crate) fn canonical_latex_operator_word(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "log" => "log",
+        "ln" => "ln",
+        "lg" => "lg",
+        "exp" => "exp",
+        "sin" => "sin",
+        "cos" => "cos",
+        "tan" => "tan",
+        "min" => "min",
+        "max" => "max",
+        "inf" => "inf",
+        "sup" => "sup",
+        "lim" => "lim",
+        "gcd" => "gcd",
+        "lcm" => "lcm",
+        "det" => "det",
+        "dim" => "dim",
+        "deg" => "deg",
+        "ker" => "ker",
+        "hom" => "hom",
+        "arg" => "arg",
+        "mod" => "mod",
+        "Pr" => "Pr",
+        "poly" => "poly",
+        "polylog" => "polylog",
+        "diag" => "diag",
+        "wt" => "wt",
+        "sgn" => "sgn",
+        "supp" => "supp",
+        "rank" => "rank",
+        "tr" => "tr",
+        _ => return None,
+    })
+}
+
 /// Returns `true` when `word` is an upright Roman named mathematical operator (e.g. `log`, `sin`,
 /// `polylog`) that should be emitted as `\word` in LaTeX.
 #[must_use]
 pub fn is_latex_operator_word(word: &str) -> bool {
-    matches!(
-        word,
-        "log"
-            | "ln"
-            | "lg"
-            | "exp"
-            | "sin"
-            | "cos"
-            | "tan"
-            | "min"
-            | "max"
-            | "inf"
-            | "sup"
-            | "lim"
-            | "gcd"
-            | "lcm"
-            | "det"
-            | "dim"
-            | "deg"
-            | "ker"
-            | "hom"
-            | "arg"
-            | "mod"
-            | "Pr"
-            | "poly"
-            | "polylog"
-            | "diag"
-            | "wt"
-            | "sgn"
-            | "supp"
-            | "rank"
-            | "tr"
-    )
+    canonical_latex_operator_word(word).is_some()
 }
 
 fn split_leading_closing_delims(

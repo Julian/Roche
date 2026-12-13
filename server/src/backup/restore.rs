@@ -15,7 +15,7 @@ use super::{
     verify::{BackupFormat, detect_backup_format, verify_sqlite_snapshot},
 };
 use crate::util::fs_perms::{
-    append_path_suffix, create_exclusive_private_dir, ensure_private_dir, normalize_lexical,
+    append_path_suffix, create_private_tempdir_async, ensure_private_dir, normalize_lexical,
     tighten_private_file_if_exists,
 };
 
@@ -35,12 +35,13 @@ pub async fn restore_backup_file(
     let (target_exists, parent, initial_sidecars) =
         inspect_restore_target_and_sidecars(backup_path, target_db_path, force).await?;
 
-    let staging_dir = parent.join(format!("{BACKUP_TMP_PREFIX}restore-{}", uuid::Uuid::new_v4()));
-    create_exclusive_private_dir(&staging_dir).await?;
-    let staging_db = staging_dir.join("restored.db");
+    let staging_dir =
+        create_private_tempdir_async(Some(parent.clone()), format!("{BACKUP_TMP_PREFIX}restore-"))
+            .await?;
+    let staging_db = staging_dir.path().join("restored.db");
     let kind = detect_backup_format(backup_path).await?;
 
-    let prep_res: Result<(u64, i64)> = async {
+    let (database_bytes, entry_count) = async {
         match kind {
             BackupFormat::Zstd => {
                 let _ = decompress_file_zstd(backup_path.to_path_buf(), staging_db.clone()).await?;
@@ -54,44 +55,28 @@ pub async fn restore_backup_file(
         bump_restore_epoch_in_staged_db(&staging_db).await?;
         sync_file_async(staging_db.clone()).await?;
         let db_bytes = tokio::fs::metadata(&staging_db).await?.len();
-        Ok((db_bytes, entry_count))
+        Ok::<_, anyhow::Error>((db_bytes, entry_count))
     }
-    .await;
-
-    let (database_bytes, entry_count) = match prep_res {
-        Ok(res) => res,
-        Err(err) => {
-            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
-            return Err(err);
-        }
-    };
+    .await?;
 
     // Guard against restoring over a database held open by `roche serve` (even an idle WAL pool)
     // AFTER backup verification passes so corrupt backups never touch the target database.
-    if target_exists && let Err(err) = probe_target_db_not_locked(target_db_path).await {
-        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
-        return Err(err);
+    if target_exists {
+        probe_target_db_not_locked(target_db_path).await?;
     }
 
     // Re-scan remaining SQLite sidecars AFTER the lock probe closes (since `journal_mode=DELETE`
     // checkpoints & unlinks WAL/SHM on a closed real WAL DB), then stash any remaining sidecars
     // into `staging_dir` so they can be restored cleanly if the final rename fails.
-    let remaining_sidecars = match collect_existing_sidecars(target_db_path).await {
-        Ok(list) => list,
-        Err(err) => {
-            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
-            return Err(err);
-        }
-    };
+    let remaining_sidecars = collect_existing_sidecars(target_db_path).await?;
     let mut stashed_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (suffix, orig_path) in remaining_sidecars {
-        let stash_path = staging_dir.join(format!("old-sidecar{suffix}"));
+        let stash_path = staging_dir.path().join(format!("old-sidecar{suffix}"));
         match tokio::fs::rename(&orig_path, &stash_path).await {
             Ok(()) => stashed_sidecars.push((orig_path, stash_path)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 rollback_stashed_sidecars(&stashed_sidecars).await;
-                let _ = tokio::fs::remove_dir_all(&staging_dir).await;
                 return Err(err).with_context(|| {
                     format!("Failed to move stale SQLite sidecar {}", orig_path.display())
                 });
@@ -101,7 +86,6 @@ pub async fn restore_backup_file(
 
     if let Err(err) = tokio::fs::rename(&staging_db, target_db_path).await {
         rollback_stashed_sidecars(&stashed_sidecars).await;
-        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
         return Err(err).with_context(|| {
             format!("Failed to replace target database {}", target_db_path.display())
         });
@@ -118,7 +102,7 @@ pub async fn restore_backup_file(
             removed_sidecars.push(orig);
         }
     }
-    let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+    let _ = tokio::task::spawn_blocking(move || staging_dir.close()).await;
     tighten_private_file_if_exists(target_db_path).await;
     sync_dir_async(parent).await;
 

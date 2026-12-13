@@ -838,3 +838,31 @@ async fn test_import_local_documents_validation_rejects_bad_inputs() {
 
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 }
+
+#[tokio::test]
+async fn test_polite_enrichment_fetcher_honors_concurrent_backoff_pushed_during_limiter_wait() {
+    let fetcher = Arc::new(PoliteEnrichmentFetcher::new(
+        SafeHttpClient::new(Duration::from_secs(5)).unwrap(),
+    ));
+    let host = "example.org";
+
+    // Consume the initial GCRA token so the next caller sleeps for the 250ms host spacing.
+    fetcher.wait_for_host_slot(host).await;
+
+    let started = tokio::time::Instant::now();
+    let waiter_fetcher = Arc::clone(&fetcher);
+    let waiter = tokio::spawn(async move {
+        waiter_fetcher.wait_for_host_slot(host).await;
+    });
+
+    // While the waiter is sleeping on the per-host limiter, push a longer backoff (450ms).
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    fetcher.push_host_backoff(host, Duration::from_millis(450));
+
+    waiter.await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(400),
+        "waiter bypassed concurrently pushed backoff: elapsed={elapsed:?}"
+    );
+}

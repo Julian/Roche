@@ -9,6 +9,7 @@ use roche_core::hrw::{
     compute_throughput_weight, should_peer_poll_feed, update_throughput_ewma,
 };
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     db::{Board, Db, Feed},
@@ -141,24 +142,18 @@ impl<F: FeedFetcher> PollScheduler<F> {
         self.throughput_ewma.current()
     }
 
-    pub async fn run_until_shutdown(
-        &self,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<()> {
+    pub async fn run_until_shutdown(&self, shutdown: CancellationToken) -> Result<()> {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
-            if *shutdown.borrow_and_update() {
+            if shutdown.is_cancelled() {
                 break;
             }
             tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
                 _ = interval.tick() => {
                     if let Err(e) = self.check_and_poll().await {
                         tracing::error!(error = %e, "Scheduler check_and_poll failed");
-                    }
-                }
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow_and_update() {
-                        break;
                     }
                 }
             }
@@ -438,9 +433,10 @@ mod tests {
             "Restarted scheduler must seed EWMA from persisted peer_nodes.weight"
         );
 
-        let (tx, rx) = tokio::sync::watch::channel(false);
-        let handle = tokio::spawn(async move { restarted.run_until_shutdown(rx).await });
-        tx.send(true).unwrap();
+        let shutdown = CancellationToken::new();
+        let child = shutdown.clone();
+        let handle = tokio::spawn(async move { restarted.run_until_shutdown(child).await });
+        shutdown.cancel();
         let res = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(res.is_ok());
     }
@@ -762,12 +758,13 @@ mod tests {
             db,
             Arc::new(CountingFetcher { calls: Arc::clone(&fetch_calls) }),
         );
-        let (tx, rx) = tokio::sync::watch::channel(true);
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
         let res =
-            tokio::time::timeout(Duration::from_secs(1), scheduler.run_until_shutdown(rx)).await;
-        assert!(res.is_ok(), "shutdown loop must exit immediately when shutdown starts as true");
+            tokio::time::timeout(Duration::from_secs(1), scheduler.run_until_shutdown(shutdown))
+                .await;
+        assert!(res.is_ok(), "shutdown loop must exit immediately when shutdown starts cancelled");
         assert!(res.unwrap().is_ok());
-        drop(tx);
         assert_eq!(fetch_calls.load(Ordering::SeqCst), 0);
     }
 

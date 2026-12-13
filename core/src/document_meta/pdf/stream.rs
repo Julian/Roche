@@ -325,27 +325,25 @@ pub(super) fn decode_pdf_text_bytes(bytes: &[u8]) -> String {
     if let Ok(utf8) = std::str::from_utf8(bytes) {
         return utf8.to_owned();
     }
-    bytes.iter().map(|&b| decode_winansi_byte(b)).collect()
+    encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned()
 }
 
-pub(super) const fn decode_winansi_byte(b: u8) -> char {
-    match b {
-        0x80 => '€',
-        0x85 => '…',
-        0x91 => '‘',
-        0x92 => '’',
-        0x93 => '“',
-        0x94 => '”',
-        0x95 => '•',
-        0x96 => '–',
-        0x97 => '—',
-        other => other as char,
+pub(super) fn decode_winansi_byte(b: u8) -> char {
+    if !(0x80..=0x9F).contains(&b) {
+        return char::from(b);
     }
+    let buf = [b];
+    encoding_rs::WINDOWS_1252
+        .decode_without_bom_handling(&buf)
+        .0
+        .chars()
+        .next()
+        .unwrap_or_else(|| char::from(b))
 }
 
 pub(super) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+    if needle.is_empty() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    memchr::memmem::find(haystack, needle)
 }

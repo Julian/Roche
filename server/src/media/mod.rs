@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::{
     domain::MediaType,
-    util::fs_perms::{ensure_private_dir, normalize_lexical},
+    util::fs_perms::{create_private_tempfile_in, ensure_private_dir, normalize_lexical},
 };
 
 /// Manages media files on disk while strictly enforcing path containment within `media_dir`
@@ -133,30 +133,23 @@ impl MediaStore {
         }
         // Re-validate after creating parent directories to guard against TOCTOU symlink swaps
         let verified_path = self.validate_path_async(&safe_path).await?;
-        let file_name = verified_path.file_name().and_then(|n| n.to_str()).unwrap_or("media");
-        let temp_name = format!(".tmp-{}-{file_name}", uuid::Uuid::new_v4());
-        let temp_path = verified_path.with_file_name(temp_name);
+        let len = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+        let data = bytes.to_vec();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            use std::io::Write as _;
 
-        let write_res: std::io::Result<()> = async {
-            use tokio::io::AsyncWriteExt;
-            let mut opts = tokio::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            opts.mode(0o600);
-            let mut f = opts.open(&temp_path).await?;
-            f.write_all(bytes).await?;
-            f.flush().await
-        }
-        .await;
-        if let Err(e) = write_res {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(e.into());
-        }
-        if let Err(e) = tokio::fs::rename(&temp_path, &verified_path).await {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(e.into());
-        }
-        Ok(i64::try_from(bytes.len()).unwrap_or(i64::MAX))
+            let parent = verified_path.parent().ok_or_else(|| {
+                anyhow::anyhow!("Media path has no parent: {}", verified_path.display())
+            })?;
+            let mut tmp = create_private_tempfile_in(parent, ".tmp-")?;
+            tmp.as_file_mut().write_all(&data)?;
+            tmp.as_file_mut().flush()?;
+            tmp.persist(&verified_path).map_err(|e| e.error)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Media write task failed: {e}"))??;
+        Ok(len)
     }
 
     pub async fn delete_file(&self, stored_path: &str) -> Result<()> {
@@ -231,27 +224,29 @@ impl MediaStore {
 
     #[must_use]
     pub fn content_type_for(media_type: MediaType, stored_path: &str) -> &'static str {
-        let ext = Path::new(stored_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        match ext.as_deref() {
-            Some("pdf") => "application/pdf",
-            Some("webm") => "video/webm",
-            Some("mkv") => "video/x-matroska",
-            Some("mp4" | "m4v") => "video/mp4",
-            Some("m4a") => "audio/mp4",
-            Some("ogg" | "opus") => "audio/ogg",
-            Some("mp3") => "audio/mpeg",
-            Some("png") => "image/png",
-            Some("webp") => "image/webp",
-            Some("jpg" | "jpeg") => "image/jpeg",
-            _ => match media_type {
-                MediaType::Pdf => "application/pdf",
-                MediaType::Video => "video/mp4",
-                MediaType::Audio => "audio/mpeg",
-                MediaType::Thumbnail => "image/jpeg",
-            },
+        if let Some(raw) = mime_guess::from_path(stored_path).first_raw() {
+            let normalized = match raw {
+                "audio/m4a" => "audio/mp4",
+                "video/x-m4v" => "video/mp4",
+                other => other,
+            };
+            let allowed = match media_type {
+                MediaType::Pdf => normalized == "application/pdf",
+                MediaType::Video => normalized.starts_with("video/"),
+                MediaType::Audio => normalized.starts_with("audio/"),
+                MediaType::Thumbnail => {
+                    normalized.starts_with("image/") && normalized != "image/svg+xml"
+                }
+            };
+            if allowed {
+                return normalized;
+            }
+        }
+        match media_type {
+            MediaType::Pdf => "application/pdf",
+            MediaType::Video => "video/mp4",
+            MediaType::Audio => "audio/mpeg",
+            MediaType::Thumbnail => "image/jpeg",
         }
     }
 

@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use super::{
-    MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp,
+    MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp, parse_clock_duration_parts,
     podcast::{PodcastChapter, PodcastEpisodeMeta, normalize_podcast_chapters},
     rss_supplemental::{
         SupplementalEnclosure, SupplementalEntryMeta, SupplementalIndex,
@@ -349,25 +349,7 @@ impl RssParser {
 
     #[must_use]
     pub(super) fn parse_duration_seconds(raw: &str) -> Option<i64> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let parts: Vec<&str> = trimmed.split(':').collect();
-        let parse_part = |s: &str| -> Option<i64> {
-            let clean = s.trim().split('.').next().unwrap_or("");
-            clean.parse::<i64>().ok().filter(|&v| v >= 0)
-        };
-        let total = match parts.as_slice() {
-            [secs] => parse_part(secs)?,
-            [mins, secs] => parse_part(mins)?.checked_mul(60)?.checked_add(parse_part(secs)?)?,
-            [hours, mins, secs] => parse_part(hours)?
-                .checked_mul(3600)?
-                .checked_add(parse_part(mins)?.checked_mul(60)?)?
-                .checked_add(parse_part(secs)?)?,
-            _ => return None,
-        };
-        (total > 0).then_some(total)
+        parse_clock_duration_parts(raw, true).map(|(secs, _)| secs).filter(|&total| total > 0)
     }
 
     fn extract_entry_thumbnail_url(

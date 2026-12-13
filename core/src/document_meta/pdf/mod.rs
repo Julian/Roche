@@ -347,4 +347,73 @@ ET";
         assert!(full.info_dois.contains(&"10.1145/2635868".to_owned()));
         assert!(full.info_dois.contains(&"10.1145/2635868.2635922".to_owned()));
     }
+
+    #[test]
+    fn test_winansi_windows_1252_decoding_preserves_extended_punctuation() {
+        // Windows-1252 bytes in 0x80..=0x9F: ™ (0x99), Œ (0x8C), † (0x86), Š (0x8A), — (0x97)
+        let raw = [b'R', b'o', b'c', b'h', b'e', 0x99, b' ', 0x8C, b' ', 0x86, b' ', 0x8A, 0x97];
+        let decoded = stream::decode_pdf_text_bytes(&raw);
+        assert_eq!(decoded, "Roche™ Œ † Š—");
+        assert_eq!(stream::decode_winansi_byte(0x99), '™');
+        assert_eq!(stream::decode_winansi_byte(0x8C), 'Œ');
+        assert_eq!(stream::decode_winansi_byte(0x86), '†');
+        assert_eq!(stream::decode_winansi_byte(0x8A), 'Š');
+        assert_eq!(stream::decode_winansi_byte(0x97), '—');
+    }
+
+    #[test]
+    fn test_tounicode_cmaps_are_scoped_per_font_without_glyph_id_collision() {
+        // Two subsetted fonts F1 and F2 both assign glyph code 0x0001..=0x0005 to different
+        // Unicode strings. A global merged CMap would clobber F2's glyphs with F1's.
+        let cmap_f1 = b"beginbfchar\n\
+            <0001> <0041>\n\
+            <0002> <006C>\n\
+            <0003> <0070>\n\
+            <0004> <0068>\n\
+            <0005> <0061>\n\
+            endbfchar\n";
+        let cmap_f2 = b"beginbfchar\n\
+            <0001> <004F>\n\
+            <0002> <006D>\n\
+            <0003> <0065>\n\
+            <0004> <0067>\n\
+            <0005> <0061>\n\
+            endbfchar\n";
+        let content_stream = b"BT\n\
+            /F1 16 Tf 72 720 Td <00010002000300040005> Tj\n\
+            /F2 16 Tf 60 0 Td <00010002000300040005> Tj\n\
+            ET\n";
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.5\n");
+        pdf.extend_from_slice(
+            b"3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /AAA+FontOne /ToUnicode 10 0 R >>\nendobj\n",
+        );
+        pdf.extend_from_slice(
+            b"4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /BBB+FontTwo /ToUnicode 11 0 R >>\nendobj\n",
+        );
+        pdf.extend_from_slice(
+            b"5 0 obj\n<< /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>\nendobj\n",
+        );
+        pdf.extend_from_slice(
+            format!("10 0 obj\n<< /Length {} >>\nstream\n", cmap_f1.len()).as_bytes(),
+        );
+        pdf.extend_from_slice(cmap_f1);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.extend_from_slice(
+            format!("11 0 obj\n<< /Length {} >>\nstream\n", cmap_f2.len()).as_bytes(),
+        );
+        pdf.extend_from_slice(cmap_f2);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.extend_from_slice(
+            format!("12 0 obj\n<< /Length {} >>\nstream\n", content_stream.len()).as_bytes(),
+        );
+        pdf.extend_from_slice(content_stream);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+        let pages = extract_pdf_pages_lines(&pdf, 1);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].len(), 1);
+        assert_eq!(pages[0][0].text, "Alpha Omega");
+    }
 }

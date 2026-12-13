@@ -7,7 +7,7 @@ use super::{
     BACKUP_TMP_PREFIX, VerifyOutcome,
     io::{decompress_file_zstd, path_exists_no_symlink},
 };
-use crate::util::fs_perms::create_exclusive_private_dir;
+use crate::util::fs_perms::create_private_tempdir_async;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const SQLITE_MAGIC_PREFIX: [u8; 16] = *b"SQLite format 3\0";
@@ -29,10 +29,9 @@ pub async fn verify_backup_file(backup_path: &Path) -> Result<VerifyOutcome> {
 
     match kind {
         BackupFormat::Zstd => {
-            let staging_dir = std::env::temp_dir()
-                .join(format!("{BACKUP_TMP_PREFIX}verify-{}", uuid::Uuid::new_v4()));
-            create_exclusive_private_dir(&staging_dir).await?;
-            let temp_db = staging_dir.join("verify.db");
+            let staging_dir =
+                create_private_tempdir_async(None, format!("{BACKUP_TMP_PREFIX}verify-")).await?;
+            let temp_db = staging_dir.path().join("verify.db");
             let res = async {
                 let db_bytes =
                     decompress_file_zstd(backup_path.to_path_buf(), temp_db.clone()).await?;
@@ -46,7 +45,7 @@ pub async fn verify_backup_file(backup_path: &Path) -> Result<VerifyOutcome> {
                 })
             }
             .await;
-            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+            let _ = tokio::task::spawn_blocking(move || staging_dir.close()).await;
             res
         }
         BackupFormat::Sqlite => {

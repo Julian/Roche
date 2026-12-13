@@ -1,6 +1,10 @@
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use url::Url;
 
 use crate::{media_urls::extract_arxiv_id, url_guard::decode_percent_utf8};
+
+const DOI_PATH_ENCODE_SET: &AsciiSet =
+    &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~').remove(b'/');
 
 /// Normalizes a DOI string or `doi.org` URL to its canonical lowercase bare form (`10.xxxx/...`).
 #[must_use]
@@ -118,16 +122,7 @@ pub fn normalize_isbn(raw: &str) -> Option<String> {
 #[must_use]
 pub fn encode_doi_for_url_path(doi: &str) -> Option<String> {
     let norm = normalize_doi(doi)?;
-    let mut out = String::with_capacity(norm.len() + 8);
-    for b in norm.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
-            out.push(char::from(b));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    Some(out)
+    Some(utf8_percent_encode(&norm, DOI_PATH_ENCODE_SET).to_string())
 }
 
 /// Scans free text (e.g. PDF front matter or HTML metadata) for all distinct valid DOIs in order

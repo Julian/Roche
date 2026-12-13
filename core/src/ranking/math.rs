@@ -47,14 +47,9 @@ const LOGIT_CS: [f64; 5] = [
     7.543_285_642_111_85e1,
 ];
 
-pub(super) fn max_finite_site_delta(
-    tau: &[f64],
-    tau_old: &[f64],
-    nu: &[f64],
-    nu_old: &[f64],
-) -> Option<f64> {
+pub(super) fn max_finite_vec_delta(cur: &[f64], prev: &[f64]) -> Option<f64> {
     let mut max_delta = 0.0_f64;
-    for (&x, &y) in tau.iter().zip(tau_old).chain(nu.iter().zip(nu_old)) {
+    for (&x, &y) in cur.iter().zip(prev) {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
@@ -67,6 +62,15 @@ pub(super) fn max_finite_site_delta(
         }
     }
     Some(max_delta)
+}
+
+pub(super) fn max_finite_site_delta(
+    tau: &[f64],
+    tau_old: &[f64],
+    nu: &[f64],
+    nu_old: &[f64],
+) -> Option<f64> {
+    Some(max_finite_vec_delta(tau, tau_old)?.max(max_finite_vec_delta(nu, nu_old)?))
 }
 
 /// Reusable scratch buffers for repeated Cholesky factorizations and inversions across EP sweeps.

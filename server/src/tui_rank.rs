@@ -159,7 +159,8 @@ impl ClusterRankState {
 
     pub fn draw(&self, frame: &mut Frame<'_>, title: &str, iteration: usize, appended: usize) {
         let area = frame.area();
-        let footer_height = self.compute_footer_height(area.width, area.height);
+        let footer = self.build_footer(area.width);
+        let footer_height = Self::compute_footer_height(&footer, area.width, area.height);
         let chunks = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(3),
@@ -220,7 +221,11 @@ impl ClusterRankState {
         );
         frame.render_stateful_widget(list, chunks[1], &mut list_state);
 
-        let help_text = if area.width < 90 { COMPACT_HELP_LINE } else { HELP_LINE };
+        frame.render_widget(footer, chunks[2]);
+    }
+
+    fn build_footer(&self, width: u16) -> Paragraph<'static> {
+        let help_text = if width < 90 { COMPACT_HELP_LINE } else { HELP_LINE };
         let mut footer_lines = vec![Line::styled(help_text, Style::default().fg(Color::DarkGray))];
         if let Some(note) = &self.status_note {
             footer_lines.push(Line::styled(
@@ -228,19 +233,11 @@ impl ClusterRankState {
                 Style::default().fg(Color::Yellow),
             ));
         }
-        let footer = Paragraph::new(footer_lines).wrap(Wrap { trim: true });
-        frame.render_widget(footer, chunks[2]);
+        Paragraph::new(footer_lines).wrap(Wrap { trim: true })
     }
 
-    fn compute_footer_height(&self, width: u16, height: u16) -> u16 {
-        let usable_w = usize::from(width.max(1));
-        let help_text = if width < 90 { COMPACT_HELP_LINE } else { HELP_LINE };
-        let help_rows = word_wrapped_rows(help_text, usable_w);
-        let note_rows = self
-            .status_note
-            .as_deref()
-            .map_or(0, |n| word_wrapped_rows(&sanitize_terminal_text(n), usable_w));
-        let desired = u16::try_from(help_rows + note_rows).unwrap_or(6).max(2);
+    fn compute_footer_height(footer: &Paragraph<'_>, width: u16, height: u16) -> u16 {
+        let desired = u16::try_from(footer.line_count(width.max(1))).unwrap_or(6).max(2);
         let max_allowed = height.saturating_sub(5).max(1);
         desired.min(max_allowed)
     }
@@ -464,31 +461,6 @@ pub fn open_system_browser(url: &str) -> Result<()> {
     let parsed = validate_browser_open_url(url)?;
     open::that_detached(parsed.as_str()).context("Failed to launch system browser")?;
     Ok(())
-}
-
-fn word_wrapped_rows(text: &str, width: usize) -> usize {
-    let max_w = width.max(1);
-    let mut rows = 1usize;
-    let mut col = 0usize;
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if col == 0 {
-            rows += wlen.saturating_sub(1) / max_w;
-            col = wlen % max_w;
-            if col == 0 && wlen > 0 {
-                col = max_w;
-            }
-        } else if col + 1 + wlen <= max_w {
-            col += 1 + wlen;
-        } else {
-            rows += 1 + wlen.saturating_sub(1) / max_w;
-            col = wlen % max_w;
-            if col == 0 && wlen > 0 {
-                col = max_w;
-            }
-        }
-    }
-    rows
 }
 
 #[cfg(test)]

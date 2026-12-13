@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::parse_clock_duration_parts;
 use crate::url_guard::parse_public_url;
 
 /// Maximum number of structured chapters retained per episode.
@@ -55,74 +56,12 @@ impl PodcastEpisodeMeta {
     }
 }
 
-fn parse_non_negative_u64_digits(s: &str) -> Option<i64> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    trimmed.parse::<i64>().ok().filter(|&v| v >= 0)
-}
-
-fn parse_seconds_and_millis(raw: &str) -> Option<(i64, i64)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    match trimmed.split_once('.') {
-        None => Some((parse_non_negative_u64_digits(trimmed)?, 0)),
-        Some((sec_part, frac_part)) => {
-            if frac_part.is_empty() || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let secs = parse_non_negative_u64_digits(sec_part)?;
-            let mut ms: i64 = 0;
-            for (idx, b) in frac_part.bytes().take(3).enumerate() {
-                let digit = i64::from(b - b'0');
-                let scale = match idx {
-                    0 => 100,
-                    1 => 10,
-                    _ => 1,
-                };
-                ms += digit * scale;
-            }
-            Some((secs, ms))
-        }
-    }
-}
-
 /// Parses a Podlove Simple Chapters / Normal Play Time (NPT) timestamp into milliseconds.
 ///
 /// Accepts `HH:MM:SS.mmm`, `HH:MM:SS`, `MM:SS.mmm`, `MM:SS`, `SS.mmm`, and `SS`.
 #[must_use]
 pub(super) fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parts: Vec<&str> = trimmed.split(':').collect();
-    let (total_secs, ms) = match parts.as_slice() {
-        [sec_str] => parse_seconds_and_millis(sec_str)?,
-        [min_str, sec_str] => {
-            let mins = parse_non_negative_u64_digits(min_str)?;
-            let (secs, ms) = parse_seconds_and_millis(sec_str)?;
-            if secs >= 60 {
-                return None;
-            }
-            (mins.checked_mul(60)?.checked_add(secs)?, ms)
-        }
-        [hour_str, min_str, sec_str] => {
-            let hours = parse_non_negative_u64_digits(hour_str)?;
-            let mins = parse_non_negative_u64_digits(min_str)?;
-            let (secs, ms) = parse_seconds_and_millis(sec_str)?;
-            if mins >= 60 || secs >= 60 {
-                return None;
-            }
-            let h_secs = hours.checked_mul(3_600)?;
-            let m_secs = mins.checked_mul(60)?;
-            (h_secs.checked_add(m_secs)?.checked_add(secs)?, ms)
-        }
-        _ => return None,
-    };
+    let (total_secs, ms) = parse_clock_duration_parts(raw, true)?;
     total_secs.checked_mul(1_000)?.checked_add(ms)
 }
 
@@ -295,6 +234,53 @@ fn insert_chapters_if_present(
     true
 }
 
+fn apply_podcast_metadata_patch(
+    obj: &mut Map<String, Value>,
+    patch: &PodcastEpisodeMeta,
+    overwrite: bool,
+    rotated_video_url: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    changed |= insert_chapters_if_present(obj, &patch.chapters, overwrite);
+    changed |= insert_if_some_str(
+        obj,
+        "podcastindex_chapter_url",
+        sanitize_public_url_opt(patch.podcastindex_chapter_url.as_deref()),
+        overwrite,
+    );
+    changed |= insert_if_some_str(
+        obj,
+        "podcastindex_transcript_url",
+        sanitize_public_url_opt(patch.podcastindex_transcript_url.as_deref()),
+        overwrite,
+    );
+    changed |= insert_if_some_str(
+        obj,
+        "podcastindex_transcript_type",
+        sanitize_mime_opt(patch.podcastindex_transcript_type.as_deref()),
+        overwrite,
+    );
+    changed |= insert_if_some_str(
+        obj,
+        "enclosure_mime_type",
+        sanitize_mime_opt(patch.enclosure_mime_type.as_deref()),
+        overwrite,
+    );
+    changed |= insert_if_some_i64(obj, "enclosure_file_size", patch.enclosure_file_size, overwrite);
+    if let Some(rotated) = rotated_video_url {
+        changed |=
+            insert_if_some_str(obj, "video_url", sanitize_public_url_opt(Some(rotated)), true);
+    } else {
+        changed |= insert_if_some_str(
+            obj,
+            "video_url",
+            sanitize_public_url_opt(patch.video_url.as_deref()),
+            overwrite,
+        );
+    }
+    changed
+}
+
 /// Merges validated podcast episode metadata keys into `existing` without clobbering unrelated
 /// keys. Returns `None` when the merged object would be empty.
 #[must_use]
@@ -303,38 +289,7 @@ pub fn merge_podcast_metadata_json(
     patch: &PodcastEpisodeMeta,
 ) -> Option<Value> {
     let mut obj = existing.and_then(Value::as_object).cloned().unwrap_or_default();
-    let _ = insert_chapters_if_present(&mut obj, &patch.chapters, true);
-    let _ = insert_if_some_str(
-        &mut obj,
-        "podcastindex_chapter_url",
-        sanitize_public_url_opt(patch.podcastindex_chapter_url.as_deref()),
-        true,
-    );
-    let _ = insert_if_some_str(
-        &mut obj,
-        "podcastindex_transcript_url",
-        sanitize_public_url_opt(patch.podcastindex_transcript_url.as_deref()),
-        true,
-    );
-    let _ = insert_if_some_str(
-        &mut obj,
-        "podcastindex_transcript_type",
-        sanitize_mime_opt(patch.podcastindex_transcript_type.as_deref()),
-        true,
-    );
-    let _ = insert_if_some_str(
-        &mut obj,
-        "enclosure_mime_type",
-        sanitize_mime_opt(patch.enclosure_mime_type.as_deref()),
-        true,
-    );
-    let _ = insert_if_some_i64(&mut obj, "enclosure_file_size", patch.enclosure_file_size, true);
-    let _ = insert_if_some_str(
-        &mut obj,
-        "video_url",
-        sanitize_public_url_opt(patch.video_url.as_deref()),
-        true,
-    );
+    let _ = apply_podcast_metadata_patch(&mut obj, patch, true, None);
     (!obj.is_empty()).then_some(Value::Object(obj))
 }
 
@@ -356,45 +311,7 @@ pub fn backfill_podcast_metadata_json(
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    let mut changed = false;
-    changed |= insert_chapters_if_present(&mut obj, &patch.chapters, false);
-    changed |= insert_if_some_str(
-        &mut obj,
-        "podcastindex_chapter_url",
-        sanitize_public_url_opt(patch.podcastindex_chapter_url.as_deref()),
-        false,
-    );
-    changed |= insert_if_some_str(
-        &mut obj,
-        "podcastindex_transcript_url",
-        sanitize_public_url_opt(patch.podcastindex_transcript_url.as_deref()),
-        false,
-    );
-    changed |= insert_if_some_str(
-        &mut obj,
-        "podcastindex_transcript_type",
-        sanitize_mime_opt(patch.podcastindex_transcript_type.as_deref()),
-        false,
-    );
-    changed |= insert_if_some_str(
-        &mut obj,
-        "enclosure_mime_type",
-        sanitize_mime_opt(patch.enclosure_mime_type.as_deref()),
-        false,
-    );
-    changed |=
-        insert_if_some_i64(&mut obj, "enclosure_file_size", patch.enclosure_file_size, false);
-    if let Some(rotated) = rotated_video_url {
-        changed |=
-            insert_if_some_str(&mut obj, "video_url", sanitize_public_url_opt(Some(rotated)), true);
-    } else {
-        changed |= insert_if_some_str(
-            &mut obj,
-            "video_url",
-            sanitize_public_url_opt(patch.video_url.as_deref()),
-            false,
-        );
-    }
+    let changed = apply_podcast_metadata_patch(&mut obj, patch, false, rotated_video_url);
     changed.then(|| Value::Object(obj).to_string())
 }
 
@@ -436,44 +353,17 @@ pub fn extract_podcast_metadata_from_value(val: Option<&Value>) -> PodcastEpisod
     }
 }
 
-fn sanitize_url_key(obj: &mut Map<String, Value>, key: &str) {
-    if !obj.contains_key(key) {
+fn sanitize_json_key(
+    obj: &mut Map<String, Value>,
+    key: &str,
+    clean: impl FnOnce(&Value) -> Option<Value>,
+) {
+    let Some(val) = obj.get(key) else {
         return;
-    }
-    let clean = obj.get(key).and_then(Value::as_str).and_then(|s| sanitize_public_url_opt(Some(s)));
-    match clean {
-        Some(url) => {
-            obj.insert(key.to_owned(), Value::String(url));
-        }
-        None => {
-            obj.remove(key);
-        }
-    }
-}
-
-fn sanitize_mime_key(obj: &mut Map<String, Value>, key: &str) {
-    if !obj.contains_key(key) {
-        return;
-    }
-    let clean = obj.get(key).and_then(Value::as_str).and_then(|s| sanitize_mime_opt(Some(s)));
-    match clean {
-        Some(mime) => {
-            obj.insert(key.to_owned(), Value::String(mime));
-        }
-        None => {
-            obj.remove(key);
-        }
-    }
-}
-
-fn sanitize_non_negative_i64_key(obj: &mut Map<String, Value>, key: &str) {
-    if !obj.contains_key(key) {
-        return;
-    }
-    let clean = obj.get(key).and_then(Value::as_i64).filter(|&n| n >= 0);
-    match clean {
-        Some(n) => {
-            obj.insert(key.to_owned(), Value::Number(n.into()));
+    };
+    match clean(val) {
+        Some(sanitized) => {
+            obj.insert(key.to_owned(), sanitized);
         }
         None => {
             obj.remove(key);
@@ -489,13 +379,20 @@ pub fn sanitize_entry_metadata_podcast_fields(val: &mut Value) {
     let Some(obj) = val.as_object_mut() else {
         return;
     };
-    sanitize_url_key(obj, "video_url");
-    sanitize_url_key(obj, "podcastindex_chapter_url");
-    sanitize_url_key(obj, "podcastindex_transcript_url");
-    sanitize_mime_key(obj, "podcastindex_transcript_type");
-    sanitize_mime_key(obj, "enclosure_mime_type");
-    sanitize_non_negative_i64_key(obj, "enclosure_file_size");
-    sanitize_non_negative_i64_key(obj, "played_duration_ms");
+    let clean_url = |v: &Value| sanitize_public_url_opt(v.as_str()).map(Value::String);
+    let clean_mime = |v: &Value| sanitize_mime_opt(v.as_str()).map(Value::String);
+    let clean_non_neg_i64 =
+        |v: &Value| v.as_i64().filter(|&n| n >= 0).map(|n| Value::Number(n.into()));
+
+    for key in ["video_url", "podcastindex_chapter_url", "podcastindex_transcript_url"] {
+        sanitize_json_key(obj, key, clean_url);
+    }
+    for key in ["podcastindex_transcript_type", "enclosure_mime_type"] {
+        sanitize_json_key(obj, key, clean_mime);
+    }
+    for key in ["enclosure_file_size", "played_duration_ms"] {
+        sanitize_json_key(obj, key, clean_non_neg_i64);
+    }
 
     if obj.contains_key("chapters") {
         let normalized = obj
