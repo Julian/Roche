@@ -182,21 +182,13 @@ internal class MainInboxReaderDelegate(
         )
     }
 
-    private suspend fun executeQueueFeedAudioMutation(action: MainAction.QueueFeedAudioMutation) {
-        when (action) {
-            is MainAction.SetFeedAutoDownload ->
-                performSetFeedAutoDownload(action.feedId, action.enabled)
-            is MainAction.SetFeedPlaybackSpeed ->
-                performSetFeedPlaybackSpeed(action.feedId, action.speed)
-            is MainAction.ToggleQueueMembership -> queueFeature.toggleMembership(action.entryId)
-            is MainAction.AddToQueue -> queueFeature.addToQueue(action.entryId, action.playNext)
-            is MainAction.RemoveFromQueue ->
-                queueFeature.removeFromQueue(action.entryId, showBanner = true)
-            is MainAction.MoveQueueItemUp -> queueFeature.moveUp(action.entryId)
-            is MainAction.MoveQueueItemToTop -> queueFeature.moveToTop(action.entryId)
-            is MainAction.ReorderQueue -> queueFeature.reorder(action.orderedEntryIds)
-        }
-    }
+    private suspend fun executeQueueFeedAudioMutation(action: MainAction.QueueFeedAudioMutation) =
+        dispatchQueueFeedAudioMutation(
+            action = action,
+            queueFeature = queueFeature,
+            onSetFeedAutoDownload = ::performSetFeedAutoDownload,
+            onSetFeedPlaybackSpeed = ::performSetFeedPlaybackSpeed,
+        )
 
     internal suspend fun performPlayAudioEntry(
         entryId: String,
@@ -750,6 +742,10 @@ internal suspend fun executeUndoKind(
             queueFeature.restoreQueueItemAtIndex(kind.entryId, kind.previousIndex)
             host.showStatusMessage("Restored to Audio Up Next")
         }
+        is UndoActionKind.RestoreAudioQueue -> {
+            queueFeature.restoreAudioQueue(kind.previousEntryIds)
+            host.showStatusMessage("Restored Audio Up Next")
+        }
         is UndoActionKind.RestoreOfflineCache -> {
             restoreOfflineCache(host, kind.entryId)
         }
@@ -767,6 +763,27 @@ internal suspend fun executeUndoKind(
             host.settingsRepository.update { it.copy(bottomNavTabs = kind.previousTabs) }
             host.showStatusMessage("Restored navigation bar")
         }
+    }
+}
+
+internal suspend fun dispatchQueueFeedAudioMutation(
+    action: MainAction.QueueFeedAudioMutation,
+    queueFeature: QueueFeatureModel,
+    onSetFeedAutoDownload: suspend (String, Boolean) -> Unit,
+    onSetFeedPlaybackSpeed: suspend (String, Float?) -> Unit,
+) {
+    when (action) {
+        is MainAction.SetFeedAutoDownload -> onSetFeedAutoDownload(action.feedId, action.enabled)
+        is MainAction.SetFeedPlaybackSpeed -> onSetFeedPlaybackSpeed(action.feedId, action.speed)
+        is MainAction.ToggleQueueMembership -> queueFeature.toggleMembership(action.entryId)
+        is MainAction.AddToQueue -> queueFeature.addToQueue(action.entryId, action.playNext)
+        is MainAction.RemoveFromQueue ->
+            queueFeature.removeFromQueue(action.entryId, showBanner = true)
+        is MainAction.MoveQueueItemUp -> queueFeature.moveUp(action.entryId)
+        is MainAction.MoveQueueItemToTop -> queueFeature.moveToTop(action.entryId)
+        is MainAction.MoveQueueItemToEnd -> queueFeature.moveToEnd(action.entryId)
+        is MainAction.ReorderQueue -> queueFeature.reorder(action.orderedEntryIds)
+        MainAction.ClearAudioQueue -> queueFeature.clearQueue()
     }
 }
 

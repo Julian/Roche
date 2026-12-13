@@ -267,15 +267,19 @@ impl CatalogRepo<'_> {
         Ok((final_log_id, canon_id, inserted_new))
     }
 
-    /// Runs Want-queue cleanup and parent engagement side effects when an existing log transitions
-    /// to `Consumed` (e.g., via synced LWW update).
+    /// Runs Want-queue cleanup, audio-queue HLC-guarded pruning, and parent engagement side
+    /// effects when an existing log transitions to `Consumed` via a synced LWW update.
     pub(crate) async fn promote_entry_consumed_side_effects_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
+        synced_hlc: &str,
     ) -> CatalogResult<()> {
         remove_from_want_queues_in_tx(tx, entry_id, now).await?;
+        let _ =
+            crate::db::prune_entry_from_audio_queue_if_older_in_tx(tx.conn(), entry_id, synced_hlc)
+                .await?;
         Self::engage_consumed_parents_in_tx(tx, entry_id, event_ts, now).await?;
         Ok(())
     }
@@ -356,6 +360,16 @@ impl CatalogRepo<'_> {
                 .await?;
             }
             remove_from_want_queues_in_tx(tx, &canon_id, now).await?;
+            if let Some(synced_hlc) = explicit_hlc.filter(|s| !s.is_empty()) {
+                let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
+                    tx.conn(),
+                    &canon_id,
+                    synced_hlc,
+                )
+                .await?;
+            } else {
+                let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, &canon_id, now).await?;
+            }
             Self::engage_consumed_parents_in_tx(tx, &canon_id, event_ts, now).await?;
             return Ok(Some((existing_id, false)));
         }
@@ -484,6 +498,17 @@ impl CatalogRepo<'_> {
                 cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
             if !already_engaged {
                 remove_from_want_queues_in_tx(tx, canon_id, now).await?;
+                if let Some(synced_hlc) = explicit_non_empty {
+                    let _ = crate::db::prune_entry_from_audio_queue_if_older_in_tx(
+                        tx.conn(),
+                        canon_id,
+                        synced_hlc,
+                    )
+                    .await?;
+                } else {
+                    let _ =
+                        crate::db::remove_entry_from_audio_queue_in_tx(tx, canon_id, now).await?;
+                }
                 Self::engage_consumed_parents_cached_in_tx(
                     tx,
                     canon_id,
@@ -542,6 +567,7 @@ impl CatalogRepo<'_> {
             && cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
         if status == ConsumptionStatus::Consumed && !already_engaged {
             remove_from_want_queues_in_tx(tx, canon_id, now).await?;
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, canon_id, now).await?;
             if existing_status != ConsumptionStatus::Consumed {
                 Self::engage_consumed_parents_cached_in_tx(
                     tx,
@@ -1181,6 +1207,8 @@ impl CatalogRepo<'_> {
         .await?;
         if next_status == ConsumptionStatus::Consumed && row.status != ConsumptionStatus::Consumed {
             remove_from_want_queues_in_tx(&mut tx, &row.entry_id, now).await?;
+            let _ =
+                crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, &row.entry_id, now).await?;
             Self::engage_consumed_parents_in_tx(&mut tx, &row.entry_id, next_ts, now).await?;
         }
         SyncRepo::record_activity(

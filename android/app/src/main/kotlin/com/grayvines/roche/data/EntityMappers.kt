@@ -73,7 +73,7 @@ internal class InboxEntryCache {
     }
 }
 
-@Suppress("LongMethod")
+@Suppress("LongMethod", "LongParameterList")
 internal fun buildSnapshot(
     items: List<InboxItemRow>,
     feeds: List<FeedRow>,
@@ -81,6 +81,7 @@ internal fun buildSnapshot(
     itemTags: List<ItemTagRow>,
     activePeers: List<PeerNodeDto> = emptyList(),
     entryCache: InboxEntryCache? = null,
+    audioQueueEntryIds: List<String> = emptyList(),
 ): RepositorySnapshot {
     val tagNamesByItemId = groupSortedTagNamesByItemId(tags, itemTags)
 
@@ -159,6 +160,7 @@ internal fun buildSnapshot(
         feeds = domainFeeds,
         tags = domainTags,
         activePeers = activePeers,
+        audioQueueEntryIds = audioQueueEntryIds,
     )
 }
 

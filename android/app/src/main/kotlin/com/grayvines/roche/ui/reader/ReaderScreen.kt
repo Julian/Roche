@@ -139,6 +139,9 @@ private data class ReaderArticleCallbacks(
     val onToggleAudio: () -> Unit,
     val onOpenAudioPlayer: () -> Unit,
     val onToggleOfflineAudio: () -> Unit,
+    val isInAudioUpNext: Boolean,
+    val onPlayNextAudio: () -> Unit,
+    val onToggleAudioUpNext: () -> Unit,
     val onShare: () -> Unit,
     val onEditDetails: () -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
@@ -227,6 +230,7 @@ fun ReaderView(
     isHydrating: Boolean = false,
     contentResetSeq: Long = 0L,
     isDownloadingOffline: Boolean = false,
+    isInAudioUpNext: Boolean = false,
     catalogReleaseYear: Int? = null,
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
     isSmartTubeConnected: Boolean = false,
@@ -253,6 +257,7 @@ fun ReaderView(
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
             isSmartTubeConnected = isSmartTubeConnected,
+            isInAudioUpNext = isInAudioUpNext,
             onOpenVideo = onOpenVideo,
             onOpenLightbox = { activeLightboxTarget = it },
         )
@@ -326,6 +331,7 @@ private fun buildReaderArticleCallbacks(
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     isSmartTubeConnected: Boolean,
+    isInAudioUpNext: Boolean,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     onOpenLightbox: (ReaderLightboxTarget) -> Unit,
 ): ReaderArticleCallbacks =
@@ -353,6 +359,9 @@ private fun buildReaderArticleCallbacks(
             onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = true))
         },
         onToggleOfflineAudio = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
+        isInAudioUpNext = isInAudioUpNext,
+        onPlayNextAudio = { onAction(MainAction.AddToQueue(entry.id, playNext = true)) },
+        onToggleAudioUpNext = { onAction(MainAction.ToggleQueueMembership(entry.id)) },
         onShare = { onShareEntry(entry) },
         onEditDetails = { onAction(MainAction.OpenEditEntrySheet(entry.id)) },
         onOpenExternalUrl = onOpenExternalUrl,
@@ -660,9 +669,12 @@ private fun ReaderAudioBarSlot(
         entry = entry,
         playerState = playerState,
         isDownloadingOffline = isDownloadingOffline,
+        isInAudioUpNext = callbacks.isInAudioUpNext,
         onTogglePlay = callbacks.onToggleAudio,
         onOpenPlayer = callbacks.onOpenAudioPlayer,
         onToggleOffline = callbacks.onToggleOfflineAudio,
+        onPlayNext = callbacks.onPlayNextAudio,
+        onToggleAudioUpNext = callbacks.onToggleAudioUpNext,
         modifier = modifier,
     )
 }

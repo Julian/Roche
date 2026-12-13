@@ -178,6 +178,7 @@ fun MainScreen(
         }
     val currentState by rememberUpdatedState(state)
     val currentActiveAudioEntryId by rememberUpdatedState(activeAudioEntryId)
+    val currentIsAudioPlaying by rememberUpdatedState(isAudioActuallyPlaying)
     val currentPlayerEntry by rememberUpdatedState(activePlayerEntry)
     val currentPlayerStateFlow by rememberUpdatedState(playerStateFlow)
     val currentReaderEntry by rememberUpdatedState(activeReaderEntry)
@@ -314,6 +315,7 @@ fun MainScreen(
                                     tab = tabKey.tab,
                                     state = currentState,
                                     activeAudioEntryId = currentActiveAudioEntryId,
+                                    isAudioPlaying = currentIsAudioPlaying,
                                     scrollStates = scrollStates,
                                     onAction = currentOnAction,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
@@ -1022,6 +1024,7 @@ private fun MainReaderDestination(
             isHydrating = state.isReaderHydrating,
             contentResetSeq = state.readerContentResetSeq,
             isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
+            isInAudioUpNext = state.isEntryInAudioUpNext(targetEntry.id),
             catalogReleaseYear = targetEntry.releaseYear,
             playerStateFlow = playerStateFlow,
             isSmartTubeConnected = isSmartTubeConnected,
@@ -1088,13 +1091,8 @@ private fun MainPlayerDestination(
             state.resolveActivePlayerFeed(playerState.currentEntryId)
                 ?: targetEntry.feedId?.let { fid -> state.feeds.firstOrNull { it.id == fid } }
         val upNextAudioEntries =
-            remember(state.settings.queueItemIds, state.entryById, targetEntry.id) {
-                state.settings.queueItemIds
-                    .asSequence()
-                    .filter { it != targetEntry.id }
-                    .mapNotNull { state.entryById[it] }
-                    .filter { !it.isArchived && !it.isFinished && it.isPlayableAudio }
-                    .toList()
+            remember(state.queueEntries, targetEntry.id) {
+                state.queueEntries.filter { it.id != targetEntry.id }
             }
         FullscreenPodcastPlayer(
             entry = targetEntry,
@@ -1118,6 +1116,7 @@ internal fun MainTabDestinationContent(
     tab: AppTab,
     state: MainUiState,
     activeAudioEntryId: String?,
+    isAudioPlaying: Boolean = false,
     scrollStates: MainScrollStateHolder,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -1153,6 +1152,7 @@ internal fun MainTabDestinationContent(
                 onAction = onAction,
                 listState = scrollStates.lazyListState("queue"),
                 activeAudioEntryId = activeAudioEntryId,
+                isAudioPlaying = isAudioPlaying,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
         AppTab.STARRED ->

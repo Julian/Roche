@@ -4251,3 +4251,374 @@ async fn test_api_patch_item_progress_source_video_auto_finish_rules() {
     assert!((yt_after.read_progress - 1.0).abs() < 1e-6);
     assert!(!yt_after.is_finished, "plain Video must stay explicit-finish even on video progress");
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_audio_queue_crud_order_validation_and_durations() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    // 1. Initially empty
+    let get0 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/audio-queue")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get0.status(), StatusCode::OK);
+    let json0: serde_json::Value =
+        serde_json::from_slice(&to_bytes(get0.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(json0["total_count"], 0);
+    assert_eq!(json0["total_duration_secs"], 0);
+    assert_eq!(json0["remaining_duration_secs"], 0);
+    assert_eq!(json0["items"].as_array().unwrap().len(), 0);
+
+    // Seed 3 podcast episodes (2 audio + 1 video podcast) + 1 plain article
+    let feed_url = Url::parse("https://apipod.example.com/feed.xml").unwrap();
+    let feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Podcast, &feed_url, Some("API Pod"), None)
+        .await
+        .unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>API Pod</title>
+        <item>
+            <title>API Ep 1</title>
+            <guid>api-ep-1</guid>
+            <link>https://apipod.example.com/ep/1</link>
+            <enclosure url="https://cdn.apipod.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            <itunes:duration>10:00</itunes:duration>
+        </item>
+        <item>
+            <title>API Ep 2</title>
+            <guid>api-ep-2</guid>
+            <link>https://apipod.example.com/ep/2</link>
+            <enclosure url="https://cdn.apipod.example.com/ep2.mp3" length="2000" type="audio/mpeg"/>
+            <itunes:duration>20:00</itunes:duration>
+        </item>
+        <item>
+            <title>API Ep 3 Video</title>
+            <guid>api-ep-3</guid>
+            <link>https://apipod.example.com/ep/3</link>
+            <enclosure url="https://cdn.apipod.example.com/ep3.mp4" length="3000" type="video/mp4"/>
+            <itunes:duration>30:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, xml)
+            .unwrap();
+    let eps: Vec<String> = db
+        .feeds()
+        .record_poll_batch(&feed.id, &batch)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let (ep1, ep2, ep3) = (&eps[0], &eps[1], &eps[2]);
+
+    // Halfway through ep1 -> 300s remaining
+    db.items()
+        .update_with_source(
+            ep1,
+            None,
+            None,
+            Some(0.5),
+            crate::db::ReadAtPatch::Unchanged,
+            Some(crate::domain::ProgressSource::Audio),
+        )
+        .await
+        .unwrap();
+
+    // 2. POST /api/v1/audio-queue/items (default placement = end, top, next)
+    let add1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/audio-queue/items")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "entry_id": ep1 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add1.status(), StatusCode::OK);
+
+    let add2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/audio-queue/items")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "entry_id": ep2, "placement": "top" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add2.status(), StatusCode::OK);
+
+    let add3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/audio-queue/items")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "entry_id": ep3,
+                        "placement": "next",
+                        "active_entry_id": ep2
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add3.status(), StatusCode::OK);
+    let json3: serde_json::Value =
+        serde_json::from_slice(&to_bytes(add3.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let ids3: Vec<&str> =
+        json3["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids3, vec![ep2.as_str(), ep3.as_str(), ep1.as_str()]);
+    assert_eq!(json3["total_count"], 3);
+    assert_eq!(json3["total_duration_secs"], 3600);
+    assert_eq!(json3["remaining_duration_secs"], 3300);
+    // Verify Item shape parity
+    assert_eq!(json3["items"][0]["feed_title"], "API Pod");
+    assert_eq!(json3["items"][0]["audio_url"], "https://cdn.apipod.example.com/ep2.mp3");
+    assert_eq!(json3["items"][1]["video_url"], "https://cdn.apipod.example.com/ep3.mp4");
+
+    // 3. Unplayable article -> 400; unknown entry -> 404
+    let art_url = Url::parse("https://blog.example.com/plain").unwrap();
+    let art = db.items().save_manual_with_tags(&art_url, "Plain", &[]).await.unwrap().0;
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/audio-queue/items")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "entry_id": art.id }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/audio-queue/items")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "entry_id": "missing-id" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+    // 4. PUT /api/v1/audio-queue/order
+    let reorder_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/audio-queue/order")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "entry_ids": [ep1, ep3] }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reorder_resp.status(), StatusCode::OK);
+    let reorder_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(reorder_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let ids_reordered: Vec<&str> = reorder_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids_reordered, vec![ep1.as_str(), ep3.as_str(), ep2.as_str()]);
+
+    // 4b. PUT /api/v1/audio-queue/order with > MAX_AUDIO_QUEUE_REORDER_IDS -> 400 Bad Request
+    let oversized: Vec<String> =
+        (0..=crate::db::MAX_AUDIO_QUEUE_REORDER_IDS).map(|i| format!("e-{i}")).collect();
+    let oversized_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/audio-queue/order")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "entry_ids": oversized }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oversized_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 5. DELETE /api/v1/audio-queue/items/{entry_id}
+    let del_one = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/audio-queue/items/{ep3}"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_one.status(), StatusCode::OK);
+    let del_one_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(del_one.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(del_one_json["total_count"], 2);
+
+    // 6. DELETE /api/v1/audio-queue
+    let del_all = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/audio-queue")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_all.status(), StatusCode::OK);
+    let del_all_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(del_all.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(del_all_json["total_count"], 0);
+    assert_eq!(del_all_json["total_duration_secs"], 0);
+    assert_eq!(del_all_json["remaining_duration_secs"], 0);
+}
+
+#[tokio::test]
+async fn test_api_item_audio_supports_video_podcast_episode_and_blocks_ssrf() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    let feed_url = Url::parse("https://vidstream.example.com/feed.xml").unwrap();
+    let feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Podcast, &feed_url, Some("Vid Pod"), None)
+        .await
+        .unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Vid Pod</title>
+        <item>
+            <title>Video Only Ep</title>
+            <guid>vid-only-1</guid>
+            <link>https://vidstream.example.com/ep/1</link>
+            <enclosure url="https://cdn.vidstream.example.com/ep1.mp4" length="5000000" type="video/mp4"/>
+            <itunes:duration>10:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, xml)
+            .unwrap();
+    let ep_id = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap()[0].0.clone();
+
+    // 1. Public video-only podcast episode redirects 303 with Referrer-Policy: no-referrer
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{ep_id}/audio"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        ok_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some("https://cdn.vidstream.example.com/ep1.mp4")
+    );
+    assert_eq!(
+        ok_resp.headers().get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+
+    // 2. Non-public/SSRF video_url is blocked (404)
+    sqlx::query(
+        "UPDATE entry_media SET remote_url = 'http://127.0.0.1/private.mp4' WHERE entry_id = ? AND media_type = 'video'",
+    )
+    .bind(&ep_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE entries SET metadata_json = '{\"video_url\":\"http://127.0.0.1/private.mp4\"}' WHERE id = ?",
+    )
+    .bind(&ep_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let blocked_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{ep_id}/audio"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::NOT_FOUND);
+
+    // 3. Plain non-podcast Video does NOT fall back to video_url on /audio
+    let yt_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+    let yt = db.items().save_manual_with_tags(&yt_url, "YT Vid", &[]).await.unwrap().0;
+    let yt_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{}/audio", yt.id))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(yt_resp.status(), StatusCode::NOT_FOUND);
+}

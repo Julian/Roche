@@ -8151,3 +8151,199 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
         "tombstoned podcast episode with inbox-only metadata must NOT resurrect"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::similar_names)]
+async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejection() {
+    use roche_core::domain::AudioQueuePlacement;
+
+    let peer_a = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Seed 3 podcast episodes on Peer A
+    let feed_url = Url::parse("https://syncq.example.com/feed.xml").unwrap();
+    let feed = peer_a
+        .feeds()
+        .create(FeedType::Podcast, &feed_url, Some("Sync Queue Pod"), None)
+        .await
+        .unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Sync Queue Pod</title>
+        <item>
+            <title>Sync Ep 1</title>
+            <guid>sq-1</guid>
+            <link>https://syncq.example.com/ep/1</link>
+            <enclosure url="https://cdn.syncq.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+            <itunes:duration>05:00</itunes:duration>
+        </item>
+        <item>
+            <title>Sync Ep 2</title>
+            <guid>sq-2</guid>
+            <link>https://syncq.example.com/ep/2</link>
+            <enclosure url="https://cdn.syncq.example.com/ep2.mp3" length="2000" type="audio/mpeg"/>
+            <itunes:duration>10:00</itunes:duration>
+        </item>
+        <item>
+            <title>Sync Ep 3</title>
+            <guid>sq-3</guid>
+            <link>https://syncq.example.com/ep/3</link>
+            <enclosure url="https://cdn.syncq.example.com/ep3.mp3" length="3000" type="audio/mpeg"/>
+            <itunes:duration>15:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch = crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml).unwrap();
+    let eps: Vec<String> = peer_a
+        .feeds()
+        .record_poll_batch(&feed.id, &batch)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let (ep1, ep2, ep3) = (&eps[0], &eps[1], &eps[2]);
+
+    // 1. Peer A queues [ep1, ep2, ep3] and syncs to Peer B
+    for ep in [ep1, ep2, ep3] {
+        peer_a.audio_queue().add_to_audio_queue(ep, AudioQueuePlacement::End, None).await.unwrap();
+    }
+    let (delta_a1, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    // UP_NEXT_COLLECTION_ID stays excluded from manual collection_memberships_digest
+    let snap_a = peer_a.sync().list_collection_memberships_snapshot().await.unwrap();
+    assert_eq!(snap_a.collections.len(), 0);
+
+    let (delta_b1, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta_a1.entries,
+            collection_entries: delta_a1.collection_entries,
+            tombstones: delta_a1.tombstones,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_q1: Vec<String> =
+        peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(b_q1, vec![ep1.clone(), ep2.clone(), ep3.clone()]);
+
+    // 2. Peer B reorders to [ep3, ep1, ep2] and syncs back to Peer A
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    peer_b
+        .audio_queue()
+        .reorder_audio_queue(&[ep3.clone(), ep1.clone(), ep2.clone()])
+        .await
+        .unwrap();
+    let (delta_b2, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: delta_b1.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (delta_a2, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: delta_a1.sync_seq,
+            entries: delta_b2.entries,
+            collection_entries: delta_b2.collection_entries,
+            tombstones: delta_b2.tombstones,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let a_q2: Vec<String> =
+        peer_a.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(a_q2, vec![ep3.clone(), ep1.clone(), ep2.clone()]);
+
+    // 3. Peer A removes ep1 + finishes ep2 (auto-prune tombstone), syncs to Peer B -> only [ep3] remains
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    peer_a.audio_queue().remove_from_audio_queue(ep1).await.unwrap();
+    peer_a.items().finish_reader_item(ep2, None).await.unwrap();
+    let (delta_a3, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: delta_a2.sync_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let (delta_b3, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: delta_b2.sync_seq,
+            entries: delta_a3.entries,
+            collection_entries: delta_a3.collection_entries,
+            consumption_log: delta_a3.consumption_log,
+            tombstones: delta_a3.tombstones,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_q3: Vec<String> =
+        peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(b_q3, vec![ep3.clone()]);
+
+    // 4. Stale incoming add for ep1 (HLC older than tombstone) must NOT resurrect ep1
+    let stale_hlc =
+        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "stale-peer")
+            .encode();
+    peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "stale-peer".to_owned(),
+            since_seq: delta_b3.sync_seq,
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: UP_NEXT_COLLECTION_ID.to_owned(),
+                entry_id: ep1.clone(),
+                position: Some(0.5),
+                added_at: Utc::now() - chrono::Duration::seconds(60),
+                hlc: stale_hlc,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_q4: Vec<String> =
+        peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(b_q4, vec![ep3.clone()], "stale membership must not resurrect tombstoned removal");
+
+    // 5. Newer incoming add for ep1 (HLC newer than tombstone) clears tombstone and resurrects ep1 at top
+    let newer_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "peer-c").encode();
+    peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-c".to_owned(),
+            since_seq: delta_b3.sync_seq,
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: UP_NEXT_COLLECTION_ID.to_owned(),
+                entry_id: ep1.clone(),
+                position: Some(0.5),
+                added_at: Utc::now(),
+                hlc: newer_hlc,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_q5: Vec<String> =
+        peer_b.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(b_q5, vec![ep1.clone(), ep3.clone()]);
+}

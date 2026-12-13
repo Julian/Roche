@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LOGGABLE_KINDS,
+  computeRemainingSeconds,
   contentTypeBadge,
   entryKindLabel,
   entryKindListTitle,
@@ -12,6 +13,7 @@ import {
   formatMonthDay,
   formatMonthYear,
   formatRelativeAge,
+  formatRemainingListeningTime,
   formatShortDate,
   formatTrackDuration,
   isDynamicCollection,
@@ -45,6 +47,17 @@ describe('format utilities', () => {
     expect(formatTrackDuration(65_000)).toBe('1:05');
     expect(formatTrackDuration(240_000)).toBe('4:00');
     expect(formatTrackDuration(null)).toBe('');
+
+    expect(computeRemainingSeconds(1800, 0.5)).toBe(900);
+    expect(computeRemainingSeconds(1800, 0.99)).toBe(0);
+    expect(computeRemainingSeconds(1800, 0.2, true)).toBe(0);
+    expect(computeRemainingSeconds(null, 0.5)).toBe(0);
+
+    expect(formatRemainingListeningTime(5040)).toBe('1h 24m left');
+    expect(formatRemainingListeningTime(2520)).toBe('42m left');
+    expect(formatRemainingListeningTime(35)).toBe('< 1m left');
+    expect(formatRemainingListeningTime(0)).toBeNull();
+    expect(formatRemainingListeningTime(null)).toBeNull();
   });
 
   it('normalizes bare host URLs and preserves YouTube handles and channel IDs', () => {

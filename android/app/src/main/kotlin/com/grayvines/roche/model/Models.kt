@@ -290,7 +290,10 @@ data class InboxEntry(
     val feedThumbnailUrl: String? = null,
 ) {
     val isPlayableAudio: Boolean
-        get() = contentType == ContentType.AUDIO || !audioUrl.isNullOrBlank()
+        get() =
+            contentType == ContentType.AUDIO ||
+                !audioUrl.isNullOrBlank() ||
+                entryKind == EntryKind.PODCAST_EPISODE && !videoUrl.isNullOrBlank()
 
     val isVideo: Boolean
         get() = contentType == ContentType.VIDEO || entryKind == EntryKind.VIDEO

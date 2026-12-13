@@ -1,3 +1,4 @@
+mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
@@ -58,6 +59,7 @@ pub use self::boards::BoardReaderFallbackReason;
 pub use self::catalog::RankSessionSelection;
 
 use self::{
+    audio_queue::AudioQueueService,
     auth::{
         AuthService, MAX_CACHED_TAILSCALE_WEB_SESSIONS, MAX_TRACKED_WEB_SESSION_TOUCHES,
         PairingRateLimiter, WEB_SESSION_TOUCH_INTERVAL,
@@ -383,6 +385,11 @@ impl RocheService {
             "canonical_url": canonical_url,
             "urls": urls,
         })
+    }
+
+    #[must_use]
+    pub const fn audio_queue(&self) -> AudioQueueService<'_> {
+        AudioQueueService { service: self }
     }
 
     #[must_use]

@@ -1243,6 +1243,9 @@ private suspend fun RocheDao.syncStatusSideEffectsInTx(
     nodeId: String,
 ) {
     val isNonFeed = previousInboxState.equals("none", ignoreCase = true)
+    if (isArchived) {
+        pruneAudioUpNextMembershipInTx(itemId, nowIso, nodeId)
+    }
     if (isNonFeed && (isArchived || restoreToWantToRead)) {
         syncNonFeedWantArchive(itemId, isArchived, nowIso, hlc, nodeId)
     } else if (
@@ -1252,6 +1255,23 @@ private suspend fun RocheDao.syncStatusSideEffectsInTx(
     ) {
         clearBoardDismissalsInTx(itemId, nowIso, nodeId)
     }
+}
+
+private suspend fun RocheDao.pruneAudioUpNextMembershipInTx(
+    itemId: String,
+    nowIso: String,
+    nodeId: String,
+) {
+    if (getCollectionEntry(UP_NEXT_COLLECTION_ID, itemId) == null) return
+    val isSyncable = getEntryById(itemId)?.url?.let(::isSyncableItemUrl) != false
+    val pruneHlc = PersistedHlcClock.tickInTx(this, nodeId)
+    deleteMemberWithTombstoneInTx(
+        collectionId = UP_NEXT_COLLECTION_ID,
+        entryId = itemId,
+        nowIso = nowIso,
+        hlc = pruneHlc,
+        recordTombstone = isSyncable,
+    )
 }
 
 private suspend fun RocheDao.syncNonFeedWantArchive(

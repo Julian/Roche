@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.migrateAudioQueueToUpNext
 import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.AppTab
@@ -185,7 +186,7 @@ class MainViewModel(
     private val queueFeature =
         QueueFeatureModel(
             inbox = repository.inbox,
-            settingsRepository = settingsRepository,
+            audioQueue = repository.audioQueue,
             playerController = playerController,
             playbackOrchestrator = playbackOrchestrator,
             latestEntries = ::latestEntries,
@@ -300,6 +301,14 @@ class MainViewModel(
         )
         viewModelScope.launch {
             migrateLegacyNonAudioQueue(
+                repository = repository,
+                settingsRepository = settingsRepository,
+                snapshotFlow = sharedSnapshotFlow,
+                onQueueMigrated = {
+                    playbackOrchestrator.syncActivePlayerQueueState(playerController)
+                },
+            )
+            migrateAudioQueueToUpNext(
                 repository = repository,
                 settingsRepository = settingsRepository,
                 snapshotFlow = sharedSnapshotFlow,
@@ -589,11 +598,12 @@ class MainViewModel(
 
     internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
         if (removedIds.isEmpty()) return
-        val currentQueue =
-            (settingsRepository.latestSettings ?: settingsRepository.settings.first()).queueItemIds
+        val currentQueue = repository.audioQueue.getQueueEntryIds()
         if (currentQueue.any { it in removedIds }) {
-            settingsRepository.update { current ->
-                current.copy(queueItemIds = current.queueItemIds.filterNot { it in removedIds })
+            for (removedId in removedIds) {
+                if (removedId in currentQueue) {
+                    repository.audioQueue.remove(removedId)
+                }
             }
             playbackOrchestrator.syncActivePlayerQueueState(playerController)
         }

@@ -670,10 +670,7 @@ class MainScreenTest {
                             activeTab = AppTab.QUEUE,
                             allEntries = listOf(audioEntry, articleEntry),
                             visibleEntries = listOf(audioEntry, articleEntry),
-                            settings =
-                                com.grayvines.roche.data.settings.Settings(
-                                    queueItemIds = listOf(audioEntry.id, articleEntry.id)
-                                ),
+                            audioQueueEntryIds = listOf(audioEntry.id, articleEntry.id),
                             isPlayerFullscreenOpen = true,
                         ),
                     playerStateFlow =

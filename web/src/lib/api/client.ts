@@ -169,6 +169,9 @@ export const api = {
   patch<T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
     return performRequest<T>(path, { ...opts, method: 'PATCH', body });
   },
+  put<T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
+    return performRequest<T>(path, { ...opts, method: 'PUT', body });
+  },
   delete<T = void>(path: string, opts?: Omit<RequestOptions, 'method'>): Promise<T> {
     return performRequest<T>(path, { ...opts, method: 'DELETE' });
   },

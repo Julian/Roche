@@ -312,9 +312,9 @@ class MediaAndPlaybackCleanupTest {
             env.repository.setFeedPlaybackSpeed("pod-feed-1", null)
             env.repository.updateReadProgress("ep-1", progress = 0.5, syncRemote = false)
             dao.upsertItem(audioTestItem("ep-2", feedId = null))
-            env.settings.update {
-                it.copy(defaultPlaybackSpeed = 1.25f, queueItemIds = listOf("ep-1", "ep-2"))
-            }
+            env.repository.audioQueue.enqueue("ep-1")
+            env.repository.audioQueue.enqueue("ep-2")
+            env.settings.update { it.copy(defaultPlaybackSpeed = 1.25f) }
 
             val backend = CountingAudioBackend()
             val controller = PodcastPlayerController(scope = backgroundScope, backend = backend)

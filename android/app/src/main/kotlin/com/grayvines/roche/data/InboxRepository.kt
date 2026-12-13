@@ -384,11 +384,14 @@ internal constructor(
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
         resolveCachedAudioFile(cacheDir = cacheDir, itemId = entry.id)?.absolutePath
             ?: entry.audioUrl?.takeIf { it.isNotBlank() }
+            ?: entry.videoUrl?.takeIf { entry.isPodcastEpisode && it.isNotBlank() }
             ?: entry.url
 
     internal fun resolveRemoteAudioUrl(entry: InboxEntry): String? =
         CastAudioSourceResolver.resolvePublicAudioUrl(
-            remoteAudioUrl = entry.audioUrl,
+            remoteAudioUrl =
+                entry.audioUrl?.takeIf { it.isNotBlank() }
+                    ?: entry.videoUrl?.takeIf { entry.isPodcastEpisode && it.isNotBlank() },
             fallbackSource = entry.url,
         )
 

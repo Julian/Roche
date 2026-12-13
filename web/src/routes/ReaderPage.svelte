@@ -10,11 +10,13 @@
     PodcastChapter,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
     formatClockDuration,
     formatDuration,
@@ -71,6 +73,7 @@
   let newTagName = $state('');
   let tagBusy = $state(false);
   let triageBusy = $state(false);
+  let audioQueueBusy = $state(false);
   let fetchingFull = $state(false);
   let feedPrefBusy = $state(false);
   let loadController: AbortController | null = null;
@@ -258,13 +261,18 @@
   let videoPoster = $derived(
     safeHttpHref(data?.detail.thumbnail_url ?? data?.feed?.thumbnail_url ?? null),
   );
+  let isPlayableAudio = $derived(isPlayableAudioItem(data?.detail, data?.audio_media_id));
+  let inAudioQueue = $derived(data ? audioQueue.has(data.detail.id) : false);
   let hasAudio = $derived(
     Boolean(
       data &&
-        (data.detail.audio_url ||
-          data.audio_media_id ||
-          data.detail.content_type === 'audio' ||
-          (data.detail.entry_kind === 'podcast_episode' && !videoSrc)),
+        isPlayableAudio &&
+        !(
+          videoSrc &&
+          !data.detail.audio_url &&
+          !data.audio_media_id &&
+          data.detail.content_type === 'video'
+        ),
     ),
   );
   let itemHref = $derived(safeHttpHref(data?.detail.url));
@@ -739,6 +747,7 @@
           `/api/v1/items/${encodeURIComponent(data.detail.id)}/unfinish`,
           { requeue: true },
         );
+        void audioQueue.load(true);
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
         suppressAutoFinish = true;
@@ -749,6 +758,7 @@
           `/api/v1/items/${encodeURIComponent(data.detail.id)}/finish`,
           {},
         );
+        audioQueue.pruneLocal(data.detail.id);
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
         data = {
@@ -796,10 +806,12 @@
         const snapId = data.detail.id;
         const snapReturnTo = returnTo;
         await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/dismiss`);
+        audioQueue.pruneLocal(snapId);
         router.navigate(snapReturnTo);
         toast.show('Dismissed', {
           onUndo: async () => {
             await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/mark-new`);
+            void audioQueue.load(true);
             router.navigate(
               `/reader/${encodeURIComponent(snapId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
             );
@@ -846,6 +858,30 @@
       toast.show(err instanceof ApiError ? err.message : 'Unable to remove tag.', { isError: true });
     } finally {
       tagBusy = false;
+    }
+  }
+
+  async function handlePlayNextInQueue(): Promise<void> {
+    if (!data || audioQueueBusy) return;
+    audioQueueBusy = true;
+    try {
+      await audioQueue.add(data.detail.id, 'next', player.track?.itemId ?? null);
+    } finally {
+      audioQueueBusy = false;
+    }
+  }
+
+  async function handleToggleAudioQueue(): Promise<void> {
+    if (!data || audioQueueBusy) return;
+    audioQueueBusy = true;
+    try {
+      if (inAudioQueue) {
+        await audioQueue.remove(data.detail.id);
+      } else {
+        await audioQueue.add(data.detail.id, 'end', player.track?.itemId ?? null);
+      }
+    } finally {
+      audioQueueBusy = false;
     }
   }
 
@@ -1087,8 +1123,37 @@
                   });
                 }}
               >
-                {isPlayingAudio ? '❚❚ Pause' : '▶ Listen'}
+                <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
+                {isPlayingAudio ? 'Pause' : 'Listen'}
               </button>
+            {/if}
+            {#if isPlayableAudio}
+              {#if !isFinished && !isDismissed}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost"
+                  title="Play next in Up Next"
+                  aria-label="Play episode next"
+                  disabled={audioQueueBusy}
+                  onclick={() => void handlePlayNextInQueue()}
+                >
+                  Play Next
+                </button>
+              {/if}
+              {#if (!isFinished && !isDismissed) || inAudioQueue}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost"
+                  class:is-in-queue={inAudioQueue}
+                  title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
+                  aria-label={inAudioQueue ? 'Remove episode from Up Next' : 'Add episode to Up Next'}
+                  aria-pressed={inAudioQueue}
+                  disabled={audioQueueBusy}
+                  onclick={() => void handleToggleAudioQueue()}
+                >
+                  {inAudioQueue ? '✓ Up Next' : '+ Up Next'}
+                </button>
+              {/if}
             {/if}
             {#if canFetchFullArticle}
               <button
@@ -1740,6 +1805,12 @@
     align-items: center;
     gap: 0.45rem;
     flex-wrap: wrap;
+  }
+
+  @media (pointer: coarse) {
+    .reader-quick-tools .btn {
+      min-height: 44px;
+    }
   }
 
   .reader-pdf-toolbar {

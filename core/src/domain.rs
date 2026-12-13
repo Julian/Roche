@@ -28,6 +28,34 @@ pub enum ProgressSource {
     Video,
 }
 
+/// Target insertion placement when adding an entry to the synced ordered audio queue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioQueuePlacement {
+    Top,
+    Next,
+    #[default]
+    End,
+}
+
+/// Computes remaining playback duration in seconds for a positive duration and progress fraction.
+///
+/// Returns `0` when duration is missing/non-positive or when progress has reached
+/// [`READER_AUTO_READ_THRESHOLD`] (`0.98`).
+#[must_use]
+pub fn compute_remaining_duration_secs(duration_secs: Option<i64>, progress: f64) -> i64 {
+    let Some(dur) = duration_secs.filter(|&d| d > 0) else {
+        return 0;
+    };
+    let clamped = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+    if clamped >= READER_AUTO_READ_THRESHOLD {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let rem = ((dur as f64) * (1.0 - clamped)).round() as i64;
+    rem.clamp(0, dur)
+}
+
 /// Canonical focused-placement ranking round budget shared across Web and Android.
 pub const MAX_FOCUSED_ROUNDS: usize = 5;
 

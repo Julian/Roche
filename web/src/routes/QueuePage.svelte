@@ -3,6 +3,7 @@
   import { api, ApiError } from '../lib/api/client';
   import type { EntryKind, ItemDetail, QueuesPayload, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -31,6 +32,7 @@
     deduplicateFinishedWantRow,
     pruneQueuePayload,
   } from '../lib/utils/queueState';
+  import AudioQueueList from '../components/AudioQueueList.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
@@ -183,9 +185,29 @@
     return ids.size;
   });
 
-  let hasAnyContent = $derived(
+  let wantOrInProgressIds = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const row of data?.in_progress ?? []) {
+      ids.add(row.source === 'item' ? row.item.id : row.entry.id);
+    }
+    for (const qview of data?.queues ?? []) {
+      for (const row of qview.rows) {
+        ids.add(row.entry.id);
+      }
+    }
+    return ids;
+  });
+
+  let extraAudioQueueCount = $derived(
+    audioQueue.items.filter((item) => !wantOrInProgressIds.has(item.id)).length,
+  );
+
+  let totalQueueBadgeCount = $derived((data?.total_items ?? 0) + extraAudioQueueCount);
+
+  let hasWantContent = $derived(
     Boolean(data && (data.in_progress.length > 0 || data.queues.length > 0)),
   );
+  let hasAnyContent = $derived(audioQueue.count > 0 || hasWantContent);
 
   $effect(() => {
     const q = router.route.query;
@@ -287,7 +309,9 @@
   onMount(() => {
     router.setTitle('Queue');
     void loadQueues(sort);
+    void audioQueue.load(true);
     const unsub = refresh.onRefreshComplete(() => {
+      void audioQueue.load(true);
       if (Object.keys(finishedRows).length === 0) {
         void loadQueues(sort, true);
       }
@@ -355,6 +379,7 @@
         `/api/v1/catalog/want/${encodeURIComponent(queueSlug)}/complete/${encodeURIComponent(entryId)}`,
         { rank_after: true },
       );
+      audioQueue.pruneLocal(entryId);
       toast.show(`Finished '${title}' & logged to Diary`);
       if (res.rank_slug) {
         const focusId = res.logged?.entry?.id || entryId;
@@ -485,26 +510,34 @@
     <div class="list-detail-head">
       <div class="list-detail-title-group">
         <h2>Queue</h2>
-        {#if data}
+        {#if data || audioQueue.count > 0}
           <span class="list-count-badge">
-            {#if hasActiveFilters}
-              {matchingUniqueCount} of {data.total_items}
+            {#if hasActiveFilters && data}
+              {matchingUniqueCount} of {totalQueueBadgeCount}
             {:else}
-              {data.total_items}
+              {totalQueueBadgeCount}
             {/if}
           </span>
         {/if}
       </div>
     </div>
 
+    {#if audioQueue.count > 0 || Boolean(audioQueue.error)}
+      <section class="queue-section" aria-label="Audio Up Next">
+        <AudioQueueList showHeader heading="Audio Up Next" />
+      </section>
+    {/if}
+
     {#if errorMsg}
       <div class="notice notice-error" role="alert">{errorMsg}</div>
-    {:else if loading && !data}
+    {:else if loading && !data && audioQueue.count === 0 && !audioQueue.error}
       <p class="empty">Loading queue…</p>
-    {:else if data && !hasAnyContent}
-      <p class="empty">All queues are empty. Save a URL or add a book, movie, or album on the right.</p>
-    {:else if data}
-      {#if hasAnyContent}
+    {:else if data && !hasAnyContent && !audioQueue.error}
+      <p class="empty">
+        All queues are empty. Save a URL, add a book, movie, or album on the right, or use Play Next / + Up Next on any podcast episode.
+      </p>
+    {:else if data && hasWantContent}
+      {#if hasWantContent}
         <div class="queue-controls">
           <div class="queue-controls-bar">
             <div class="queue-filter-search">

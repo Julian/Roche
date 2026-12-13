@@ -5,6 +5,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
+mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
@@ -23,6 +24,13 @@ mod tv_devices;
 pub(crate) mod tx;
 mod types;
 
+pub use audio_queue::{
+    AudioQueueError, AudioQueueRepo, AudioQueueResponse, AudioQueueResult,
+    MAX_AUDIO_QUEUE_REORDER_IDS,
+};
+pub(crate) use audio_queue::{
+    prune_entry_from_audio_queue_if_older_in_tx, remove_entry_from_audio_queue_in_tx,
+};
 pub use auth::{AuthRepo, DeviceToken};
 pub use boards::{
     Board, BoardItem, BoardItemState, BoardItemView, BoardItemsSlice, BoardPollBatch,
@@ -256,6 +264,11 @@ impl Db {
     #[must_use]
     pub const fn media(&self) -> MediaRepo<'_> {
         MediaRepo::new(&self.pool, &self.write_lock)
+    }
+
+    #[must_use]
+    pub const fn audio_queue(&self) -> AudioQueueRepo<'_> {
+        AudioQueueRepo::new(&self.pool, &self.write_lock)
     }
 
     #[must_use]

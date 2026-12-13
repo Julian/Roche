@@ -76,6 +76,7 @@ import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.ensureStarredSpecExists
+import com.grayvines.roche.data.local.ensureUpNextSpecExists
 import com.grayvines.roche.data.local.entryHasCatalogHistory
 import com.grayvines.roche.data.local.entryKindForFeedTypeWire
 import com.grayvines.roche.data.local.followMergedIdInDao
@@ -149,6 +150,7 @@ internal suspend fun reconcilePeerSyncResponse(
 
     return writeLock.withWriteTx(dao) {
         dao.ensureStarredSpecExists()
+        dao.ensureUpNextSpecExists()
         PersistedHlcClock.witnessInTx(
             dao = dao,
             nodeId = effectiveLocalPeerId,

@@ -1,0 +1,936 @@
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use roche_core::domain::{AudioQueuePlacement, compute_remaining_duration_secs};
+use serde::{Deserialize, Serialize};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+use thiserror::Error;
+
+use super::{
+    ActivityAction, ActivityEntityType, CatalogRepo, Item, ItemStatus, SyncRepo,
+    UP_NEXT_COLLECTION_ID, WriteLock, WriteTx,
+    entries_core::IS_IN_ANY_WANT_QUEUE_SQL_I,
+    items::{ItemContentProjection, push_item_select_projection},
+    sync::collection_entry_natural_key,
+};
+use crate::util::clock::now_utc;
+
+/// Summary payload returned by all `/api/v1/audio-queue*` endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioQueueResponse {
+    pub items: Vec<Item>,
+    pub total_count: usize,
+    pub total_duration_secs: i64,
+    pub remaining_duration_secs: i64,
+}
+
+impl AudioQueueResponse {
+    #[must_use]
+    pub fn from_items(items: Vec<Item>) -> Self {
+        let mut total_duration_secs = 0_i64;
+        let mut remaining_duration_secs = 0_i64;
+        for item in &items {
+            if let Some(dur) = item.duration.filter(|&d| d > 0) {
+                total_duration_secs = total_duration_secs.saturating_add(dur);
+                remaining_duration_secs = remaining_duration_secs
+                    .saturating_add(compute_remaining_duration_secs(Some(dur), item.read_progress));
+            }
+        }
+        let total_count = items.len();
+        Self { items, total_count, total_duration_secs, remaining_duration_secs }
+    }
+}
+
+/// Maximum number of entry IDs accepted in a single audio queue reorder request.
+pub const MAX_AUDIO_QUEUE_REORDER_IDS: usize = 2_000;
+
+#[derive(Debug, Error)]
+pub enum AudioQueueError {
+    #[error("Entry not found: {0}")]
+    NotFound(String),
+    #[error("{0}")]
+    NotPlayable(String),
+    #[error("{0}")]
+    ArchivedOrFinished(String),
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+pub type AudioQueueResult<T> = std::result::Result<T, AudioQueueError>;
+
+/// Removes `entry_id` from [`UP_NEXT_COLLECTION_ID`] inside `tx` and records a `collection_entry`
+/// tombstone + delete activity event when a row was actually removed so peer sync propagates the
+/// removal to Android and other peers.
+pub async fn remove_entry_from_audio_queue_in_tx(
+    tx: &mut WriteTx<'_>,
+    entry_id: &str,
+    now: DateTime<Utc>,
+) -> std::result::Result<bool, sqlx::Error> {
+    let trimmed = entry_id.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let res =
+        sqlx::query("DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?")
+            .bind(UP_NEXT_COLLECTION_ID)
+            .bind(trimmed)
+            .execute(tx.conn())
+            .await?;
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, trimmed);
+    SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now).await?;
+    SyncRepo::record_activity(
+        tx.conn(),
+        ActivityEntityType::CollectionEntry,
+        &nat_key,
+        ActivityAction::Delete,
+        now,
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Removes `entry_id` from [`UP_NEXT_COLLECTION_ID`] inside a sync transaction ONLY when the
+/// queued row's HLC is older than or equal to `synced_hlc`, without writing a fresh tombstone.
+///
+/// This preserves genuinely newer re-enqueues while pruning stale queue memberships when a synced
+/// `'consumed'` diary log arrives.
+pub async fn prune_entry_from_audio_queue_if_older_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+    synced_hlc: &str,
+) -> std::result::Result<bool, sqlx::Error> {
+    let trimmed = entry_id.trim();
+    if trimmed.is_empty() || synced_hlc.trim().is_empty() {
+        return Ok(false);
+    }
+    let res = sqlx::query(
+        "DELETE FROM collection_entries
+         WHERE collection_id = ? AND entry_id = ? AND hlc <= ?",
+    )
+    .bind(UP_NEXT_COLLECTION_ID)
+    .bind(trimmed)
+    .bind(synced_hlc)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AudioQueueRepo<'a> {
+    pool: &'a SqlitePool,
+    write_lock: &'a WriteLock,
+}
+
+impl<'a> AudioQueueRepo<'a> {
+    #[must_use]
+    pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
+        Self { pool, write_lock }
+    }
+
+    async fn list_audio_queue_in_conn(
+        conn: &mut SqliteConnection,
+    ) -> std::result::Result<Vec<Item>, sqlx::Error> {
+        let mut qb = QueryBuilder::<Sqlite>::new("");
+        push_item_select_projection(
+            &mut qb,
+            ItemContentProjection::MetadataOnly,
+            "FROM collection_entries ce_q JOIN entries i ON i.id = ce_q.entry_id",
+        );
+        qb.push(" WHERE ce_q.collection_id = ")
+            .push_bind(UP_NEXT_COLLECTION_ID)
+            .push(
+                " AND i.merged_into_id IS NULL
+                  AND COALESCE(es.inbox_state, 'none') != 'dismissed'
+                  AND NOT (
+                      COALESCE(es.inbox_state, 'none') = 'none'
+                      AND es.read_at IS NOT NULL
+                      AND NOT ",
+            )
+            .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+            .push(
+                ")
+                  AND NOT EXISTS (
+                      SELECT 1 FROM consumption_log cl_q_fin
+                      WHERE cl_q_fin.entry_id = i.id AND cl_q_fin.status = 'consumed'
+                  )
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM entry_media m_qa
+                          WHERE m_qa.entry_id = i.id
+                            AND m_qa.media_type = 'audio'
+                            AND m_qa.remote_url IS NOT NULL
+                            AND TRIM(m_qa.remote_url) != ''
+                      )
+                      OR (
+                          i.kind = 'podcast_episode'
+                          AND (
+                              EXISTS (
+                                  SELECT 1 FROM entry_media m_qv
+                                  WHERE m_qv.entry_id = i.id
+                                    AND m_qv.media_type = 'video'
+                                    AND m_qv.id LIKE 'enclosure:%'
+                                    AND m_qv.remote_url IS NOT NULL
+                                    AND TRIM(m_qv.remote_url) != ''
+                              )
+                              OR TRIM(COALESCE(json_extract(i.metadata_json, '$.video_url'), '')) != ''
+                          )
+                      )
+                  )
+                ORDER BY COALESCE(ce_q.position, 1e12) ASC, ce_q.added_at ASC, ce_q.entry_id ASC",
+            );
+        qb.build_query_as::<Item>().fetch_all(&mut *conn).await
+    }
+
+    async fn load_item_by_id_in_conn(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> std::result::Result<Option<Item>, sqlx::Error> {
+        let mut qb = QueryBuilder::<Sqlite>::new("");
+        push_item_select_projection(&mut qb, ItemContentProjection::MetadataOnly, "FROM entries i");
+        qb.push(" WHERE i.id = ").push_bind(entry_id).push(" AND i.merged_into_id IS NULL");
+        qb.build_query_as::<Item>().fetch_optional(&mut *conn).await
+    }
+
+    async fn load_queue_rows_in_conn(
+        conn: &mut SqliteConnection,
+    ) -> std::result::Result<Vec<(String, Option<f64>)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT entry_id, position
+             FROM collection_entries
+             WHERE collection_id = ?
+             ORDER BY COALESCE(position, 1e12) ASC, added_at ASC, entry_id ASC",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .fetch_all(&mut *conn)
+        .await
+    }
+
+    async fn rewrite_queue_positions_in_tx(
+        tx: &mut WriteTx<'_>,
+        ordered_ids: &[String],
+        existing_pos: &HashMap<String, Option<f64>>,
+        inserted_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        for (idx, eid) in ordered_ids.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let new_pos = (idx + 1) as f64;
+            if inserted_id == Some(eid.as_str()) {
+                let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, eid);
+                SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key)
+                    .await?;
+                let ce_hlc = tx.next_hlc().await?;
+                sqlx::query(
+                    "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(collection_id, entry_id) DO UPDATE SET
+                         position = excluded.position,
+                         hlc = excluded.hlc",
+                )
+                .bind(UP_NEXT_COLLECTION_ID)
+                .bind(eid)
+                .bind(new_pos)
+                .bind(now)
+                .bind(&ce_hlc)
+                .execute(tx.conn())
+                .await?;
+                SyncRepo::record_activity(
+                    tx.conn(),
+                    ActivityEntityType::CollectionEntry,
+                    &nat_key,
+                    ActivityAction::Create,
+                    now,
+                )
+                .await?;
+            } else {
+                let needs_update = existing_pos
+                    .get(eid)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|old_pos| (old_pos - new_pos).abs() > f64::EPSILON);
+                if needs_update {
+                    let ce_hlc = tx.next_hlc().await?;
+                    sqlx::query(
+                        "UPDATE collection_entries
+                         SET position = ?, hlc = ?
+                         WHERE collection_id = ? AND entry_id = ?",
+                    )
+                    .bind(new_pos)
+                    .bind(&ce_hlc)
+                    .bind(UP_NEXT_COLLECTION_ID)
+                    .bind(eid)
+                    .execute(tx.conn())
+                    .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists playable, non-archived, non-finished items currently in the synced audio queue
+    /// (`UP_NEXT_COLLECTION_ID`) in explicit queue order.
+    pub async fn list_audio_queue(&self) -> AudioQueueResult<Vec<Item>> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(Self::list_audio_queue_in_conn(&mut conn).await?)
+    }
+
+    /// Adds (or repositions) a playable entry in the synced audio queue (`UP_NEXT_COLLECTION_ID`).
+    pub async fn add_to_audio_queue(
+        &self,
+        entry_id: &str,
+        placement: AudioQueuePlacement,
+        active_entry_id: Option<&str>,
+    ) -> AudioQueueResult<Vec<Item>> {
+        let trimmed = entry_id.trim();
+        if trimmed.is_empty() {
+            return Err(AudioQueueError::NotFound(String::new()));
+        }
+
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let canon_id = CatalogRepo::follow_merged_id_in_tx(tx.conn(), trimmed)
+            .await?
+            .ok_or_else(|| AudioQueueError::NotFound(trimmed.to_owned()))?;
+
+        let item = Self::load_item_by_id_in_conn(tx.conn(), &canon_id)
+            .await?
+            .ok_or_else(|| AudioQueueError::NotFound(canon_id.clone()))?;
+
+        if item.is_finished || matches!(item.status, ItemStatus::Archived) {
+            return Err(AudioQueueError::ArchivedOrFinished(
+                "Archived or finished items cannot be added to the audio queue".to_owned(),
+            ));
+        }
+        if !item.is_audio_queue_playable() {
+            return Err(AudioQueueError::NotPlayable(
+                "Entry has no playable audio or podcast video stream".to_owned(),
+            ));
+        }
+
+        let rows = Self::load_queue_rows_in_conn(tx.conn()).await?;
+        let existing_pos: HashMap<String, Option<f64>> = rows.iter().cloned().collect();
+        let already_queued = existing_pos.contains_key(&canon_id);
+
+        let canon_active = match active_entry_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw_active) => CatalogRepo::follow_merged_id_in_tx(tx.conn(), raw_active)
+                .await?
+                .or_else(|| Some(raw_active.to_owned())),
+            None => None,
+        };
+
+        let mut ordered_ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+        let mut should_rewrite = true;
+
+        match placement {
+            AudioQueuePlacement::End => {
+                if already_queued {
+                    should_rewrite = false;
+                } else {
+                    ordered_ids.push(canon_id.clone());
+                }
+            }
+            AudioQueuePlacement::Top => {
+                ordered_ids.retain(|id| id != &canon_id);
+                ordered_ids.insert(0, canon_id.clone());
+            }
+            AudioQueuePlacement::Next => {
+                if already_queued && canon_active.as_deref() == Some(canon_id.as_str()) {
+                    should_rewrite = false;
+                } else {
+                    ordered_ids.retain(|id| id != &canon_id);
+                    let insert_idx = canon_active
+                        .as_deref()
+                        .and_then(|aid| ordered_ids.iter().position(|id| id == aid))
+                        .map_or(0, |idx| idx + 1);
+                    ordered_ids.insert(insert_idx, canon_id.clone());
+                }
+            }
+        }
+
+        if should_rewrite {
+            let inserted_id = (!already_queued).then_some(canon_id.as_str());
+            Self::rewrite_queue_positions_in_tx(
+                &mut tx,
+                &ordered_ids,
+                &existing_pos,
+                inserted_id,
+                now,
+            )
+            .await?;
+        }
+
+        let items = Self::list_audio_queue_in_conn(tx.conn()).await?;
+        tx.commit().await?;
+        Ok(items)
+    }
+
+    /// Reorders current members of the synced audio queue according to `entry_ids`.
+    ///
+    /// Unknown or non-queued IDs are ignored; any currently-queued items omitted from `entry_ids`
+    /// are preserved at the end in their existing relative order.
+    pub async fn reorder_audio_queue(&self, entry_ids: &[String]) -> AudioQueueResult<Vec<Item>> {
+        if entry_ids.len() > MAX_AUDIO_QUEUE_REORDER_IDS {
+            return Err(AudioQueueError::InvalidInput(format!(
+                "Cannot reorder more than {MAX_AUDIO_QUEUE_REORDER_IDS} audio queue entries at once"
+            )));
+        }
+
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let rows = Self::load_queue_rows_in_conn(tx.conn()).await?;
+        if rows.is_empty() {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+        let existing_pos: HashMap<String, Option<f64>> = rows.iter().cloned().collect();
+
+        let mut new_order: Vec<String> = Vec::with_capacity(rows.len());
+        let mut seen_raw: HashSet<&str> = HashSet::with_capacity(entry_ids.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(rows.len());
+
+        for raw_id in entry_ids {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() || !seen_raw.insert(trimmed) {
+                continue;
+            }
+            let resolved = if existing_pos.contains_key(trimmed) {
+                trimmed.to_owned()
+            } else if let Some(canon) =
+                CatalogRepo::follow_merged_id_in_tx(tx.conn(), trimmed).await?
+                && existing_pos.contains_key(&canon)
+            {
+                canon
+            } else {
+                continue;
+            };
+            if seen.insert(resolved.clone()) {
+                new_order.push(resolved);
+            }
+        }
+
+        for (existing_id, _) in rows {
+            if seen.insert(existing_id.clone()) {
+                new_order.push(existing_id);
+            }
+        }
+
+        Self::rewrite_queue_positions_in_tx(&mut tx, &new_order, &existing_pos, None, now).await?;
+        let items = Self::list_audio_queue_in_conn(tx.conn()).await?;
+        tx.commit().await?;
+        Ok(items)
+    }
+
+    /// Removes `entry_id` from the synced audio queue and records a `collection_entry` tombstone
+    /// so peer sync propagates the removal.
+    pub async fn remove_from_audio_queue(&self, entry_id: &str) -> AudioQueueResult<Vec<Item>> {
+        let trimmed = entry_id.trim();
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        if !trimmed.is_empty() {
+            let canon_id = CatalogRepo::follow_merged_id_in_tx(tx.conn(), trimmed)
+                .await?
+                .unwrap_or_else(|| trimmed.to_owned());
+            let _ = remove_entry_from_audio_queue_in_tx(&mut tx, &canon_id, now).await?;
+        }
+
+        let items = Self::list_audio_queue_in_conn(tx.conn()).await?;
+        tx.commit().await?;
+        Ok(items)
+    }
+
+    /// Removes all items from the synced audio queue and records a `collection_entry` tombstone
+    /// for every removed entry.
+    pub async fn clear_audio_queue(&self) -> AudioQueueResult<Vec<Item>> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let removed_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT entry_id FROM collection_entries WHERE collection_id = ?
+             ORDER BY COALESCE(position, 1e12) ASC, added_at ASC, entry_id ASC",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .fetch_all(tx.conn())
+        .await?;
+
+        if !removed_ids.is_empty() {
+            sqlx::query("DELETE FROM collection_entries WHERE collection_id = ?")
+                .bind(UP_NEXT_COLLECTION_ID)
+                .execute(tx.conn())
+                .await?;
+            for eid in removed_ids {
+                let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, &eid);
+                SyncRepo::record_tombstone(
+                    &mut tx,
+                    ActivityEntityType::CollectionEntry,
+                    &nat_key,
+                    now,
+                )
+                .await?;
+                SyncRepo::record_activity(
+                    tx.conn(),
+                    ActivityEntityType::CollectionEntry,
+                    &nat_key,
+                    ActivityAction::Delete,
+                    now,
+                )
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+mod tests {
+    use roche_core::domain::{
+        ArchiveBatchScope, AudioQueuePlacement, FeedType, ProgressSource,
+        compute_remaining_duration_secs,
+    };
+    use url::Url;
+
+    use super::*;
+    use crate::db::{Db, ReadAtPatch};
+
+    async fn seed_podcast_episodes(db: &Db) -> (String, Vec<String>) {
+        let feed_url = Url::parse("https://queuepod.example.com/feed.xml").unwrap();
+        let feed =
+            db.feeds().create(FeedType::Podcast, &feed_url, Some("Queue Pod"), None).await.unwrap();
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel>
+            <title>Queue Pod</title>
+            <item>
+                <title>Ep 1</title>
+                <guid>q-ep-1</guid>
+                <link>https://queuepod.example.com/ep/1</link>
+                <enclosure url="https://cdn.queuepod.example.com/ep1.mp3" length="1000000" type="audio/mpeg"/>
+                <itunes:duration>10:00</itunes:duration>
+            </item>
+            <item>
+                <title>Ep 2</title>
+                <guid>q-ep-2</guid>
+                <link>https://queuepod.example.com/ep/2</link>
+                <enclosure url="https://cdn.queuepod.example.com/ep2.mp3" length="2000000" type="audio/mpeg"/>
+                <itunes:duration>20:00</itunes:duration>
+            </item>
+            <item>
+                <title>Ep 3 No Duration</title>
+                <guid>q-ep-3</guid>
+                <link>https://queuepod.example.com/ep/3</link>
+                <enclosure url="https://cdn.queuepod.example.com/ep3.mp3" length="3000000" type="audio/mpeg"/>
+            </item>
+            <item>
+                <title>Ep 4 Video Podcast</title>
+                <guid>q-ep-4</guid>
+                <link>https://queuepod.example.com/ep/4</link>
+                <enclosure url="https://cdn.queuepod.example.com/ep4.mp4" length="4000000" type="video/mp4"/>
+                <itunes:duration>30:00</itunes:duration>
+            </item>
+        </channel>
+        </rss>"#;
+        let batch =
+            crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml).unwrap();
+        let ids: Vec<String> = db
+            .feeds()
+            .record_poll_batch(&feed.id, &batch)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        (feed.id, ids)
+    }
+
+    #[tokio::test]
+    async fn test_audio_queue_add_placements_validation_merged_id_and_durations() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (_feed_id, eps) = seed_podcast_episodes(&db).await;
+        let (ep1, ep2, ep3, ep4) = (&eps[0], &eps[1], &eps[2], &eps[3]);
+
+        // Set partial progress on ep1 (50% of 600s -> 300s remaining)
+        db.items()
+            .update_with_source(
+                ep1,
+                None,
+                None,
+                Some(0.5),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Audio),
+            )
+            .await
+            .unwrap();
+
+        // End placement appends; duplicate End is idempotent no-op
+        let q =
+            db.audio_queue().add_to_audio_queue(ep1, AudioQueuePlacement::End, None).await.unwrap();
+        assert_eq!(q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec![ep1.as_str()]);
+        let q =
+            db.audio_queue().add_to_audio_queue(ep2, AudioQueuePlacement::End, None).await.unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep1.as_str(), ep2.as_str()]
+        );
+        let q =
+            db.audio_queue().add_to_audio_queue(ep1, AudioQueuePlacement::End, None).await.unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep1.as_str(), ep2.as_str()]
+        );
+
+        // Top inserts at index 0
+        let q =
+            db.audio_queue().add_to_audio_queue(ep3, AudioQueuePlacement::Top, None).await.unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep3.as_str(), ep1.as_str(), ep2.as_str()]
+        );
+
+        // Next with active_entry_id inserts right after active item (ep4 is a video podcast episode!)
+        let q = db
+            .audio_queue()
+            .add_to_audio_queue(ep4, AudioQueuePlacement::Next, Some(ep1))
+            .await
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep3.as_str(), ep1.as_str(), ep4.as_str(), ep2.as_str()]
+        );
+
+        // Next with missing active_entry_id falls back to index 0
+        let q = db
+            .audio_queue()
+            .add_to_audio_queue(ep2, AudioQueuePlacement::Next, Some("not-in-queue"))
+            .await
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep2.as_str(), ep3.as_str(), ep1.as_str(), ep4.as_str()]
+        );
+
+        // Duration totals: ep2=1200 (rem 1200), ep3=None (0), ep1=600 (rem 300), ep4=1800 (rem 1800)
+        let resp = AudioQueueResponse::from_items(q);
+        assert_eq!(resp.total_count, 4);
+        assert_eq!(resp.total_duration_secs, 3600);
+        assert_eq!(resp.remaining_duration_secs, 3300);
+        assert_eq!(compute_remaining_duration_secs(Some(100), 0.333), 67);
+        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.98), 0);
+        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.99), 0);
+        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.97), 30);
+        assert_eq!(compute_remaining_duration_secs(None, 0.5), 0);
+
+        // Reject unplayable article and plain YouTube video
+        let art_url = Url::parse("https://blog.example.com/post").unwrap();
+        let art = db.items().save_manual_with_tags(&art_url, "Blog Post", &[]).await.unwrap().0;
+        assert!(matches!(
+            db.audio_queue().add_to_audio_queue(&art.id, AudioQueuePlacement::End, None).await,
+            Err(AudioQueueError::NotPlayable(_))
+        ));
+
+        let yt_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+        let yt = db.items().save_manual_with_tags(&yt_url, "YT Vid", &[]).await.unwrap().0;
+        assert!(matches!(
+            db.audio_queue().add_to_audio_queue(&yt.id, AudioQueuePlacement::End, None).await,
+            Err(AudioQueueError::NotPlayable(_))
+        ));
+
+        // Reject missing ID -> NotFound
+        assert!(matches!(
+            db.audio_queue()
+                .add_to_audio_queue("does-not-exist", AudioQueuePlacement::End, None)
+                .await,
+            Err(AudioQueueError::NotFound(_))
+        ));
+
+        // Merged ID resolves through merged_into_id
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, merged_into_id, created_at, updated_at, hlc)
+             VALUES ('merged-ep1', 'podcast_episode', 'Old Ep 1', ?, ?, ?, '0001-0000-s')",
+        )
+        .bind(ep1)
+        .bind(now_utc())
+        .bind(now_utc())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let q = db
+            .audio_queue()
+            .add_to_audio_queue("merged-ep1", AudioQueuePlacement::Top, None)
+            .await
+            .unwrap();
+        assert_eq!(q[0].id, *ep1);
+
+        // Archived/dismissed & finished episodes are rejected
+        db.items().dismiss(ep3).await.unwrap();
+        assert!(matches!(
+            db.audio_queue().add_to_audio_queue(ep3, AudioQueuePlacement::End, None).await,
+            Err(AudioQueueError::ArchivedOrFinished(_))
+        ));
+        db.items().finish_reader_item(ep4, None).await.unwrap();
+        assert!(matches!(
+            db.audio_queue().add_to_audio_queue(ep4, AudioQueuePlacement::End, None).await,
+            Err(AudioQueueError::ArchivedOrFinished(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_audio_queue_reorder_remove_clear_and_auto_prune_tombstones() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (_feed_id, eps) = seed_podcast_episodes(&db).await;
+        let (ep1, ep2, ep3, ep4) = (&eps[0], &eps[1], &eps[2], &eps[3]);
+
+        for ep in [ep1, ep2, ep3, ep4] {
+            db.audio_queue().add_to_audio_queue(ep, AudioQueuePlacement::End, None).await.unwrap();
+        }
+
+        // Partial reorder ignores unknown IDs and preserves omitted items at end
+        let reordered = db
+            .audio_queue()
+            .reorder_audio_queue(&[
+                "unknown-id".to_owned(),
+                ep3.clone(),
+                ep1.clone(),
+                ep3.clone(), // duplicate ignored
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            reordered.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep3.as_str(), ep1.as_str(), ep2.as_str(), ep4.as_str()]
+        );
+
+        // Remove writes collection_entry tombstone
+        let after_rm = db.audio_queue().remove_from_audio_queue(ep3).await.unwrap();
+        assert_eq!(
+            after_rm.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![ep1.as_str(), ep2.as_str(), ep4.as_str()]
+        );
+        let rm_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep3);
+        let rm_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&rm_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(rm_tomb.is_some(), "remove must record collection_entry tombstone");
+
+        // Re-adding ep3 clears its tombstone
+        db.audio_queue().add_to_audio_queue(ep3, AudioQueuePlacement::End, None).await.unwrap();
+        let cleared_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&rm_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(cleared_tomb.is_none(), "re-adding must clear collection_entry tombstone");
+
+        // Auto-prune on finish_reader_item removes from UP_NEXT and records tombstone
+        db.items().finish_reader_item(ep1, None).await.unwrap();
+        let fin_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep1);
+        let fin_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&fin_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(fin_tomb.is_some(), "finish must auto-prune audio queue with tombstone");
+
+        // Auto-prune on audio playback auto-finish (>= 0.98) records tombstone
+        db.items()
+            .update_with_source(
+                ep2,
+                None,
+                None,
+                Some(0.99),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Audio),
+            )
+            .await
+            .unwrap();
+        let autofin_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep2);
+        let autofin_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&autofin_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(autofin_tomb.is_some(), "auto-finish must auto-prune audio queue with tombstone");
+
+        // Auto-prune on batch dismiss records tombstone
+        db.items()
+            .archive_batch(&ArchiveBatchScope::Items { item_ids: vec![ep4.clone()], feed_id: None })
+            .await
+            .unwrap();
+        let batch_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep4);
+        let batch_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&batch_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(batch_tomb.is_some(), "batch dismiss must auto-prune audio queue with tombstone");
+
+        // Remaining item is ep3; clear removes it and writes tombstone
+        assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 1);
+        let cleared = db.audio_queue().clear_audio_queue().await.unwrap();
+        assert!(cleared.is_empty());
+        let ep3_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&rm_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            ep3_tomb.is_some(),
+            "clear must record collection_entry tombstones for all removed items"
+        );
+
+        // [B4] Reorder rejects > MAX_AUDIO_QUEUE_REORDER_IDS with InvalidInput
+        let oversized: Vec<String> =
+            (0..=MAX_AUDIO_QUEUE_REORDER_IDS).map(|i| format!("id-{i}")).collect();
+        assert!(matches!(
+            db.audio_queue().reorder_audio_queue(&oversized).await,
+            Err(AudioQueueError::InvalidInput(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_audio_queue_prune_on_diary_transition_non_history_delete_and_synced_consumed() {
+        use crate::db::{
+            ConsumptionStatus, HlcTimestamp, PeerSyncRequest, SyncConsumptionLogRecord,
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (_feed_id, eps) = seed_podcast_episodes(&db).await;
+        let (ep1, ep2, ep3, ep4) = (&eps[0], &eps[1], &eps[2], &eps[3]);
+        for ep in [ep1, ep2, ep3, ep4] {
+            db.audio_queue().add_to_audio_queue(ep, AudioQueuePlacement::End, None).await.unwrap();
+        }
+
+        // 1. Diary status transition Started -> Consumed removes from audio queue with tombstone
+        let started_log = db
+            .catalog()
+            .log_consumption(ep1, ConsumptionStatus::Started, None, None)
+            .await
+            .unwrap();
+        assert!(
+            db.audio_queue().list_audio_queue().await.unwrap().iter().any(|i| i.id == *ep1),
+            "Started log should keep episode queued"
+        );
+        db.catalog()
+            .update_consumption_log(&started_log.id, Some(ConsumptionStatus::Consumed), None, None)
+            .await
+            .unwrap();
+        let ep1_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep1);
+        let ep1_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&ep1_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(ep1_tomb.is_some(), "diary transition to Consumed must emit queue tombstone");
+
+        // 2. Non-history item delete emits collection_entry tombstone before CASCADE delete
+        assert!(db.items().delete(ep2).await.unwrap());
+        let ep2_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep2);
+        let ep2_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&ep2_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            ep2_tomb.is_some(),
+            "deleting a non-history item must emit collection_entry tombstone before cascade"
+        );
+
+        // 3. Synced consumed log with newer HLC prunes queued row (without writing a fresh tombstone)
+        let newer_hlc =
+            HlcTimestamp::from_datetime(now_utc() + chrono::Duration::seconds(60), "peer-remote")
+                .encode();
+        let older_hlc =
+            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(60), "peer-old")
+                .encode();
+        db.sync()
+            .merge_peer_state(&PeerSyncRequest {
+                peer_id: "peer-remote".to_owned(),
+                since_seq: 0,
+                consumption_log: vec![
+                    SyncConsumptionLogRecord {
+                        id: "sync-consumed-ep3".to_owned(),
+                        entry_id: ep3.clone(),
+                        ts: now_utc(),
+                        status: ConsumptionStatus::Consumed,
+                        notes: None,
+                        created_at: Some(now_utc()),
+                        hlc: newer_hlc,
+                    },
+                    SyncConsumptionLogRecord {
+                        id: "sync-consumed-ep4-stale".to_owned(),
+                        entry_id: ep4.clone(),
+                        ts: now_utc() - chrono::Duration::seconds(60),
+                        status: ConsumptionStatus::Consumed,
+                        notes: None,
+                        created_at: Some(now_utc() - chrono::Duration::seconds(60)),
+                        hlc: older_hlc,
+                    },
+                ],
+                ..PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+
+        let ep3_queued: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(ep3)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(ep3_queued.is_none(), "synced newer Consumed log must prune queued row");
+        let ep3_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep3);
+        let ep3_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&ep3_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            ep3_tomb.is_none(),
+            "synced HLC-guarded prune must not mint a new server tombstone"
+        );
+
+        let ep4_queued: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(ep4)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            ep4_queued.is_some(),
+            "older synced Consumed log must preserve newer UP_NEXT re-enqueue"
+        );
+    }
+}

@@ -343,11 +343,8 @@ class AccessibilityTest {
             feeds = feeds,
             tags = tags,
             catalog = catalog,
-            settings =
-                Settings(
-                    themeMode = themeMode,
-                    queueItemIds = listOf(podcast.id),
-                ),
+            audioQueueEntryIds = listOf(podcast.id),
+            settings = Settings(themeMode = themeMode),
         )
     }
 

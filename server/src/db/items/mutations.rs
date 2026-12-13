@@ -109,6 +109,7 @@ async fn ensure_auto_finished_in_tx(
 ) -> Result<()> {
     let _ =
         CatalogRepo::ensure_auto_consumed_with_parents_in_tx(tx, entry_id, None, ts, ts).await?;
+    let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, entry_id, ts).await?;
     Ok(())
 }
 
@@ -984,6 +985,8 @@ impl ItemRepo<'_> {
         {
             if auto_finish {
                 ensure_auto_finished_in_tx(tx, id, target_read_at.unwrap_or(now)).await?;
+            } else if target_status == ItemStatus::Archived {
+                let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, id, now).await?;
             }
             return Ok(true);
         }
@@ -1023,6 +1026,9 @@ impl ItemRepo<'_> {
 
         if auto_finish {
             ensure_auto_finished_in_tx(tx, id, target_read_at.unwrap_or(now)).await?;
+        }
+        if target_status == ItemStatus::Archived {
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, id, now).await?;
         }
 
         if status_changed {
@@ -1240,6 +1246,7 @@ impl ItemRepo<'_> {
                 readable_content_removed: keep_readable_content.is_none(),
             })
         } else {
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, item_id, now).await?;
             let res = sqlx::query("DELETE FROM entries WHERE id = ?")
                 .bind(item_id)
                 .execute(tx.conn())
