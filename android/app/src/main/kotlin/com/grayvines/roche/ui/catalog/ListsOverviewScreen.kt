@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +59,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
@@ -796,7 +796,7 @@ private fun RenameCustomListDialog(
         title = "Rename List",
         onDismissRequest = onDismiss,
         text = {
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("List title") },
@@ -865,7 +865,7 @@ private fun CreateCustomListDialog(
         title = "Create Custom List",
         onDismissRequest = onDismiss,
         text = {
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("List title") },

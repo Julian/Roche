@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +33,7 @@ import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -68,7 +68,7 @@ internal fun CollectionDrawNoteModalSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DrawNoteSheetHeader(generator = generator, isAbandon = isAbandon)
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
                 label = { Text("Diary notes (optional)") },
@@ -462,7 +462,7 @@ private fun QuickLogMetadataFields(
     onYearChange: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = title,
             onValueChange = onTitleChange,
             label = { Text("Title") },
@@ -473,14 +473,14 @@ private fun QuickLogMetadataFields(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = creators,
                 onValueChange = onCreatorsChange,
                 label = { Text(creatorFieldLabelForKind(selectedKind)) },
                 singleLine = true,
                 modifier = Modifier.weight(CREATOR_FIELD_WEIGHT).testTag("quick_log_creator_input"),
             )
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = yearText,
                 onValueChange = onYearChange,
                 label = { Text("Year") },
@@ -503,7 +503,7 @@ private fun QuickLogDiaryOptions(
     onRankToggle: (Boolean) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = notes,
             onValueChange = onNotesChange,
             label = { Text("Notes (optional)") },

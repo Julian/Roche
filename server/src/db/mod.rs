@@ -29,6 +29,7 @@ pub use audio_queue::{
     MAX_AUDIO_QUEUE_REORDER_IDS,
 };
 pub(crate) use audio_queue::{
+    MAX_AUTO_QUEUE_PER_POLL, enqueue_audio_entries_in_tx,
     prune_entry_from_audio_queue_if_older_in_tx, remove_entry_from_audio_queue_in_tx,
 };
 pub use auth::{AuthRepo, DeviceToken};

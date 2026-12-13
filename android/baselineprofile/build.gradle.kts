@@ -5,7 +5,9 @@ plugins {
 
 android {
     namespace = "com.grayvines.roche.baselineprofile"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         minSdk = 36

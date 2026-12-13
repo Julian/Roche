@@ -11,6 +11,7 @@ import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.isLocalPollNewer
 import com.grayvines.roche.core.systemCollectionUuid
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
@@ -878,7 +879,7 @@ class RocheCatalogAndSyncTest {
                             }
                         },
                     )
-                upgradedRepo.syncWithServer().getOrThrow()
+                upgradedRepo.syncWithServer().throwIfFailure()
                 assertFalse(syncBodies.single().contains("since_seq"))
                 assertEquals("7", settings.settings.first().lastPeerSyncCursor)
             } finally {
@@ -1617,7 +1618,7 @@ class RocheCatalogAndSyncTest {
             val pollClient = PublicWebFetcher { HttpResponse(statusCode = 200, body = rssXml) }
             val feed = dao.getFeedById("feed-placeholder")!!
             LocalFeedPoller.pollFeed(dao, pollClient, feed, "peer-local", database.writeLock)
-                .getOrThrow()
+                .throwIfFailure()
 
             assertEquals("Promoted Feed Title99", dao.getItemById("older-item-1")?.feedTitle)
             assertTrue(
@@ -1900,7 +1901,7 @@ class RocheCatalogAndSyncTest {
                     "peer-a",
                     database.writeLock,
                 )
-                .getOrThrow()
+                .throwIfFailure()
             val afterSuccess = dao.getFeedById("f-backoff")!!
             assertEquals(0, afterSuccess.consecutiveFailures)
             assertEquals(null, afterSuccess.lastError)

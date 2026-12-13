@@ -3,6 +3,7 @@ import type { SessionStatus } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { router } from '../router.svelte';
 import { audioQueue } from './audioQueue.svelte';
+import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { refresh } from './refresh.svelte';
 import { smartTube } from './smarttube.svelte';
@@ -70,6 +71,7 @@ class AuthStore {
     this.csrfToken = null;
     smartTube.reset();
     audioQueue.reset();
+    feedPrefs.reset();
     if (player.hasActiveTrack) {
       // Keep persistent audio playback uninterrupted; surface inline sign-in banner.
       this.sessionExpiredBanner = true;
@@ -100,6 +102,7 @@ class AuthStore {
     if (res.authenticated) {
       void smartTube.loadDevices();
       void audioQueue.load(true);
+      void feedPrefs.load(true);
     }
   }
 
@@ -116,6 +119,7 @@ class AuthStore {
     if (res.authenticated) {
       void smartTube.loadDevices();
       void audioQueue.load(true);
+      void feedPrefs.load(true);
     }
   }
 
@@ -131,6 +135,7 @@ class AuthStore {
       refresh.stopPolling();
       player.close();
       audioQueue.reset();
+      feedPrefs.reset();
       smartTube.reset();
       if (chromecast.isConnected) {
         chromecast.disconnect(true);

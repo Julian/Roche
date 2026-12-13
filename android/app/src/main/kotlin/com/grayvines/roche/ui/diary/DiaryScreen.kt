@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +52,7 @@ import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -711,7 +711,7 @@ private fun EditDiaryDialogFields(
                 )
             }
         }
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = dateText,
             onValueChange = onDateChange,
             label = { Text("Date (YYYY-MM-DD)") },
@@ -719,7 +719,7 @@ private fun EditDiaryDialogFields(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("diary_edit_date_input"),
         )
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = notesText,
             onValueChange = onNotesChange,
             label = { Text("Notes") },

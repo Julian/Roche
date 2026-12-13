@@ -70,6 +70,7 @@ internal data class PolledUpsertResult(
     val insertedArticleItems: List<InboxItemRow> = emptyList(),
     val mutated: Boolean = false,
     val fetchFullContent: Boolean = false,
+    val effectiveFeed: FeedRow? = null,
 )
 
 internal fun shouldSkipShortCandidate(
@@ -85,6 +86,7 @@ private class PolledUpsertBatch(
     val toUpsert: MutableList<InboxItemRow> = ArrayList(),
     val insertedVideoItems: MutableList<InboxItemRow> = ArrayList(),
     val insertedArticleItems: MutableList<InboxItemRow> = ArrayList(),
+    val insertedPodcastItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
     val guidIdentifiers: MutableList<EntryIdentifierEntity> = ArrayList(),
 )
@@ -97,6 +99,7 @@ internal suspend fun upsertPolledFeedItems(
     nowIso: String,
     markDirty: Boolean,
     nodeId: String,
+    isFirstPoll: Boolean = false,
 ): Int =
     upsertPolledFeedBatch(
             dao = dao,
@@ -105,6 +108,7 @@ internal suspend fun upsertPolledFeedItems(
             nowIso = nowIso,
             markDirty = markDirty,
             nodeId = nodeId,
+            isFirstPoll = isFirstPoll,
         )
         .newCount
 
@@ -116,6 +120,7 @@ internal suspend fun upsertPolledFeedBatch(
     nowIso: String,
     markDirty: Boolean,
     nodeId: String,
+    isFirstPoll: Boolean = false,
 ): PolledUpsertResult {
     val existingItems = dao.getItemsForFeed(feedId = feed.id, feedUrl = feed.url)
     val tombstones =
@@ -141,6 +146,41 @@ internal suspend fun upsertPolledFeedBatch(
             if (countedNew) newCount++
         }
     }
+    val autoQueued =
+        persistPolledBatchSideEffects(
+            dao = dao,
+            feed = feed,
+            batch = batch,
+            nowIso = nowIso,
+            markDirty = markDirty,
+            nodeId = nodeId,
+            isFirstPoll = isFirstPoll,
+        )
+    val mutated =
+        batch.toUpsert.isNotEmpty() ||
+            batch.extraLinks.isNotEmpty() ||
+            batch.guidIdentifiers.isNotEmpty() ||
+            autoQueued
+    return PolledUpsertResult(
+        newCount = newCount,
+        insertedVideoItems = batch.insertedVideoItems,
+        insertedArticleItems = batch.insertedArticleItems,
+        mutated = mutated,
+        fetchFullContent = feed.fetchFullContent && feed.feedType.equals("rss", ignoreCase = true),
+        effectiveFeed = feed,
+    )
+}
+
+@Suppress("LongParameterList")
+private suspend fun persistPolledBatchSideEffects(
+    dao: RocheDao,
+    feed: FeedRow,
+    batch: PolledUpsertBatch,
+    nowIso: String,
+    markDirty: Boolean,
+    nodeId: String,
+    isFirstPoll: Boolean,
+): Boolean {
     if (batch.toUpsert.isNotEmpty()) {
         dao.upsertItems(batch.toUpsert, markDirty = markDirty, nodeId = nodeId)
     }
@@ -157,16 +197,12 @@ internal suspend fun upsertPolledFeedBatch(
     if (batch.extraLinks.isNotEmpty()) {
         persistExtraFeedLinks(dao, feed.id, batch.extraLinks, nowIso, markDirty, nodeId)
     }
-    val mutated =
-        batch.toUpsert.isNotEmpty() ||
-            batch.extraLinks.isNotEmpty() ||
-            batch.guidIdentifiers.isNotEmpty()
-    return PolledUpsertResult(
-        newCount = newCount,
-        insertedVideoItems = batch.insertedVideoItems,
-        insertedArticleItems = batch.insertedArticleItems,
-        mutated = mutated,
-        fetchFullContent = feed.fetchFullContent && feed.feedType.equals("rss", ignoreCase = true),
+    return applyNewPodcastActionInTx(
+        dao = dao,
+        feed = feed,
+        newlyInsertedPodcastItems = batch.insertedPodcastItems,
+        isFirstPoll = isFirstPoll,
+        nodeId = nodeId,
     )
 }
 
@@ -285,6 +321,7 @@ private suspend fun insertNewPolledItem(
     nowIso: String,
     batch: PolledUpsertBatch,
 ): Boolean {
+    if (shouldSkipPodcastCandidate(feed, candidate)) return false
     val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
     val created =
         buildNewPolledItemEntity(
@@ -304,6 +341,9 @@ private suspend fun insertNewPolledItem(
     }
     if (!dismissedOnBoard && created.contentType.equals("article", ignoreCase = true)) {
         batch.insertedArticleItems.add(created)
+    }
+    if (!dismissedOnBoard && isPlayableNewPodcastRow(feed, created)) {
+        batch.insertedPodcastItems.add(created)
     }
     batch.lookup.put(canonicalUrlKey, matchKey, guidValue, created)
     return !dismissedOnBoard

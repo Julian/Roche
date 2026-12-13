@@ -11,6 +11,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -352,6 +353,9 @@
       );
       if (destroyed || activeSignal.aborted) return;
       data = payload;
+      if (payload.feed) {
+        feedPrefs.syncSingleFeed(payload.feed);
+      }
       pdfMode = payload.pdf_mode;
       pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
       router.setTitle(stripMathDelimiters(payload.detail.title));
@@ -953,6 +957,7 @@
       }
       player.playOrToggle({
         itemId: data.detail.id,
+        feedId: data.detail.feed_id ?? data.feed?.id ?? null,
         title: data.detail.title,
         feed: data.feed?.title ?? data.detail.feed_title,
         audioUrl: data.detail.audio_url,
@@ -1113,6 +1118,7 @@
                   }
                   player.playOrToggle({
                     itemId: data.detail.id,
+                    feedId: data.detail.feed_id ?? data.feed?.id ?? null,
                     title: data.detail.title,
                     feed: data.feed?.title ?? data.detail.feed_title,
                     audioUrl: data.detail.audio_url,

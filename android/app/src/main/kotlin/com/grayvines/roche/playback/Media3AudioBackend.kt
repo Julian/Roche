@@ -20,6 +20,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.isCanonicalFileWithinDirs
 import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.MediaStorageLayout
@@ -92,20 +93,20 @@ private class RealMediaControllerClient(
 
     override fun sendSkipSilence(enabled: Boolean) {
         val args = Bundle().apply { putBoolean(PodcastPlaybackService.EXTRA_SKIP_SILENCE, enabled) }
-        runCatching {
+        runCatchingIgnoring {
             controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_SKIP_SILENCE, args)
         }
     }
 
     override fun sendHasNextQueued(hasNext: Boolean) {
         val args = Bundle().apply { putBoolean(PodcastPlaybackService.EXTRA_HAS_NEXT, hasNext) }
-        runCatching {
+        runCatchingIgnoring {
             controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_HAS_NEXT, args)
         }
     }
 
     override fun sendStopAndRelease() {
-        runCatching {
+        runCatchingIgnoring {
             controller.sendCustomCommand(
                 PodcastPlaybackService.COMMAND_STOP_AND_RELEASE,
                 Bundle.EMPTY,
@@ -114,7 +115,7 @@ private class RealMediaControllerClient(
     }
 
     override fun disconnect() {
-        runCatching { MediaController.releaseFuture(future) }
+        runCatchingIgnoring { MediaController.releaseFuture(future) }
     }
 }
 
@@ -684,7 +685,7 @@ internal constructor(
             connectedClient?.player?.removeListener(playerListener)
             connectedClient = null
             clientFuture = null
-            runCatching { target.cancel(true) }
+            runCatchingIgnoring { target.cancel(true) }
         }
     }
 
@@ -697,7 +698,7 @@ internal constructor(
         if (client != null) {
             client.disconnect()
         } else if (future != null) {
-            runCatching { future.cancel(true) }
+            runCatchingIgnoring { future.cancel(true) }
         }
     }
 

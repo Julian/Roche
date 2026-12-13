@@ -14,6 +14,7 @@ import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.grayvines.roche.core.runCatchingIgnoring
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -260,10 +261,10 @@ class CastSessionManager(context: Context) : AutoCloseable {
     fun disconnect() {
         postOnMain(mainHandler) {
             cancelConnectTimeoutOnMain()
-            runCatching { castContext?.sessionManager?.endCurrentSession(true) }
+            runCatchingIgnoring { castContext?.sessionManager?.endCurrentSession(true) }
             val router = mediaRouter
             if (router != null && !router.selectedRoute.isDefault) {
-                runCatching { router.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED) }
+                runCatchingIgnoring { router.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED) }
             }
             detachSessionOnMain(activeSession)
         }
@@ -274,7 +275,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
         postOnMain(mainHandler) {
             val session = activeSession
             if (session != null) {
-                runCatching {
+                runCatchingIgnoring {
                     session.volume = clamped.toDouble()
                     _state.update { it.copy(volume = clamped) }
                 }
@@ -291,9 +292,11 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 hasDiscoveryTimedOut = false
                 discoveryRefCount = 0
                 unregisterRouterCallbackOnMain()
-                activeSession?.let { runCatching { it.removeCastListener(castVolumeListener) } }
+                activeSession?.let {
+                    runCatchingIgnoring { it.removeCastListener(castVolumeListener) }
+                }
                 activeSession = null
-                runCatching {
+                runCatchingIgnoring {
                     castContext
                         ?.sessionManager
                         ?.removeSessionManagerListener(
@@ -330,7 +333,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
     private fun unregisterRouterCallbackOnMain() {
         if (isRouterCallbackRegistered) {
             isRouterCallbackRegistered = false
-            runCatching { mediaRouter?.removeCallback(mediaRouterCallback) }
+            runCatchingIgnoring { mediaRouter?.removeCallback(mediaRouterCallback) }
         }
     }
 
@@ -427,9 +430,11 @@ class CastSessionManager(context: Context) : AutoCloseable {
     internal fun attachSessionOnMain(session: CastSession) {
         cancelConnectTimeoutOnMain()
         if (activeSession !== session) {
-            activeSession?.let { runCatching { it.removeCastListener(castVolumeListener) } }
+            activeSession?.let {
+                runCatchingIgnoring { it.removeCastListener(castVolumeListener) }
+            }
             activeSession = session
-            runCatching { session.addCastListener(castVolumeListener) }
+            runCatchingIgnoring { session.addCastListener(castVolumeListener) }
         }
         val vol = runCatching { session.volume.toFloat().coerceIn(0f, 1f) }.getOrNull()
         _state.update { current ->
@@ -448,7 +453,9 @@ class CastSessionManager(context: Context) : AutoCloseable {
     internal fun detachSessionOnMain(session: CastSession?) {
         cancelConnectTimeoutOnMain()
         if (session == null || activeSession === session) {
-            activeSession?.let { runCatching { it.removeCastListener(castVolumeListener) } }
+            activeSession?.let {
+                runCatchingIgnoring { it.removeCastListener(castVolumeListener) }
+            }
             activeSession = null
         }
         hasDiscoveryTimedOut = false

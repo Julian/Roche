@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.extractAllImageUrlsFromHtml
 import com.grayvines.roche.core.extractFirstImageUrlFromHtml
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.remote.HttpResponse
@@ -247,7 +248,7 @@ internal class ReaderPipelineAndMediaTest {
                         // Simulate native C++ PDFium ignoring Thread.interrupt()
                         val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
                         while (releaseBlock.count > 0 && System.nanoTime() < deadlineNs) {
-                            runCatching { releaseBlock.await(20, TimeUnit.MILLISECONDS) }
+                            runCatchingIgnoring { releaseBlock.await(20, TimeUnit.MILLISECONDS) }
                         }
                         return RenderedPage(image = "late", aspectRatio = 0.77f)
                     }

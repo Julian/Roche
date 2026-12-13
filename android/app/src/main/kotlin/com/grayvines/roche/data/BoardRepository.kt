@@ -173,7 +173,7 @@ internal constructor(
                         syncManager.canAttemptServerAutoRequest(currentSettings) &&
                             syncManager.syncWithServer().isSuccess
                     if (!synced) {
-                        localPoll.getOrThrow()
+                        localPoll.exceptionOrNull()?.let { throw it }
                     }
                 }
                 localPoll.getOrDefault(dao.countBoardItems(boardId))

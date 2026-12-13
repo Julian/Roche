@@ -1,6 +1,7 @@
 pub mod arxiv;
 pub mod opml;
 pub mod podcast;
+pub mod podcast_filter;
 pub mod rss;
 mod rss_supplemental;
 pub mod youtube;
@@ -8,7 +9,7 @@ pub mod youtube_browse;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, Utc};
 pub use opml::OpmlDocument;
 pub use podcast::{
     MAX_PODCAST_CHAPTERS, PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
@@ -16,6 +17,7 @@ pub use podcast::{
     parse_podcast_json_chapters, parse_podlove_timestamp_ms,
     sanitize_entry_metadata_podcast_fields,
 };
+pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
 pub use rss::{RssFeed, RssItem, RssParser};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
@@ -202,7 +204,11 @@ pub fn select_entry_link(links: &[feed_rs::model::Link]) -> Option<Url> {
 /// Shared helper to extract the UTC publication/update timestamp (truncated to whole seconds) from a `feed-rs` entry.
 #[must_use]
 pub fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<DateTime<Utc>> {
-    entry.published.or(entry.updated).map(|dt| dt.with_timezone(&Utc).trunc_subsecs(0))
+    entry
+        .published
+        .as_ref()
+        .or(entry.updated.as_ref())
+        .and_then(|dt| DateTime::from_timestamp(dt.timestamp().as_second(), 0))
 }
 
 /// Returns `true` when `title` is a URL, channel ID, or generic fallback label for `feed_url`.

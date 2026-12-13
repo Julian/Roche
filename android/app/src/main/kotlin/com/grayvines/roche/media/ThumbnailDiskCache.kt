@@ -2,6 +2,7 @@ package com.grayvines.roche.media
 
 import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.resolveSafeChildFile
+import com.grayvines.roche.core.runCatchingIgnoring
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,7 +69,7 @@ class ThumbnailDiskCache(
     }
 
     internal fun touchFile(file: File, timestampMs: Long = clockMs()) {
-        runCatching { file.setLastModified(timestampMs) }
+        runCatchingIgnoring { file.setLastModified(timestampMs) }
     }
 
     internal fun deleteCorruptFile(file: File) {
@@ -91,7 +92,7 @@ class ThumbnailDiskCache(
             }
         } finally {
             if (tmpFile.exists()) {
-                runCatching { tmpFile.delete() }
+                runCatchingIgnoring { tmpFile.delete() }
             }
         }
     }
@@ -110,7 +111,7 @@ class ThumbnailDiskCache(
                     .onFailure { tmpFile.copyTo(targetFile, overwrite = true) }
             } finally {
                 if (tmpFile.exists()) {
-                    runCatching { tmpFile.delete() }
+                    runCatchingIgnoring { tmpFile.delete() }
                 }
             }
             targetFile.setLastModified(timestampMs)

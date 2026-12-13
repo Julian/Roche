@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,10 +49,12 @@ import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 
@@ -366,7 +366,7 @@ private fun PodcastSkipStepperBar(
             onClick = { onStep((seconds - SKIP_STEP_SECONDS).coerceAtLeast(0)) },
             modifier = Modifier.testTag("${testTagPrefix}_minus"),
         )
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = draft,
             onValueChange = { raw ->
                 onDraftChange(raw.filter(Char::isDigit).take(MAX_SKIP_DIGITS))
@@ -374,13 +374,14 @@ private fun PodcastSkipStepperBar(
             singleLine = true,
             suffix = { Text("s", fontSize = 11.sp) },
             textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            inputTransformation = digitsOnlyInputTransformation(MAX_SKIP_DIGITS),
             keyboardOptions =
                 KeyboardOptions(
                     keyboardType = KeyboardType.Number,
                     imeAction = ImeAction.Done,
                     autoCorrectEnabled = false,
                 ),
-            keyboardActions = KeyboardActions(onDone = { onCommit() }),
+            onKeyboardAction = onCommit,
             modifier =
                 Modifier.weight(1f)
                     .widthIn(min = 96.dp)
@@ -667,7 +668,7 @@ private fun PodcastFilterTextFields(
     onMinDurChange: (String) -> Unit,
     onDone: () -> Unit,
 ) {
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = includeDraft,
         onValueChange = onIncludeChange,
         label = { Text("Include keywords", fontSize = 12.sp) },
@@ -675,7 +676,7 @@ private fun PodcastFilterTextFields(
         maxLines = 2,
         modifier = Modifier.fillMaxWidth().testTag("podcast_include_filter_input"),
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = excludeDraft,
         onValueChange = onExcludeChange,
         label = { Text("Exclude keywords", fontSize = 12.sp) },
@@ -683,7 +684,7 @@ private fun PodcastFilterTextFields(
         maxLines = 2,
         modifier = Modifier.fillMaxWidth().testTag("podcast_exclude_filter_input"),
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = minDurDraft,
         onValueChange = onMinDurChange,
         label = { Text("Min duration (seconds)", fontSize = 12.sp) },
@@ -701,7 +702,7 @@ private fun PodcastFilterTextFields(
                 imeAction = ImeAction.Done,
                 autoCorrectEnabled = false,
             ),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        onKeyboardAction = onDone,
         modifier = Modifier.fillMaxWidth().testTag("podcast_min_duration_input"),
     )
 }

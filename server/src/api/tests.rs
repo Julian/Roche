@@ -4026,7 +4026,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
     <channel>
         <title>Systems Podcast</title>
         <item>
-            <title>Video Deep Dive</title>
+            <title>Rust Video Deep Dive</title>
             <guid>ep-video-1</guid>
             <link>https://pod.example.com/ep/video-1</link>
             <enclosure url="https://cdn.example.com/video-1.mp4" length="123456789" type="video/mp4"/>
@@ -4621,4 +4621,114 @@ async fn test_api_item_audio_supports_video_podcast_episode_and_blocks_ssrf() {
         .await
         .unwrap();
     assert_eq!(yt_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_podcast_playback_settings_partial_patch_preserves_other_fields() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://partialpod.example.com/feed.xml",
+                        "feed_type": "podcast",
+                        "title": "Partial Patch Pod",
+                        "include_filter": "systems",
+                        "exclude_filter": "trailer",
+                        "min_duration_secs": 300,
+                        "new_episodes_action": "queue_bottom"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: serde_json::Value =
+        serde_json::from_slice(&to_bytes(create_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let feed_id = created["id"].as_str().unwrap();
+
+    // Partial PATCH skip_intro_secs only
+    let p1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{feed_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "skip_intro_secs": 42 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(p1.status(), StatusCode::OK);
+    let j1: serde_json::Value =
+        serde_json::from_slice(&to_bytes(p1.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(j1["skip_intro_secs"], 42);
+    assert_eq!(j1["skip_ending_secs"], 0);
+    assert_eq!(j1["include_filter"], "systems");
+    assert_eq!(j1["new_episodes_action"], "queue_bottom");
+
+    // Partial PATCH skip_ending_secs + custom_playback_speed
+    let p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{feed_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "skip_ending_secs": 28,
+                        "custom_playback_speed": 1.5
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(p2.status(), StatusCode::OK);
+    let j2: serde_json::Value =
+        serde_json::from_slice(&to_bytes(p2.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(j2["skip_intro_secs"], 42);
+    assert_eq!(j2["skip_ending_secs"], 28);
+    assert_eq!(j2["custom_playback_speed"], 1.5);
+    assert_eq!(j2["exclude_filter"], "trailer");
+
+    // Partial PATCH clearing custom_playback_speed to null preserves skip_intro/skip_ending
+    let p3 = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{feed_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({ "custom_playback_speed": null }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(p3.status(), StatusCode::OK);
+    let j3: serde_json::Value =
+        serde_json::from_slice(&to_bytes(p3.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(j3["custom_playback_speed"].is_null());
+    assert_eq!(j3["skip_intro_secs"], 42);
+    assert_eq!(j3["skip_ending_secs"], 28);
+    assert_eq!(j3["min_duration_secs"], 300);
 }

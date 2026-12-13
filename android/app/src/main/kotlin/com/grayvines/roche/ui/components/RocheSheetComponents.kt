@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -21,7 +20,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -220,13 +218,13 @@ private fun CustomTagInputRow(
                 if (inputTestTag != null) base.testTag(inputTestTag) else base
             }
         val buttonMod = if (submitTestTag != null) Modifier.testTag(submitTestTag) else Modifier
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = customTag,
             onValueChange = { customTag = it },
             placeholder = { Text(inputPlaceholder, fontSize = 12.sp) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submitTag() }),
+            onKeyboardAction = submitTag,
             modifier = fieldMod,
         )
         HeaderActionButton(

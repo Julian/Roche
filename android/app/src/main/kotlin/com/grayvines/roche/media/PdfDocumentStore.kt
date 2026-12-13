@@ -10,6 +10,7 @@ import androidx.collection.LruCache
 import androidx.core.graphics.createBitmap
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.hasPdfMagicHeader
+import com.grayvines.roche.core.runCatchingIgnoring
 import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -176,7 +177,7 @@ internal open class PdfDocumentSession<T : Any>(
             .getOrNull()
         renderExecutor.shutdown()
         if (closeFuture != null) {
-            runCatching {
+            runCatchingIgnoring {
                 runInterruptible(Dispatchers.IO) {
                     closeFuture.get(closeAwaitTimeoutMs, TimeUnit.MILLISECONDS)
                 }
@@ -190,7 +191,7 @@ internal open class PdfDocumentSession<T : Any>(
         if (backendClosed.compareAndSet(false, true)) {
             closed = true
             evictCaches()
-            runCatching { backend.close() }
+            runCatchingIgnoring { backend.close() }
         }
     }
 
@@ -252,8 +253,8 @@ private class AndroidPdfPageBackend(
         .getOrNull()
 
     override fun close() {
-        runCatching { renderer.close() }
-        runCatching { descriptor.close() }
+        runCatchingIgnoring { renderer.close() }
+        runCatchingIgnoring { descriptor.close() }
     }
 }
 
@@ -306,7 +307,7 @@ internal fun openPdfRendererSession(
     val renderer = runCatching {
         PdfRenderer(pfd)
     }
-        .onFailure { runCatching { pfd.close() } }
+        .onFailure { runCatchingIgnoring { pfd.close() } }
         .getOrThrow()
     if (renderer.pageCount <= 0) {
         renderer.close()

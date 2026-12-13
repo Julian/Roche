@@ -3,6 +3,8 @@
   import { api, ApiError } from '../lib/api/client';
   import type { CreateFeedRequest, Feed, FeedType, UpdateFeedRequest } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
+  import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
@@ -135,6 +137,7 @@
       const res = await api.get<{ feeds: Feed[] }>('/api/v1/feeds', controller.signal);
       if (controller.signal.aborted) return;
       feeds = res.feeds;
+      feedPrefs.syncFromFeeds(res.feeds);
       const drafts: typeof editDrafts = {};
       for (const f of res.feeds) {
         const existing = editDrafts[f.id];
@@ -272,6 +275,8 @@
         `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
         payload,
       );
+      feedPrefs.syncSingleFeed(updated);
+      player.syncSkipEndingSetting(updated.id, updated.skip_ending_secs ?? 0);
       if (
         feed.url !== updated.url ||
         Boolean(feed.include_shorts) !== Boolean(updated.include_shorts)

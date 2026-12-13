@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +61,7 @@ import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.playback.cast.CastDiscoveryStatus
 import com.grayvines.roche.playback.cast.CastRouteInfo
 import com.grayvines.roche.playback.cast.ChromecastUiState
@@ -73,6 +73,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.shell.MainAction
@@ -379,7 +380,7 @@ private fun openAppSettings(context: Context) {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null),
         )
-    runCatching { context.startActivity(intent) }
+    runCatchingIgnoring { context.startActivity(intent) }
 }
 
 @Composable
@@ -743,7 +744,7 @@ private fun SmartTubePairFormFields(
         fontSize = 12.sp,
         lineHeight = 17.sp,
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = code,
         onValueChange = onCodeChange,
         label = { Text("12-digit TV code") },
@@ -752,7 +753,7 @@ private fun SmartTubePairFormFields(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.fillMaxWidth().testTag("smarttube_pair_code_input"),
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = customName,
         onValueChange = onNameChange,
         label = { Text("TV name (optional)") },

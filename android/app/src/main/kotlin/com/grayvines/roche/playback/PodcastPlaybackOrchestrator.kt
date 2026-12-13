@@ -5,7 +5,9 @@ import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.PodcastFeedSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +27,7 @@ class PodcastPlaybackOrchestrator(
     internal fun syncPlayerFromLatestSettings(
         playerController: PodcastPlayerController,
         fallbackEntries: List<InboxEntry>? = null,
+        fallbackFeeds: List<FeedItem>? = null,
         fallbackQueueIds: List<String>? = null,
         fallbackSmartRewind: Boolean? = null,
         fallbackSkipSilence: Boolean? = null,
@@ -33,21 +36,62 @@ class PodcastPlaybackOrchestrator(
         synchronized(playerController.settingsSyncLock) {
             val latestSettings = settingsRepository.latestSettings
             val latestEntries = resolveSyncEntries(fallbackEntries, preferFallbackEntries)
+            val latestFeeds = resolveSyncFeeds(fallbackFeeds, preferFallbackEntries)
             val effectiveQueueIds = resolveSyncQueueIds(fallbackQueueIds, preferFallbackEntries)
+            val currentEntryId = playerController.state.value.currentEntryId
             if (latestEntries != null && effectiveQueueIds != null) {
                 val hasNext =
                     hasNextQueuedAudio(
                         latestEntries,
                         effectiveQueueIds,
-                        excludeEntryId = playerController.state.value.currentEntryId,
+                        excludeEntryId = currentEntryId,
                     )
                 playerController.updateHasNextQueuedAudio(hasNext)
             }
+            val activeFeed =
+                currentEntryId
+                    ?.let { id -> latestEntries?.firstOrNull { it.id == id } }
+                    ?.feedId
+                    ?.let { fid -> latestFeeds?.firstOrNull { it.id == fid } }
             (latestSettings?.smartRewindEnabled ?: fallbackSmartRewind)?.let(
                 playerController::updateSmartRewindEnabled
             )
-            (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let(
-                playerController::syncSkipSilenceFromSettings
+            (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
+                playerController.syncSkipSilenceFromSettings(
+                    resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
+                )
+            }
+            if (activeFeed != null) {
+                playerController.updateSkipTrimSettings(
+                    skipIntroSecs = activeFeed.skipIntroSecs,
+                    skipEndingSecs = activeFeed.skipEndingSecs,
+                )
+            }
+        }
+    }
+
+    internal suspend fun syncActiveFeedPlaybackSettings(
+        playerController: PodcastPlayerController,
+        feedId: String,
+        settings: PodcastFeedSettings,
+    ) {
+        val currentEntryId = playerController.state.value.currentEntryId ?: return
+        val activeEntry =
+            repository.latestSnapshot?.entries?.firstOrNull { it.id == currentEntryId }
+                ?: repository.loadInboxEntry(currentEntryId)
+                ?: return
+        if (activeEntry.feedId != feedId) return
+        val latestSettings =
+            settingsRepository.latestSettings ?: settingsRepository.settings.first()
+        val effectiveSpeed = settings.customPlaybackSpeed ?: latestSettings.defaultPlaybackSpeed
+        synchronized(playerController.settingsSyncLock) {
+            playerController.setPlaybackSpeed(effectiveSpeed)
+            playerController.updateSkipTrimSettings(
+                skipIntroSecs = settings.skipIntroSecs,
+                skipEndingSecs = settings.skipEndingSecs,
+            )
+            playerController.syncSkipSilenceFromSettings(
+                resolveEffectiveSkipSilence(settings.skipSilence, latestSettings.skipSilenceEnabled)
             )
         }
     }
@@ -60,6 +104,16 @@ class PodcastPlaybackOrchestrator(
             fallbackEntries
         } else {
             repository.latestSnapshot?.entries ?: fallbackEntries
+        }
+
+    private fun resolveSyncFeeds(
+        fallbackFeeds: List<FeedItem>?,
+        preferFallback: Boolean,
+    ): List<FeedItem>? =
+        if (preferFallback && fallbackFeeds != null) {
+            fallbackFeeds
+        } else {
+            repository.latestSnapshot?.feeds ?: fallbackFeeds
         }
 
     private fun resolveSyncQueueIds(
@@ -85,9 +139,8 @@ class PodcastPlaybackOrchestrator(
             }
             return true
         }
-        val feedSpeed =
-            entry.feedId?.let { repository.loadFeedPlaybackTarget(it)?.customPlaybackSpeed }
-        val effectiveSpeed = feedSpeed ?: latestSettings.defaultPlaybackSpeed
+        val feedTarget = entry.feedId?.let { repository.loadFeedPlaybackTarget(it) }
+        val effectiveSpeed = feedTarget?.customPlaybackSpeed ?: latestSettings.defaultPlaybackSpeed
         val source = repository.resolveAudioPlaybackSource(entry)
         val remoteAudioUrl = repository.resolveRemoteAudioUrl(entry)
         val existingQueue = repository.audioQueue.getQueueEntryIds()
@@ -98,16 +151,20 @@ class PodcastPlaybackOrchestrator(
                 repository.audioQueue.enqueue(entryId, placement = AudioQueuePlacement.TOP)
             }
         val currentSettings = settingsRepository.latestSettings ?: latestSettings
+        val effectiveSkipSilence =
+            resolveEffectiveSkipSilence(feedTarget?.skipSilence, currentSettings.skipSilenceEnabled)
         val queueEntries = repository.loadInboxEntriesByIds(updatedQueue)
         val hasNextAudio = hasNextQueuedAudio(queueEntries, updatedQueue, excludeEntryId = entryId)
         playerController.playEntry(
             entry = entry,
             sourceUriOrPath = source,
             speed = effectiveSpeed,
-            skipSilenceEnabled = currentSettings.skipSilenceEnabled,
+            skipSilenceEnabled = effectiveSkipSilence,
             hasNextQueuedAudio = hasNextAudio,
             smartRewindEnabled = currentSettings.smartRewindEnabled,
             remoteAudioUrl = remoteAudioUrl,
+            skipIntroSecs = feedTarget?.skipIntroSecs ?: 0,
+            skipEndingSecs = feedTarget?.skipEndingSecs ?: 0,
         )
         repository.recordEpisodePlaybackStarted(entryId)
         return true
@@ -136,21 +193,24 @@ class PodcastPlaybackOrchestrator(
         playerController.hasBackgroundObserver = true
         return scope.launch {
             combine(
-                    snapshotFlow.map { it.entries to it.audioQueueEntryIds }.distinctUntilChanged(),
+                    snapshotFlow
+                        .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
+                        .distinctUntilChanged(),
                     settingsRepository.settings
                         .map { settings ->
                             settings.smartRewindEnabled to settings.skipSilenceEnabled
                         }
                         .distinctUntilChanged(),
                     playerController.state.map { it.currentEntryId }.distinctUntilChanged(),
-                ) { (entries, queueIds), settingsPair, currentEntryId ->
-                    Triple(entries to queueIds, settingsPair, currentEntryId)
+                ) { snapshotTriple, settingsPair, currentEntryId ->
+                    Triple(snapshotTriple, settingsPair, currentEntryId)
                 }
-                .collect { (snapshotPair, settingsPair, currentEntryId) ->
-                    val (entries, queueIds) = snapshotPair
+                .collect { (snapshotTriple, settingsPair, currentEntryId) ->
+                    val (entries, feeds, queueIds) = snapshotTriple
                     syncPlayerFromLatestSettings(
                         playerController = playerController,
                         fallbackEntries = entries,
+                        fallbackFeeds = feeds,
                         fallbackQueueIds = queueIds,
                         fallbackSmartRewind = settingsPair.first,
                         fallbackSkipSilence = settingsPair.second,
@@ -167,6 +227,7 @@ class PodcastPlaybackOrchestrator(
         playerController: PodcastPlayerController,
         completedEntryId: String,
     ) {
+        val skippedOutroSecs = playerController.consumeLastSkippedOutroSecs()
         repository.updateReadProgress(
             itemId = completedEntryId,
             progress = 1.0,
@@ -185,16 +246,30 @@ class PodcastPlaybackOrchestrator(
                     toggleIfCurrent = false,
                 )
             if (started) {
-                playerController.emitUiMessage(
-                    "Up next · ${nextAudio.title.take(UP_NEXT_TITLE_LIMIT)}"
-                )
+                val message =
+                    if (skippedOutroSecs != null) {
+                        formatSkippedOutroMessage(
+                            outroSecs = skippedOutroSecs,
+                            nextEpisodeTitle = nextAudio.title,
+                            titleLimit = UP_NEXT_TITLE_LIMIT,
+                        )
+                    } else {
+                        "Up next · ${nextAudio.title.take(UP_NEXT_TITLE_LIMIT)}"
+                    }
+                playerController.emitUiMessage(message)
             } else {
                 playerController.stopAndClear()
                 playerController.emitUiMessage("Could not play next episode")
             }
         } else {
             playerController.stopAndClear()
-            playerController.emitUiMessage("Finished episode")
+            val message =
+                if (skippedOutroSecs != null) {
+                    formatSkippedOutroMessage(skippedOutroSecs)
+                } else {
+                    "Finished episode"
+                }
+            playerController.emitUiMessage(message)
         }
     }
 

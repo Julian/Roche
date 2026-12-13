@@ -172,7 +172,12 @@ internal object LocalFeedPoller {
             syncableFeed = syncableFeed,
             nodeId = effectiveNodeId,
         )
-        val eligibleCount = batch.items.count { !shouldSkipShortCandidate(feed, it) }
+        val effectiveFeed = upsertResult.effectiveFeed ?: feed
+        val eligibleCount =
+            batch.items.count {
+                !shouldSkipShortCandidate(effectiveFeed, it) &&
+                    !shouldSkipPodcastCandidate(effectiveFeed, it)
+            }
         return Result.success(maxOf(upsertResult.newCount, eligibleCount))
     }
 
@@ -300,6 +305,7 @@ internal object LocalFeedPoller {
             if (freshFeed == null) {
                 PolledUpsertResult(newCount = 0, insertedVideoItems = emptyList())
             } else {
+                val isFirstPoll = freshFeed.lastPolled.isNullOrBlank()
                 val existingSource = dao.getFeedSourceById(freshFeed.id)
                 val updatedFeed =
                     buildUpdatedPolledFeed(freshFeed, batch, nowIso, localPeerId, syncableFeed)
@@ -323,6 +329,7 @@ internal object LocalFeedPoller {
                     nowIso = nowIso,
                     markDirty = syncableFeed,
                     nodeId = nodeId,
+                    isFirstPoll = isFirstPoll,
                 )
             }
         }
@@ -422,6 +429,7 @@ internal object LocalFeedPoller {
         nowIso: String,
         markDirty: Boolean,
         nodeId: String,
+        isFirstPoll: Boolean,
     ): PolledUpsertResult =
         upsertPolledFeedBatch(
             dao = dao,
@@ -430,6 +438,7 @@ internal object LocalFeedPoller {
             nowIso = nowIso,
             markDirty = markDirty,
             nodeId = nodeId,
+            isFirstPoll = isFirstPoll,
         )
 
     internal fun parseFeedXml(

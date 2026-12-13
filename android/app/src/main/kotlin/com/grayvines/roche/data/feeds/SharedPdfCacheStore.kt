@@ -3,6 +3,7 @@ package com.grayvines.roche.data.feeds
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.moveFileAtomically
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
@@ -38,7 +39,7 @@ internal class SharedPdfCacheStore(
         withContext(Dispatchers.IO) {
             val copied =
                 if (cacheDir == null) {
-                    runCatching { stream.close() }
+                    runCatchingIgnoring { stream.close() }
                     false
                 } else {
                     writeToItemDir(
@@ -61,7 +62,7 @@ internal class SharedPdfCacheStore(
     ): Boolean = runSuspendCatching {
         val rootDir = cacheDir
         if (rootDir == null) {
-            runCatching { stream.close() }
+            runCatchingIgnoring { stream.close() }
             false
         } else {
             stream.use { input ->

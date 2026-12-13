@@ -15,6 +15,7 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.NoOpAudioPlayerBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
@@ -769,5 +770,13 @@ private class MainViewModelHost(private val vm: MainViewModel) : InboxReaderHost
 
     override suspend fun awaitInitialLoad() {
         vm.shellState.first { !it.isInitialLoading }
+    }
+
+    override suspend fun syncActiveFeedPlayback(feedId: String, settings: PodcastFeedSettings) {
+        vm.playbackOrchestrator.syncActiveFeedPlaybackSettings(
+            playerController = vm.playerController,
+            feedId = feedId,
+            settings = settings,
+        )
     }
 }

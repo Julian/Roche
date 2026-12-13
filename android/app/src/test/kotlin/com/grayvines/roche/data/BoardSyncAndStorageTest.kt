@@ -17,6 +17,7 @@ import com.grayvines.roche.core.mergeDiscussionIntoMetadata
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.parseDiscussionLinks
 import com.grayvines.roche.core.parseMetadataJsonObject
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.boards.BoardPromoteAction
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
@@ -125,7 +126,7 @@ class BoardSyncAndStorageTest {
             assertNotNull(env.database.dao().getBoardItemState(created.id, "1001")?.seenAt)
             assertFalse(env.database.dao().getAllEntries().any { it.title == "Deep Dive Post" })
 
-            repo.loadBoardItemReader(created.id, "1001").getOrThrow()
+            repo.loadBoardItemReader(created.id, "1001").throwIfFailure()
             assertEquals(1, fake.articleFetches)
 
             val askReader = repo.loadBoardItemReader(created.id, "1002").getOrThrow()

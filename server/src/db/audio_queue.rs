@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::domain::{AudioQueuePlacement, compute_remaining_duration_secs};
+use roche_core::domain::{AudioQueuePlacement, NewEpisodesAction, compute_remaining_duration_secs};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use thiserror::Error;
@@ -43,6 +43,8 @@ impl AudioQueueResponse {
 
 /// Maximum number of entry IDs accepted in a single audio queue reorder request.
 pub const MAX_AUDIO_QUEUE_REORDER_IDS: usize = 2_000;
+/// Maximum number of newly polled episodes auto-enqueued in a single feed poll.
+pub const MAX_AUTO_QUEUE_PER_POLL: usize = 25;
 
 #[derive(Debug, Error)]
 pub enum AudioQueueError {
@@ -118,6 +120,66 @@ pub async fn prune_entry_from_audio_queue_if_older_in_tx(
     .execute(&mut *conn)
     .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// Auto-enqueues a chronologically ordered slice of newly polled playable podcast episode IDs
+/// into [`UP_NEXT_COLLECTION_ID`] inside an active feed-poll transaction.
+///
+/// - [`NewEpisodesAction::Inbox`] is a no-op.
+/// - [`NewEpisodesAction::QueueBottom`] appends episodes in chronological order (`[existing..., ep1, ep2]`).
+/// - [`NewEpisodesAction::QueueTop`] prepends episodes in chronological order (`[ep1, ep2, existing...]`,
+///   equivalent to inserting in reverse chronological order at index 0).
+/// - Already-queued IDs are left in place without duplicating or resetting their position.
+pub async fn enqueue_audio_entries_in_tx(
+    tx: &mut WriteTx<'_>,
+    chronological_entry_ids: &[String],
+    action: NewEpisodesAction,
+    now: DateTime<Utc>,
+) -> std::result::Result<usize, sqlx::Error> {
+    if action == NewEpisodesAction::Inbox || chronological_entry_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let rows = AudioQueueRepo::load_queue_rows_in_conn(tx.conn()).await?;
+    let existing_pos: HashMap<String, Option<f64>> = rows.iter().cloned().collect();
+
+    let mut to_insert: Vec<String> = Vec::new();
+    let mut seen_new: HashSet<&str> = HashSet::new();
+    for raw_id in chronological_entry_ids {
+        let trimmed = raw_id.trim();
+        if trimmed.is_empty() || existing_pos.contains_key(trimmed) || !seen_new.insert(trimmed) {
+            continue;
+        }
+        to_insert.push(trimmed.to_owned());
+    }
+    if to_insert.is_empty() {
+        return Ok(0);
+    }
+
+    let existing_order: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+    let mut next_order = Vec::with_capacity(existing_order.len() + to_insert.len());
+    match action {
+        NewEpisodesAction::Inbox => return Ok(0),
+        NewEpisodesAction::QueueTop => {
+            next_order.extend(to_insert.iter().cloned());
+            next_order.extend(existing_order);
+        }
+        NewEpisodesAction::QueueBottom => {
+            next_order.extend(existing_order);
+            next_order.extend(to_insert.iter().cloned());
+        }
+    }
+
+    let inserted_set: HashSet<&str> = to_insert.iter().map(String::as_str).collect();
+    AudioQueueRepo::rewrite_queue_positions_in_tx(
+        tx,
+        &next_order,
+        &existing_pos,
+        &inserted_set,
+        now,
+    )
+    .await?;
+    Ok(to_insert.len())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,13 +276,13 @@ impl<'a> AudioQueueRepo<'a> {
         tx: &mut WriteTx<'_>,
         ordered_ids: &[String],
         existing_pos: &HashMap<String, Option<f64>>,
-        inserted_id: Option<&str>,
+        inserted_ids: &HashSet<&str>,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
         for (idx, eid) in ordered_ids.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let new_pos = (idx + 1) as f64;
-            if inserted_id == Some(eid.as_str()) {
+            if inserted_ids.contains(eid.as_str()) {
                 let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, eid);
                 SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key)
                     .await?;
@@ -354,12 +416,15 @@ impl<'a> AudioQueueRepo<'a> {
         }
 
         if should_rewrite {
-            let inserted_id = (!already_queued).then_some(canon_id.as_str());
+            let mut inserted_ids = HashSet::new();
+            if !already_queued {
+                inserted_ids.insert(canon_id.as_str());
+            }
             Self::rewrite_queue_positions_in_tx(
                 &mut tx,
                 &ordered_ids,
                 &existing_pos,
-                inserted_id,
+                &inserted_ids,
                 now,
             )
             .await?;
@@ -421,7 +486,15 @@ impl<'a> AudioQueueRepo<'a> {
             }
         }
 
-        Self::rewrite_queue_positions_in_tx(&mut tx, &new_order, &existing_pos, None, now).await?;
+        let empty_inserted = HashSet::new();
+        Self::rewrite_queue_positions_in_tx(
+            &mut tx,
+            &new_order,
+            &existing_pos,
+            &empty_inserted,
+            now,
+        )
+        .await?;
         let items = Self::list_audio_queue_in_conn(tx.conn()).await?;
         tx.commit().await?;
         Ok(items)

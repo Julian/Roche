@@ -177,8 +177,7 @@ private suspend fun runPullThenPrune(
     var didFullPull = pullOutcome.didFullPull
     val pruneResult = applyPruneInTx(ctx, pullOutcome.effectiveServerPairs, snapshot.digest)
     if (pruneResult.clearedDanglingGenerator && !didFullPull) {
-        ctx.hooks.onFullPullResync()
-        didFullPull = true
+        didFullPull = ctx.hooks.onFullPullResync().let { true }
     }
     return MemberReconcileOutcome(
         prunedCount = pruneResult.prunedCount,

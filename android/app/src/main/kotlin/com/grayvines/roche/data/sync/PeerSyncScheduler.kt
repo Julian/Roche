@@ -14,6 +14,7 @@ import android.os.PersistableBundle
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isTailnetOnlyHost
 import com.grayvines.roche.core.isTailscaleUlaAddress
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.extractTailnetDomains
 import java.net.InetAddress
@@ -80,13 +81,13 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
 
     override fun close() {
         if (callbackRegistered.compareAndSet(true, false)) {
-            runCatching { connectivityManager?.unregisterNetworkCallback(vpnCallback) }
+            runCatchingIgnoring { connectivityManager?.unregisterNetworkCallback(vpnCallback) }
         }
     }
 
     private fun registerVpnCallback() {
         val cm = connectivityManager ?: return
-        runCatching {
+        runCatchingIgnoring {
             val request =
                 NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -278,7 +279,7 @@ object PeerSyncScheduler {
             networkAnyConfiguredExtra
 
     fun schedulePeriodicSync(context: Context, serverUrl: String = "") {
-        runCatching {
+        runCatchingIgnoring {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
             val tailnetServerHint = requiresVpnForServerUrl(serverUrl)
@@ -315,7 +316,7 @@ object PeerSyncScheduler {
     }
 
     fun scheduleImmediateSync(context: Context, serverUrl: String = "") {
-        runCatching {
+        runCatchingIgnoring {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
             val tailnetServerHint = requiresVpnForServerUrl(serverUrl)

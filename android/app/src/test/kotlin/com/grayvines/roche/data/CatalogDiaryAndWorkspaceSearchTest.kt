@@ -5,6 +5,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.STARRED_SLUG
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.local.CollectionSpecEntity
@@ -456,7 +457,9 @@ class CatalogDiaryAndWorkspaceSearchTest {
             assertTrue(restartedRepo.syncStatus.value.isAuthError)
             assertNotNull(restartedRepo.syncStatus.value.lastError)
 
-            restartedRepo.pairWithCode("https://100.64.0.12:8080", "123456", "Pixel").getOrThrow()
+            restartedRepo
+                .pairWithCode("https://100.64.0.12:8080", "123456", "Pixel")
+                .throwIfFailure()
             assertFalse(restartedRepo.syncStatus.value.isAuthError)
             assertNull(restartedRepo.syncStatus.value.lastError)
         }

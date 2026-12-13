@@ -14,6 +14,7 @@ import androidx.media3.session.MediaSession
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.playback.RocheSessionForwardingPlayer
 
@@ -183,7 +184,7 @@ internal class CastPlaybackBridge(
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         remoteCastPlayer?.let { cast ->
-            runCatching {
+            runCatchingIgnoring {
                 cast.stop()
                 cast.clearMediaItems()
             }
@@ -198,14 +199,14 @@ internal class CastPlaybackBridge(
         isReleased = true
         mediaSession = null
         lastRequestedMediaItem = null
-        runCatching {
+        runCatchingIgnoring {
             castContext
                 ?.sessionManager
                 ?.removeSessionManagerListener(sessionTeardownListener, CastSession::class.java)
         }
         castContext = null
         remoteCastPlayer?.let { cast ->
-            runCatching {
+            runCatchingIgnoring {
                 cast.setSessionAvailabilityListener(null)
                 cast.removeListener(castPositionTracker)
                 cast.release()

@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.core.writeBytesAtomicallyToFile
 import com.grayvines.roche.model.ContentType
 import java.io.File
@@ -286,9 +287,9 @@ class RocheApiClientTest {
                 HttpResponse(statusCode = 200, body = """{"ok":true}""")
             }
 
-            fetcher.fetchFeedXml("https://example.com/feed.xml").getOrThrow()
-            fetcher.fetchHtml("https://example.com/post").getOrThrow()
-            fetcher.fetchJson("https://example.com/api.json").getOrThrow()
+            fetcher.fetchFeedXml("https://example.com/feed.xml").throwIfFailure()
+            fetcher.fetchHtml("https://example.com/post").throwIfFailure()
+            fetcher.fetchJson("https://example.com/api.json").throwIfFailure()
 
             assertEquals(3, captured.size)
             assertTrue(captured[0].headers["Accept"].orEmpty().contains("application/rss+xml"))

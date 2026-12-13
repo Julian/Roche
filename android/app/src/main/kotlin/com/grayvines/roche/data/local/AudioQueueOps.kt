@@ -83,6 +83,40 @@ internal suspend fun RocheDao.enqueueAudioEntryInTx(
     return AudioQueueMutationResult(changed = changed, queueEntryIds = targetIds)
 }
 
+internal suspend fun RocheDao.enqueueAudioEntriesInTx(
+    entryIds: List<String>,
+    placement: AudioQueuePlacement = AudioQueuePlacement.END,
+    activeEntryId: String? = null,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): AudioQueueMutationResult {
+    val existingRows = getCollectionMemberships(UP_NEXT_COLLECTION_ID)
+    val currentIds = existingRows.map { it.entryId }
+    val eligibleIds = resolveLiveAudioEntryIdsInTx(entryIds)
+    if (eligibleIds.isEmpty()) {
+        return AudioQueueMutationResult(changed = false, queueEntryIds = currentIds)
+    }
+    val resolvedActive = activeEntryId?.let { followMergedIdInDao(this, it) ?: it }
+    val targetIds =
+        computeBatchEnqueuedOrder(
+            currentIds = currentIds,
+            eligibleIds = eligibleIds,
+            placement = placement,
+            activeEntryId = resolvedActive,
+        )
+    if (targetIds == currentIds && existingRows.none { it.position == null }) {
+        return AudioQueueMutationResult(changed = false, queueEntryIds = currentIds)
+    }
+    ensureUpNextSpecExists()
+    val changed =
+        applyAudioQueueOrderInTx(
+            existingRows = existingRows,
+            targetIds = targetIds,
+            clearTombstoneIds = eligibleIds.toSet(),
+            nodeId = nodeId,
+        )
+    return AudioQueueMutationResult(changed = changed, queueEntryIds = targetIds)
+}
+
 internal suspend fun RocheDao.reorderAudioQueueInTx(
     orderedEntryIds: List<String>,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
@@ -341,6 +375,39 @@ internal fun isPlayableAudioContent(entryKind: String, content: EntryContentEnti
             !content.audioUrl.isNullOrBlank() ||
             entryKind.equals(ENTRY_KIND_PODCAST_EPISODE, ignoreCase = true) &&
                 !content.videoUrl.isNullOrBlank())
+
+private fun computeBatchEnqueuedOrder(
+    currentIds: List<String>,
+    eligibleIds: List<String>,
+    placement: AudioQueuePlacement,
+    activeEntryId: String?,
+): List<String> {
+    val eligibleSet = eligibleIds.toHashSet()
+    val currentSet = currentIds.toHashSet()
+    return when (placement) {
+        AudioQueuePlacement.END -> currentIds + eligibleIds.filterNot { it in currentSet }
+        AudioQueuePlacement.TOP -> eligibleIds + currentIds.filterNot { it in eligibleSet }
+        AudioQueuePlacement.NEXT ->
+            computeBatchNextOrder(currentIds, eligibleIds, eligibleSet, currentSet, activeEntryId)
+    }
+}
+
+private fun computeBatchNextOrder(
+    currentIds: List<String>,
+    eligibleIds: List<String>,
+    eligibleSet: Set<String>,
+    currentSet: Set<String>,
+    activeEntryId: String?,
+): List<String> {
+    if (eligibleIds.size == 1 && eligibleIds[0] == activeEntryId && activeEntryId in currentSet) {
+        return currentIds
+    }
+    val withoutBatch = currentIds.filterNot { it in eligibleSet }.toMutableList()
+    val activeIdx = if (activeEntryId != null) withoutBatch.indexOf(activeEntryId) else -1
+    val insertIdx = if (activeIdx >= 0) activeIdx + 1 else 0
+    withoutBatch.addAll(insertIdx.coerceAtMost(withoutBatch.size), eligibleIds)
+    return withoutBatch
+}
 
 private fun computeEnqueuedOrder(
     currentIds: List<String>,

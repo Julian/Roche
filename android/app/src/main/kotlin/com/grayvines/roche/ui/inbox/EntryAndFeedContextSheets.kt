@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +61,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -628,7 +628,7 @@ internal fun FeedRenameRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = titleDraft,
             onValueChange = { titleDraft = it },
             label = { Text("Display Title", fontSize = 12.sp) },
@@ -711,7 +711,7 @@ private fun FeedUrlInputRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = urlDraft,
             onValueChange = onUrlChange,
             label = { Text("Feed URL", fontSize = 12.sp) },
@@ -1293,7 +1293,7 @@ private fun AddSheetFormBody(
         if (isFeedMode) {
             AddSheetFeedTypeRow(selectedFeedType = feedType, onSelectFeedType = onFeedTypeChange)
         }
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = url,
             onValueChange = onUrlChange,
             label = { Text(urlHint) },
@@ -1308,7 +1308,7 @@ private fun AddSheetFormBody(
                 modifier = Modifier.testTag("add_sheet_homepage_hint"),
             )
         }
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = title,
             onValueChange = onTitleChange,
             label = { Text("Optional Title Override") },
@@ -1316,7 +1316,7 @@ private fun AddSheetFormBody(
             modifier = Modifier.fillMaxWidth(),
         )
         if (!isFeedMode) {
-            OutlinedTextField(
+            RocheOutlinedTextField(
                 value = tags,
                 onValueChange = onTagsChange,
                 label = { Text("Tags (comma-separated)") },

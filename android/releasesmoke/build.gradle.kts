@@ -2,7 +2,9 @@ plugins { alias(libs.plugins.android.test) }
 
 android {
     namespace = "com.grayvines.roche.releasesmoke"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         minSdk = 36

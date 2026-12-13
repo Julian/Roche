@@ -1,5 +1,6 @@
 package com.grayvines.roche.media
 
+import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.collectionEntryNaturalKey
@@ -323,10 +324,15 @@ internal class OfflineCacheManager(
         val autoDownloadFeedIds =
             dao.getAllFeeds().filter { it.isActive && it.autoDownloadEpisodes }.map { it.id }
         if (autoDownloadFeedIds.isEmpty()) return
-        val candidateIds =
-            autoDownloadFeedIds.chunked(AUTO_DOWNLOAD_FEED_CHUNK_SIZE).flatMap { chunk ->
-                dao.getUncachedUnreadAudioItemIds(chunk)
-            }
+        val candidateIds = LinkedHashSet<String>()
+        for (feedId in autoDownloadFeedIds) {
+            candidateIds.addAll(
+                dao.getUncachedAudioIdsForFeed(
+                    feedId = feedId,
+                    limit = MAX_AUTO_DOWNLOAD_PER_FEED,
+                )
+            )
+        }
         for (itemId in candidateIds) {
             setOfflineCacheState(itemId = itemId, enabled = true)
         }
@@ -685,13 +691,25 @@ private fun measureCachedItemDirectory(child: File): CachedItemDirInfo? {
     }
 }
 
-internal fun resolveOfflineAudioUrl(hydrated: InboxItemRow?, latest: InboxItemRow): String? =
-    (hydrated?.audioUrl ?: latest.audioUrl)?.trim()?.takeIf { it.isNotBlank() }
+internal fun resolveOfflineAudioUrl(hydrated: InboxItemRow?, latest: InboxItemRow): String? {
+    val audioUrl = (hydrated?.audioUrl ?: latest.audioUrl)?.trim()?.takeIf { it.isNotBlank() }
+    val isPodcastEpisode =
+        (hydrated?.entryKind ?: latest.entryKind).equals(
+            ENTRY_KIND_PODCAST_EPISODE,
+            ignoreCase = true,
+        )
+    val podcastVideoUrl =
+        (hydrated?.videoUrl ?: latest.videoUrl)?.trim()?.takeIf {
+            isPodcastEpisode && it.isNotBlank()
+        }
+    return audioUrl
+        ?: podcastVideoUrl
         ?: latest.url.takeIf {
             (latest.contentType.equals(CONTENT_TYPE_AUDIO, ignoreCase = true) ||
                 latest.contentType.equals(CONTENT_TYPE_PODCAST, ignoreCase = true)) &&
                 isDirectAudioUrl(it)
         }
+}
 
 internal fun collectExternalImageUrls(hydrated: InboxItemRow?, latest: InboxItemRow): List<String> {
     val htmlContent = hydrated?.contentHtml ?: latest.contentHtml
@@ -799,7 +817,7 @@ internal fun resolveCachedAudioFile(cacheDir: File?, itemId: String): File? =
 
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_PODCAST = "podcast"
-private const val AUTO_DOWNLOAD_FEED_CHUNK_SIZE = 500
+internal const val MAX_AUTO_DOWNLOAD_PER_FEED = 5
 private const val LOCAL_PDF_LOOKUP_CHUNK_SIZE = 450
 internal const val MAX_OFFLINE_MEDIA_BYTES = 50L * 1024L * 1024L
 private const val MAX_OFFLINE_THUMBNAIL_BYTES = 10L * 1024L * 1024L

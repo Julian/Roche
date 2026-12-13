@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.AudioQueueStore
 import com.grayvines.roche.data.BoardRepository
 import com.grayvines.roche.data.FeedRepository
@@ -296,20 +297,20 @@ class AppGraph(context: Context) : AutoCloseable {
 
     override fun close() {
         if (castSessionManagerDelegate.isInitialized()) {
-            runCatching { castSessionManagerDelegate.value.close() }
+            runCatchingIgnoring { castSessionManagerDelegate.value.close() }
         }
         if (audioPlayerBackendDelegate.isInitialized()) {
-            runCatching { audioPlayerBackend.shutdownBackend() }
+            runCatchingIgnoring { audioPlayerBackend.shutdownBackend() }
         }
         appScope.cancel()
         if (httpTransportDelegate.isInitialized()) {
-            runCatching { httpTransport.close() }
+            runCatchingIgnoring { httpTransport.close() }
         }
         if (networkTierProviderDelegate.isInitialized()) {
-            runCatching { networkTierProviderDelegate.value.close() }
+            runCatchingIgnoring { networkTierProviderDelegate.value.close() }
         }
         if (databaseDelegate.isInitialized()) {
-            runCatching { database.close() }
+            runCatchingIgnoring { database.close() }
         }
     }
 }

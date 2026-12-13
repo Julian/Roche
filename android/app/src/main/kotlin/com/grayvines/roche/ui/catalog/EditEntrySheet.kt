@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -48,6 +47,8 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
+import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -160,7 +161,7 @@ private fun EditEntrySheetBody(
 
 @Composable
 private fun EditEntryCoreFields(form: EditEntryFormState) {
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = form.title.value,
         onValueChange = {
             form.title.value = it
@@ -174,7 +175,7 @@ private fun EditEntryCoreFields(form: EditEntryFormState) {
         selected = EntryKind.fromWireValue(form.kindWire.value),
         onSelect = { form.kindWire.value = it.wireValue },
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = form.creators.value,
         onValueChange = {
             form.creators.value = it
@@ -193,7 +194,7 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = form.date.value,
             onValueChange = {
                 form.date.value = it
@@ -204,7 +205,7 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
             singleLine = true,
             modifier = Modifier.weight(1.3f).testTag("edit_entry_date_input"),
         )
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = form.year.value,
             onValueChange = {
                 form.year.value = it.filter(Char::isDigit).take(YEAR_MAX_DIGITS)
@@ -213,11 +214,12 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
             label = { Text("Year") },
             placeholder = { Text("YYYY") },
             singleLine = true,
+            inputTransformation = digitsOnlyInputTransformation(YEAR_MAX_DIGITS),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(0.9f).testTag("edit_entry_year_input"),
         )
     }
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = form.url.value,
         onValueChange = {
             form.url.value = it
@@ -229,7 +231,7 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         modifier = Modifier.fillMaxWidth().testTag("edit_entry_url_input"),
     )
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = form.summary.value,
         onValueChange = {
             form.summary.value = it
@@ -244,7 +246,7 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
 
 @Composable
 private fun EditEntryIdentifierFields(form: EditEntryFormState) {
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = form.doi.value,
         onValueChange = {
             form.doi.value = it
@@ -259,7 +261,7 @@ private fun EditEntryIdentifierFields(form: EditEntryFormState) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = form.arxiv.value,
             onValueChange = {
                 form.arxiv.value = it
@@ -270,7 +272,7 @@ private fun EditEntryIdentifierFields(form: EditEntryFormState) {
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("edit_entry_arxiv_input"),
         )
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = form.isbn.value,
             onValueChange = {
                 form.isbn.value = it

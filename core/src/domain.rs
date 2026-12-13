@@ -3,6 +3,10 @@ use std::str::FromStr;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
+
+pub use crate::feeds::podcast_filter::{
+    matches_podcast_episode_filter, parse_podcast_filter_terms,
+};
 use url::Url;
 
 use crate::{
