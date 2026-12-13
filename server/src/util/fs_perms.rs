@@ -183,25 +183,48 @@ pub fn ensure_private_dir_sync(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Exclusively creates a single new directory at `dir` (`recursive = false`) with `0700`
-/// permissions on Unix.
-pub async fn create_exclusive_private_dir(dir: &Path) -> Result<()> {
+/// Creates a private (`0700` on Unix) temporary directory inside `parent` (or the system temp dir
+/// when `parent` is `None`) with `prefix`, automatically cleaned up when dropped.
+pub fn create_private_tempdir(parent: Option<&Path>, prefix: &str) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
     #[cfg(unix)]
     {
-        let mut builder = tokio::fs::DirBuilder::new();
-        builder.recursive(false).mode(0o700);
-        builder
-            .create(dir)
-            .await
-            .with_context(|| format!("Failed to create private directory {}", dir.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    #[cfg(not(unix))]
+    let dir = parent.map_or_else(|| builder.tempdir(), |p| builder.tempdir_in(p));
+    dir.with_context(|| {
+        parent.map_or_else(
+            || "Failed to create private temporary directory".to_owned(),
+            |p| format!("Failed to create private temporary directory in {}", p.display()),
+        )
+    })
+}
+
+/// Async wrapper around [`create_private_tempdir`] that offloads blocking directory creation.
+pub async fn create_private_tempdir_async(
+    parent: Option<PathBuf>,
+    prefix: String,
+) -> Result<tempfile::TempDir> {
+    tokio::task::spawn_blocking(move || create_private_tempdir(parent.as_deref(), &prefix))
+        .await
+        .map_err(|e| anyhow::anyhow!("Private tempdir task failed: {e}"))?
+}
+
+/// Creates a private (`0600` on Unix) named temporary file in `parent` with `prefix`,
+/// automatically removed if dropped before [`tempfile::NamedTempFile::persist`].
+pub fn create_private_tempfile_in(parent: &Path, prefix: &str) -> Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
     {
-        tokio::fs::create_dir(dir)
-            .await
-            .with_context(|| format!("Failed to create private directory {}", dir.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o600));
     }
-    Ok(())
+    builder
+        .tempfile_in(parent)
+        .with_context(|| format!("Failed to create private temporary file in {}", parent.display()))
 }
 
 /// Removes non-symlink entries in `dir` whose filename starts with `prefix` and whose mtime age is
@@ -328,13 +351,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_exclusive_private_dir_and_cleanup_stale_temp_entries() {
-        let root = std::env::temp_dir().join(format!("roche-fs-clean-{}", uuid::Uuid::new_v4()));
-        tokio::fs::create_dir_all(&root).await.unwrap();
+    async fn test_create_private_tempdir_and_cleanup_stale_temp_entries() {
+        let root = create_private_tempdir(None, "roche-fs-clean-").unwrap();
 
-        let excl = root.join("exclusive");
-        create_exclusive_private_dir(&excl).await.unwrap();
-        assert!(create_exclusive_private_dir(&excl).await.is_err());
+        let excl_dir =
+            create_private_tempdir_async(Some(root.path().to_path_buf()), "exclusive-".to_owned())
+                .await
+                .unwrap();
+        let excl = excl_dir.path().to_path_buf();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -360,7 +384,7 @@ mod tests {
         // Symlinked root dir must be refused without deleting anything inside.
         #[cfg(unix)]
         {
-            let root_link = root.join("excl-link");
+            let root_link = root.path().join("excl-link");
             std::os::unix::fs::symlink(&excl, &root_link).unwrap();
             assert_eq!(
                 cleanup_stale_temp_entries(&root_link, ".tmp-", Duration::ZERO, true).await,
@@ -390,7 +414,5 @@ mod tests {
         assert!(keep_file.exists());
         #[cfg(unix)]
         assert!(tokio::fs::symlink_metadata(&sym_entry).await.is_ok());
-
-        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

@@ -1,12 +1,7 @@
-use std::{
-    future::Future,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::future::Future;
 
 use anyhow::Result;
+use futures_util::stream::{self, StreamExt as _};
 use roche_core::boards::{
     BOARD_SNAPSHOT_BUFFER_LIMIT, BoardSourceSpec, BoardType, HackerNewsSection, ParsedHnItem,
     extract_hn_item_id, hn_item_api_url, parse_hn_item_json, parse_hn_story_ids,
@@ -157,59 +152,28 @@ async fn fetch_hn_items_bounded<F: FeedFetcher>(
     fetcher: &F,
     story_ids: &[u64],
 ) -> Vec<(usize, BoardPollCandidate)> {
-    const _: () = assert!(BOARD_ITEM_FETCH_CONCURRENCY == 16);
     if story_ids.is_empty() {
         return Vec::new();
     }
-    let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, BoardPollCandidate)>> =
-        Mutex::new(Vec::with_capacity(story_ids.len()));
-
-    let worker = || async {
-        loop {
-            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-            let Some(&story_id) = story_ids.get(idx) else {
-                break;
-            };
+    stream::iter(story_ids.iter().copied().enumerate())
+        .map(|(idx, story_id)| async move {
             match fetch_and_parse_hn_item(fetcher, story_id).await {
-                Ok(Some(cand)) => {
-                    let mut guard =
-                        results.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.push((idx, cand));
-                }
-                Ok(None) => {}
+                Ok(Some(cand)) => Some((idx, cand)),
+                Ok(None) => None,
                 Err(err) => {
                     tracing::debug!(
                         hn_story_id = story_id,
                         error = %err,
                         "Skipping Hacker News item that failed to fetch or parse"
                     );
+                    None
                 }
             }
-        }
-    };
-
-    // Bounded concurrency of BOARD_ITEM_FETCH_CONCURRENCY (16) in-flight item requests.
-    tokio::join!(
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-        worker(),
-    );
-
-    results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+        .buffer_unordered(BOARD_ITEM_FETCH_CONCURRENCY)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
 }
 
 async fn fetch_and_parse_hn_item<F: FeedFetcher>(

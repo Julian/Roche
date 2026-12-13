@@ -1,10 +1,12 @@
-use std::io::SeekFrom;
+use std::{io::SeekFrom, ops::Bound};
 
 use axum::{
     body::Body,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use axum_extra::TypedHeader;
+use headers::{AcceptRanges, ContentRange, Header as _, Range};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
@@ -47,17 +49,17 @@ pub async fn serve_media_stream(
             ByteRangeParse::Unsatisfiable => {
                 return Ok((
                     StatusCode::RANGE_NOT_SATISFIABLE,
-                    [
-                        (header::ACCEPT_RANGES, "bytes".to_string()),
-                        (header::CONTENT_RANGE, format!("bytes */{}", stream.total_len)),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                    ],
+                    TypedHeader(AcceptRanges::bytes()),
+                    TypedHeader(ContentRange::unsatisfied_bytes(stream.total_len)),
+                    [(header::X_CONTENT_TYPE_OPTIONS, "nosniff")],
                     Body::empty(),
                 )
                     .into_response());
             }
             ByteRangeParse::Satisfiable { start, end } => {
                 let len = end - start + 1;
+                let content_range = ContentRange::bytes(start..=end, stream.total_len)
+                    .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid byte range")))?;
                 let mut file = stream.file;
                 file.seek(SeekFrom::Start(start))
                     .await
@@ -66,14 +68,11 @@ pub async fn serve_media_stream(
 
                 return Ok((
                     StatusCode::PARTIAL_CONTENT,
+                    TypedHeader(AcceptRanges::bytes()),
+                    TypedHeader(content_range),
                     [
                         (header::CONTENT_TYPE, stream.content_type.to_string()),
                         (header::CONTENT_LENGTH, len.to_string()),
-                        (header::ACCEPT_RANGES, "bytes".to_string()),
-                        (
-                            header::CONTENT_RANGE,
-                            format!("bytes {start}-{end}/{}", stream.total_len),
-                        ),
                         (header::CONTENT_DISPOSITION, disposition),
                         (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
@@ -94,10 +93,10 @@ pub async fn serve_media_stream(
     let body = Body::from_stream(ReaderStream::new(stream.file));
     Ok((
         StatusCode::OK,
+        TypedHeader(AcceptRanges::bytes()),
         [
             (header::CONTENT_TYPE, stream.content_type.to_string()),
             (header::CONTENT_LENGTH, stream.total_len.to_string()),
-            (header::ACCEPT_RANGES, "bytes".to_string()),
             (header::CONTENT_DISPOSITION, disposition),
             (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
@@ -120,41 +119,78 @@ pub fn parse_byte_range(range_header: &str, total_len: u64) -> ByteRangeParse {
         return ByteRangeParse::IgnoreUnit;
     };
 
+    let spec = spec.trim();
     if total_len == 0 || spec.contains(',') {
         return ByteRangeParse::Unsatisfiable;
     }
-    let Some((start_str, end_str)) = spec.trim().split_once('-') else {
+
+    let normalized = format!("bytes={spec}");
+    let Ok(header_val) = HeaderValue::from_str(&normalized) else {
         return ByteRangeParse::Unsatisfiable;
     };
-    if start_str.is_empty() {
-        if end_str.is_empty() {
-            return ByteRangeParse::Unsatisfiable;
-        }
-        let Ok(suffix) = end_str.parse::<u64>() else {
-            return ByteRangeParse::Unsatisfiable;
-        };
-        if suffix == 0 {
-            return ByteRangeParse::Unsatisfiable;
-        }
-        let start = total_len.saturating_sub(suffix);
-        ByteRangeParse::Satisfiable { start, end: total_len - 1 }
-    } else {
-        let Ok(start) = start_str.parse::<u64>() else {
-            return ByteRangeParse::Unsatisfiable;
-        };
-        if start >= total_len {
-            return ByteRangeParse::Unsatisfiable;
-        }
-        if end_str.is_empty() {
-            ByteRangeParse::Satisfiable { start, end: total_len - 1 }
-        } else {
-            let Ok(end) = end_str.parse::<u64>() else {
-                return ByteRangeParse::Unsatisfiable;
-            };
-            if start > end {
-                return ByteRangeParse::Unsatisfiable;
+    let Ok(range) = Range::decode(&mut std::iter::once(&header_val)) else {
+        return ByteRangeParse::Unsatisfiable;
+    };
+
+    let bounds = match range.satisfiable_ranges(total_len).next() {
+        Some(bounds) => bounds,
+        None if spec.starts_with('-') => {
+            // `headers::Range::satisfiable_ranges` drops suffix ranges longer than `total_len`,
+            // whereas RFC 9110 §14.1.2 clamps any non-zero suffix larger than the representation
+            // to the full entity (`0..=total_len - 1`).
+            match range.satisfiable_ranges(u64::MAX).next() {
+                Some((Bound::Included(start), Bound::Unbounded)) if start < u64::MAX => {
+                    (Bound::Included(0), Bound::Unbounded)
+                }
+                _ => return ByteRangeParse::Unsatisfiable,
             }
+        }
+        None => return ByteRangeParse::Unsatisfiable,
+    };
+
+    match bounds {
+        (Bound::Included(start), Bound::Included(end)) if start < total_len && start <= end => {
             ByteRangeParse::Satisfiable { start, end: end.min(total_len - 1) }
         }
+        (Bound::Included(start), Bound::Unbounded) if start < total_len => {
+            ByteRangeParse::Satisfiable { start, end: total_len - 1 }
+        }
+        _ => ByteRangeParse::Unsatisfiable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_byte_range_edge_cases() {
+        assert_eq!(
+            parse_byte_range("BYTES=0-3", 16),
+            ByteRangeParse::Satisfiable { start: 0, end: 3 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-999", 16),
+            ByteRangeParse::Satisfiable { start: 0, end: 15 }
+        );
+        assert_eq!(parse_byte_range("bytes=-0", 16), ByteRangeParse::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=-", 16), ByteRangeParse::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-0", 0), ByteRangeParse::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-1, 3-4", 16), ByteRangeParse::Unsatisfiable);
+        assert_eq!(parse_byte_range("items=0-5", 16), ByteRangeParse::IgnoreUnit);
+        assert_eq!(
+            parse_byte_range("bytes=0-0", 1),
+            ByteRangeParse::Satisfiable { start: 0, end: 0 }
+        );
+        assert_eq!(parse_byte_range("bytes=10-", 10), ByteRangeParse::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=5-2", 10), ByteRangeParse::Unsatisfiable);
+        assert_eq!(
+            parse_byte_range("bytes=0-18446744073709551615", 10),
+            ByteRangeParse::Satisfiable { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-18446744073709551615", 10),
+            ByteRangeParse::Satisfiable { start: 0, end: 9 }
+        );
     }
 }

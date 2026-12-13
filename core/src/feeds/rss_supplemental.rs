@@ -459,17 +459,21 @@ pub(super) fn normalize_entry_id(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-pub(super) fn resolve_supp_link(raw: &str, base_url: Option<&Url>) -> Option<String> {
+fn resolve_public_url(raw: &str, base_url: Option<&Url>) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Ok(url) = parse_public_url(trimmed) {
-        return Some(url.into());
+        return Some(url);
     }
     let joined = base_url?.join(trimmed).ok()?;
     validate_public_url(&joined).ok()?;
-    Some(joined.into())
+    Some(joined)
+}
+
+pub(super) fn resolve_supp_link(raw: &str, base_url: Option<&Url>) -> Option<String> {
+    resolve_public_url(raw, base_url).map(String::from)
 }
 
 fn record_atom_entry_link(
@@ -596,25 +600,12 @@ fn extract_attr(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     xml_util::find_non_empty_attr(tag, name)
 }
 
-fn resolve_enclosure_url(raw: &str, base_url: Option<&Url>) -> Option<Url> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(url) = parse_public_url(trimmed) {
-        return Some(url);
-    }
-    let joined = base_url?.join(trimmed).ok()?;
-    validate_public_url(&joined).ok()?;
-    Some(joined)
-}
-
 fn inspect_enclosure_tag(
     tag: &BytesStart<'_>,
     base_url: Option<&Url>,
 ) -> Option<(EnclosureKind, SupplementalEnclosure)> {
     let url_str = extract_attr(tag, "url").or_else(|| extract_attr(tag, "href"))?;
-    let parsed = resolve_enclosure_url(&url_str, base_url)?;
+    let parsed = resolve_public_url(&url_str, base_url)?;
     let raw_mime = extract_attr(tag, "type")
         .map(|m| m.trim().to_ascii_lowercase())
         .filter(|m| !m.is_empty() && m.len() <= 128);

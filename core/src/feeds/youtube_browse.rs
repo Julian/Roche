@@ -2,10 +2,11 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use serde::Deserialize as _;
 use serde_json::Value;
 use url::Url;
 
-use super::MAX_PARSED_FEED_ENTRIES;
+use super::{MAX_PARSED_FEED_ENTRIES, parse_clock_duration_parts};
 use crate::{
     media_urls,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
@@ -88,42 +89,7 @@ pub fn parse_youtube_browse_continuation(
 /// seconds, ignoring non-numeric labels like `"SHORTS"`, `"LIVE"`, or `"UPCOMING"`.
 #[must_use]
 fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let parts: Vec<&str> = trimmed.split(':').collect();
-    if parts.is_empty() || parts.len() > 3 {
-        return None;
-    }
-    if parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
-        return None;
-    }
-
-    let total = match parts.as_slice() {
-        [secs] => secs.parse::<i64>().ok()?,
-        [mins, secs] => {
-            let m = mins.parse::<i64>().ok()?;
-            let s = secs.parse::<i64>().ok()?;
-            if s >= 60 {
-                return None;
-            }
-            m.checked_mul(60)?.checked_add(s)?
-        }
-        [hours, mins, secs] => {
-            let h = hours.parse::<i64>().ok()?;
-            let m = mins.parse::<i64>().ok()?;
-            let s = secs.parse::<i64>().ok()?;
-            if m >= 60 || s >= 60 {
-                return None;
-            }
-            h.checked_mul(3_600)?.checked_add(m.checked_mul(60)?)?.checked_add(s)?
-        }
-        _ => return None,
-    };
-
-    (total > 0).then_some(total)
+    parse_clock_duration_parts(raw, false).map(|(secs, _)| secs).filter(|&total| total > 0)
 }
 
 /// Parses relative `YouTube` timestamps into an approximate UTC timestamp relative to `now`.
@@ -202,48 +168,16 @@ fn extract_yt_initial_data(html: &str) -> Option<Value> {
             let rest = html[after_marker..].trim_start();
             if let Some(after_eq) = rest.strip_prefix('=') {
                 let value_start = after_eq.trim_start();
-                if let Some(json_slice) = extract_balanced_json_object(value_start)
-                    && let Ok(parsed) = serde_json::from_str::<Value>(json_slice)
-                {
-                    return Some(parsed);
+                if value_start.starts_with('{') {
+                    let mut de = serde_json::Deserializer::from_str(value_start);
+                    if let Ok(parsed) = Value::deserialize(&mut de)
+                        && parsed.is_object()
+                    {
+                        return Some(parsed);
+                    }
                 }
             }
             cursor = after_marker;
-        }
-    }
-    None
-}
-
-fn extract_balanced_json_object(input: &str) -> Option<&str> {
-    if !input.starts_with('{') {
-        return None;
-    }
-    let bytes = input.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (idx, &b) in bytes.iter().enumerate() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(&input[..=idx]);
-                }
-            }
-            _ => {}
         }
     }
     None
@@ -257,34 +191,16 @@ fn extract_json_string_for_key(haystack: &str, key: &str) -> Option<String> {
         let rest = haystack[after_key..].trim_start();
         if let Some(after_colon) = rest.strip_prefix(':') {
             let value_start = after_colon.trim_start();
-            if let Some(decoded) = parse_leading_json_string(value_start)
-                && !decoded.trim().is_empty()
-            {
-                return Some(decoded);
+            if value_start.starts_with('"') {
+                let mut de = serde_json::Deserializer::from_str(value_start);
+                if let Ok(decoded) = String::deserialize(&mut de)
+                    && !decoded.trim().is_empty()
+                {
+                    return Some(decoded);
+                }
             }
         }
         search_start = after_key;
-    }
-    None
-}
-
-fn parse_leading_json_string(input: &str) -> Option<String> {
-    if !input.starts_with('"') {
-        return None;
-    }
-    let bytes = input.as_bytes();
-    let mut idx = 1usize;
-    let mut escaped = false;
-    while idx < bytes.len() {
-        let b = bytes[idx];
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            return serde_json::from_str::<String>(&input[..=idx]).ok();
-        }
-        idx += 1;
     }
     None
 }

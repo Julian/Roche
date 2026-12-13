@@ -1,14 +1,11 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, SystemTime},
 };
 
 use anyhow::Result;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     MIRROR_TMP_PREFIX, MediaMirrorStats, STALE_TMP_MAX_AGE,
@@ -22,14 +19,13 @@ pub(super) async fn mirror_media_dir(
     source_media_dir: &Path,
     dest_media_dir: &Path,
 ) -> Result<MediaMirrorStats> {
-    mirror_media_dir_with_cancel(source_media_dir, dest_media_dir, Arc::new(AtomicBool::new(false)))
-        .await
+    mirror_media_dir_with_cancel(source_media_dir, dest_media_dir, CancellationToken::new()).await
 }
 
 pub(super) async fn mirror_media_dir_with_cancel(
     source_media_dir: &Path,
     dest_media_dir: &Path,
-    cancel: Arc<AtomicBool>,
+    cancel: CancellationToken,
 ) -> Result<MediaMirrorStats> {
     if !path_exists_no_symlink(source_media_dir).await? {
         return Ok(MediaMirrorStats {
@@ -89,7 +85,7 @@ async fn check_canonical_overlap_before_create(canon_src: &Path, norm_dst: &Path
 fn mirror_media_dir_blocking(
     src_root: &Path,
     dst_root: &Path,
-    cancel: &AtomicBool,
+    cancel: &CancellationToken,
 ) -> Result<MediaMirrorStats> {
     let mut stats = MediaMirrorStats {
         dest_dir: dst_root.to_path_buf(),
@@ -102,7 +98,7 @@ fn mirror_media_dir_blocking(
     let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
 
     while let Some(rel_dir) = stack.pop() {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.is_cancelled() {
             anyhow::bail!("Media mirror cancelled during shutdown");
         }
         let cur_src = src_root.join(&rel_dir);
@@ -123,7 +119,7 @@ fn mirror_media_dir_blocking(
         ensure_private_dir_sync(&cur_dst)?;
 
         for entry_res in rd {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 anyhow::bail!("Media mirror cancelled during shutdown");
             }
             let entry = match entry_res {

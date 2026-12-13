@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
 use roche_core::identity::STARRED_COLLECTION_ID;
 #[cfg(test)]
 use sqlx::SqliteConnection;
@@ -306,20 +305,13 @@ impl ItemRepo<'_> {
                 .push(" AND COALESCE(es.progress, 0.0) < ")
                 .push_bind(READER_AUTO_READ_THRESHOLD);
         }
-        Self::append_updated_after_where_clause(
-            &mut qb,
-            filter.updated_after,
-            filter.updated_after_item_id.as_deref(),
-        );
         if let Some(search) = trimmed_search {
             Self::append_search_where_clause(&mut qb, search, &search_terms);
         }
 
         let sort_by_relevance =
             fts_query.is_some() && matches!(filter.sort, None | Some(ItemSortField::Relevance));
-        if filter.sort_updated_asc {
-            qb.push(" ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', i.updated_at) ASC, i.id ASC");
-        } else if filter.in_progress_only == Some(true) && filter.sort.is_none() {
+        if filter.in_progress_only == Some(true) && filter.sort.is_none() {
             qb.push(
                 " ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at), strftime('%Y-%m-%dT%H:%M:%fZ', es.read_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.published_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)) DESC, i.id DESC",
             );
@@ -355,36 +347,6 @@ impl ItemRepo<'_> {
         let has_more = items.len() > per_page;
         items.truncate(per_page);
         Ok(ItemPage { items, page, per_page, has_more })
-    }
-
-    /// Appends a sargable `idx_entries_updated_at_iso` keyset predicate.
-    fn append_updated_after_where_clause(
-        qb: &mut QueryBuilder<Sqlite>,
-        updated_after: Option<DateTime<Utc>>,
-        updated_after_item_id: Option<&str>,
-    ) {
-        let Some(ts) = updated_after else {
-            return;
-        };
-        if let Some(after_id) = updated_after_item_id.map(str::trim).filter(|s| !s.is_empty()) {
-            qb.push(
-                " AND strftime('%Y-%m-%dT%H:%M:%fZ', i.updated_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', ",
-            )
-            .push_bind(ts)
-            .push(
-                ") AND (strftime('%Y-%m-%dT%H:%M:%fZ', i.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', ",
-            )
-            .push_bind(ts)
-            .push(") OR i.id > ")
-            .push_bind(after_id)
-            .push(")");
-        } else {
-            qb.push(
-                " AND strftime('%Y-%m-%dT%H:%M:%fZ', i.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', ",
-            )
-            .push_bind(ts)
-            .push(")");
-        }
     }
 
     pub async fn count_by_status(&self, status: ItemStatus) -> Result<i64> {

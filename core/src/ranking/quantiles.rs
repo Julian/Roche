@@ -108,45 +108,11 @@ pub fn rescale_to_quantiles_with_uncompared<S: BuildHasher>(
 
 /// Maps posterior means into `n_quantiles` monotonic buckets (`0..n_quantiles - 1`).
 #[must_use]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn rescale_to_quantiles<S: BuildHasher>(
     scores: &HashMap<String, Score, S>,
     n_quantiles: usize,
 ) -> HashMap<String, usize> {
-    if scores.is_empty() || n_quantiles == 0 {
-        return HashMap::new();
-    }
-    let mut sorted_ids: Vec<&String> = scores.keys().collect();
-    sorted_ids.sort_by(|a, b| {
-        let ma = scores[*a].mean;
-        let mb = scores[*b].mean;
-        ma.total_cmp(&mb).then_with(|| a.cmp(b))
-    });
-
-    let n = sorted_ids.len();
-    if n == 1 {
-        let mut single = HashMap::with_capacity(1);
-        single.insert(sorted_ids[0].clone(), n_quantiles - 1);
-        return single;
-    }
-
-    let mut buckets = HashMap::with_capacity(n);
-    let mut i = 0usize;
-    while i < n {
-        let base_mean = scores[sorted_ids[i]].mean;
-        let mut j = i + 1;
-        while j < n && (scores[sorted_ids[j]].mean - base_mean).abs() <= MEAN_TIE_EPSILON {
-            j += 1;
-        }
-        let midpoint = (i + j - 1) as f64 / 2.0;
-        let raw_bucket = (midpoint / (n - 1) as f64 * n_quantiles as f64).floor() as usize;
-        let bucket = raw_bucket.min(n_quantiles - 1);
-        for &id in &sorted_ids[i..j] {
-            buckets.insert(id.clone(), bucket);
-        }
-        i = j;
-    }
-    buckets
+    rescale_to_quantiles_with_uncompared(scores, 0, n_quantiles).compared
 }
 
 /// Sorts `items` in place from highest posterior mean to lowest, grouping items whose means

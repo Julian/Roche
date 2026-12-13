@@ -6,10 +6,14 @@ mod wikipedia;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use moka::{
+    ops::compute::{CompResult, Op},
+    sync::Cache,
+};
 use serde_json::Value;
 use url::Url;
 
@@ -52,34 +56,46 @@ pub const MAX_CONCURRENT_ENRICH_TASKS: usize = 4;
 const ON_DEMAND_ENRICH_COOLDOWN: Duration = Duration::from_secs(60);
 const LAZY_PDF_REFLOW_COOLDOWN: Duration = Duration::from_secs(300);
 
+/// Bounded cooldown tracker for background and on-demand enrichment attempts.
+///
+/// Backed by a `moka` cache configured with [`LAZY_PDF_REFLOW_COOLDOWN`] as its entry TTL
+/// ceiling; callers must pass a `ttl` no greater than [`LAZY_PDF_REFLOW_COOLDOWN`].
 #[derive(Debug)]
 pub struct EnrichAttemptCache {
-    entries: crate::util::cache::BoundedLruCache<String, Instant>,
+    entries: Cache<String, Instant>,
 }
 
 impl Default for EnrichAttemptCache {
     fn default() -> Self {
-        Self { entries: crate::util::cache::BoundedLruCache::new(MAX_ENRICH_ATTEMPT_CACHE) }
+        Self {
+            entries: Cache::builder()
+                .max_capacity(MAX_ENRICH_ATTEMPT_CACHE as u64)
+                .time_to_live(LAZY_PDF_REFLOW_COOLDOWN)
+                .build(),
+        }
     }
 }
 
 impl EnrichAttemptCache {
     #[must_use]
     pub fn has_recent_attempt(&self, key: &str, now: Instant, ttl: Duration) -> bool {
-        self.entries
-            .peek_at(key, now)
-            .is_some_and(|&prev| now.saturating_duration_since(prev) < ttl)
+        self.entries.get(key).is_some_and(|prev| now.saturating_duration_since(prev) < ttl)
     }
 
-    pub fn should_attempt_and_mark(&mut self, key: String, now: Instant, ttl: Duration) -> bool {
-        if self.has_recent_attempt(&key, now, ttl) {
-            return false;
-        }
-        if self.entries.len() >= MAX_ENRICH_ATTEMPT_CACHE {
-            self.entries.retain(|_, &ts| now.saturating_duration_since(ts) < ttl);
-        }
-        self.entries.insert_at(key, now, now);
-        true
+    pub fn should_attempt_and_mark(&self, key: String, now: Instant, ttl: Duration) -> bool {
+        let comp = self.entries.entry(key).and_compute_with(|maybe_entry| {
+            if maybe_entry.as_ref().is_some_and(|e| now.saturating_duration_since(*e.value()) < ttl)
+            {
+                Op::Nop
+            } else {
+                Op::Put(now)
+            }
+        });
+        matches!(comp, CompResult::Inserted(_) | CompResult::ReplacedWith(_))
+    }
+
+    pub fn invalidate(&self, key: &str) {
+        self.entries.invalidate(key);
     }
 }
 
@@ -88,7 +104,7 @@ impl EnrichAttemptCache {
 pub struct ArtistEnricher {
     http_client: Option<SafeHttpClient>,
     doc_http_client: Option<SafeHttpClient>,
-    attempt_cache: Mutex<EnrichAttemptCache>,
+    attempt_cache: EnrichAttemptCache,
     semaphore: Arc<tokio::sync::Semaphore>,
 }
 
@@ -99,7 +115,7 @@ impl ArtistEnricher {
         Self {
             http_client: SafeHttpClient::new(Duration::from_millis(2_500)).ok(),
             doc_http_client: SafeHttpClient::new(Duration::from_secs(12)).ok(),
-            attempt_cache: Mutex::new(EnrichAttemptCache::default()),
+            attempt_cache: EnrichAttemptCache::default(),
             semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
         }
     }
@@ -110,7 +126,7 @@ impl ArtistEnricher {
         Self {
             http_client: None,
             doc_http_client: None,
-            attempt_cache: Mutex::new(EnrichAttemptCache::default()),
+            attempt_cache: EnrichAttemptCache::default(),
             semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
         }
     }
@@ -131,14 +147,12 @@ impl ArtistEnricher {
     }
 
     pub fn clear_attempt_key(&self, key: &str) {
-        if let Ok(mut guard) = self.attempt_cache.lock() {
-            guard.entries.remove(key);
-        }
+        self.attempt_cache.invalidate(key);
     }
 
     #[must_use]
     pub fn has_recent_attempt(&self, key: &str, now: Instant, ttl: Duration) -> bool {
-        self.attempt_cache.lock().is_ok_and(|guard| guard.has_recent_attempt(key, now, ttl))
+        self.attempt_cache.has_recent_attempt(key, now, ttl)
     }
 
     /// Reserves a bounded concurrency permit and records `attempt_key` in the TTL cache
@@ -150,12 +164,7 @@ impl ArtistEnricher {
         ttl: Duration,
     ) -> Option<tokio::sync::OwnedSemaphorePermit> {
         let permit = Arc::clone(&self.semaphore).try_acquire_owned().ok()?;
-        let should_attempt = {
-            let Ok(mut guard) = self.attempt_cache.lock() else {
-                return None;
-            };
-            guard.should_attempt_and_mark(attempt_key, now, ttl)
-        };
+        let should_attempt = self.attempt_cache.should_attempt_and_mark(attempt_key, now, ttl);
         should_attempt.then_some(permit)
     }
 

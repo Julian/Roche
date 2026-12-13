@@ -42,7 +42,7 @@ trait NetworkRuntime: Send + Sync {
         &self,
         db: &db::Db,
         service: &service::RocheService,
-        shutdown_rx: tokio::sync::watch::Receiver<bool>,
+        shutdown: tokio_util::sync::CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>>;
 
     fn inspect_tailscale_node<'a>(
@@ -100,7 +100,7 @@ impl NetworkRuntime for OnlineNetworkRuntime {
         &self,
         db: &db::Db,
         roche_service: &service::RocheService,
-        shutdown_rx: tokio::sync::watch::Receiver<bool>,
+        shutdown: tokio_util::sync::CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let poll_scheduler = scheduler::PollScheduler::with_arc_fetcher(
             db.clone(),
@@ -115,7 +115,7 @@ impl NetworkRuntime for OnlineNetworkRuntime {
         )
         .with_auto_download_videos(roche_service.config().media.auto_download_videos);
         Some(tokio::spawn(async move {
-            if let Err(e) = poll_scheduler.run_until_shutdown(shutdown_rx).await {
+            if let Err(e) = poll_scheduler.run_until_shutdown(shutdown).await {
                 tracing::error!(error = %e, "PollScheduler terminated with error");
             }
         }))
@@ -203,7 +203,7 @@ impl NetworkRuntime for OfflineNetworkRuntime {
         &self,
         _db: &db::Db,
         _roche_service: &service::RocheService,
-        _shutdown_rx: tokio::sync::watch::Receiver<bool>,
+        _shutdown: tokio_util::sync::CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>> {
         tracing::info!("Offline mode enabled; background feed and board polling disabled");
         None
@@ -288,16 +288,15 @@ impl RocheServer {
         )
         .await;
 
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let scheduler_handle =
-            runtime.spawn_poll_scheduler(&db, &roche_service, shutdown_rx.clone());
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let scheduler_handle = runtime.spawn_poll_scheduler(&db, &roche_service, shutdown.clone());
 
         let worker_db = db.clone();
         let prune_after = cfg.sync.op_log_prune_after;
         let media_dir = cfg.storage.media_dir.clone();
         let download_dir = cfg.media.download_dir.clone();
         let backup_cfg = cfg.backup.clone();
-        let worker_shutdown = shutdown_rx.clone();
+        let worker_shutdown = shutdown.clone();
         let worker_handle = tokio::spawn(async move {
             let worker_mgr = workers::WorkerManager::new(worker_db, prune_after, media_dir)
                 .with_download_dir(download_dir)
@@ -312,18 +311,18 @@ impl RocheServer {
         let app = api::ApiRoutes::router_with_service(roche_service);
 
         tracing::info!(addr = %addr, "Roche server listening");
-        let signal_tx = shutdown_tx.clone();
+        let signal_shutdown = shutdown.clone();
         let serve_res = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
             Self::shutdown_signal().await;
-            let _ = signal_tx.send(true);
+            signal_shutdown.cancel();
         })
         .await;
 
-        let _ = shutdown_tx.send(true);
+        shutdown.cancel();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let ((), _worker_res, drained) = tokio::join!(
                 async {
@@ -844,8 +843,8 @@ mod tests {
 
         let db = db::Db::connect("sqlite::memory:").await.unwrap();
         let service = RocheServer::build_service(db.clone(), &cfg, runtime, None).unwrap();
-        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        assert!(runtime.spawn_poll_scheduler(&db, &service, shutdown_rx).is_none());
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        assert!(runtime.spawn_poll_scheduler(&db, &service, shutdown).is_none());
         assert_eq!(service.video_downloader().check_version().await.unwrap(), None);
 
         let url =

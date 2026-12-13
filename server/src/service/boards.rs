@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use moka::{policy::EvictionPolicy, sync::Cache};
 use roche_core::{
     boards::{BOARD_DEFAULT_PAGE_SIZE, BoardOrderMode, BoardSourceSpec, BoardType},
     classify::classify_url,
@@ -24,7 +25,7 @@ use crate::{
     },
     domain::ContentType,
     ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, board_poll_lock_key},
-    util::{cache::SyncBoundedLruCache, clock::now_utc},
+    util::clock::now_utc,
 };
 
 pub const BOARD_READER_CACHE_CAPACITY: usize = 64;
@@ -46,7 +47,7 @@ pub struct CachedBoardReaderSnapshot {
 /// into `entries`.
 #[derive(Debug, Clone)]
 pub struct BoardReaderCache {
-    inner: SyncBoundedLruCache<String, CachedBoardReaderSnapshot>,
+    inner: Cache<String, CachedBoardReaderSnapshot>,
 }
 
 impl Default for BoardReaderCache {
@@ -59,10 +60,11 @@ impl BoardReaderCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: SyncBoundedLruCache::with_ttl(
-                BOARD_READER_CACHE_CAPACITY,
-                BOARD_READER_CACHE_TTL,
-            ),
+            inner: Cache::builder()
+                .max_capacity(BOARD_READER_CACHE_CAPACITY as u64)
+                .time_to_live(BOARD_READER_CACHE_TTL)
+                .eviction_policy(EvictionPolicy::lru())
+                .build(),
         }
     }
 
@@ -78,7 +80,8 @@ impl BoardReaderCache {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
-        self.inner.len()
+        self.inner.run_pending_tasks();
+        usize::try_from(self.inner.entry_count()).unwrap_or(usize::MAX)
     }
 }
 

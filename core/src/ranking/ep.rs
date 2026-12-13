@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     MAX_COMPARISON_WIDTH, MIN_K, PRIOR_ALPHA, Score,
-    math::{CholeskyWorkspace, match_moments_logit, max_finite_site_delta},
+    math::{CholeskyWorkspace, match_moments_logit, max_finite_site_delta, max_finite_vec_delta},
 };
 
 const THRESHOLD: f64 = 1e-6;
@@ -231,23 +231,6 @@ fn ep_pairwise_component(
         "Parallel EP did not converge; falling back to sequential EP"
     );
     ep_pairwise_component_sequential(n_items, pairs, alpha, max_iter)
-}
-
-fn max_finite_vec_delta(cur: &[f64], prev: &[f64]) -> Option<f64> {
-    let mut max_delta = 0.0_f64;
-    for (&x, &y) in cur.iter().zip(prev) {
-        if !x.is_finite() || !y.is_finite() {
-            return None;
-        }
-        let diff = (x - y).abs();
-        if !diff.is_finite() {
-            return None;
-        }
-        if diff > max_delta {
-            max_delta = diff;
-        }
-    }
-    Some(max_delta)
 }
 
 /// Synchronous (parallel-site) Expectation Propagation over a single connected component.

@@ -10,8 +10,7 @@ use url::Url;
 use super::{merge_out::compute_collection_memberships_digest, *};
 use crate::db::{
     ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, Db, EntryKind, Feed,
-    FeedType, InboxState, ItemFilter, ItemStatus, ManualItemInput, NewItem, PollBatch,
-    PollItemCandidate,
+    FeedType, InboxState, ItemStatus, ManualItemInput, NewItem, PollBatch, PollItemCandidate,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -683,7 +682,7 @@ async fn test_sync_seq_delta_and_multipage_content_html() {
     }
     assert_eq!(synced_articles.len(), 205);
 
-    // REST `ItemFilter.updated_after` subsecond check + monotonic `sync_seq` single-item delta check
+    // Monotonic `sync_seq` single-item delta check
     let id1 = deterministic_item_id(Some(feed_url.as_str()), "https://example.com/article-1");
     assert!(db.items().archive(&id1).await.unwrap());
 
@@ -701,25 +700,6 @@ async fn test_sync_seq_delta_and_multipage_content_html() {
     assert_eq!(delta_resp.entries.len(), 1);
     assert_eq!(delta_resp.entries[0].id, id1);
     assert_eq!(delta_resp.entries[0].state.as_ref().unwrap().inbox_state, InboxState::Dismissed);
-
-    let since =
-        DateTime::parse_from_rfc3339("2026-11-11T20:00:00.100Z").unwrap().with_timezone(&Utc);
-    let after_500ms = since + chrono::Duration::milliseconds(500);
-    let old_ts = since - chrono::Duration::seconds(30);
-    sqlx::query("UPDATE entries SET updated_at = ?").bind(old_ts).execute(db.pool()).await.unwrap();
-    sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
-        .bind(after_500ms)
-        .bind(&id1)
-        .execute(db.pool())
-        .await
-        .unwrap();
-    let filtered = db
-        .items()
-        .list_filtered_page(&ItemFilter { updated_after: Some(since), ..ItemFilter::default() })
-        .await
-        .unwrap();
-    assert_eq!(filtered.items.len(), 1);
-    assert_eq!(filtered.items[0].id, id1);
 }
 
 #[tokio::test]

@@ -64,7 +64,6 @@ impl From<InboxPageQuery> for ItemFilter {
             order: q.order,
             page: q.page,
             per_page: q.per_page,
-            ..Self::default()
         }
     }
 }

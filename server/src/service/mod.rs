@@ -23,8 +23,10 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
+use tokio_util::task::TaskTracker;
 
 pub use self::{
     auth::WEB_SESSION_MAX_AGE_SECS,
@@ -74,7 +76,6 @@ use crate::{
     domain::EntryKind,
     ingest::{DynFeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext},
     media::{MediaStore, ytdlp::DynVideoDownloader},
-    util::{cache::SyncBoundedLruCache, task_tracker::TaskTracker},
 };
 
 /// A currently active, unfinished entry surfaced in "Continue Reading & Listening" and Queue:
@@ -189,8 +190,8 @@ pub struct RocheService {
     task_tracker: TaskTracker,
     ep_cache: EpScoreCache,
     pairing_limiter: Arc<PairingRateLimiter>,
-    tailscale_web_sessions: SyncBoundedLruCache<String, String>,
-    web_session_last_touch: SyncBoundedLruCache<String, ()>,
+    tailscale_web_sessions: Cache<String, String>,
+    web_session_last_touch: Cache<String, ()>,
     artist_enricher: Arc<ArtistEnricher>,
     lounge_transport: DynLoungeTransport,
     lounge_sessions: smarttube::LoungeSessionStore,
@@ -216,11 +217,14 @@ impl RocheService {
             task_tracker: TaskTracker::new(),
             ep_cache: EpScoreCache::new(),
             pairing_limiter: Arc::new(PairingRateLimiter::default()),
-            tailscale_web_sessions: SyncBoundedLruCache::new(MAX_CACHED_TAILSCALE_WEB_SESSIONS),
-            web_session_last_touch: SyncBoundedLruCache::with_ttl(
-                MAX_TRACKED_WEB_SESSION_TOUCHES,
-                WEB_SESSION_TOUCH_INTERVAL,
-            ),
+            tailscale_web_sessions: Cache::builder()
+                .max_capacity(MAX_CACHED_TAILSCALE_WEB_SESSIONS as u64)
+                .support_invalidation_closures()
+                .build(),
+            web_session_last_touch: Cache::builder()
+                .max_capacity(MAX_TRACKED_WEB_SESSION_TOUCHES as u64)
+                .time_to_live(WEB_SESSION_TOUCH_INTERVAL)
+                .build(),
             artist_enricher: Arc::new(parts.artist_enricher),
             lounge_transport: parts.lounge_transport,
             lounge_sessions: smarttube::LoungeSessionStore::new(),
@@ -254,21 +258,35 @@ impl RocheService {
     }
 
     /// Spawns a tracked background task tied to this service's shutdown lifecycle.
+    /// Returns `false` and skips spawning once [`Self::shutdown_background_tasks`] has closed the tracker.
     pub fn spawn_background<F>(&self, fut: F) -> bool
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.task_tracker.spawn(fut)
+        if self.task_tracker.is_closed() {
+            return false;
+        }
+        let token = self.task_tracker.token();
+        if self.task_tracker.is_closed() {
+            drop(token);
+            return false;
+        }
+        tokio::spawn(async move {
+            let _token = token;
+            fut.await;
+        });
+        true
     }
 
     #[must_use]
     pub fn background_task_count(&self) -> usize {
-        self.task_tracker.active_count()
+        self.task_tracker.len()
     }
 
     /// Stops accepting new background tasks and waits up to `timeout` for in-flight tasks to finish.
     pub async fn shutdown_background_tasks(&self, timeout: Duration) -> bool {
-        self.task_tracker.close_and_wait(timeout).await
+        self.task_tracker.close();
+        tokio::time::timeout(timeout, self.task_tracker.wait()).await.is_ok()
     }
 
     #[must_use]
@@ -600,5 +618,33 @@ impl RocheService {
             fetcher: &self.fetcher,
             auto_download_videos: self.config.media.auto_download_videos,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod task_tracker_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn test_background_task_tracker_waits_for_completion_and_rejects_after_shutdown() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, crate::ingest::OfflineFeedFetcher, Config::default());
+        let done = Arc::new(AtomicBool::new(false));
+        let done_clone = Arc::clone(&done);
+        assert!(service.spawn_background(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            done_clone.store(true, Ordering::Release);
+        }));
+        assert_eq!(service.background_task_count(), 1);
+        assert!(service.shutdown_background_tasks(Duration::from_secs(2)).await);
+        assert!(done.load(Ordering::Acquire));
+        assert_eq!(service.background_task_count(), 0);
+        assert!(!service.spawn_background(async {}));
     }
 }

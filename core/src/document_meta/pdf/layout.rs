@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::{
-    cmap::{collect_pdf_font_kinds, collect_tounicode_cmaps},
+    cmap::{PdfFontResources, collect_pdf_font_resources},
     stream::{
         MAX_DECOMPRESSED_STREAM_BYTES, MAX_MULTI_PAGE_STREAMS, MAX_PDF_SCAN_BYTES,
         MAX_STREAMS_TO_INSPECT, PdfStreamIter, decode_winansi_byte, find_subslice,
@@ -67,8 +67,7 @@ pub fn extract_pdf_pages_lines(pdf_bytes: &[u8], max_pages: usize) -> Vec<Vec<La
         return Vec::new();
     }
     let bounded = &pdf_bytes[..pdf_bytes.len().min(MAX_PDF_SCAN_BYTES)];
-    let cmap = collect_tounicode_cmaps(bounded);
-    let font_kinds = collect_pdf_font_kinds(bounded);
+    let fonts = collect_pdf_font_resources(bounded);
     let max_streams = if max_pages > 1 {
         (max_pages.saturating_mul(4).saturating_add(MAX_STREAMS_TO_INSPECT))
             .min(MAX_MULTI_PAGE_STREAMS)
@@ -100,7 +99,7 @@ pub fn extract_pdf_pages_lines(pdf_bytes: &[u8], max_pages: usize) -> Vec<Vec<La
             continue;
         }
 
-        let lines = parse_content_stream_lines(&decompressed, &cmap, &font_kinds);
+        let lines = parse_content_stream_lines(&decompressed, &fonts);
         let min_alpha = if pages.is_empty() { 10 } else { 4 };
         if lines.iter().any(|l| l.text.chars().filter(|c| c.is_alphabetic()).count() >= min_alpha) {
             pages.push(lines);
@@ -122,8 +121,8 @@ enum StreamToken {
 }
 
 struct TextExtractorState<'a> {
-    cmap: &'a HashMap<u16, String>,
-    font_kinds: &'a HashMap<String, PdfFontKind>,
+    fonts: &'a PdfFontResources,
+    current_cmap: &'a HashMap<u16, String>,
     in_text: bool,
     font_kind: PdfFontKind,
     font_size: f32,
@@ -136,13 +135,10 @@ struct TextExtractorState<'a> {
 }
 
 impl<'a> TextExtractorState<'a> {
-    const fn new(
-        cmap: &'a HashMap<u16, String>,
-        font_kinds: &'a HashMap<String, PdfFontKind>,
-    ) -> Self {
+    const fn new(fonts: &'a PdfFontResources) -> Self {
         Self {
-            cmap,
-            font_kinds,
+            fonts,
+            current_cmap: fonts.fallback_cmap(),
             in_text: false,
             font_kind: PdfFontKind::Roman,
             font_size: 10.0,
@@ -196,12 +192,16 @@ impl<'a> TextExtractorState<'a> {
     }
 
     fn decode_content_bytes(&self, bytes: &[u8], is_hex: bool) -> String {
-        if !self.cmap.is_empty() && is_hex && bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
+        if !self.current_cmap.is_empty()
+            && is_hex
+            && bytes.len() >= 2
+            && bytes.len().is_multiple_of(2)
+        {
             let mut mapped = String::new();
             let mut hits = 0usize;
             for pair in bytes.as_chunks::<2>().0 {
                 let code = u16::from_be_bytes(*pair);
-                if let Some(s) = self.cmap.get(&code) {
+                if let Some(s) = self.current_cmap.get(&code) {
                     mapped.push_str(s);
                     hits += 1;
                 }
@@ -210,18 +210,14 @@ impl<'a> TextExtractorState<'a> {
                 return mapped;
             }
         }
-        decode_content_stream_string(bytes, self.cmap, self.font_kind)
+        decode_content_stream_string(bytes, self.current_cmap, self.font_kind)
     }
 }
 
 #[allow(clippy::too_many_lines)]
-fn parse_content_stream_lines(
-    stream: &[u8],
-    cmap: &HashMap<u16, String>,
-    font_kinds: &HashMap<String, PdfFontKind>,
-) -> Vec<LayoutLine> {
+fn parse_content_stream_lines(stream: &[u8], fonts: &PdfFontResources) -> Vec<LayoutLine> {
     let tokens = tokenize_pdf_stream(stream);
-    let mut state = TextExtractorState::new(cmap, font_kinds);
+    let mut state = TextExtractorState::new(fonts);
     let mut operands: Vec<StreamToken> = Vec::new();
     let mut pending_inline_space = false;
 
@@ -244,8 +240,8 @@ fn parse_content_stream_lines(
                     "Tf" if operands.len() >= 2 => {
                         let n = operands.len();
                         if let StreamToken::Name(font_name) = &operands[n - 2] {
-                            state.font_kind =
-                                *state.font_kinds.get(font_name).unwrap_or(&PdfFontKind::Roman);
+                            state.font_kind = state.fonts.font_kind_for(font_name);
+                            state.current_cmap = state.fonts.cmap_for(font_name);
                         }
                         if let StreamToken::Num(sz) = &operands[n - 1] {
                             state.font_size = sz.abs().max(1.0);

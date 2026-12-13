@@ -1,12 +1,13 @@
 use std::{
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Mutex,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
+use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
 use hex::FromHex;
 use hmac::{Hmac, KeyInit, Mac};
+use moka::{policy::EvictionPolicy, sync::Cache};
 use rand::Rng as _;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -16,14 +17,17 @@ use super::{AppError, RocheService};
 use crate::{
     auth::{pairing::PairingManager, tokens::TokenManager},
     db::DeviceToken,
-    util::clock::now_utc,
+    util::{
+        clock::now_utc,
+        rate_limit::{check_retry_after_secs, per_minute_quota},
+    },
 };
 
 const MAX_DEVICE_NAME_LEN: usize = 128;
 const MAX_TAILSCALE_LOGIN_KEY_LEN: usize = 256;
 const PAIR_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
-const PAIR_RATE_LIMIT_MAX_FAILURES: usize = 4;
-const PAIR_PRE_DB_MAX_ATTEMPTS: usize = 12;
+const PAIR_RATE_LIMIT_MAX_FAILURES: u32 = 4;
+const PAIR_PRE_DB_MAX_ATTEMPTS: u32 = 12;
 const MAX_TRACKED_PAIRING_IPS: usize = 4_096;
 const MAX_TAILSCALE_WEB_TOKENS_PER_USER: i64 = 3;
 pub(super) const MAX_CACHED_TAILSCALE_WEB_SESSIONS: usize = 256;
@@ -38,11 +42,23 @@ pub enum PairingClientKey {
     TailscaleLogin(String),
 }
 
-#[derive(Debug, Default)]
+type ClientLimiterCache = Cache<PairingClientKey, Arc<DefaultDirectRateLimiter>>;
+
+#[derive(Debug)]
 struct PairingRateLimiterState {
     active_hash: Option<String>,
-    by_client: HashMap<PairingClientKey, Vec<Instant>>,
-    pre_db_by_client: HashMap<PairingClientKey, Vec<Instant>>,
+    by_client: ClientLimiterCache,
+    pre_db_by_client: ClientLimiterCache,
+}
+
+impl Default for PairingRateLimiterState {
+    fn default() -> Self {
+        Self {
+            active_hash: None,
+            by_client: PairingRateLimiter::new_client_cache(),
+            pre_db_by_client: PairingRateLimiter::new_client_cache(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -51,61 +67,31 @@ pub(super) struct PairingRateLimiter {
 }
 
 impl PairingRateLimiter {
-    fn compute_retry_after(now: Instant, timestamps: &[Instant]) -> u64 {
-        let remaining = timestamps
-            .iter()
-            .copied()
-            .min()
-            .and_then(|oldest| PAIR_RATE_LIMIT_WINDOW.checked_sub(now.duration_since(oldest)))
-            .unwrap_or(Duration::ZERO);
-        if remaining.subsec_nanos() > 0 {
-            remaining.as_secs().saturating_add(1)
-        } else {
-            remaining.as_secs()
-        }
-        .clamp(1, PAIR_RATE_LIMIT_WINDOW.as_secs())
+    fn new_client_cache() -> ClientLimiterCache {
+        Cache::builder()
+            .max_capacity(MAX_TRACKED_PAIRING_IPS as u64)
+            .time_to_idle(PAIR_RATE_LIMIT_WINDOW)
+            .eviction_policy(EvictionPolicy::lru())
+            .build()
     }
 
-    fn record_in_map(
-        map: &mut HashMap<PairingClientKey, Vec<Instant>>,
+    fn check_in_cache(
+        cache: &ClientLimiterCache,
         client: PairingClientKey,
-        now: Instant,
-        max_attempts: usize,
+        quota: Quota,
     ) -> Result<(), u64> {
-        map.retain(|_, timestamps| {
-            timestamps.retain(|&ts| now.duration_since(ts) < PAIR_RATE_LIMIT_WINDOW);
-            !timestamps.is_empty()
-        });
-        if let Some(timestamps) = map.get_mut(&client) {
-            if timestamps.len() >= max_attempts {
-                return Err(Self::compute_retry_after(now, timestamps));
-            }
-            timestamps.push(now);
-            return Ok(());
-        }
-        if map.len() >= MAX_TRACKED_PAIRING_IPS
-            && let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, ts)| ts.last().copied().unwrap_or(now))
-                .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_key);
-        }
-        map.insert(client, vec![now]);
-        Ok(())
+        let limiter = cache.get_with(client, || Arc::new(RateLimiter::direct(quota)));
+        check_retry_after_secs(&limiter, PAIR_RATE_LIMIT_WINDOW.as_secs())
     }
 
     /// Lightweight in-memory flood guard checked BEFORE touching SQLite so sustained
     /// unauthenticated bursts cannot force unbounded DB reads.
     fn check_pre_db(&self, client: &PairingClientKey) -> Result<(), u64> {
-        let now = Instant::now();
-        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::record_in_map(
-            &mut guard.pre_db_by_client,
-            client.clone(),
-            now,
-            PAIR_PRE_DB_MAX_ATTEMPTS,
-        )
+        let cache = {
+            let guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.pre_db_by_client.clone()
+        };
+        Self::check_in_cache(&cache, client.clone(), per_minute_quota(PAIR_PRE_DB_MAX_ATTEMPTS))
     }
 
     fn check_and_record(
@@ -113,20 +99,22 @@ impl PairingRateLimiter {
         active_hash: Option<&str>,
         client: PairingClientKey,
     ) -> Result<(), u64> {
-        let now = Instant::now();
-        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.active_hash.as_deref() != active_hash {
-            guard.active_hash = active_hash.map(str::to_owned);
-            guard.by_client.clear();
-        }
-        Self::record_in_map(&mut guard.by_client, client, now, PAIR_RATE_LIMIT_MAX_FAILURES)
+        let cache = {
+            let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.active_hash.as_deref() != active_hash {
+                guard.active_hash = active_hash.map(str::to_owned);
+                guard.by_client = Self::new_client_cache();
+            }
+            guard.by_client.clone()
+        };
+        Self::check_in_cache(&cache, client, per_minute_quota(PAIR_RATE_LIMIT_MAX_FAILURES))
     }
 
     fn reset(&self) {
         let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.active_hash = None;
-        guard.by_client.clear();
-        guard.pre_db_by_client.clear();
+        guard.by_client = Self::new_client_cache();
+        guard.pre_db_by_client = Self::new_client_cache();
     }
 }
 
@@ -298,15 +286,17 @@ impl AuthService<'_> {
         };
 
         if db_needs_touch {
-            let now = Instant::now();
-            let should_spawn = self.service.web_session_last_touch.with_lock(|cache| {
-                if cache.get_at(&session_id, now).is_some() {
-                    false
-                } else {
-                    cache.insert_at(session_id.clone(), (), now);
-                    true
-                }
-            });
+            let comp =
+                self.service.web_session_last_touch.entry(session_id.clone()).and_compute_with(
+                    |maybe_entry| {
+                        if maybe_entry.is_some() {
+                            moka::ops::compute::Op::Nop
+                        } else {
+                            moka::ops::compute::Op::Put(())
+                        }
+                    },
+                );
+            let should_spawn = matches!(comp, moka::ops::compute::CompResult::Inserted(_));
             if should_spawn {
                 let db = self.service.db.clone();
                 let sid = session_id.clone();
@@ -413,7 +403,11 @@ impl AuthService<'_> {
     }
 
     pub async fn revoke_session_token(&self, raw_session_token: &str) -> Result<bool, AppError> {
-        self.service.tailscale_web_sessions.retain(|_, tok| tok != raw_session_token);
+        let token_to_revoke = raw_session_token.to_owned();
+        let _ = self
+            .service
+            .tailscale_web_sessions
+            .invalidate_entries_if(move |_, tok| tok == &token_to_revoke);
         let token_hash = TokenManager::hash_token(raw_session_token);
         Ok(self.service.db.auth().revoke_web_session_by_token_hash(&token_hash).await?)
     }
@@ -439,7 +433,11 @@ mod tests {
         }
 
         let guard = limiter.state.lock().unwrap();
-        assert_eq!(guard.by_client.len(), MAX_TRACKED_PAIRING_IPS);
+        guard.by_client.run_pending_tasks();
+        assert_eq!(
+            usize::try_from(guard.by_client.entry_count()).unwrap(),
+            MAX_TRACKED_PAIRING_IPS
+        );
     }
 
     #[test]

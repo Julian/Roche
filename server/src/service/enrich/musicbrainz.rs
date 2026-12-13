@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use governor::DefaultDirectRateLimiter;
 use roche_core::identity_norm::{
     fold_latin_diacritics_lowercase, is_valid_musicbrainz_uuid, normalize_isrc,
     strip_album_edition_suffix,
@@ -13,7 +14,10 @@ use serde_json::Value;
 use url::Url;
 
 use super::{normalize_artist_tokens, spotify::MAX_SPOTIFY_HTML_BYTES, strip_leading_the};
-use crate::content::{HttpFetchError, SafeHttpClient};
+use crate::{
+    content::{HttpFetchError, SafeHttpClient},
+    util::rate_limit::{interval_limiter, wait_for_limiter},
+};
 
 pub const MUSICBRAINZ_USER_AGENT: &str =
     concat!("Roche/", env!("CARGO_PKG_VERSION"), " (https://github.com/grayvines/roche)");
@@ -691,12 +695,10 @@ fn collect_version_markers_from_clause(clause: &str, out: &mut BTreeSet<&'static
 /// `MusicBrainz` Recording/ISRC WS/2 (canonical recording MBID + `remaster` graph, 1 req/sec).
 pub struct CanonicalSongResolver<F> {
     fetcher: F,
-    mb_min_interval: Duration,
-    deezer_min_interval: Duration,
+    mb_limiter: Option<DefaultDirectRateLimiter>,
+    deezer_limiter: Option<DefaultDirectRateLimiter>,
+    spotify_limiter: Option<DefaultDirectRateLimiter>,
     retry_backoff: Duration,
-    last_mb_request: Option<tokio::time::Instant>,
-    last_deezer_request: Option<tokio::time::Instant>,
-    last_spotify_request: Option<tokio::time::Instant>,
     deezer_search_cache: HashMap<(String, String), Vec<DeezerTrackRecord>>,
     mb_recording_cache: HashMap<String, Option<MbRecordingRecord>>,
     mb_isrc_cache: HashMap<String, Vec<MbRecordingRecord>>,
@@ -725,12 +727,10 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
     ) -> Self {
         Self {
             fetcher,
-            mb_min_interval,
-            deezer_min_interval,
+            mb_limiter: interval_limiter(mb_min_interval),
+            deezer_limiter: interval_limiter(deezer_min_interval),
+            spotify_limiter: interval_limiter(deezer_min_interval),
             retry_backoff,
-            last_mb_request: None,
-            last_deezer_request: None,
-            last_spotify_request: None,
             deezer_search_cache: HashMap::new(),
             mb_recording_cache: HashMap::new(),
             mb_isrc_cache: HashMap::new(),
@@ -758,7 +758,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         }
         let url_str = format!("https://open.spotify.com/embed/track/{track_id}");
         let url = Url::parse(&url_str).ok()?;
-        self.pace_spotify().await;
+        Self::pace(self.spotify_limiter.as_ref()).await;
         match self.fetcher.fetch_json_text(&url, MAX_SPOTIFY_HTML_BYTES).await {
             Ok(html) => {
                 let parsed = parse_spotify_embed_track_meta(&html);
@@ -1135,11 +1135,8 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         is_mb: bool,
     ) -> Result<String, CanonicalFetchError> {
         for attempt in 0..=MAX_FETCH_RETRIES {
-            if is_mb {
-                self.pace_mb().await;
-            } else {
-                self.pace_deezer().await;
-            }
+            Self::pace(if is_mb { self.mb_limiter.as_ref() } else { self.deezer_limiter.as_ref() })
+                .await;
             match self.fetcher.fetch_json_text(url, MAX_API_JSON_BYTES).await {
                 Ok(body) => {
                     if !is_mb && let Some(dz_err) = classify_deezer_error(&body) {
@@ -1305,49 +1302,10 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         }
     }
 
-    async fn pace_mb(&mut self) {
-        if self.mb_min_interval.is_zero() {
-            return;
+    async fn pace(limiter: Option<&DefaultDirectRateLimiter>) {
+        if let Some(limiter) = limiter {
+            wait_for_limiter(limiter).await;
         }
-        if let Some(last) = self.last_mb_request {
-            let elapsed = last.elapsed();
-            if let Some(remaining) = self.mb_min_interval.checked_sub(elapsed)
-                && !remaining.is_zero()
-            {
-                tokio::time::sleep(remaining).await;
-            }
-        }
-        self.last_mb_request = Some(tokio::time::Instant::now());
-    }
-
-    async fn pace_deezer(&mut self) {
-        if self.deezer_min_interval.is_zero() {
-            return;
-        }
-        if let Some(last) = self.last_deezer_request {
-            let elapsed = last.elapsed();
-            if let Some(remaining) = self.deezer_min_interval.checked_sub(elapsed)
-                && !remaining.is_zero()
-            {
-                tokio::time::sleep(remaining).await;
-            }
-        }
-        self.last_deezer_request = Some(tokio::time::Instant::now());
-    }
-
-    async fn pace_spotify(&mut self) {
-        if self.deezer_min_interval.is_zero() {
-            return;
-        }
-        if let Some(last) = self.last_spotify_request {
-            let elapsed = last.elapsed();
-            if let Some(remaining) = self.deezer_min_interval.checked_sub(elapsed)
-                && !remaining.is_zero()
-            {
-                tokio::time::sleep(remaining).await;
-            }
-        }
-        self.last_spotify_request = Some(tokio::time::Instant::now());
     }
 }
 

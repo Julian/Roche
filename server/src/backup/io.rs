@@ -2,17 +2,16 @@ use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::SystemTime,
 };
 
 use anyhow::{Context, Result};
+use tokio_util::sync::CancellationToken;
 
 use super::MIRROR_TMP_PREFIX;
-use crate::util::fs_perms::{create_private_file_sync, ensure_private_dir_sync};
+use crate::util::fs_perms::{
+    create_private_file_sync, create_private_tempfile_in, ensure_private_dir_sync,
+};
 
 const IO_BUF_BYTES: usize = 64 * 1024;
 
@@ -20,7 +19,7 @@ pub(super) async fn compress_file_zstd(
     src: PathBuf,
     dst: PathBuf,
     level: i32,
-    cancel: Arc<AtomicBool>,
+    cancel: CancellationToken,
 ) -> Result<u64> {
     tokio::task::spawn_blocking(move || -> Result<u64> {
         let mut reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(&src)?);
@@ -30,7 +29,7 @@ pub(super) async fn compress_file_zstd(
         encoder.include_checksum(true)?;
         let mut buf = vec![0u8; IO_BUF_BYTES];
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 anyhow::bail!("Backup compression cancelled during shutdown");
             }
             let n = reader.read(&mut buf)?;
@@ -117,22 +116,21 @@ pub(super) fn copy_private_file_atomic_sync(
     src: &Path,
     dst: &Path,
     preserve_mtime: Option<SystemTime>,
-    cancel: &AtomicBool,
+    cancel: &CancellationToken,
 ) -> Result<u64> {
     let parent = dst
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Destination path has no parent: {}", dst.display()))?;
     ensure_private_dir_sync(parent)?;
-    let tmp = parent.join(format!("{MIRROR_TMP_PREFIX}{}", uuid::Uuid::new_v4()));
+    let mut tmp = create_private_tempfile_in(parent, MIRROR_TMP_PREFIX)?;
 
-    let write_res: Result<u64> = (|| {
-        let mut reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(src)?);
-        let out_file = create_private_file_sync(&tmp)?;
-        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, out_file);
+    let mut reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(src)?);
+    let copied_len = {
+        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, tmp.as_file_mut());
         let mut buf = vec![0u8; IO_BUF_BYTES];
         let mut total = 0u64;
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 anyhow::bail!("Media mirror cancelled during shutdown");
             }
             let n = reader.read(&mut buf)?;
@@ -143,23 +141,12 @@ pub(super) fn copy_private_file_atomic_sync(
             total = total.saturating_add(u64::try_from(n).unwrap_or(0));
         }
         writer.flush()?;
-        let out_file = writer
-            .into_inner()
-            .map_err(|e| anyhow::anyhow!("Failed to flush mirrored file: {}", e.error()))?;
-        if let Some(mtime) = preserve_mtime {
-            let _ = out_file.set_modified(mtime);
-        }
-        out_file.sync_all()?;
-        Ok(total)
-    })();
-
-    let copied_len = match write_res {
-        Ok(len) => len,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
+        total
     };
+    if let Some(mtime) = preserve_mtime {
+        let _ = tmp.as_file().set_modified(mtime);
+    }
+    tmp.as_file().sync_all()?;
 
     // If destination previously existed as a directory (file <-> dir transition), remove it first.
     if let Ok(dm) = std::fs::symlink_metadata(dst)
@@ -169,10 +156,7 @@ pub(super) fn copy_private_file_atomic_sync(
         let _ = std::fs::remove_dir_all(dst);
     }
 
-    if let Err(e) = std::fs::rename(&tmp, dst) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
+    tmp.persist(dst).map_err(|e| e.error)?;
     sync_dir_sync(parent);
     Ok(copied_len)
 }

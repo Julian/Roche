@@ -2,31 +2,74 @@ use std::collections::HashMap;
 
 use super::stream::{
     MAX_OBJSTM_BYTES, MAX_STREAMS_TO_INSPECT, PdfStreamIter, StreamParseAt,
-    find_preceding_obj_number, find_subslice, parse_pdf_dict_uint, parse_pdf_name_after,
-    parse_stream_at,
+    find_preceding_obj_number, find_subslice, is_pdf_delimiter, parse_pdf_dict_uint,
+    parse_pdf_name_after, parse_stream_at,
 };
 use crate::pdf_fonts::{PdfFontKind, classify_pdf_font_name};
 
-/// Scans top-level PDF objects and compressed PDF 1.5 `/ObjStm` streams to map font resource names
-/// (e.g. `"F40"`) to semantic font families (`MathItalic`, `MathSymbol`, `BlackboardBold`, etc.).
-pub(super) fn collect_pdf_font_kinds(bytes: &[u8]) -> HashMap<String, PdfFontKind> {
-    let mut obj_kinds: HashMap<u32, PdfFontKind> = HashMap::new();
-    let mut res_to_obj: HashMap<String, u32> = HashMap::new();
-
-    scan_top_level_objects_for_fonts(bytes, &mut obj_kinds);
-    scan_font_resource_dicts(bytes, &mut res_to_obj);
-    scan_objstm_streams_for_fonts(bytes, &mut obj_kinds, &mut res_to_obj);
-
-    let mut resolved = HashMap::new();
-    for (res_name, obj_num) in res_to_obj {
-        if let Some(&kind) = obj_kinds.get(&obj_num) {
-            resolved.insert(res_name, kind);
-        }
-    }
-    resolved
+/// Resolved font family classifications and per-font `ToUnicode` `CMap` tables extracted from a
+/// PDF's top-level objects, `/ObjStm` streams, and `ToUnicode` streams.
+#[derive(Debug, Default)]
+pub(super) struct PdfFontResources {
+    res_to_obj: HashMap<String, u32>,
+    obj_kinds: HashMap<u32, PdfFontKind>,
+    font_obj_to_tounicode: HashMap<u32, u32>,
+    tounicode_cmaps: HashMap<u32, HashMap<u16, String>>,
+    fallback_cmap: HashMap<u16, String>,
 }
 
-fn scan_top_level_objects_for_fonts(bytes: &[u8], obj_kinds: &mut HashMap<u32, PdfFontKind>) {
+impl PdfFontResources {
+    pub(super) fn font_kind_for(&self, res_name: &str) -> PdfFontKind {
+        self.res_to_obj
+            .get(res_name)
+            .and_then(|obj_num| self.obj_kinds.get(obj_num))
+            .copied()
+            .unwrap_or(PdfFontKind::Roman)
+    }
+
+    pub(super) fn cmap_for(&self, res_name: &str) -> &HashMap<u16, String> {
+        if let Some(font_obj) = self.res_to_obj.get(res_name)
+            && let Some(tu_obj) = self.font_obj_to_tounicode.get(font_obj)
+            && let Some(cmap) = self.tounicode_cmaps.get(tu_obj)
+        {
+            return cmap;
+        }
+        &self.fallback_cmap
+    }
+
+    pub(super) const fn fallback_cmap(&self) -> &HashMap<u16, String> {
+        &self.fallback_cmap
+    }
+}
+
+/// Scans top-level PDF objects, compressed PDF 1.5 `/ObjStm` streams, and `ToUnicode` streams to
+/// map font resource names (e.g. `"F40"`) to semantic font families and font-scoped `ToUnicode`
+/// `CMap` tables (falling back to a merged map only when a font reference cannot be resolved).
+pub(super) fn collect_pdf_font_resources(bytes: &[u8]) -> PdfFontResources {
+    let mut resources = PdfFontResources::default();
+
+    scan_top_level_objects_for_fonts(
+        bytes,
+        &mut resources.obj_kinds,
+        &mut resources.font_obj_to_tounicode,
+    );
+    scan_font_resource_dicts(bytes, &mut resources.res_to_obj);
+    scan_objstm_streams_for_fonts(
+        bytes,
+        &mut resources.obj_kinds,
+        &mut resources.res_to_obj,
+        &mut resources.font_obj_to_tounicode,
+    );
+    scan_tounicode_cmaps(bytes, &mut resources.tounicode_cmaps, &mut resources.fallback_cmap);
+
+    resources
+}
+
+fn scan_top_level_objects_for_fonts(
+    bytes: &[u8],
+    obj_kinds: &mut HashMap<u32, PdfFontKind>,
+    font_obj_to_tounicode: &mut HashMap<u32, u32>,
+) {
     let mut pos = 0usize;
     while let Some(rel) = find_subslice(&bytes[pos..], b"/BaseFont") {
         let bf_pos = pos + rel;
@@ -40,12 +83,58 @@ fn scan_top_level_objects_for_fonts(bytes: &[u8], obj_kinds: &mut HashMap<u32, P
             obj_kinds.entry(obj_num).or_insert(kind);
         }
     }
+
+    let mut tu_pos = 0usize;
+    while let Some(rel) = find_subslice(&bytes[tu_pos..], b"/ToUnicode") {
+        let key_pos = tu_pos + rel;
+        tu_pos = key_pos + b"/ToUnicode".len();
+        if bytes.get(tu_pos).is_some_and(|&b| !is_pdf_delimiter(b)) {
+            continue;
+        }
+        let Some(tu_obj) = parse_pdf_indirect_ref_after(bytes, tu_pos) else {
+            continue;
+        };
+        let lookback_start = key_pos.saturating_sub(2048);
+        if let Some(font_obj) = find_preceding_obj_number(&bytes[lookback_start..key_pos]) {
+            font_obj_to_tounicode.entry(font_obj).or_insert(tu_obj);
+        }
+    }
+}
+
+fn parse_pdf_indirect_ref_after(bytes: &[u8], mut pos: usize) -> Option<u32> {
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let num_start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    if pos == num_start {
+        return None;
+    }
+    let obj_num = std::str::from_utf8(&bytes[num_start..pos]).ok()?.parse::<u32>().ok()?;
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let gen_start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    if pos == gen_start {
+        return None;
+    }
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    (bytes.get(pos) == Some(&b'R') && bytes.get(pos + 1).is_none_or(|&b| is_pdf_delimiter(b)))
+        .then_some(obj_num)
 }
 
 fn scan_objstm_streams_for_fonts(
     bytes: &[u8],
     obj_kinds: &mut HashMap<u32, PdfFontKind>,
     res_to_obj: &mut HashMap<String, u32>,
+    font_obj_to_tounicode: &mut HashMap<u32, u32>,
 ) {
     let mut offset = 0usize;
     let mut seen = 0usize;
@@ -119,6 +208,14 @@ fn scan_objstm_streams_for_fonts(
             {
                 obj_kinds.entry(obj_num).or_insert_with(|| classify_pdf_font_name(&font_name));
             }
+            if let Some(tu_rel) = find_subslice(body, b"/ToUnicode") {
+                let after = tu_rel + b"/ToUnicode".len();
+                if body.get(after).is_none_or(|&b| is_pdf_delimiter(b))
+                    && let Some(tu_obj) = parse_pdf_indirect_ref_after(body, after)
+                {
+                    font_obj_to_tounicode.entry(obj_num).or_insert(tu_obj);
+                }
+            }
             if find_subslice(body, b"/Font").is_some() {
                 scan_font_resource_dicts(body, res_to_obj);
             }
@@ -168,9 +265,13 @@ fn parse_font_ref_entries(dict_body: &[u8], res_to_obj: &mut HashMap<String, u32
     }
 }
 
-/// Collects merged `ToUnicode` `CMap` mappings across the PDF to decode subsetted/CID fonts.
-pub(super) fn collect_tounicode_cmaps(bytes: &[u8]) -> HashMap<u16, String> {
-    let mut map = HashMap::new();
+/// Collects `ToUnicode` `CMap` mappings keyed by stream object number (plus a merged fallback map
+/// for PDFs whose font resource references cannot be resolved).
+fn scan_tounicode_cmaps(
+    bytes: &[u8],
+    tounicode_cmaps: &mut HashMap<u32, HashMap<u16, String>>,
+    fallback_cmap: &mut HashMap<u16, String>,
+) {
     for stream in PdfStreamIter::new(bytes, 320, MAX_STREAMS_TO_INSPECT) {
         let Some(data) = stream.decode(256 * 1024) else {
             continue;
@@ -178,10 +279,17 @@ pub(super) fn collect_tounicode_cmaps(bytes: &[u8]) -> HashMap<u16, String> {
         if find_subslice(&data, b"beginbfchar").is_some()
             || find_subslice(&data, b"beginbfrange").is_some()
         {
-            parse_cmap_stream(&String::from_utf8_lossy(&data), &mut map);
+            let text = String::from_utf8_lossy(&data);
+            let mut stream_map = HashMap::new();
+            parse_cmap_stream(&text, &mut stream_map);
+            for (code, dst) in &stream_map {
+                fallback_cmap.entry(*code).or_insert_with(|| dst.clone());
+            }
+            if let Some(obj_num) = find_preceding_obj_number(stream.dict) {
+                tounicode_cmaps.entry(obj_num).or_insert(stream_map);
+            }
         }
     }
-    map
 }
 
 fn parse_cmap_stream(text: &str, out: &mut HashMap<u16, String>) {

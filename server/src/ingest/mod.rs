@@ -373,7 +373,7 @@ struct CachedFeedPoll {
 /// loops when upstream feeds have not changed.
 #[derive(Debug, Clone)]
 pub struct FeedConditionalCache {
-    entries: crate::util::cache::SyncBoundedLruCache<String, CachedFeedPoll>,
+    entries: moka::sync::Cache<String, CachedFeedPoll>,
 }
 
 impl Default for FeedConditionalCache {
@@ -385,9 +385,7 @@ impl Default for FeedConditionalCache {
 impl FeedConditionalCache {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            entries: crate::util::cache::SyncBoundedLruCache::new(MAX_CONDITIONAL_CACHE_ENTRIES),
-        }
+        Self { entries: moka::sync::Cache::new(MAX_CONDITIONAL_CACHE_ENTRIES as u64) }
     }
 
     fn get_matching(&self, feed: &Feed) -> Option<CachedFeedPoll> {
@@ -400,7 +398,7 @@ impl FeedConditionalCache {
             return None;
         }
         let needs_title_heal = is_placeholder_feed_title(feed.title.as_deref(), feed.url.as_str());
-        self.entries.get_if(&feed.id, |c| {
+        self.entries.get(&feed.id).filter(|c| {
             c.feed_url == feed.url.as_str()
                 && c.feed_type == feed.feed_type
                 && c.include_shorts == feed.include_shorts

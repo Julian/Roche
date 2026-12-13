@@ -15,7 +15,9 @@ use crate::{
     domain::MediaType,
     media::MediaStore,
     util::{
-        fs_perms::{ensure_private_dir, tighten_private_file_if_exists},
+        fs_perms::{
+            create_private_tempdir_async, ensure_private_dir, tighten_private_file_if_exists,
+        },
         media_urls::canonical_youtube_watch_url,
     },
 };
@@ -212,15 +214,18 @@ impl YtDlpWorker {
         let base_downloads = self.media_store.resolve_download_dir(&self.config.download_dir);
         let _ = self.media_store.validate_path_async(&base_downloads).await?;
         let item_dir = self.item_download_dir(item_id).await?;
-        let staging_dir = base_downloads.join(format!(".tmp-{}-{item_id}", uuid::Uuid::new_v4()));
-        let _ = self.media_store.validate_path_async(&staging_dir).await?;
-        let args =
-            Self::build_args_with_limit(item_id, url, &staging_dir, self.config.max_video_size_mb)?;
 
         ensure_private_dir(self.media_store.base_dir()).await?;
         ensure_private_dir(&base_downloads).await?;
-        ensure_private_dir(&staging_dir).await?;
-        let verified_staging_dir = self.media_store.validate_path_async(&staging_dir).await?;
+        let staging_dir =
+            create_private_tempdir_async(Some(base_downloads), format!(".tmp-{item_id}-")).await?;
+        let verified_staging_dir = self.media_store.validate_path_async(staging_dir.path()).await?;
+        let args = Self::build_args_with_limit(
+            item_id,
+            url,
+            &verified_staging_dir,
+            self.config.max_video_size_mb,
+        )?;
 
         let result = self
             .download_stage_and_register(
@@ -231,9 +236,9 @@ impl YtDlpWorker {
                 &args,
             )
             .await;
-        // Always clean up our unique staging directory (on failure or after per-file move into an
-        // existing item_dir); never delete `downloads/<item_id>` on download/validation failure.
-        let _ = tokio::fs::remove_dir_all(&verified_staging_dir).await;
+        // Always clean up our unique staging directory off the async runtime thread; never delete
+        // `downloads/<item_id>` on download/validation failure.
+        let _ = tokio::task::spawn_blocking(move || staging_dir.close()).await;
         result
     }
 

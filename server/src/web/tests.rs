@@ -1773,7 +1773,7 @@ fn test_safe_local_redirect_and_login_return_to() {
 
 #[test]
 fn test_enrich_attempt_cache_ttl() {
-    let mut cache = EnrichAttemptCache::default();
+    let cache = EnrichAttemptCache::default();
     let t0 = Instant::now();
     let ttl = Duration::from_secs(60);
 
