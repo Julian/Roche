@@ -220,24 +220,26 @@ class YoutubeBackfillReviewFixesTest {
             val viewModel =
                 MainViewModel(mockRepository(env.database, env.settings, transport), env.settings)
             try {
-                val job = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-                viewModel.uiState.first { state -> state.feeds.any { it.id == feedId } }
+                val job = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+                viewModel.inboxState.first { state -> state.feeds.any { it.id == feedId } }
 
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = false))
                 val paused =
-                    viewModel.uiState.first { it.feedBackfillCursors[feedId]?.autoPaused == true }
+                    viewModel.inboxState.first {
+                        it.feedBackfillCursors[feedId]?.autoPaused == true
+                    }
                 assertTrue(paused.feedBackfillCursors[feedId]?.hasMore == true)
 
                 blockNextCall = true
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = false))
-                viewModel.uiState.first { it.backfillingFeedId == feedId }
+                viewModel.inboxState.first { it.backfillingFeedId == feedId }
 
                 viewModel.dispatch(MainAction.DeleteFeed(feedId))
-                viewModel.uiState.first { state -> state.feeds.none { it.id == feedId } }
+                viewModel.inboxState.first { state -> state.feeds.none { it.id == feedId } }
 
                 gate.complete(Unit)
-                viewModel.uiState.first { it.backfillingFeedId == null }
-                assertNull(viewModel.uiState.value.feedBackfillCursors[feedId])
+                viewModel.inboxState.first { it.backfillingFeedId == null }
+                assertNull(viewModel.inboxState.value.feedBackfillCursors[feedId])
                 job.cancel()
             } finally {
                 viewModel.playerController.releaseController()

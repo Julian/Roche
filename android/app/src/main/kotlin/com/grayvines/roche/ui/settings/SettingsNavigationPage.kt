@@ -65,7 +65,7 @@ import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.dashedRoundBorder
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
@@ -94,7 +94,7 @@ private data class NavDragCallbacks(
 
 @Composable
 internal fun SettingsNavigationBarPage(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
 ) {

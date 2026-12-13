@@ -46,7 +46,7 @@ import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -78,7 +78,7 @@ internal data class CatalogEntryContextState(
 @Composable
 internal fun CatalogEntryContextBottomSheet(
     target: CatalogEntryContextTarget,
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -120,7 +120,7 @@ internal fun CatalogEntryContextBottomSheet(
 @Composable
 private fun rememberEntryContextState(
     target: CatalogEntryContextTarget,
-    state: MainUiState,
+    state: ModalUiState,
 ): CatalogEntryContextState =
     remember(
         target,
@@ -134,16 +134,16 @@ private fun rememberEntryContextState(
         state.starredCollection,
         state.activeWantQueue.entries,
         state.catalogDetail,
-        state.workspaceSearch.matchedCatalogEntries,
-        state.catalogBrowseSearch.matches,
-        state.diary.entries,
+        state.searchCatalogMatches,
+        state.browseCatalogMatches,
+        state.diaryEntries,
     ) {
         buildEntryContextState(target, state)
     }
 
 internal fun buildEntryContextState(
     target: CatalogEntryContextTarget,
-    state: MainUiState,
+    state: ModalUiState,
 ): CatalogEntryContextState {
     val entry = resolveCatalogEntryById(target.entry.id, state) ?: target.entry
     val sourceId = target.sourceCollectionId
@@ -192,7 +192,7 @@ internal fun buildEntryContextState(
 private fun resolveLiveCanRank(
     target: CatalogEntryContextTarget,
     sourceList: CatalogListSummary?,
-    state: MainUiState,
+    state: ModalUiState,
 ): Boolean =
     when {
         sourceList != null -> resolveSourceListCount(sourceList, state) >= 2
@@ -203,7 +203,7 @@ private fun resolveLiveCanRank(
 
 private fun resolveSourceListCount(
     sourceList: CatalogListSummary,
-    state: MainUiState,
+    state: ModalUiState,
 ): Int {
     val active = state.activeCollection
     val isActiveLoaded = active.collectionId == sourceList.collectionId && active.isLoaded
@@ -212,7 +212,7 @@ private fun resolveSourceListCount(
 
 private fun resolveStarredRankCount(
     target: CatalogEntryContextTarget,
-    state: MainUiState,
+    state: ModalUiState,
 ): Int =
     when {
         state.starredCollection.isLoaded -> state.starredCollection.totalCount
@@ -224,7 +224,7 @@ private fun resolveStarredRankCount(
 private fun resolveLiveRankAndTier(
     target: CatalogEntryContextTarget,
     entryId: String,
-    state: MainUiState,
+    state: ModalUiState,
 ): Pair<Int?, Char?> {
     val sourceId = target.sourceCollectionId
     val liveRow =

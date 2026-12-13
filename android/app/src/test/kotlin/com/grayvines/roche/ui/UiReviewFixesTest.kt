@@ -38,7 +38,7 @@ import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.settings.syncSavedBearerTokenChange
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScrollStateHolder
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ReaderUiState
 import com.grayvines.roche.ui.shell.RocheNavController
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SEARCH_SCROLL_STATE_KEY
@@ -248,11 +248,11 @@ class UiReviewFixesTest {
             )
 
         val state =
-            MainUiState(
+            ReaderUiState(
                 selectedReaderEntryId = "article-1",
                 readerContent = articleFull,
                 activePlayerNotesContent = podcastFull,
-                allEntries = listOf(article, podcast),
+                entryById = listOf(article, podcast).associateBy { it.id },
             )
 
         assertEquals(articleFull.contentHtml, state.activeReaderEntry?.contentHtml)

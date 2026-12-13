@@ -579,26 +579,31 @@ class PeerIndependenceSyncFallbackTest {
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
                 val vm = MainViewModel(repository = repo, settingsRepository = env.settings)
                 viewModel = vm
-                val collectJob = collectInBackground(vm.uiState)
+                val feedsJob = collectInBackground(vm.feedsState)
+                val shellJob = collectInBackground(vm.shellState)
+                val inboxJob = collectInBackground(vm.inboxState)
 
-                vm.uiState.first { state -> state.feeds.any { it.id == FEED_ONE_ID } }
+                vm.feedsState.first { state -> state.feeds.any { it.id == FEED_ONE_ID } }
                 vm.dispatch(MainAction.ManualRefresh)
 
                 val settled =
-                    vm.uiState.first { state ->
-                        !state.isSyncing && !state.isManualRefreshing && state.statusBanner != null
+                    vm.shellState.first { state ->
+                        !state.isSyncing && state.statusBanner != null
                     }
                 assertEquals("Server unreachable · Refreshed 1 feed", settled.statusBanner)
                 assertFalse(settled.statusBanner.orEmpty().startsWith("Sync offline"))
                 val withEntries =
-                    vm.uiState.first { state ->
-                        state.allEntries.any { it.url == ARTICLE_ONE_URL }
+                    vm.inboxState.first { state ->
+                        !state.isManualRefreshing &&
+                            state.allEntries.any { it.url == ARTICLE_ONE_URL }
                     }
                 assertTrue(withEntries.allEntries.any { it.url == ARTICLE_ONE_URL })
                 assertNotNull(repo.syncStatus.value.lastError)
                 assertFalse(repo.syncStatus.value.isAuthError)
 
-                collectJob.cancel()
+                feedsJob.cancel()
+                shellJob.cancel()
+                inboxJob.cancel()
             } finally {
                 viewModel?.let { vm ->
                     vm.playerController.releaseController()

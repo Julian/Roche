@@ -343,7 +343,7 @@ class RocheRssWorkflowTest {
             vm.performImportOpml("<opml version=\"2.0\"/>")
             assertEquals(
                 "Imported 3 feeds from OPML",
-                vm.uiState.first { it.statusBanner != null }.statusBanner,
+                vm.shellState.first { it.statusBanner != null }.statusBanner,
             )
         } finally {
             vm.playerController.releaseController()

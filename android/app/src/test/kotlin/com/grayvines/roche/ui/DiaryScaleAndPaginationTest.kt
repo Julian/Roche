@@ -92,12 +92,12 @@ class DiaryScaleAndPaginationTest {
     fun `diary tab hides songs by default and paginates past 500 rows across kind status and year`() =
         runTest {
             seedScaleFixture(songPlayCount = 520, bookCount = 40)
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val diaryJob = launch(UnconfinedTestDispatcher()) { viewModel.diaryState.collect {} }
 
             // Default view filters to Finished (CONSUMED) and excludes 520 individual song plays,
             // showing only the 30 finished books (excluding the 10 skipped books).
             val defaultNonSong =
-                viewModel.uiState.first {
+                viewModel.diaryState.first {
                     it.diary.isLoaded &&
                         it.diary.statusFilter == ConsumptionStatus.CONSUMED &&
                         it.diary.kindFilter == DiaryKindFilter.DefaultNonSong &&
@@ -112,7 +112,7 @@ class DiaryScaleAndPaginationTest {
             // Switching to Songs isolates the 520 song plays and paginates cleanly.
             viewModel.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.Only(EntryKind.SONG)))
             val songsOnly =
-                viewModel.uiState.first {
+                viewModel.diaryState.first {
                     it.diary.kindFilter == DiaryKindFilter.Only(EntryKind.SONG) &&
                         it.diary.totalFilteredCount == 520
                 }
@@ -127,7 +127,7 @@ class DiaryScaleAndPaginationTest {
 
             viewModel.dispatch(MainAction.SetDiaryStatusFilter(ConsumptionStatus.ABANDONED))
             val skippedOnly =
-                viewModel.uiState.first {
+                viewModel.diaryState.first {
                     it.diary.statusFilter == ConsumptionStatus.ABANDONED &&
                         it.diary.totalFilteredCount == 10
                 }
@@ -137,7 +137,7 @@ class DiaryScaleAndPaginationTest {
             viewModel.dispatch(MainAction.SetDiaryStatusFilter(null))
             viewModel.dispatch(MainAction.SetDiaryYearFilter("2025"))
             val year2025 =
-                viewModel.uiState.first {
+                viewModel.diaryState.first {
                     it.diary.statusFilter == null &&
                         it.diary.yearFilter == "2025" &&
                         it.diary.totalFilteredCount == 520
@@ -145,12 +145,12 @@ class DiaryScaleAndPaginationTest {
             assertEquals(DEFAULT_DIARY_PAGE_SIZE, year2025.diary.entries.size)
             assertTrue(year2025.diary.entries.all { it.entryId == REPEAT_SONG_ID })
 
-            uiJob.cancel()
+            diaryJob.cancel()
         }
 
     private suspend fun assertPaginatesAllLogsAcross560Rows() {
         val initial =
-            viewModel.uiState.first {
+            viewModel.diaryState.first {
                 it.diary.statusFilter == null &&
                     it.diary.kindFilter == DiaryKindFilter.All &&
                     it.diary.entries.size == DEFAULT_DIARY_PAGE_SIZE &&
@@ -162,7 +162,7 @@ class DiaryScaleAndPaginationTest {
         repeat(5) { step ->
             val targetSize = minOf(560, DEFAULT_DIARY_PAGE_SIZE * (step + 2))
             viewModel.dispatch(MainAction.LoadMoreDiary)
-            val page = viewModel.uiState.first { it.diary.entries.size == targetSize }
+            val page = viewModel.diaryState.first { it.diary.entries.size == targetSize }
             assertEquals(targetSize < 560, page.diary.hasMore)
         }
     }
@@ -171,13 +171,13 @@ class DiaryScaleAndPaginationTest {
     fun `entry detail sheet paginates past 500 logs and refreshes edits outside top 12`() =
         runTest {
             seedScaleFixture(songPlayCount = 520, bookCount = 40)
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
 
             // Open detail sheet for song whose logs are all in 2025 (outside the top 12 recent
             // logs!)
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(REPEAT_SONG_ID))
             val detailInitial =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     it.catalogDetailLogs?.entryId == REPEAT_SONG_ID &&
                         it.catalogDetailLogs.logs.size == DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
                 }
@@ -192,7 +192,7 @@ class DiaryScaleAndPaginationTest {
                 tsIso = "2025-04-28T23:59:00.000Z",
             )
             val detailAfterEdit =
-                viewModel.uiState.first { st ->
+                viewModel.modalState.first { st ->
                     st.catalogDetailLogs?.logs?.any {
                         it.id == targetLogId &&
                             it.notes == "Updated deep note" &&
@@ -206,22 +206,22 @@ class DiaryScaleAndPaginationTest {
                 val targetSize = minOf(520, DEFAULT_ENTRY_DETAIL_LOGS_LIMIT * (step + 2))
                 viewModel.dispatch(MainAction.LoadMoreCatalogDetailLogs)
                 val next =
-                    viewModel.uiState.first { it.catalogDetailLogs?.logs?.size == targetSize }
+                    viewModel.modalState.first { it.catalogDetailLogs?.logs?.size == targetSize }
                 assertEquals(targetSize < 520, requireNotNull(next.catalogDetailLogs).hasMore)
             }
 
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
     fun `deleting last log of selected year auto-clears year filter`() = runTest {
         seedScaleFixture(songPlayCount = 1, bookCount = 5)
-        val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+        val diaryJob = launch(UnconfinedTestDispatcher()) { viewModel.diaryState.collect {} }
 
         viewModel.dispatch(MainAction.SetDiaryStatusFilter(null))
         viewModel.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.All))
         viewModel.dispatch(MainAction.SetDiaryYearFilter("2025"))
-        viewModel.uiState.first {
+        viewModel.diaryState.first {
             it.diary.statusFilter == null &&
                 it.diary.kindFilter == DiaryKindFilter.All &&
                 it.diary.yearFilter == "2025" &&
@@ -230,11 +230,11 @@ class DiaryScaleAndPaginationTest {
 
         env.repository.catalog.deleteConsumptionLog("song-play-1")
         val cleared =
-            viewModel.uiState.first { it.diary.yearFilter == null && it.diary.entries.size == 5 }
+            viewModel.diaryState.first { it.diary.yearFilter == null && it.diary.entries.size == 5 }
         assertNull(cleared.diary.yearFilter)
         assertEquals(listOf("2026"), cleared.diary.availableYears)
 
-        uiJob.cancel()
+        diaryJob.cancel()
     }
 
     @Test
@@ -277,21 +277,21 @@ class DiaryScaleAndPaginationTest {
             val byEscapedNote = env.repository.inbox.searchWorkspace("50% off_line \\note")
             assertEquals(listOf("special-log"), byEscapedNote.matchedDiaryLogs.map { it.id })
 
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val diaryJob = launch(UnconfinedTestDispatcher()) { viewModel.diaryState.collect {} }
             // Default diary filters to Finished (CONSUMED) and hides 70 song plays ->
             // 70 finished books + 1 special finished book = 71 (10 skipped books excluded)
-            viewModel.uiState.first { it.diary.totalFilteredCount == 71 }
+            viewModel.diaryState.first { it.diary.totalFilteredCount == 71 }
             val freshBookId =
                 env.repository.catalog.logEntry(
                     UpsertCatalogEntryInput(kind = EntryKind.BOOK, title = "Piranesi"),
                     ConsumptionStatus.CONSUMED,
                 )
             val afterNewLog =
-                viewModel.uiState.first { st ->
+                viewModel.diaryState.first { st ->
                     st.diary.entries.any { it.entryId == freshBookId }
                 }
             assertEquals(72, afterNewLog.diary.totalFilteredCount)
-            uiJob.cancel()
+            diaryJob.cancel()
         }
 
     @Test
@@ -433,23 +433,23 @@ class DiaryScaleAndPaginationTest {
     fun `song only diary keeps hasAnyEntries and hasSongLogs under empty status filters`() =
         runTest {
             seedScaleFixture(songPlayCount = 40, bookCount = 0)
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val diaryJob = launch(UnconfinedTestDispatcher()) { viewModel.diaryState.collect {} }
 
-            val defaultView = viewModel.uiState.first { it.diary.isLoaded }
+            val defaultView = viewModel.diaryState.first { it.diary.isLoaded }
             assertEquals(0, defaultView.diary.totalFilteredCount)
             assertTrue(defaultView.diary.hasAnyEntries)
             assertTrue(defaultView.diary.hasSongLogs)
 
             viewModel.dispatch(MainAction.SetDiaryStatusFilter(ConsumptionStatus.STARTED))
             val startedView =
-                viewModel.uiState.first {
+                viewModel.diaryState.first {
                     it.diary.isLoaded && it.diary.statusFilter == ConsumptionStatus.STARTED
                 }
             assertEquals(0, startedView.diary.totalFilteredCount)
             assertTrue(startedView.diary.hasAnyEntries)
             assertTrue(startedView.diary.hasSongLogs)
 
-            uiJob.cancel()
+            diaryJob.cancel()
         }
 
     private companion object {

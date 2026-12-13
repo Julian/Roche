@@ -50,7 +50,7 @@ import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -58,7 +58,7 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 @Composable
 fun EditEntryBottomSheet(
     entryId: String,
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val entry = remember(entryId, state) { resolveEditableEntry(entryId, state) } ?: return
@@ -429,7 +429,7 @@ private fun parseOptionalIdent(
 private fun findIdentVal(entry: CatalogEntryItem, scheme: String): String =
     entry.identifiers.firstOrNull { it.scheme.equals(scheme, ignoreCase = true) }?.value.orEmpty()
 
-private fun resolveEditableEntry(entryId: String, state: MainUiState): CatalogEntryItem? =
+private fun resolveEditableEntry(entryId: String, state: ModalUiState): CatalogEntryItem? =
     state.editingCatalogEntry?.takeIf { it.id == entryId }
         ?: state.catalogDetail?.entry?.takeIf { it.id == entryId }
         ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry

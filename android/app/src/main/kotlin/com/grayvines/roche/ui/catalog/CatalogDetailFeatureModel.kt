@@ -21,7 +21,7 @@ import com.grayvines.roche.data.catalog.normalizeDiscographyTitleKey
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -298,7 +298,7 @@ private fun buildOwnedDiscographyKeys(artistLibraryAlbums: List<ArtistLibraryAlb
         }
     }
 
-internal fun buildCatalogDetailModel(entryId: String, state: MainUiState): CatalogDetailModel? {
+internal fun buildCatalogDetailModel(entryId: String, state: ModalUiState): CatalogDetailModel? {
     val catalog = state.catalog
     val loadedDetail = state.catalogDetail?.takeIf { it.entry.id == entryId }
     val entry = loadedDetail?.entry ?: resolveCatalogEntryById(entryId, state) ?: return null
@@ -351,15 +351,15 @@ private fun pickPrimaryAppearance(
         ?: appearances.firstOrNull { it.totalCount >= 1 }
         ?: appearances.firstOrNull()
 
-internal fun resolveCatalogEntryById(entryId: String, state: MainUiState): CatalogEntryItem? =
+internal fun resolveCatalogEntryById(entryId: String, state: ModalUiState): CatalogEntryItem? =
     state.catalogDetail?.entry?.takeIf { it.id == entryId }
         ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
         ?: state.activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
         ?: state.starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
         ?: state.catalog.wantToReadPreview.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.workspaceSearch.matchedCatalogEntries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.catalogBrowseSearch.matches.firstOrNull { it.entry.id == entryId }?.entry
-        ?: (state.catalog.recentDiaryEntries + state.diary.entries)
+        ?: state.searchCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
+        ?: state.browseCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
+        ?: (state.catalog.recentDiaryEntries + state.diaryEntries)
             .firstOrNull { it.entryId == entryId }
             ?.let { diary ->
                 CatalogEntryItem(

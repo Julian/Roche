@@ -2,21 +2,11 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.data.ArchiveStateSnapshot
 import com.grayvines.roche.data.ReaderItemContent
-import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.SyncStatusState
-import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
-import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
-import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.CatalogSearchPageResult
-import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
-import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankSettlementSummary
@@ -24,9 +14,6 @@ import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.matchesSearchQuery
 import com.grayvines.roche.data.remote.NetworkTier
-import com.grayvines.roche.data.remote.PeerNodeDto
-import com.grayvines.roche.data.settings.Settings
-import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
@@ -42,36 +29,16 @@ import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.PodcastFeedSettings
-import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PlayerDrawerTab
-import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardReaderUiState
-import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureState
-import com.grayvines.roche.ui.boards.RetainedBoardReaderEntry
-import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
-import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
-import com.grayvines.roche.ui.catalog.CatalogDetailParsedMetadata
-import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
-import com.grayvines.roche.ui.catalog.CatalogProjections
-import com.grayvines.roche.ui.catalog.buildCatalogProjections
-import com.grayvines.roche.ui.diary.DiaryUiState
-import com.grayvines.roche.ui.home.computeInProgressItems
-import com.grayvines.roche.ui.inbox.InboxFeedsDerivedState
-import com.grayvines.roche.ui.inbox.buildEntryProjections
-import com.grayvines.roche.ui.inbox.buildFeedProjections
-import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
-import com.grayvines.roche.ui.inbox.resolveVisible
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureState
-import com.grayvines.roche.ui.search.SearchProjection
-import java.util.Locale
 import kotlinx.serialization.Serializable
 
 sealed interface InProgressItem {
@@ -212,247 +179,6 @@ data class UndoActionEvent(
                 is UndoActionKind.RestoreBottomNavTabs -> null
             }
 }
-
-data class MainUiState(
-    val activeTab: AppTab = AppTab.HOME,
-    val activeFilter: InboxFilter = InboxFilter.UNREAD,
-    val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
-    val isSearchOpen: Boolean = false,
-    val searchQuery: String = "",
-    val selectedTag: String? = null,
-    val selectedFeedId: String? = null,
-    val scopeOriginTab: AppTab? = null,
-    val selectedReaderEntryId: String? = null,
-    val readerContent: ReaderItemContent? = null,
-    val activePlayerNotesContent: ReaderItemContent? = null,
-    val hydratingEntryIds: Set<String> = emptySet(),
-    val readerContentResetSeq: Long = 0L,
-    val inFlightOfflineEntryIds: Set<String> = emptySet(),
-    val refreshingFeedIds: Set<String> = emptySet(),
-    val backfillingFeedId: String? = null,
-    val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
-    val enrichingCatalogEntryIds: Set<String> = emptySet(),
-    val activeModal: ActiveModalSheet? = null,
-    val contextSheetEntryId: String? = activeModal.entryContextId,
-    val feedContextSheetId: String? = activeModal.feedContextId,
-    val isAddSheetOpen: Boolean = activeModal.addUrlOrFeed != null,
-    val prefilledShareUrl: String = activeModal.addUrlOrFeed?.prefilledUrl.orEmpty(),
-    val prefilledShareTitle: String = activeModal.addUrlOrFeed?.prefilledTitle.orEmpty(),
-    val prefilledShareIsFeed: Boolean = activeModal.addUrlOrFeed?.preferSubscribeFeed == true,
-    val isInitialLoading: Boolean = false,
-    val isSyncing: Boolean = false,
-    val isManualRefreshing: Boolean = false,
-    val syncStatus: SyncStatusState = SyncStatusState(),
-    val visibleEntries: List<InboxEntry> = emptyList(),
-    val unscopedInboxEntries: List<InboxEntry> =
-        if (selectedFeedId == null && selectedTag == null) visibleEntries else emptyList(),
-    val entriesByFeedId: Map<String, List<InboxEntry>> = emptyMap(),
-    val entriesByTag: Map<String, List<InboxEntry>> = emptyMap(),
-    val hasPrecomputedBuckets: Boolean = false,
-    val searchResults: List<InboxEntry> = emptyList(),
-    val workspaceSearch: WorkspaceSearchResult = WorkspaceSearchResult(),
-    val allEntries: List<InboxEntry> = emptyList(),
-    val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
-    val readableEntryIds: Set<String> = entryById.keys,
-    val feeds: List<FeedItem> = emptyList(),
-    val tags: List<TagItem> = emptyList(),
-    val boards: List<BoardSummary> = emptyList(),
-    val boardItemsByBoardId: Map<String, List<BoardItemView>> = emptyMap(),
-    val selectedBoardId: String? = null,
-    val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
-    val boardFilterQuery: String = "",
-    val isAddBoardSheetOpen: Boolean = activeModal.isAddBoardOpen,
-    val editBoardSheetId: String? = activeModal.editBoardId,
-    val boardContextSheetTarget: BoardStoryContextTarget? = activeModal.boardContextTarget,
-    val creatingBoardKeys: Set<String> = emptySet(),
-    val refreshingBoardIds: Set<String> = emptySet(),
-    val boardPaginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
-    val selectedBoardReaderBoardId: String? = null,
-    val selectedBoardReaderExternalId: String? = null,
-    val boardReaderState: BoardReaderUiState? = null,
-    val retainedBoardReader: RetainedBoardReaderEntry? = null,
-    val activePeers: List<PeerNodeDto> = emptyList(),
-    val localNetworkTier: NetworkTier = NetworkTier.WIFI,
-    val settings: Settings = Settings(),
-    val hasBearerToken: Boolean = settings.bearerToken.isNotBlank(),
-    val audioQueueEntryIds: List<String> = emptyList(),
-    val queueEntries: List<InboxEntry> = computeQueueEntries(allEntries, audioQueueEntryIds),
-    val activeFeeds: List<FeedItem> = computeActiveFeeds(feeds),
-    val archivedFeeds: List<FeedItem> = computeArchivedFeeds(feeds),
-    val starredEntries: List<InboxEntry> = computeStarredEntries(allEntries),
-    val offlineEntries: List<InboxEntry> = computeOfflineEntries(allEntries),
-    val offlineBytesByEntryId: Map<String, Long> = emptyMap(),
-    val totalOfflineCacheBytes: Long = 0L,
-    val catalog: CatalogSnapshot = CatalogSnapshot(),
-    val inProgressItems: List<InProgressItem> =
-        computeInProgressItems(allEntries, catalog.activeStartedEntries),
-    val diary: DiaryUiState = DiaryUiState(),
-    val catalogDetailLogs: EntryDiaryLogsResult? = null,
-    val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val catalogDetail: CatalogEntryDetailResult? = null,
-    val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
-    val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
-    val editingCatalogEntry: CatalogEntryItem? = null,
-    val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
-    val resolvingMusicEntryId: String? = null,
-    val selectedCatalogCollectionId: String? = null,
-    val selectedWantCollectionId: String? = null,
-    val catalogEntryContextTarget: CatalogEntryContextTarget? =
-        activeModal.catalogEntryContextTarget,
-    val catalogDetailEntryId: String? = activeModal.catalogDetailEntryId,
-    val catalogDetailStack: List<String> =
-        if (activeModal is ActiveModalSheet.CatalogDetail) {
-            activeModal.entryStack
-        } else {
-            listOfNotNull(catalogDetailEntryId)
-        },
-    val editingCatalogEntryId: String? = activeModal.editingCatalogEntryId,
-    val isQuickLogSheetOpen: Boolean = activeModal.quickLog != null,
-    val quickLogDefaultWant: Boolean = activeModal.quickLog?.defaultWant ?: false,
-    val quickLogTargetCollectionId: String? = activeModal.quickLog?.targetCollectionId,
-    val quickLogTargetCollectionTitle: String? = activeModal.quickLog?.targetCollectionTitle,
-    val quickLogPrefillKind: EntryKind? = activeModal.quickLog?.prefillKind,
-    val quickLogPrefillTitle: String = activeModal.quickLog?.prefillTitle.orEmpty(),
-    val quickLogPrefillCreators: String = activeModal.quickLog?.prefillCreators.orEmpty(),
-    val quickLogPrefillReleaseYear: Int? = activeModal.quickLog?.prefillReleaseYear,
-    val quickLogExistingEntryId: String? = activeModal.quickLog?.existingEntryId,
-    val drawNoteDialog: DrawNoteDialogState? = activeModal.drawNoteDialog,
-    val rankSession: ActiveRankSessionUiState? = null,
-    val isPlayerFullscreenOpen: Boolean = false,
-    val isPlayerSpeedSheetOpen: Boolean = activeModal.isPlayerSpeedOpen,
-    val activePlayerDrawerTab: PlayerDrawerTab? = activeModal.playerDrawerTab,
-    val navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
-    val undoEvent: UndoActionEvent? = null,
-    val statusBanner: String? = null,
-    val messageSequence: Long = 0L,
-) {
-    val enabledGenerators: List<CollectionGeneratorState>
-        get() = catalog.generators.filter { it.enabled }
-
-    val activeCollectionDraws: List<CollectionGeneratorState>
-        get() = if (settings.showCollectionDrawsOnHome) enabledGenerators else emptyList()
-
-    val activeReaderEntry: InboxEntry?
-        get() {
-            val id = selectedReaderEntryId ?: return null
-            val base = entryById[id] ?: return null
-            val full =
-                readerContent?.takeIf { it.itemId == base.id }
-                    ?: activePlayerNotesContent?.takeIf { it.itemId == base.id }
-            return base.mergeReaderContent(full)
-        }
-
-    val contextSheetEntry: InboxEntry?
-        get() = contextSheetEntryId?.let { entryById[it] }
-
-    val contextSheetFeed: FeedItem?
-        get() = feeds.firstOrNull { it.id == feedContextSheetId }
-
-    val activeBoard: BoardSummary?
-        get() = boards.firstOrNull { it.id == selectedBoardId } ?: boards.firstOrNull()
-
-    val activeBoardId: String?
-        get() = activeBoard?.id
-
-    val editBoardSheetBoard: BoardSummary?
-        get() = editBoardSheetId?.let { id -> boards.firstOrNull { it.id == id } }
-
-    val selectedFeedTitle: String?
-        get() = feeds.firstOrNull { it.id == selectedFeedId }?.title
-
-    val isReaderHydrating: Boolean
-        get() = selectedReaderEntryId != null && selectedReaderEntryId in hydratingEntryIds
-
-    val hasOpenModalSheet: Boolean
-        get() =
-            activeModal != null ||
-                contextSheetEntryId != null ||
-                feedContextSheetId != null ||
-                isAddSheetOpen ||
-                isAddBoardSheetOpen ||
-                editBoardSheetId != null ||
-                boardContextSheetTarget != null ||
-                catalogEntryContextTarget != null ||
-                drawNoteDialog != null ||
-                rankSession != null ||
-                catalogDetailEntryId != null ||
-                editingCatalogEntryId != null ||
-                isQuickLogSheetOpen ||
-                isPlayerSpeedSheetOpen ||
-                activePlayerDrawerTab != null
-}
-
-fun MainUiState.isUnpinnedDestination(tab: AppTab): Boolean =
-    tab != AppTab.HOME && tab !in AppTab.normalizeBottomTabs(settings.bottomNavTabs)
-
-fun MainUiState.entriesForScope(feedId: String?, tag: String?): List<InboxEntry> =
-    when {
-        tag != null -> resolveScopedTagEntries(tag)
-        feedId != null -> resolveScopedFeedEntries(feedId)
-        else -> resolveUnscopedFallbackEntries()
-    }
-
-private fun MainUiState.resolveScopedTagEntries(tag: String): List<InboxEntry> {
-    val normalized = tag.lowercase(Locale.US)
-    if (hasPrecomputedBuckets) return entriesByTag[normalized].orEmpty()
-    return entriesByTag[normalized]
-        ?: if (selectedTag?.equals(tag, ignoreCase = true) == true) {
-            visibleEntries
-        } else {
-            buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter)
-                .entriesByTag[normalized]
-                .orEmpty()
-        }
-}
-
-private fun MainUiState.resolveScopedFeedEntries(feedId: String): List<InboxEntry> {
-    if (hasPrecomputedBuckets) return entriesByFeedId[feedId].orEmpty()
-    return entriesByFeedId[feedId]
-        ?: if (selectedFeedId == feedId) {
-            visibleEntries
-        } else {
-            buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter)
-                .entriesByFeedId[feedId]
-                .orEmpty()
-        }
-}
-
-private fun MainUiState.resolveUnscopedFallbackEntries(): List<InboxEntry> {
-    if (hasPrecomputedBuckets) return unscopedInboxEntries
-    if (unscopedInboxEntries.isNotEmpty()) return unscopedInboxEntries
-    return if (selectedFeedId == null && selectedTag == null && visibleEntries.isNotEmpty()) {
-        visibleEntries
-    } else {
-        buildInboxScopeBuckets(allEntries, activeFilter, activeFormatFilter).unscopedEntries
-    }
-}
-
-fun MainUiState.resolveActivePlayerEntry(activeAudioEntryId: String?): InboxEntry? {
-    val activeId = activeAudioEntryId ?: return null
-    val base = entryById[activeId] ?: return null
-    val full =
-        activePlayerNotesContent?.takeIf { it.itemId == base.id }
-            ?: readerContent?.takeIf { it.itemId == base.id }
-    return base.mergeReaderContent(full)
-}
-
-fun MainUiState.resolveActivePlayerFeed(activeAudioEntryId: String?): FeedItem? =
-    resolveActivePlayerEntry(activeAudioEntryId)?.feedId?.let { fid ->
-        feeds.firstOrNull { it.id == fid }
-    }
-
-fun MainUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
-    findNextQueuedAudioEntry(
-        entries = allEntries,
-        queueItemIds = audioQueueEntryIds,
-        excludeEntryId = activeAudioEntryId,
-    )
-
-fun MainUiState.isEntryInQueue(entryId: String): Boolean = entryId in catalog.wantEntryIds
-
-fun MainUiState.isEntryInAudioUpNext(entryId: String): Boolean = entryId in audioQueueEntryIds
 
 enum class ConfigSaveFeedback {
     SHOW_BANNER,
@@ -1148,13 +874,6 @@ internal data class TransientUiState(
         get() = activeModal.catalogEntryContextEntryId
 }
 
-internal data class FeatureUiSlices(
-    val reader: ReaderFeatureState = ReaderFeatureState(),
-    val search: SearchFeatureState = SearchFeatureState(),
-    val boards: BoardsFeatureState = BoardsFeatureState(),
-    val rankSession: ActiveRankSessionUiState? = null,
-)
-
 internal data class MissingRestoredSelection(
     val readerId: String?,
     val feedId: String?,
@@ -1287,218 +1006,6 @@ internal fun updateBottomNavSlot(
     } else {
         baseline
     }
-}
-
-internal data class OnDemandCatalogUiState(
-    val diary: DiaryUiState = DiaryUiState(),
-    val catalogDetailLogs: EntryDiaryLogsResult? = null,
-    val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val catalogDetail: CatalogEntryDetailResult? = null,
-    val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
-    val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
-    val editingCatalogEntry: CatalogEntryItem? = null,
-    val catalogBrowseSearch: CatalogSearchPageResult = CatalogSearchPageResult(),
-)
-
-@Suppress("LongMethod", "LongParameterList")
-internal fun assembleMainUiState(
-    snapshot: RepositorySnapshot,
-    inboxDerived: InboxFeedsDerivedState,
-    catalogProjections: CatalogProjections,
-    searchProjection: SearchProjection,
-    settings: Settings,
-    local: TransientUiState,
-    navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
-    features: FeatureUiSlices = FeatureUiSlices(),
-    resolvingMusicEntryId: String?,
-    onDemandCatalog: OnDemandCatalogUiState = OnDemandCatalogUiState(),
-    inProgressItems: List<InProgressItem> =
-        computeInProgressItems(
-            inboxDerived.entryProjections.entries,
-            catalogProjections.catalog.activeStartedEntries,
-        ),
-): MainUiState {
-    val isSyncing = local.isSyncing || inboxDerived.isSyncActive
-    val selectedFeedId = navBackStack.selectedFeedId
-    val selectedTag = navBackStack.selectedTag
-    val visible =
-        inboxDerived.scopeBuckets.resolveVisible(
-            selectedFeedId = selectedFeedId,
-            selectedTag = selectedTag,
-        )
-    val modal = local.activeModal
-    val addModal = modal.addUrlOrFeed
-    val quickLog = modal.quickLog
-    val reader = features.reader
-    val search = features.search
-    val boards = features.boards
-    val boardReaderKey = navBackStack.selectedBoardReader
-    val activeBoardReaderState =
-        boards.readerState?.takeIf {
-            boardReaderKey != null &&
-                it.boardId == boardReaderKey.boardId &&
-                it.externalId == boardReaderKey.externalId
-        }
-    return MainUiState(
-        activeTab = navBackStack.activeTab,
-        activeFilter = local.activeFilter,
-        activeFormatFilter = local.activeFormatFilter,
-        isSearchOpen = navBackStack.isSearchOpen,
-        searchQuery = search.searchQuery,
-        selectedTag = selectedTag,
-        selectedFeedId = selectedFeedId,
-        scopeOriginTab = navBackStack.scopeOriginTab,
-        selectedReaderEntryId = navBackStack.selectedReaderEntryId,
-        readerContent = reader.readerContent,
-        activePlayerNotesContent = reader.activePlayerNotesContent,
-        hydratingEntryIds = reader.activeHydratingIds,
-        readerContentResetSeq = reader.contentResetSeq,
-        inFlightOfflineEntryIds = inboxDerived.inFlightOfflineEntryIds,
-        refreshingFeedIds = local.refreshingFeedIds,
-        backfillingFeedId = local.backfillingFeedId,
-        feedBackfillCursors = local.feedBackfillCursors,
-        enrichingCatalogEntryIds = local.enrichingCatalogEntryIds,
-        contextSheetEntryId = modal.entryContextId,
-        feedContextSheetId = modal.feedContextId,
-        isAddSheetOpen = addModal != null,
-        prefilledShareUrl = addModal?.prefilledUrl.orEmpty(),
-        prefilledShareTitle = addModal?.prefilledTitle.orEmpty(),
-        prefilledShareIsFeed = addModal?.preferSubscribeFeed == true,
-        isInitialLoading = false,
-        isSyncing = isSyncing,
-        isManualRefreshing = inboxDerived.isManualRefreshing,
-        syncStatus = inboxDerived.syncStatus,
-        visibleEntries = visible,
-        unscopedInboxEntries = inboxDerived.scopeBuckets.unscopedEntries,
-        entriesByFeedId = inboxDerived.scopeBuckets.entriesByFeedId,
-        entriesByTag = inboxDerived.scopeBuckets.entriesByTag,
-        hasPrecomputedBuckets = true,
-        searchResults = searchProjection.results,
-        workspaceSearch = searchProjection.workspaceResult,
-        allEntries = inboxDerived.entryProjections.entries,
-        entryById = inboxDerived.entryProjections.entryById,
-        readableEntryIds = inboxDerived.entryProjections.readableEntryIds,
-        feeds = snapshot.feeds,
-        tags = snapshot.tags,
-        boards = snapshot.boards,
-        boardItemsByBoardId = snapshot.boardItems,
-        selectedBoardId = boards.selectedBoardId,
-        boardStreamFilter = boards.streamFilter,
-        boardFilterQuery = boards.filterQuery,
-        isAddBoardSheetOpen = modal.isAddBoardOpen,
-        editBoardSheetId = modal.editBoardId,
-        boardContextSheetTarget = modal.boardContextTarget,
-        creatingBoardKeys = boards.creatingBoardKeys,
-        refreshingBoardIds = boards.refreshingBoardIds,
-        boardPaginationByBoardId =
-            reconcileBoardPaginationMap(boards.paginationByBoardId, snapshot),
-        selectedBoardReaderBoardId = boardReaderKey?.boardId,
-        selectedBoardReaderExternalId = boardReaderKey?.externalId,
-        boardReaderState = activeBoardReaderState,
-        retainedBoardReader = boards.retainedBoardReader,
-        activePeers = snapshot.activePeers,
-        localNetworkTier = local.localNetworkTier,
-        settings = settings.redactedForUi(),
-        hasBearerToken = settings.bearerToken.isNotBlank(),
-        audioQueueEntryIds = snapshot.audioQueueEntryIds,
-        queueEntries = inboxDerived.queueEntries,
-        activeFeeds = inboxDerived.feedProjections.activeFeeds,
-        archivedFeeds = inboxDerived.feedProjections.archivedFeeds,
-        starredEntries = inboxDerived.entryProjections.starredEntries,
-        offlineEntries = inboxDerived.entryProjections.offlineEntries,
-        offlineBytesByEntryId = inboxDerived.offlineSizes.bytesByEntryId,
-        totalOfflineCacheBytes = inboxDerived.offlineSizes.totalBytes,
-        catalog = catalogProjections.catalog,
-        inProgressItems = inProgressItems,
-        diary = onDemandCatalog.diary,
-        catalogDetailLogs = onDemandCatalog.catalogDetailLogs,
-        activeCollection = onDemandCatalog.activeCollection,
-        starredCollection = onDemandCatalog.starredCollection,
-        activeWantQueue = onDemandCatalog.activeWantQueue,
-        catalogDetail = onDemandCatalog.catalogDetail,
-        catalogDetailParsedMetadata = onDemandCatalog.catalogDetailParsedMetadata,
-        catalogEntryContextMembership = onDemandCatalog.catalogEntryContextMembership,
-        editingCatalogEntry = onDemandCatalog.editingCatalogEntry,
-        catalogBrowseSearch = onDemandCatalog.catalogBrowseSearch,
-        resolvingMusicEntryId = resolvingMusicEntryId,
-        selectedCatalogCollectionId = local.selectedCatalogCollectionId,
-        selectedWantCollectionId = local.selectedWantCollectionId,
-        activeModal = modal,
-        catalogEntryContextTarget = modal.catalogEntryContextTarget,
-        catalogDetailEntryId = modal.catalogDetailEntryId,
-        catalogDetailStack = modal.catalogDetailStack,
-        editingCatalogEntryId = modal.editingCatalogEntryId,
-        isQuickLogSheetOpen = quickLog != null,
-        quickLogDefaultWant = quickLog?.defaultWant == true,
-        quickLogTargetCollectionId = quickLog?.targetCollectionId,
-        quickLogTargetCollectionTitle = quickLog?.targetCollectionTitle,
-        quickLogPrefillKind = quickLog?.prefillKind,
-        quickLogPrefillTitle = quickLog?.prefillTitle.orEmpty(),
-        quickLogPrefillCreators = quickLog?.prefillCreators.orEmpty(),
-        quickLogPrefillReleaseYear = quickLog?.prefillReleaseYear,
-        quickLogExistingEntryId = quickLog?.existingEntryId,
-        drawNoteDialog = modal.drawNoteDialog,
-        rankSession = features.rankSession,
-        isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
-        isPlayerSpeedSheetOpen = modal.isPlayerSpeedOpen,
-        activePlayerDrawerTab = modal.playerDrawerTab,
-        navBackStack = navBackStack,
-        undoEvent = local.undoEvent,
-        statusBanner = local.statusBanner,
-        messageSequence = local.messageSequence,
-    )
-}
-
-internal fun buildMainUiState(
-    snapshot: RepositorySnapshot,
-    settings: Settings,
-    local: TransientUiState,
-    navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
-    features: FeatureUiSlices = FeatureUiSlices(),
-    localNetworkTier: NetworkTier = local.localNetworkTier,
-    syncStatus: SyncStatusState = SyncStatusState(),
-): MainUiState {
-    val effectiveEntries = applyOptimisticFavorites(snapshot.entries, local.optimisticFavorites)
-    val entryProjections = buildEntryProjections(effectiveEntries)
-    val scopeBuckets =
-        buildInboxScopeBuckets(effectiveEntries, local.activeFilter, local.activeFormatFilter)
-    val feedProjections = buildFeedProjections(snapshot.feeds)
-    val search = features.search
-    val normalizedQuery = search.searchQuery.trim().lowercase()
-    val searchResults =
-        resolveMergedSearchResults(
-            entries = effectiveEntries,
-            normalizedQuery = normalizedQuery,
-            deepSearchQuery = search.deepSearchQuery,
-            deepSearchResults = search.workspaceSearch.entries,
-        )
-    val activeWorkspace =
-        if (normalizedQuery.isNotBlank() && search.deepSearchQuery == normalizedQuery) {
-            search.workspaceSearch
-        } else {
-            WorkspaceSearchResult()
-        }
-    return assembleMainUiState(
-        snapshot = snapshot,
-        inboxDerived =
-            InboxFeedsDerivedState(
-                entryProjections = entryProjections,
-                scopeBuckets = scopeBuckets,
-                queueEntries = computeQueueEntries(effectiveEntries, snapshot.audioQueueEntryIds),
-                feedProjections = feedProjections,
-                syncStatus = syncStatus,
-            ),
-        catalogProjections = buildCatalogProjections(snapshot.catalog),
-        searchProjection =
-            SearchProjection(results = searchResults, workspaceResult = activeWorkspace),
-        settings = settings,
-        local = local.copy(localNetworkTier = localNetworkTier),
-        navBackStack = navBackStack,
-        features = features,
-        resolvingMusicEntryId = null,
-    )
 }
 
 internal fun applyOptimisticFavorites(

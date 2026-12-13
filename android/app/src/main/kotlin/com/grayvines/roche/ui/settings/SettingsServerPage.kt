@@ -66,7 +66,7 @@ import com.grayvines.roche.ui.components.RocheSecureOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.findActivity
@@ -78,7 +78,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun SettingsServerPage(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
     onRevealSavedBearerToken: suspend () -> String = { "" },
@@ -195,7 +195,7 @@ private class ServerPageFormState(
 
 @Composable
 private fun rememberServerPageFormState(
-    state: MainUiState,
+    state: SettingsUiState,
     isConfigured: Boolean,
 ): ServerPageFormState =
     rememberSaveable(
@@ -217,7 +217,7 @@ private fun rememberServerPageFormState(
     }
 
 @Composable
-private fun ServerPageEffects(state: MainUiState, form: ServerPageFormState) {
+private fun ServerPageEffects(state: SettingsUiState, form: ServerPageFormState) {
     SecureServerWindowEffect(onPauseClearSecrets = form::clearSecretsOnPause)
     LaunchedEffect(state.settings.serverUrl) {
         if (normalizeServerUrl(form.serverUrl) != state.settings.serverUrl) {
@@ -319,7 +319,7 @@ private fun DisconnectServerConfirmDialog(
 @Composable
 @Suppress("LongParameterList")
 internal fun ServerPageScrollBody(
-    state: MainUiState,
+    state: SettingsUiState,
     isConfigured: Boolean,
     serverUrl: String,
     bearerToken: String,
@@ -421,7 +421,7 @@ private fun SetupDisclosureRow(expanded: Boolean, onToggle: () -> Unit) {
 
 @Composable
 internal fun PeerMeshStatusCard(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -575,7 +575,7 @@ internal fun buildPeerMeshHealthSummary(
 @Composable
 @Suppress("LongParameterList")
 internal fun ServerConnectionStatusCard(
-    state: MainUiState,
+    state: SettingsUiState,
     serverUrl: String,
     isConfigured: Boolean,
     onRequestDisconnect: () -> Unit,
@@ -647,7 +647,7 @@ internal data class SyncHealthPresentation(
 )
 
 internal fun resolveSyncHealthPresentation(
-    state: MainUiState,
+    state: SettingsUiState,
     isConfigured: Boolean,
     colors: RocheColors,
     now: Instant = Instant.now(),

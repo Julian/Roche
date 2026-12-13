@@ -48,14 +48,14 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.OfflineUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
 fun OfflineTabContent(
-    state: MainUiState,
+    state: OfflineUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
 ) {
@@ -134,7 +134,7 @@ private fun OfflineVaultEmptyState() {
 private fun OfflineVaultListBody(
     downloadingOnly: List<InboxEntry>,
     offlineEntries: List<InboxEntry>,
-    state: MainUiState,
+    state: OfflineUiState,
     listState: LazyListState,
     onAction: (MainAction) -> Unit,
 ) {
@@ -204,7 +204,7 @@ private fun OfflineRemovePlayedDialog(
 
 @Composable
 private fun OfflineTopHeaderBar(
-    state: MainUiState,
+    state: OfflineUiState,
     count: Int,
     playedCount: Int,
     onRemovePlayed: () -> Unit,
@@ -214,7 +214,7 @@ private fun OfflineTopHeaderBar(
         title = "Offline Vault",
         badgeText = count.toString(),
         onBackToHome =
-            if (state.isUnpinnedDestination(AppTab.OFFLINE)) {
+            if (state.settings.isUnpinnedDestination(AppTab.OFFLINE)) {
                 { onAction(MainAction.SelectTab(AppTab.HOME)) }
             } else {
                 null

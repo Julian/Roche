@@ -245,7 +245,6 @@ internal constructor(
     val searchState: StateFlow<SearchUiState> = sliceStore.searchState
     val settingsState: StateFlow<SettingsUiState> = sliceStore.settingsState
     val modalState: StateFlow<ModalUiState> = sliceStore.modalState
-    val uiState: StateFlow<MainUiState> = sliceStore.uiState
 
     private val delegateHost = MainViewModelHost(this)
     private val inboxReaderDelegate =
@@ -460,7 +459,7 @@ internal constructor(
             is MainAction.LaunchCollectionDraw ->
                 drawLauncherFeature.launchCollectionDraw(
                     draw = action.draw,
-                    readableEntryIds = uiState.value.readableEntryIds,
+                    readableEntryIds = peekLatestEntries().mapTo(HashSet()) { it.id },
                     onOpenReader = { entryId -> dispatch(MainAction.OpenReader(entryId)) },
                     onOpenList = { colId -> dispatch(MainAction.OpenCatalogCollection(colId)) },
                 )
@@ -570,7 +569,8 @@ internal constructor(
         repository.latestSnapshot?.entries ?: repository.snapshot.first().entries
 
     internal fun peekLatestEntries(): List<InboxEntry> =
-        repository.latestSnapshot?.entries ?: uiState.value.allEntries
+        repository.latestSnapshot?.entries
+            ?: sharedSnapshotFlow.replayCache.lastOrNull()?.entries.orEmpty()
 
     internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
         if (removedIds.isEmpty()) return

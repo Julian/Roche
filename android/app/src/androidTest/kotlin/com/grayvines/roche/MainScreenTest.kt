@@ -4,9 +4,6 @@ package com.grayvines.roche
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -29,6 +26,7 @@ import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
@@ -41,13 +39,22 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
+import com.grayvines.roche.ui.shell.FeedsUiState
+import com.grayvines.roche.ui.shell.HomeUiState
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.MainScreenSlices
+import com.grayvines.roche.ui.shell.QueueUiState
+import com.grayvines.roche.ui.shell.ReaderUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.SearchUiState
+import com.grayvines.roche.ui.shell.SettingsUiState
+import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.junit.Rule
 import org.junit.Test
 
@@ -63,16 +70,20 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.INBOX,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.INBOX),
-                            visibleEntries = listOf(sample),
-                            allEntries = listOf(sample),
-                            tags = listOf(tag),
-                            settings =
-                                com.grayvines.roche.data.settings.Settings(
-                                    bottomNavTabs = unpinnedSettingsNav
+                            inboxState =
+                                InboxUiState(
+                                    isInitialLoading = false,
+                                    visibleEntries = listOf(sample),
+                                    allEntries = listOf(sample),
+                                    tags = listOf(tag),
+                                    settings = Settings(bottomNavTabs = unpinnedSettingsNav),
+                                ),
+                            settingsState =
+                                SettingsUiState(
+                                    settings = Settings(bottomNavTabs = unpinnedSettingsNav)
                                 ),
                         ),
                     onAction = {},
@@ -130,12 +141,14 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.FEEDS,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feeds = listOf(feed, archivedFeed),
-                            tags = listOf(tag),
+                            feedsState =
+                                FeedsUiState(
+                                    feeds = listOf(feed, archivedFeed),
+                                    tags = listOf(tag),
+                                ),
                         ),
                     onAction = { dispatched.add(it) },
                     onShareEntry = {},
@@ -169,21 +182,24 @@ class MainScreenTest {
     @Test
     fun settingsTabNavigatesBetweenHubAndVisualDockAndServerSubpages() {
         val dispatched = mutableListOf<MainAction>()
-        var backStack by mutableStateOf(tabBaseBackStack(AppTab.SETTINGS))
+        val navBackStackFlow = MutableStateFlow(tabBaseBackStack(AppTab.SETTINGS))
+        val slices =
+            MainScreenSlices.fromStatic(navBackStack = tabBaseBackStack(AppTab.SETTINGS))
+                .copy(navBackStack = navBackStackFlow)
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state = MainUiState(activeTab = AppTab.SETTINGS, navBackStack = backStack),
+                    slices = slices,
                     onAction = { action ->
                         dispatched.add(action)
                         when (action) {
                             is MainAction.OpenSettingsSubpage ->
-                                backStack =
+                                navBackStackFlow.value =
                                     tabBaseBackStack(AppTab.SETTINGS) +
                                         RocheNavKey.SettingsPage(action.page)
                             MainAction.CloseSettingsSubpage,
                             MainAction.ResetSettingsToHub ->
-                                backStack = tabBaseBackStack(AppTab.SETTINGS)
+                                navBackStackFlow.value = tabBaseBackStack(AppTab.SETTINGS)
                             else -> Unit
                         }
                     },
@@ -245,18 +261,26 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            isSearchOpen = true,
-                            searchQuery = "Wait-free",
-                            searchResults = listOf(entry),
-                            allEntries = listOf(entry),
-                            selectedReaderEntryId = entry.id,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack =
                                 listOf(
                                     RocheNavKey.Tab(AppTab.HOME),
                                     RocheNavKey.Search,
                                     RocheNavKey.Reader(entry.id),
+                                ),
+                            readerState =
+                                ReaderUiState(
+                                    selectedReaderEntryId = entry.id,
+                                    entryById = mapOf(entry.id to entry),
+                                    isSearchOpen = true,
+                                ),
+                            searchState =
+                                SearchUiState(
+                                    isSearchOpen = true,
+                                    searchQuery = "Wait-free",
+                                    searchResults = listOf(entry),
+                                    allEntries = listOf(entry),
                                 ),
                         ),
                     onAction = { dispatched.add(it) },
@@ -286,12 +310,15 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            isSearchOpen = true,
-                            searchQuery = "Wait-free",
-                            searchResults = listOf(entry),
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Search),
+                            searchState =
+                                SearchUiState(
+                                    isSearchOpen = true,
+                                    searchQuery = "Wait-free",
+                                    searchResults = listOf(entry),
+                                ),
                         ),
                     onAction = { dispatched.add(it) },
                     onShareEntry = {},
@@ -313,37 +340,41 @@ class MainScreenTest {
     @Test
     fun homeTabRendersWidgetsAndFloatingMagnifyingGlassOpensSearch() {
         val sample = createSampleEntry()
-        var uiState by
-            mutableStateOf(
-                MainUiState(
-                    activeTab = AppTab.HOME,
-                    visibleEntries = listOf(sample),
-                    allEntries = listOf(sample),
+        val navBackStackFlow = MutableStateFlow(listOf<RocheNavKey>(RocheNavKey.Tab(AppTab.HOME)))
+        val shellFlow =
+            MutableStateFlow(ShellUiState(activeTab = AppTab.HOME, isInitialLoading = false))
+        val searchFlow = MutableStateFlow(SearchUiState(allEntries = listOf(sample)))
+        val slices =
+            MainScreenSlices.fromStatic(
+                    homeState = HomeUiState(allEntries = listOf(sample)),
+                    inboxState =
+                        InboxUiState(
+                            isInitialLoading = false,
+                            visibleEntries = listOf(sample),
+                            allEntries = listOf(sample),
+                        ),
                 )
-            )
+                .copy(
+                    navBackStack = navBackStackFlow,
+                    shellState = shellFlow,
+                    searchState = searchFlow,
+                )
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state = uiState,
+                    slices = slices,
                     onAction = { action ->
                         when (action) {
-                            MainAction.OpenSearch ->
-                                uiState =
-                                    uiState.copy(
-                                        isSearchOpen = true,
-                                        navBackStack =
-                                            listOf(
-                                                RocheNavKey.Tab(AppTab.HOME),
-                                                RocheNavKey.Search,
-                                            ),
-                                    )
-                            MainAction.CloseSearch ->
-                                uiState =
-                                    uiState.copy(
-                                        isSearchOpen = false,
-                                        navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME)),
-                                    )
-                            else -> Unit
+                            MainAction.OpenSearch -> {
+                                searchFlow.update { it.copy(isSearchOpen = true) }
+                                navBackStackFlow.value =
+                                    listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Search)
+                            }
+                            MainAction.CloseSearch -> {
+                                searchFlow.update { it.copy(isSearchOpen = false) }
+                                navBackStackFlow.value = listOf(RocheNavKey.Tab(AppTab.HOME))
+                            }
+                            else -> {}
                         }
                     },
                     onShareEntry = {},
@@ -375,10 +406,10 @@ class MainScreenTest {
         )
         composeRule.onNodeWithTag("global_sync_indicator").assertDoesNotExist()
 
-        uiState = uiState.copy(isSyncing = true)
+        shellFlow.update { it.copy(isSyncing = true) }
         composeRule.onNodeWithTag("global_sync_indicator").assertExists()
         composeRule.onNodeWithTag("global_sync_pill").assertDoesNotExist()
-        uiState = uiState.copy(isSyncing = false)
+        shellFlow.update { it.copy(isSyncing = false) }
 
         composeRule.onNodeWithTag("search_fab").performClick()
         composeRule.onNodeWithTag("search_overlay").assertExists()
@@ -410,25 +441,27 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.HOME,
-                            catalog =
-                                com.grayvines.roche.data.catalog.CatalogSnapshot(
-                                    generators =
-                                        listOf(
-                                            CollectionGeneratorState(
-                                                collectionId = "col-jazz-canon",
-                                                collectionSlug = "jazz_canon",
-                                                collectionTitle = "Jazz Canon",
-                                                enabled = true,
-                                                currentDraw = draw,
-                                                consumedCount = 10,
-                                                abandonedCount = 0,
-                                                totalCount = 50,
-                                            )
+                    slices =
+                        MainScreenSlices.fromStatic(
+                            homeState =
+                                HomeUiState(
+                                    catalog =
+                                        CatalogSnapshot(
+                                            generators =
+                                                listOf(
+                                                    CollectionGeneratorState(
+                                                        collectionId = "col-jazz-canon",
+                                                        collectionSlug = "jazz_canon",
+                                                        collectionTitle = "Jazz Canon",
+                                                        enabled = true,
+                                                        currentDraw = draw,
+                                                        consumedCount = 10,
+                                                        abandonedCount = 0,
+                                                        totalCount = 50,
+                                                    )
+                                                )
                                         )
-                                ),
+                                )
                         ),
                     onAction = { actions.add(it) },
                     onShareEntry = {},
@@ -519,27 +552,28 @@ class MainScreenTest {
             RocheTheme {
                 Box(modifier = Modifier.requiredSize(width = 720.dp, height = 640.dp)) {
                     MainScreen(
-                        state =
-                            MainUiState(
-                                activeTab = AppTab.HOME,
-                                visibleEntries = entries,
-                                allEntries = entries,
-                                catalog =
-                                    CatalogSnapshot(
-                                        generators =
-                                            listOf(
-                                                CollectionGeneratorState(
-                                                    collectionId = "col-1001-albums",
-                                                    collectionSlug = "1001_albums",
-                                                    collectionTitle = "1001 Albums",
-                                                    enabled = true,
-                                                    currentDraw = draw,
-                                                    consumedCount = 13,
-                                                    abandonedCount = 0,
-                                                    totalCount = 1001,
-                                                )
-                                            )
-                                    ),
+                        slices =
+                            MainScreenSlices.fromStatic(
+                                homeState =
+                                    HomeUiState(
+                                        allEntries = entries,
+                                        catalog =
+                                            CatalogSnapshot(
+                                                generators =
+                                                    listOf(
+                                                        CollectionGeneratorState(
+                                                            collectionId = "col-1001-albums",
+                                                            collectionSlug = "1001_albums",
+                                                            collectionTitle = "1001 Albums",
+                                                            enabled = true,
+                                                            currentDraw = draw,
+                                                            consumedCount = 13,
+                                                            abandonedCount = 0,
+                                                            totalCount = 1001,
+                                                        )
+                                                    )
+                                            ),
+                                    )
                             ),
                         onAction = {},
                         onShareEntry = {},
@@ -583,37 +617,46 @@ class MainScreenTest {
                         isCachedOffline = false,
                     )
             }
-        var uiState by
-            mutableStateOf(
-                MainUiState(
-                    activeTab = AppTab.INBOX,
+        val navBackStackFlow = MutableStateFlow(tabBaseBackStack(AppTab.INBOX))
+        val entryById = entries.associateBy { it.id }
+        val readerFlow =
+            MutableStateFlow(ReaderUiState(entryById = entryById, activeTab = AppTab.INBOX))
+        val slices =
+            MainScreenSlices.fromStatic(
                     navBackStack = tabBaseBackStack(AppTab.INBOX),
-                    visibleEntries = entries,
-                    allEntries = entries,
+                    inboxState =
+                        InboxUiState(
+                            isInitialLoading = false,
+                            visibleEntries = entries,
+                            allEntries = entries,
+                        ),
                 )
-            )
+                .copy(navBackStack = navBackStackFlow, readerState = readerFlow)
 
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state = uiState,
+                    slices = slices,
                     onAction = { action ->
                         when (action) {
-                            is MainAction.OpenReader ->
-                                uiState =
-                                    uiState.copy(
+                            is MainAction.OpenReader -> {
+                                readerFlow.update {
+                                    it.copy(
                                         selectedReaderEntryId = action.entryId,
-                                        navBackStack =
-                                            tabBaseBackStack(AppTab.INBOX) +
-                                                RocheNavKey.Reader(action.entryId),
+                                        activeReaderEntry = entryById[action.entryId],
                                     )
-                            MainAction.CloseReader ->
-                                uiState =
-                                    uiState.copy(
-                                        selectedReaderEntryId = null,
-                                        navBackStack = tabBaseBackStack(AppTab.INBOX),
-                                    )
-                            else -> Unit
+                                }
+                                navBackStackFlow.value =
+                                    tabBaseBackStack(AppTab.INBOX) +
+                                        RocheNavKey.Reader(action.entryId)
+                            }
+                            MainAction.CloseReader -> {
+                                readerFlow.update {
+                                    it.copy(selectedReaderEntryId = null, activeReaderEntry = null)
+                                }
+                                navBackStackFlow.value = tabBaseBackStack(AppTab.INBOX)
+                            }
+                            else -> {}
                         }
                     },
                     onShareEntry = {},
@@ -650,11 +693,10 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.FEEDS,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feeds = listOf(archivedFeed),
+                            feedsState = FeedsUiState(feeds = listOf(archivedFeed)),
                         ),
                     onAction = {},
                     onShareEntry = {},
@@ -675,11 +717,12 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.INBOX,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.INBOX),
-                            isInitialLoading = true,
+                            shellState =
+                                ShellUiState(activeTab = AppTab.INBOX, isInitialLoading = true),
+                            inboxState = InboxUiState(isInitialLoading = true),
                         ),
                     onAction = {},
                     onShareEntry = {},
@@ -720,16 +763,17 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.QUEUE,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack =
                                 tabBaseBackStack(AppTab.QUEUE) +
                                     RocheNavKey.FullscreenPlayer(audioEntry.id),
-                            allEntries = listOf(audioEntry, articleEntry),
-                            visibleEntries = listOf(audioEntry, articleEntry),
-                            audioQueueEntryIds = listOf(audioEntry.id, articleEntry.id),
-                            isPlayerFullscreenOpen = true,
+                            readerState =
+                                ReaderUiState(
+                                    entryById =
+                                        listOf(audioEntry, articleEntry).associateBy { it.id },
+                                    audioQueueEntryIds = listOf(audioEntry.id, articleEntry.id),
+                                ),
                         ),
                     playerStateFlow =
                         MutableStateFlow(
@@ -831,27 +875,29 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.QUEUE,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.QUEUE),
-                            allEntries = listOf(inProgressArticle),
-                            visibleEntries = listOf(inProgressArticle),
-                            selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID,
-                            catalog =
-                                CatalogSnapshot(
-                                    wantQueues = listOf(wantQueueSummary),
-                                    activeStartedEntries = listOf(startedBook),
-                                    wantToReadEntryIds =
-                                        setOf("art-in-progress-1", "art-queued-fresh"),
-                                    wantEntryIds = setOf("art-in-progress-1", "art-queued-fresh"),
-                                ),
-                            activeWantQueue =
-                                CatalogCollectionUiState(
-                                    collectionId = WANT_TO_READ_COLLECTION_ID,
-                                    entries = listOf(overlappingWantRow, freshWantRow),
-                                    totalCount = 2,
-                                    isLoaded = true,
+                            queueState =
+                                QueueUiState(
+                                    entryById = mapOf(inProgressArticle.id to inProgressArticle),
+                                    selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID,
+                                    catalog =
+                                        CatalogSnapshot(
+                                            wantQueues = listOf(wantQueueSummary),
+                                            activeStartedEntries = listOf(startedBook),
+                                            wantToReadEntryIds =
+                                                setOf("art-in-progress-1", "art-queued-fresh"),
+                                            wantEntryIds =
+                                                setOf("art-in-progress-1", "art-queued-fresh"),
+                                        ),
+                                    activeWantQueue =
+                                        CatalogCollectionUiState(
+                                            collectionId = WANT_TO_READ_COLLECTION_ID,
+                                            entries = listOf(overlappingWantRow, freshWantRow),
+                                            totalCount = 2,
+                                            isLoaded = true,
+                                        ),
                                 ),
                         ),
                     onAction = {},
@@ -915,18 +961,19 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.HOME,
-                            allEntries = listOf(inProgressArticle),
-                            visibleEntries = listOf(inProgressArticle),
-                            catalog =
-                                CatalogSnapshot(
-                                    wantQueues = listOf(wantQueueSummary),
-                                    wantToReadPreview = listOf(queuedPreviewRow),
-                                    wantToReadEntryIds = setOf("art-home-continue-1"),
-                                    wantEntryIds = setOf("art-home-continue-1"),
-                                ),
+                    slices =
+                        MainScreenSlices.fromStatic(
+                            homeState =
+                                HomeUiState(
+                                    allEntries = listOf(inProgressArticle),
+                                    catalog =
+                                        CatalogSnapshot(
+                                            wantQueues = listOf(wantQueueSummary),
+                                            wantToReadPreview = listOf(queuedPreviewRow),
+                                            wantToReadEntryIds = setOf("art-home-continue-1"),
+                                            wantEntryIds = setOf("art-home-continue-1"),
+                                        ),
+                                )
                         ),
                     onAction = {},
                     onShareEntry = {},

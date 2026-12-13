@@ -30,10 +30,14 @@ import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.shell.ActiveModalSheet
+import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.MainScreenSlices
+import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.SearchUiState
+import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Assert.assertEquals
@@ -56,22 +60,38 @@ class CatalogEntryContextSheetTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.LISTS,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.LISTS),
-                            selectedCatalogCollectionId = listA.collectionId,
-                            catalog = CatalogSnapshot(lists = listOf(listA, listB)),
-                            activeCollection =
-                                CatalogCollectionUiState(
-                                    collectionId = listA.collectionId,
-                                    entries =
-                                        listOf(
-                                            RankedCatalogEntry(entry1, 1, 1.0, 0.2, 9.0, 'S'),
-                                            RankedCatalogEntry(entry2, 2, 0.0, 0.2, 5.0, 'B'),
+                            listsState =
+                                ListsUiState(
+                                    selectedCatalogCollectionId = listA.collectionId,
+                                    catalog = CatalogSnapshot(lists = listOf(listA, listB)),
+                                    activeCollection =
+                                        CatalogCollectionUiState(
+                                            collectionId = listA.collectionId,
+                                            entries =
+                                                listOf(
+                                                    RankedCatalogEntry(
+                                                        entry1,
+                                                        1,
+                                                        1.0,
+                                                        0.2,
+                                                        9.0,
+                                                        'S',
+                                                    ),
+                                                    RankedCatalogEntry(
+                                                        entry2,
+                                                        2,
+                                                        0.0,
+                                                        0.2,
+                                                        5.0,
+                                                        'B',
+                                                    ),
+                                                ),
+                                            totalCount = 2,
+                                            isLoaded = true,
                                         ),
-                                    totalCount = 2,
-                                    isLoaded = true,
                                 ),
                         ),
                     onAction = { actions.add(it) },
@@ -101,22 +121,40 @@ class CatalogEntryContextSheetTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.STARRED,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.STARRED),
-                            catalog =
-                                CatalogSnapshot(starredEntryIds = setOf(entry1.id, entry2.id)),
-                            starredCollection =
-                                CatalogCollectionUiState(
-                                    collectionId = STARRED_COLLECTION_ID,
-                                    entries =
-                                        listOf(
-                                            RankedCatalogEntry(entry1, 1, 1.0, 0.2, 9.0, 'S'),
-                                            RankedCatalogEntry(entry2, 2, 0.0, 0.2, 5.0, 'B'),
+                            starredState =
+                                StarredUiState(
+                                    catalog =
+                                        CatalogSnapshot(
+                                            starredEntryIds = setOf(entry1.id, entry2.id)
                                         ),
-                                    totalCount = 2,
-                                    isLoaded = true,
+                                    starredCollection =
+                                        CatalogCollectionUiState(
+                                            collectionId = STARRED_COLLECTION_ID,
+                                            entries =
+                                                listOf(
+                                                    RankedCatalogEntry(
+                                                        entry1,
+                                                        1,
+                                                        1.0,
+                                                        0.2,
+                                                        9.0,
+                                                        'S',
+                                                    ),
+                                                    RankedCatalogEntry(
+                                                        entry2,
+                                                        2,
+                                                        0.0,
+                                                        0.2,
+                                                        5.0,
+                                                        'B',
+                                                    ),
+                                                ),
+                                            totalCount = 2,
+                                            isLoaded = true,
+                                        ),
                                 ),
                         ),
                     onAction = { actions.add(it) },
@@ -144,16 +182,19 @@ class CatalogEntryContextSheetTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            isSearchOpen = true,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Search),
-                            searchQuery = "Solaris",
-                            workspaceSearch =
-                                WorkspaceSearchResult(
-                                    matchedCatalogEntries =
-                                        listOf(CatalogSearchEntryMatch(entry, 'A')),
-                                    catalogTotalCount = 1,
+                            searchState =
+                                SearchUiState(
+                                    isSearchOpen = true,
+                                    searchQuery = "Solaris",
+                                    workspaceSearch =
+                                        WorkspaceSearchResult(
+                                            matchedCatalogEntries =
+                                                listOf(CatalogSearchEntryMatch(entry, 'A')),
+                                            catalogTotalCount = 1,
+                                        ),
                                 ),
                         ),
                     onAction = { actions.add(it) },
@@ -204,18 +245,31 @@ class CatalogEntryContextSheetTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.LISTS,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.LISTS),
-                            selectedCatalogCollectionId = listA.collectionId,
-                            catalog =
-                                CatalogSnapshot(lists = listOf(listA, listB, listC, drawList)),
-                            activeModal = ActiveModalSheet.CatalogEntryContext(target),
-                            catalogEntryContextMembership =
-                                CatalogEntryContextMembership(
-                                    entryId = entry.id,
-                                    collectionIds = setOf(listA.collectionId, listC.collectionId),
+                            listsState =
+                                ListsUiState(
+                                    selectedCatalogCollectionId = listA.collectionId,
+                                    catalog =
+                                        CatalogSnapshot(
+                                            lists = listOf(listA, listB, listC, drawList)
+                                        ),
+                                ),
+                            modalState =
+                                ModalUiState(
+                                    activeTab = AppTab.LISTS,
+                                    catalog =
+                                        CatalogSnapshot(
+                                            lists = listOf(listA, listB, listC, drawList)
+                                        ),
+                                    activeModal = ActiveModalSheet.CatalogEntryContext(target),
+                                    catalogEntryContextMembership =
+                                        CatalogEntryContextMembership(
+                                            entryId = entry.id,
+                                            collectionIds =
+                                                setOf(listA.collectionId, listC.collectionId),
+                                        ),
                                 ),
                         ),
                     onAction = { actions.add(it) },
@@ -330,12 +384,15 @@ class CatalogEntryContextSheetTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state =
-                        MainUiState(
-                            activeTab = AppTab.STARRED,
+                    slices =
+                        MainScreenSlices.fromStatic(
                             navBackStack = tabBaseBackStack(AppTab.STARRED),
-                            allEntries = listOf(readerItem),
-                            activeModal = ActiveModalSheet.CatalogEntryContext(target),
+                            modalState =
+                                ModalUiState(
+                                    activeTab = AppTab.STARRED,
+                                    entryById = mapOf(readerItem.id to readerItem),
+                                    activeModal = ActiveModalSheet.CatalogEntryContext(target),
+                                ),
                         ),
                     onAction = { actions.add(it) },
                     onShareEntry = {},

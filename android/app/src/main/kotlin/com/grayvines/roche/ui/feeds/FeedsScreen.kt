@@ -75,8 +75,8 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.inbox.MAX_FILTER_DRAWER_HEIGHT
+import com.grayvines.roche.ui.shell.FeedsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -140,7 +140,7 @@ private fun rememberFeedsListDerived(
 
 @Composable
 fun FeedsAndTagsTabContent(
-    state: MainUiState,
+    state: FeedsUiState,
     onAction: (MainAction) -> Unit,
     scrollState: ScrollState = rememberScrollState(),
 ) {
@@ -192,7 +192,7 @@ fun FeedsAndTagsTabContent(
 @Composable
 @Suppress("LongParameterList")
 private fun FeedsTabScaffold(
-    state: MainUiState,
+    state: FeedsUiState,
     derived: FeedsListDerived,
     sortOrder: FeedSortOrder,
     showFilterDrawer: Boolean,
@@ -273,7 +273,7 @@ private fun FeedsTabScaffold(
 @Composable
 @Suppress("LongParameterList")
 private fun FeedsTabHeaderBlock(
-    state: MainUiState,
+    state: FeedsUiState,
     derived: FeedsListDerived,
     headerCountText: String,
     sortOrder: FeedSortOrder,
@@ -288,7 +288,7 @@ private fun FeedsTabHeaderBlock(
         countBadgeText = headerCountText,
         sortOrder = sortOrder,
         hasActiveDrawerFilter = hasActiveDrawer,
-        showBackToHome = state.isUnpinnedDestination(AppTab.FEEDS),
+        showBackToHome = state.settings.isUnpinnedDestination(AppTab.FEEDS),
         onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
         onSelectSortOrder = onSelectSortOrder,
         onToggleFilterDrawer = onToggleFilterDrawer,
@@ -488,7 +488,7 @@ private fun FeedsBarToolButton(
 @Suppress("LongParameterList")
 internal fun FeedsFilterDrawerSection(
     visible: Boolean,
-    state: MainUiState,
+    state: FeedsUiState,
     archivedCount: Int,
     showArchived: Boolean,
     searchQuery: String = "",

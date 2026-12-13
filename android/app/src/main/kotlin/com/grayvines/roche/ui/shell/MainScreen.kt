@@ -131,12 +131,11 @@ private fun observeActiveAudioEntryId(
 
 @Composable
 fun MainScreen(
-    state: MainUiState,
+    slices: MainScreenSlices,
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
-    navBackStack: List<RocheNavKey> = state.navBackStack,
     playerStateFlow: StateFlow<PodcastPlayerState> = IdlePlayerStateFlow,
     castStateFlow: StateFlow<ChromecastUiState> = IdleCastStateFlow,
     smartTubeStateFlow: StateFlow<SmartTubeUiState> = IdleSmartTubeStateFlow,
@@ -151,6 +150,8 @@ fun MainScreen(
     val colors = LocalRocheColors.current
     val scrollStates = rememberMainScrollStates()
     val coroutineScope = rememberCoroutineScope()
+    val navBackStack by slices.navBackStack.collectAsStateWithLifecycle()
+    val shellState by slices.shellState.collectAsStateWithLifecycle()
     val activeAudioIdFlow = remember(playerStateFlow) { observeActiveAudioEntryId(playerStateFlow) }
     val activeAudioEntryId by activeAudioIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val isAudioPlayingFlow =
@@ -159,14 +160,11 @@ fun MainScreen(
         isAudioPlayingFlow.collectAsStateWithLifecycle(initialValue = false)
     val castState by castStateFlow.collectAsStateWithLifecycle()
     val smartTubeState by smartTubeStateFlow.collectAsStateWithLifecycle()
-    val activePlayerEntry = state.resolveActivePlayerEntry(activeAudioEntryId)
-    val activeReaderEntry = state.activeReaderEntry
-    val currentState by rememberUpdatedState(state)
+    val currentSlices by rememberUpdatedState(slices)
+    val currentShellState by rememberUpdatedState(shellState)
     val currentActiveAudioEntryId by rememberUpdatedState(activeAudioEntryId)
     val currentIsAudioPlaying by rememberUpdatedState(isAudioActuallyPlaying)
-    val currentPlayerEntry by rememberUpdatedState(activePlayerEntry)
     val currentPlayerStateFlow by rememberUpdatedState(playerStateFlow)
-    val currentReaderEntry by rememberUpdatedState(activeReaderEntry)
     val currentOnAction by rememberUpdatedState(onAction)
     val currentOnShareEntry by rememberUpdatedState(onShareEntry)
     val currentOnShareLink by rememberUpdatedState(onShareLink)
@@ -217,7 +215,7 @@ fun MainScreen(
         navBackStack.takeIf { it.isNotEmpty() } ?: listOf(RocheNavKey.Tab(AppTab.HOME))
     val topKey = activeBackStack.last()
     val chromeFlags = computeChromeFlags(topKey)
-    val activeTabForBar = resolveBarTab(topKey, state)
+    val activeTabForBar = resolveBarTab(topKey, shellState)
     var chromeBottomPx by remember { mutableIntStateOf(0) }
     val snackbarBottomOffset =
         if (chromeFlags.showChrome) {
@@ -238,8 +236,9 @@ fun MainScreen(
                 }
         ) {
             MainDestinationScaffold(
-                state = state,
-                activePlayerEntry = activePlayerEntry,
+                shellState = shellState,
+                slices = slices,
+                activeAudioEntryId = activeAudioEntryId,
                 playerStateFlow = playerStateFlow,
                 castState = castState,
                 smartTubeState = smartTubeState,
@@ -253,7 +252,8 @@ fun MainScreen(
                         tappedTab = tappedTab,
                         activeTab = activeTabForBar,
                         topKey = topKey,
-                        state = currentState,
+                        shellState = currentShellState,
+                        boardsStateProvider = { currentSlices.boardsState.value },
                         scrollStates = scrollStates,
                         onAction = currentOnAction,
                         launchScroll = { block -> coroutineScope.launch { block() } },
@@ -275,7 +275,7 @@ fun MainScreen(
                             entry<RocheNavKey.Tab> { tabKey ->
                                 MainTabDestinationContent(
                                     tab = tabKey.tab,
-                                    state = currentState,
+                                    slices = currentSlices,
                                     activeAudioEntryId = currentActiveAudioEntryId,
                                     isAudioPlaying = currentIsAudioPlaying,
                                     scrollStates = scrollStates,
@@ -286,9 +286,9 @@ fun MainScreen(
                             }
 
                             entry<RocheNavKey.SettingsPage> { settingsKey ->
-                                SettingsSubpageContent(
+                                MainSettingsSubpageDestination(
                                     page = settingsKey.page,
-                                    state = currentState,
+                                    settingsStateFlow = currentSlices.settingsState,
                                     onAction = currentOnAction,
                                     onBack = { currentOnAction(MainAction.CloseSettingsSubpage) },
                                     onImportOpml = currentOnImportOpml,
@@ -300,26 +300,19 @@ fun MainScreen(
                             }
 
                             entry<RocheNavKey.ScopedInbox> { scopedKey ->
-                                InboxTabContent(
-                                    state = currentState,
-                                    onAction = currentOnAction,
-                                    listState =
-                                        scrollStates.lazyListState(scopedInboxScrollKey(scopedKey)),
+                                MainScopedInboxDestination(
+                                    scopedKey = scopedKey,
+                                    inboxStateFlow = currentSlices.inboxState,
                                     activeAudioEntryId = currentActiveAudioEntryId,
-                                    entries =
-                                        currentState.entriesForScope(
-                                            scopedKey.feedId,
-                                            scopedKey.tag,
-                                        ),
-                                    selectedFeedId = scopedKey.feedId,
-                                    selectedTag = scopedKey.tag,
+                                    scrollStates = scrollStates,
+                                    onAction = currentOnAction,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
                                 )
                             }
 
                             entry<RocheNavKey.Search> {
                                 MainSearchDestination(
-                                    state = currentState,
+                                    searchStateFlow = currentSlices.searchState,
                                     activeAudioEntryId = currentActiveAudioEntryId,
                                     scrollStates = scrollStates,
                                     onAction = currentOnAction,
@@ -330,8 +323,7 @@ fun MainScreen(
                             entry<RocheNavKey.Reader> { readerKey ->
                                 MainReaderDestination(
                                     readerKey = readerKey,
-                                    state = currentState,
-                                    activeReaderEntry = currentReaderEntry,
+                                    readerStateFlow = currentSlices.readerState,
                                     playerStateFlow = currentPlayerStateFlow,
                                     isSmartTubeConnected = currentSmartTubeState.isConnected,
                                     onOpenVideo = onOpenVideo,
@@ -344,7 +336,7 @@ fun MainScreen(
                             entry<RocheNavKey.BoardReader> { boardKey ->
                                 MainBoardReaderDestination(
                                     boardKey = boardKey,
-                                    state = currentState,
+                                    boardsStateFlow = currentSlices.boardsState,
                                     onAction = currentOnAction,
                                     onShareLink = currentOnShareLink,
                                     onOpenExternalUrl = currentOnOpenExternalUrl,
@@ -354,8 +346,8 @@ fun MainScreen(
                             entry<RocheNavKey.FullscreenPlayer> { playerKey ->
                                 MainPlayerDestination(
                                     playerKey = playerKey,
-                                    state = currentState,
-                                    activePlayerEntry = currentPlayerEntry,
+                                    readerStateFlow = currentSlices.readerState,
+                                    modalStateFlow = currentSlices.modalState,
                                     playerStateFlow = currentPlayerStateFlow,
                                     castDeviceName =
                                         currentCastState.connectedDeviceName.takeIf {
@@ -371,7 +363,7 @@ fun MainScreen(
             }
 
             MainSnackbarOverlay(
-                state = state,
+                shellState = shellState,
                 chromeFlags = chromeFlags,
                 onAction = onAction,
                 modifier =
@@ -388,8 +380,8 @@ fun MainScreen(
             )
         }
 
-        MainOverlaySheets(
-            state = state,
+        MainOverlaySheetsHost(
+            modalStateFlow = slices.modalState,
             castState = castState,
             smartTubeState = smartTubeState,
             onAction = onAction,
@@ -406,7 +398,8 @@ private fun handleBottomBarTabSelect(
     tappedTab: AppTab,
     activeTab: AppTab,
     topKey: RocheNavKey,
-    state: MainUiState,
+    shellState: ShellUiState,
+    boardsStateProvider: () -> BoardsUiState,
     scrollStates: MainScrollStateHolder,
     onAction: (MainAction) -> Unit,
     launchScroll: (suspend () -> Unit) -> Unit,
@@ -418,9 +411,10 @@ private fun handleBottomBarTabSelect(
     when {
         tappedTab == AppTab.SETTINGS -> onAction(MainAction.ResetSettingsToHub)
         topKey is RocheNavKey.ScopedInbox ||
-            tappedTab == AppTab.LISTS && state.selectedCatalogCollectionId != null ->
+            tappedTab == AppTab.LISTS && shellState.selectedCatalogCollectionId != null ->
             onAction(MainAction.SelectTab(tappedTab))
-        else -> launchScroll { scrollStates.scrollToTop(tappedTab, state) }
+        else ->
+            launchScroll { scrollStates.scrollToTop(tappedTab, shellState, boardsStateProvider) }
     }
 }
 
@@ -450,12 +444,12 @@ internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
     )
 }
 
-internal fun resolveBarTab(topKey: RocheNavKey, state: MainUiState): AppTab =
+internal fun resolveBarTab(topKey: RocheNavKey, shellState: ShellUiState): AppTab =
     when (topKey) {
         is RocheNavKey.Tab -> topKey.tab
         is RocheNavKey.ScopedInbox -> AppTab.INBOX
         is RocheNavKey.SettingsPage -> AppTab.SETTINGS
-        else -> state.activeTab
+        else -> shellState.activeTab
     }
 
 @Composable
@@ -465,8 +459,9 @@ internal fun rememberMainScrollStates(): MainScrollStateHolder =
 @Composable
 @Suppress("LongParameterList")
 internal fun MainDestinationScaffold(
-    state: MainUiState,
-    activePlayerEntry: InboxEntry?,
+    shellState: ShellUiState,
+    slices: MainScreenSlices,
+    activeAudioEntryId: String?,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     castState: ChromecastUiState,
     smartTubeState: SmartTubeUiState,
@@ -485,28 +480,22 @@ internal fun MainDestinationScaffold(
         containerColor = colors.background,
         floatingActionButton = {
             if (showSearchFab || showAddFab) {
-                val addAction = resolveAddFabAction(state)
-                val addLabel =
-                    if (addAction is MainAction.OpenQuickLogSheet) {
-                        "Log or Add Entry"
-                    } else {
-                        SAVE_FAB_DEFAULT_LABEL
-                    }
-                FloatingOverlayButtonStack(
+                MainFloatingActionButtons(
+                    activeTab = activeTabForBar,
+                    slices = slices,
                     showSearchFab = showSearchFab,
                     showAddFab = showAddFab,
-                    addFabContentDescription = addLabel,
-                    onOpenSearch = { onAction(MainAction.OpenSearch) },
-                    onOpenAddSheet = { onAction(addAction) },
+                    onAction = onAction,
                 )
             }
         },
         bottomBar = {
             if (showBottomBar) {
                 MainBottomBarChrome(
-                    state = state,
+                    shellState = shellState,
                     activeTab = activeTabForBar,
-                    activePlayerEntry = activePlayerEntry,
+                    activeAudioEntryId = activeAudioEntryId,
+                    readerStateFlow = slices.readerState,
                     playerStateFlow = playerStateFlow,
                     castDeviceName = castState.connectedDeviceName.takeIf { castState.isConnected },
                     smartTubeState = smartTubeState,
@@ -525,11 +514,75 @@ internal fun MainDestinationScaffold(
                     .imePadding()
         ) {
             content()
-            if (state.isSyncing) {
+            if (shellState.isSyncing) {
                 GlobalSyncActivityBanner(modifier = Modifier.align(Alignment.TopCenter))
             }
         }
     }
+}
+
+@Composable
+private fun MainFloatingActionButtons(
+    activeTab: AppTab,
+    slices: MainScreenSlices,
+    showSearchFab: Boolean,
+    showAddFab: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    val addAction =
+        when {
+            !showAddFab -> {
+                MainAction.OpenAddSheet()
+            }
+            activeTab == AppTab.LISTS -> {
+                val listsActionFlow =
+                    remember(slices.listsState) {
+                        slices.listsState
+                            .map { resolveAddFabAction(activeTab = AppTab.LISTS, listsState = it) }
+                            .distinctUntilChanged()
+                    }
+                val initialListsAction =
+                    remember(slices.listsState) {
+                        resolveAddFabAction(
+                            activeTab = AppTab.LISTS,
+                            listsState = slices.listsState.value,
+                        )
+                    }
+                listsActionFlow.collectAsStateWithLifecycle(initialValue = initialListsAction).value
+            }
+            activeTab == AppTab.QUEUE -> {
+                val queueActionFlow =
+                    remember(slices.queueState) {
+                        slices.queueState
+                            .map { resolveAddFabAction(activeTab = AppTab.QUEUE, queueState = it) }
+                            .distinctUntilChanged()
+                    }
+                val initialQueueAction =
+                    remember(slices.queueState) {
+                        resolveAddFabAction(
+                            activeTab = AppTab.QUEUE,
+                            queueState = slices.queueState.value,
+                        )
+                    }
+                queueActionFlow.collectAsStateWithLifecycle(initialValue = initialQueueAction).value
+            }
+            else -> {
+                resolveAddFabAction(activeTab = activeTab)
+            }
+        }
+    val addLabel =
+        if (addAction is MainAction.OpenQuickLogSheet) {
+            "Log or Add Entry"
+        } else {
+            SAVE_FAB_DEFAULT_LABEL
+        }
+    FloatingOverlayButtonStack(
+        showSearchFab = showSearchFab,
+        showAddFab = showAddFab,
+        addFabContentDescription = addLabel,
+        onOpenSearch = { onAction(MainAction.OpenSearch) },
+        onOpenAddSheet = { onAction(addAction) },
+    )
 }
 
 @Composable
@@ -544,9 +597,10 @@ private fun GlobalSyncActivityBanner(modifier: Modifier = Modifier) {
 
 @Composable
 internal fun MainBottomBarChrome(
-    state: MainUiState,
+    shellState: ShellUiState,
     activeTab: AppTab,
-    activePlayerEntry: InboxEntry?,
+    activeAudioEntryId: String?,
+    readerStateFlow: StateFlow<ReaderUiState>,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     onSelectTab: (AppTab) -> Unit,
     onAction: (MainAction) -> Unit,
@@ -561,22 +615,19 @@ internal fun MainBottomBarChrome(
                 onAction = onAction,
             )
         }
-        if (activePlayerEntry != null) {
+        if (activeAudioEntryId != null) {
             DockedMiniPlayerSlot(
-                entry = activePlayerEntry,
+                activeAudioEntryId = activeAudioEntryId,
+                readerStateFlow = readerStateFlow,
                 playerStateFlow = playerStateFlow,
                 castDeviceName = castDeviceName,
                 onAction = onAction,
             )
         }
-        val inboxUnreadCount =
-            remember(state.allEntries) {
-                state.allEntries.count { it.inFeedInbox && it.isNew }
-            }
         RocheBottomBar(
             activeTab = activeTab,
-            sideTabs = state.settings.bottomNavTabs,
-            inboxUnreadCount = inboxUnreadCount,
+            sideTabs = shellState.bottomNavTabs,
+            inboxUnreadCount = shellState.inboxUnreadCount,
             onSelectTab = onSelectTab,
         )
     }
@@ -584,32 +635,47 @@ internal fun MainBottomBarChrome(
 
 @Composable
 private fun DockedMiniPlayerSlot(
-    entry: InboxEntry,
+    activeAudioEntryId: String,
+    readerStateFlow: StateFlow<ReaderUiState>,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     castDeviceName: String?,
     onAction: (MainAction) -> Unit,
 ) {
-    val playerState by playerStateFlow.collectAsStateWithLifecycle()
-    DockedMiniPlayer(
-        entry = entry,
-        playerState = playerState,
-        castDeviceName = castDeviceName,
-        onAction = onAction,
-    )
+    val activeEntryFlow =
+        remember(readerStateFlow, activeAudioEntryId) {
+            readerStateFlow
+                .map { it.resolveActivePlayerEntry(activeAudioEntryId) }
+                .distinctUntilChanged()
+        }
+    val initialEntry =
+        remember(readerStateFlow, activeAudioEntryId) {
+            readerStateFlow.value.resolveActivePlayerEntry(activeAudioEntryId)
+        }
+    val entry by activeEntryFlow.collectAsStateWithLifecycle(initialValue = initialEntry)
+    val activeEntry = entry
+    if (activeEntry != null) {
+        val playerState by playerStateFlow.collectAsStateWithLifecycle()
+        DockedMiniPlayer(
+            entry = activeEntry,
+            playerState = playerState,
+            castDeviceName = castDeviceName,
+            onAction = onAction,
+        )
+    }
 }
 
 @Composable
 internal fun MainSnackbarOverlay(
-    state: MainUiState,
+    shellState: ShellUiState,
     chromeFlags: MainChromeFlags,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val undo = state.undoEvent
-    val banner = state.statusBanner
-    val hasModalOpen = state.hasOpenModalSheet
+    val undo = shellState.undoEvent
+    val banner = shellState.statusBanner
+    val hasModalOpen = shellState.hasOpenModalSheet
     val accessibilityManager = LocalAccessibilityManager.current
-    LaunchedEffect(undo, banner, state.messageSequence, hasModalOpen, accessibilityManager) {
+    LaunchedEffect(undo, banner, shellState.messageSequence, hasModalOpen, accessibilityManager) {
         if ((undo != null || banner != null) && !hasModalOpen) {
             val baseTimeoutMs =
                 if (undo != null) UNDO_SNACKBAR_AUTO_DISMISS_MS else STATUS_SNACKBAR_AUTO_DISMISS_MS
@@ -711,8 +777,32 @@ internal fun SaveFloatingActionButton(
 }
 
 @Composable
+private fun MainOverlaySheetsHost(
+    modalStateFlow: StateFlow<ModalUiState>,
+    castState: ChromecastUiState,
+    smartTubeState: SmartTubeUiState,
+    onAction: (MainAction) -> Unit,
+    onShareEntry: (InboxEntry) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
+) {
+    val modalState by modalStateFlow.collectAsStateWithLifecycle()
+    MainOverlaySheets(
+        state = modalState,
+        castState = castState,
+        smartTubeState = smartTubeState,
+        onAction = onAction,
+        onShareEntry = onShareEntry,
+        onShareLink = onShareLink,
+        onOpenExternalUrl = onOpenExternalUrl,
+        onOpenCollectionDraw = onOpenCollectionDraw,
+    )
+}
+
+@Composable
 internal fun MainOverlaySheets(
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -767,16 +857,17 @@ internal fun MainOverlaySheets(
         )
     }
 
-    if (state.isAddSheetOpen) {
+    val addModal = state.activeModal.addUrlOrFeed
+    if (addModal != null) {
         val defaultMode =
-            if (state.prefilledShareIsFeed || state.activeTab == AppTab.FEEDS) {
+            if (addModal.preferSubscribeFeed || state.activeTab == AppTab.FEEDS) {
                 AddSheetMode.SUBSCRIBE_FEED
             } else {
                 AddSheetMode.WANT_TO_READ
             }
         AddUrlOrFeedBottomSheet(
-            initialUrl = state.prefilledShareUrl,
-            initialTitle = state.prefilledShareTitle,
+            initialUrl = addModal.prefilledUrl,
+            initialTitle = addModal.prefilledTitle,
             defaultMode = defaultMode,
             onDismiss = { onAction(MainAction.CloseAddSheet) },
             onSave = { url, title, tags, mode, feedType ->
@@ -811,13 +902,13 @@ internal fun MainOverlaySheets(
 
 @Composable
 private fun MainCatalogOverlaySheets(
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val drawDialog = state.drawNoteDialog
+    val drawDialog = state.activeModal.drawNoteDialog
     if (drawDialog != null) {
         CollectionDrawNoteModalSheet(
             dialog = drawDialog,
@@ -834,7 +925,7 @@ private fun MainCatalogOverlaySheets(
         )
     }
 
-    val catalogEntryContext = state.catalogEntryContextTarget
+    val catalogEntryContext = state.activeModal.catalogEntryContextTarget
     if (catalogEntryContext != null) {
         CatalogEntryContextBottomSheet(
             target = catalogEntryContext,
@@ -865,16 +956,17 @@ private fun MainCatalogOverlaySheets(
         )
     }
 
-    if (state.isQuickLogSheetOpen) {
+    val quickLog = state.activeModal.quickLog
+    if (quickLog != null) {
         QuickLogBottomSheet(
-            defaultToWant = state.quickLogDefaultWant,
-            targetCollectionId = state.quickLogTargetCollectionId,
-            targetCollectionTitle = state.quickLogTargetCollectionTitle,
-            prefillKind = state.quickLogPrefillKind,
-            prefillTitle = state.quickLogPrefillTitle,
-            prefillCreators = state.quickLogPrefillCreators,
-            prefillReleaseYear = state.quickLogPrefillReleaseYear,
-            existingEntryId = state.quickLogExistingEntryId,
+            defaultToWant = quickLog.defaultWant,
+            targetCollectionId = quickLog.targetCollectionId,
+            targetCollectionTitle = quickLog.targetCollectionTitle,
+            prefillKind = quickLog.prefillKind,
+            prefillTitle = quickLog.prefillTitle,
+            prefillCreators = quickLog.prefillCreators,
+            prefillReleaseYear = quickLog.prefillReleaseYear,
+            existingEntryId = quickLog.existingEntryId,
             onAction = onAction,
         )
     }
@@ -882,12 +974,12 @@ private fun MainCatalogOverlaySheets(
 
 @Composable
 private fun MainBoardOverlaySheets(
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    if (state.isAddBoardSheetOpen) {
+    if (state.activeModal.isAddBoardOpen) {
         AddBoardBottomSheet(
             existingBoards = state.boards,
             onDismiss = { onAction(MainAction.CloseAddBoardSheet) },
@@ -914,7 +1006,7 @@ private fun MainBoardOverlaySheets(
         )
     }
 
-    val boardContextTarget = state.boardContextSheetTarget
+    val boardContextTarget = state.activeModal.boardContextTarget
     if (boardContextTarget != null) {
         val liveContextItem =
             resolveLiveBoardReaderItem(
@@ -937,13 +1029,62 @@ private fun MainBoardOverlaySheets(
 }
 
 @Composable
-private fun MainSearchDestination(
-    state: MainUiState,
+private fun MainSettingsSubpageDestination(
+    page: SettingsNavKey,
+    settingsStateFlow: StateFlow<SettingsUiState>,
+    onAction: (MainAction) -> Unit,
+    onBack: () -> Unit,
+    onImportOpml: () -> Unit,
+    onExportOpml: () -> Unit,
+    onRevealSavedBearerToken: suspend () -> String,
+    castState: ChromecastUiState,
+    smartTubeState: SmartTubeUiState,
+) {
+    val settingsState by settingsStateFlow.collectAsStateWithLifecycle()
+    SettingsSubpageContent(
+        page = page,
+        state = settingsState,
+        onAction = onAction,
+        onBack = onBack,
+        onImportOpml = onImportOpml,
+        onExportOpml = onExportOpml,
+        onRevealSavedBearerToken = onRevealSavedBearerToken,
+        castState = castState,
+        smartTubeState = smartTubeState,
+    )
+}
+
+@Composable
+private fun MainScopedInboxDestination(
+    scopedKey: RocheNavKey.ScopedInbox,
+    inboxStateFlow: StateFlow<InboxUiState>,
     activeAudioEntryId: String?,
     scrollStates: MainScrollStateHolder,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val inboxState by inboxStateFlow.collectAsStateWithLifecycle()
+    InboxTabContent(
+        state = inboxState,
+        onAction = onAction,
+        listState = scrollStates.lazyListState(scopedInboxScrollKey(scopedKey)),
+        activeAudioEntryId = activeAudioEntryId,
+        entries = inboxState.entriesForScope(scopedKey.feedId, scopedKey.tag),
+        selectedFeedId = scopedKey.feedId,
+        selectedTag = scopedKey.tag,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun MainSearchDestination(
+    searchStateFlow: StateFlow<SearchUiState>,
+    activeAudioEntryId: String?,
+    scrollStates: MainScrollStateHolder,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val state by searchStateFlow.collectAsStateWithLifecycle()
     val normalizedQuery = state.searchQuery.trim().lowercase()
     val searchListState = scrollStates.lazyListState(SEARCH_SCROLL_STATE_KEY)
     var lastScrolledQuery by remember { mutableStateOf(normalizedQuery) }
@@ -967,8 +1108,7 @@ private fun MainSearchDestination(
 @Suppress("LongParameterList")
 private fun MainReaderDestination(
     readerKey: RocheNavKey.Reader,
-    state: MainUiState,
-    activeReaderEntry: InboxEntry?,
+    readerStateFlow: StateFlow<ReaderUiState>,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     isSmartTubeConnected: Boolean,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,
@@ -976,8 +1116,9 @@ private fun MainReaderDestination(
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val state by readerStateFlow.collectAsStateWithLifecycle()
     val targetEntry =
-        activeReaderEntry?.takeIf { it.id == readerKey.entryId }
+        state.activeReaderEntry?.takeIf { it.id == readerKey.entryId }
             ?: state.entryById[readerKey.entryId]
     if (targetEntry != null) {
         ReaderView(
@@ -1002,17 +1143,18 @@ private fun MainReaderDestination(
 @Composable
 private fun MainBoardReaderDestination(
     boardKey: RocheNavKey.BoardReader,
-    state: MainUiState,
+    boardsStateFlow: StateFlow<BoardsUiState>,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val state by boardsStateFlow.collectAsStateWithLifecycle()
     val retained = state.retainedBoardReader?.takeIf { it.key == boardKey }
     val effectiveBoard = state.boards.firstOrNull { it.id == boardKey.boardId } ?: retained?.board
     val effectiveItem =
         resolveLiveBoardReaderItem(state, boardKey.boardId, boardKey.externalId) ?: retained?.item
     val effectiveReaderState =
-        state.boardReaderState?.takeIf {
+        state.readerState?.takeIf {
             it.boardId == boardKey.boardId && it.externalId == boardKey.externalId
         }
             ?: retained?.readerState
@@ -1036,37 +1178,54 @@ private fun MainBoardReaderDestination(
 @Composable
 private fun MainPlayerDestination(
     playerKey: RocheNavKey.FullscreenPlayer,
-    state: MainUiState,
-    activePlayerEntry: InboxEntry?,
+    readerStateFlow: StateFlow<ReaderUiState>,
+    modalStateFlow: StateFlow<ModalUiState>,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     castDeviceName: String?,
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val readerState by readerStateFlow.collectAsStateWithLifecycle()
+    val playerModalFlow =
+        remember(modalStateFlow) {
+            modalStateFlow
+                .map { it.activeModal.isPlayerSpeedOpen to it.activeModal.playerDrawerTab }
+                .distinctUntilChanged()
+        }
+    val initialPlayerModal =
+        remember(modalStateFlow) {
+            modalStateFlow.value.let {
+                it.activeModal.isPlayerSpeedOpen to it.activeModal.playerDrawerTab
+            }
+        }
+    val playerModal by
+        playerModalFlow.collectAsStateWithLifecycle(initialValue = initialPlayerModal)
     val playerState by playerStateFlow.collectAsStateWithLifecycle()
     val targetEntry =
-        activePlayerEntry?.takeIf { it.id == playerKey.entryId }
-            ?: state.entryById[playerKey.entryId]
+        readerState.resolveActivePlayerEntry(playerKey.entryId)
+            ?: readerState.entryById[playerKey.entryId]
     if (targetEntry != null) {
         val resolvedFeed =
-            state.resolveActivePlayerFeed(playerState.currentEntryId)
-                ?: targetEntry.feedId?.let { fid -> state.feeds.firstOrNull { it.id == fid } }
+            readerState.resolveActivePlayerFeed(playerState.currentEntryId)
+                ?: targetEntry.feedId?.let { fid ->
+                    readerState.feeds.firstOrNull { it.id == fid }
+                }
         val upNextAudioEntries =
-            remember(state.queueEntries, targetEntry.id) {
-                state.queueEntries.filter { it.id != targetEntry.id }
+            remember(readerState.queueEntries, targetEntry.id) {
+                readerState.queueEntries.filter { it.id != targetEntry.id }
             }
         FullscreenPodcastPlayer(
             entry = targetEntry,
             feed = resolvedFeed,
             playerState = playerState,
             upNextAudioEntries = upNextAudioEntries,
-            isEntryDownloading = targetEntry.id in state.inFlightOfflineEntryIds,
+            isEntryDownloading = targetEntry.id in readerState.inFlightOfflineEntryIds,
             onAction = onAction,
             onShareEntry = onShareEntry,
             onOpenExternalUrl = onOpenExternalUrl,
-            isSpeedSheetOpen = state.isPlayerSpeedSheetOpen,
-            activeDrawerTab = state.activePlayerDrawerTab,
+            isSpeedSheetOpen = playerModal.first,
+            activeDrawerTab = playerModal.second,
             castDeviceName = castDeviceName,
         )
     }
@@ -1076,7 +1235,7 @@ private fun MainPlayerDestination(
 @Suppress("LongParameterList")
 internal fun MainTabDestinationContent(
     tab: AppTab,
-    state: MainUiState,
+    slices: MainScreenSlices,
     activeAudioEntryId: String?,
     isAudioPlaying: Boolean = false,
     scrollStates: MainScrollStateHolder,
@@ -1085,7 +1244,8 @@ internal fun MainTabDestinationContent(
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
 ) {
     when (tab) {
-        AppTab.HOME ->
+        AppTab.HOME -> {
+            val state by slices.homeState.collectAsStateWithLifecycle()
             HomeTabContent(
                 state = state,
                 onAction = onAction,
@@ -1094,7 +1254,9 @@ internal fun MainTabDestinationContent(
                 onOpenExternalUrl = onOpenExternalUrl,
                 onOpenCollectionDraw = onOpenCollectionDraw,
             )
-        AppTab.INBOX ->
+        }
+        AppTab.INBOX -> {
+            val state by slices.inboxState.collectAsStateWithLifecycle()
             InboxTabContent(
                 state = state,
                 onAction = onAction,
@@ -1108,7 +1270,9 @@ internal fun MainTabDestinationContent(
                 selectedTag = null,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.QUEUE ->
+        }
+        AppTab.QUEUE -> {
+            val state by slices.queueState.collectAsStateWithLifecycle()
             QueueTabContent(
                 state = state,
                 onAction = onAction,
@@ -1117,7 +1281,9 @@ internal fun MainTabDestinationContent(
                 isAudioPlaying = isAudioPlaying,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.STARRED ->
+        }
+        AppTab.STARRED -> {
+            val state by slices.starredState.collectAsStateWithLifecycle()
             StarredTabContent(
                 state = state,
                 onAction = onAction,
@@ -1125,26 +1291,34 @@ internal fun MainTabDestinationContent(
                 activeAudioEntryId = activeAudioEntryId,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.FEEDS ->
+        }
+        AppTab.FEEDS -> {
+            val state by slices.feedsState.collectAsStateWithLifecycle()
             FeedsAndTagsTabContent(
                 state = state,
                 onAction = onAction,
                 scrollState = scrollStates.scrollState("feeds"),
             )
-        AppTab.BOARDS ->
+        }
+        AppTab.BOARDS -> {
+            val state by slices.boardsState.collectAsStateWithLifecycle()
             BoardsTabContent(
                 state = state,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
                 listState = scrollStates.lazyListState(boardScrollKey(state)),
             )
-        AppTab.OFFLINE ->
+        }
+        AppTab.OFFLINE -> {
+            val state by slices.offlineState.collectAsStateWithLifecycle()
             OfflineTabContent(
                 state = state,
                 onAction = onAction,
                 listState = scrollStates.lazyListState("offline"),
             )
-        AppTab.LISTS ->
+        }
+        AppTab.LISTS -> {
+            val state by slices.listsState.collectAsStateWithLifecycle()
             MediaCompanionScreen(
                 state = state,
                 onAction = onAction,
@@ -1153,21 +1327,31 @@ internal fun MainTabDestinationContent(
                 onOpenCollectionDraw = onOpenCollectionDraw,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.DIARY ->
+        }
+        AppTab.DIARY -> {
+            val state by slices.diaryState.collectAsStateWithLifecycle()
             DiaryScreen(
                 state = state,
                 onAction = onAction,
                 listState = scrollStates.lazyListState("diary"),
                 onOpenExternalUrl = onOpenExternalUrl,
             )
-        AppTab.SETTINGS -> SettingsTabContent(state = state, onAction = onAction)
+        }
+        AppTab.SETTINGS -> {
+            val state by slices.settingsState.collectAsStateWithLifecycle()
+            SettingsTabContent(state = state, onAction = onAction)
+        }
     }
 }
 
-internal fun resolveAddFabAction(state: MainUiState): MainAction =
-    when (state.activeTab) {
+internal fun resolveAddFabAction(
+    activeTab: AppTab,
+    listsState: ListsUiState = ListsUiState(),
+    queueState: QueueUiState = QueueUiState(),
+): MainAction =
+    when (activeTab) {
         AppTab.BOARDS -> MainAction.OpenAddBoardSheet
-        AppTab.LISTS -> resolveListsFabAction(state)
+        AppTab.LISTS -> resolveListsFabAction(listsState)
         AppTab.DIARY -> MainAction.OpenQuickLogSheet(defaultToWant = false)
         AppTab.STARRED ->
             MainAction.OpenQuickLogSheet(
@@ -1175,11 +1359,11 @@ internal fun resolveAddFabAction(state: MainUiState): MainAction =
                 targetCollectionId = STARRED_COLLECTION_ID,
                 targetCollectionTitle = "Starred",
             )
-        AppTab.QUEUE -> resolveQueueFabAction(state)
+        AppTab.QUEUE -> resolveQueueFabAction(queueState)
         else -> MainAction.OpenAddSheet()
     }
 
-private fun resolveListsFabAction(state: MainUiState): MainAction {
+private fun resolveListsFabAction(state: ListsUiState): MainAction {
     val activeList =
         state.selectedCatalogCollectionId?.let { id ->
             state.catalog.lists.firstOrNull { it.collectionId == id }
@@ -1193,7 +1377,7 @@ private fun resolveListsFabAction(state: MainUiState): MainAction {
     )
 }
 
-private fun resolveQueueFabAction(state: MainUiState): MainAction {
+private fun resolveQueueFabAction(state: QueueUiState): MainAction {
     val activeQueue =
         resolveActiveWantQueue(
             queues = state.catalog.wantQueues,
@@ -1216,13 +1400,16 @@ internal fun scopedInboxScrollKey(key: RocheNavKey.ScopedInbox): String =
         else -> "inbox:scoped"
     }
 
-internal fun listsDetailScrollKey(state: MainUiState): String =
-    "lists:${state.selectedCatalogCollectionId ?: "default"}"
+internal fun listsDetailScrollKey(selectedCatalogCollectionId: String?): String =
+    "lists:${selectedCatalogCollectionId ?: "default"}"
 
-internal fun boardScrollKey(state: MainUiState): String =
-    "boards:${state.activeBoardId ?: "none"}:${state.boardStreamFilter.name}"
+internal fun listsDetailScrollKey(state: ListsUiState): String =
+    listsDetailScrollKey(state.selectedCatalogCollectionId)
 
-internal fun readerBackLabel(state: MainUiState): String =
+internal fun boardScrollKey(state: BoardsUiState): String =
+    "boards:${state.activeBoardId ?: "none"}:${state.streamFilter.name}"
+
+internal fun readerBackLabel(state: ReaderUiState): String =
     when {
         state.isSearchOpen -> "← Search"
         state.activeTab == AppTab.HOME -> "← Home"
@@ -1268,30 +1455,35 @@ internal class MainScrollStateHolder(
 
     fun scrollState(key: String): ScrollState = scrollStates.getOrPut(key) { ScrollState(0) }
 
-    suspend fun scrollToTop(tab: AppTab, state: MainUiState) {
+    suspend fun scrollToTop(
+        tab: AppTab,
+        shellState: ShellUiState,
+        boardsStateProvider: () -> BoardsUiState = { BoardsUiState() },
+    ) {
         when (tab) {
             AppTab.HOME -> scrollState("home").animateScrollTo(0)
             AppTab.INBOX ->
                 lazyListState(
-                        "inbox:filter:${state.activeFilter.name}:${state.activeFormatFilter.name}"
+                        "inbox:filter:${shellState.activeFilter.name}:${shellState.activeFormatFilter.name}"
                     )
                     .animateScrollToItem(0)
             AppTab.QUEUE -> lazyListState("queue").animateScrollToItem(0)
             AppTab.STARRED -> lazyListState("starred").animateScrollToItem(0)
             AppTab.FEEDS -> scrollState("feeds").animateScrollTo(0)
-            AppTab.BOARDS -> lazyListState(boardScrollKey(state)).animateScrollToItem(0)
+            AppTab.BOARDS ->
+                lazyListState(boardScrollKey(boardsStateProvider())).animateScrollToItem(0)
             AppTab.OFFLINE -> lazyListState("offline").animateScrollToItem(0)
-            AppTab.LISTS -> scrollListsToTop(state)
+            AppTab.LISTS -> scrollListsToTop(shellState.selectedCatalogCollectionId)
             AppTab.DIARY -> lazyListState("diary").animateScrollToItem(0)
             AppTab.SETTINGS -> Unit
         }
     }
 
-    private suspend fun scrollListsToTop(state: MainUiState) {
-        if (state.selectedCatalogCollectionId == null) {
+    private suspend fun scrollListsToTop(selectedCatalogCollectionId: String?) {
+        if (selectedCatalogCollectionId == null) {
             scrollState("lists:overview").animateScrollTo(0)
         } else {
-            lazyListState(listsDetailScrollKey(state)).animateScrollToItem(0)
+            lazyListState(listsDetailScrollKey(selectedCatalogCollectionId)).animateScrollToItem(0)
         }
     }
 

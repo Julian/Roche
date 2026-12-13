@@ -62,18 +62,21 @@ class CatalogManualScaleAndStarredTest {
         runTest {
             seedLargeStarredFixture(songCount = 540, bookCount = 15)
             val catalog = env.repository.catalog
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val starredJob =
+                launch(UnconfinedTestDispatcher()) { viewModel.starredState.collect {} }
+            val listsJob = launch(UnconfinedTestDispatcher()) { viewModel.listsState.collect {} }
 
             verifyStarredTabPaginationAndKindFilter()
             verifyStarredListDetailAndSettlement(catalog)
 
-            uiJob.cancel()
+            starredJob.cancel()
+            listsJob.cancel()
         }
 
     private suspend fun verifyStarredTabPaginationAndKindFilter() {
         viewModel.dispatch(MainAction.SelectTab(AppTab.STARRED))
         val starredPage1 =
-            viewModel.uiState.first {
+            viewModel.starredState.first {
                 it.starredCollection.isLoaded &&
                     it.starredCollection.totalCount == 555 &&
                     it.starredCollection.entries.size == DEFAULT_COLLECTION_PAGE_SIZE
@@ -86,14 +89,14 @@ class CatalogManualScaleAndStarredTest {
 
         viewModel.dispatch(MainAction.LoadMoreStarredCollection)
         val starredPage2 =
-            viewModel.uiState.first {
+            viewModel.starredState.first {
                 it.starredCollection.entries.size == DEFAULT_COLLECTION_PAGE_SIZE * 2
             }
         assertTrue(starredPage2.starredCollection.hasMore)
 
         viewModel.dispatch(MainAction.SetStarredKindFilter(EntryKind.BOOK))
         val starredBooks =
-            viewModel.uiState.first {
+            viewModel.starredState.first {
                 it.starredCollection.selectedKind == EntryKind.BOOK &&
                     it.starredCollection.filteredTotalCount == 15 &&
                     it.starredCollection.entries.size == 15
@@ -107,7 +110,7 @@ class CatalogManualScaleAndStarredTest {
     private suspend fun verifyStarredListDetailAndSettlement(catalog: CatalogStore) {
         viewModel.dispatch(MainAction.OpenCatalogCollection(STARRED_COLLECTION_ID))
         val listPage =
-            viewModel.uiState.first {
+            viewModel.listsState.first {
                 it.activeCollection.collectionId == STARRED_COLLECTION_ID &&
                     it.activeCollection.isLoaded &&
                     it.activeCollection.totalCount == 555
@@ -118,7 +121,7 @@ class CatalogManualScaleAndStarredTest {
             MainAction.SetCatalogCollectionKindFilter(STARRED_COLLECTION_ID, EntryKind.BOOK)
         )
         val listBooks =
-            viewModel.uiState.first {
+            viewModel.listsState.first {
                 it.activeCollection.selectedKind == EntryKind.BOOK &&
                     it.activeCollection.entries.size == 15
             }
@@ -178,9 +181,12 @@ class CatalogManualScaleAndStarredTest {
             assertEquals(515, fullPage.totalCount)
             assertEquals(510, fullPage.entries.size)
 
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val starredJob =
+                launch(UnconfinedTestDispatcher()) { viewModel.starredState.collect {} }
+            val shellJob = launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
             verifyStarredTabSwitchAndMultiKindFilter(channel.id)
-            uiJob.cancel()
+            starredJob.cancel()
+            shellJob.cancel()
         }
 
     private suspend fun verifyStarredTabSwitchAndMultiKindFilter(channelId: String) {
@@ -193,7 +199,7 @@ class CatalogManualScaleAndStarredTest {
             )
         )
         val videosFiltered =
-            viewModel.uiState.first {
+            viewModel.starredState.first {
                 it.starredCollection.selectedFilterKey == "videos" &&
                     it.starredCollection.entries.any { row -> row.entry.id == channelId }
             }
@@ -202,19 +208,21 @@ class CatalogManualScaleAndStarredTest {
         // Switching away and back preserves the selected Starred filter cleanly
         viewModel.dispatch(MainAction.SelectTab(AppTab.HOME))
         viewModel.dispatch(MainAction.SelectTab(AppTab.STARRED))
-        val returned = viewModel.uiState.first { it.activeTab == AppTab.STARRED }
+        viewModel.shellState.first { it.activeTab == AppTab.STARRED }
+        val returned =
+            viewModel.starredState.first { it.starredCollection.selectedFilterKey == "videos" }
         assertEquals("videos", returned.starredCollection.requestedFilterKey)
         assertEquals("videos", returned.starredCollection.selectedFilterKey)
 
         // Unstarring the last book while dynamic kind_book is active auto-resets to "all"
         viewModel.dispatch(MainAction.SetStarredKindFilter(EntryKind.BOOK))
-        viewModel.uiState.first {
+        viewModel.starredState.first {
             it.starredCollection.selectedFilterKey == "kind_book" &&
                 it.starredCollection.filteredTotalCount == 1
         }
         env.repository.catalog.removeCollectionEntry(STARRED_COLLECTION_ID, "star-book-01")
         val autoReset =
-            viewModel.uiState.first {
+            viewModel.starredState.first {
                 it.starredCollection.selectedFilterKey == "all" &&
                     it.starredCollection.entries.size == DEFAULT_COLLECTION_PAGE_SIZE
             }

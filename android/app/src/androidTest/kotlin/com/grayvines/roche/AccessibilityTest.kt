@@ -30,9 +30,22 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.ui.shell.DiaryScreenUiState
+import com.grayvines.roche.ui.shell.FeedsUiState
+import com.grayvines.roche.ui.shell.HomeUiState
+import com.grayvines.roche.ui.shell.InboxUiState
+import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainScreen
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.MainScreenSlices
+import com.grayvines.roche.ui.shell.OfflineUiState
+import com.grayvines.roche.ui.shell.QueueUiState
+import com.grayvines.roche.ui.shell.ReaderUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.SearchUiState
+import com.grayvines.roche.ui.shell.SettingsUiState
+import com.grayvines.roche.ui.shell.StarredUiState
+import com.grayvines.roche.ui.shell.computeOfflineEntries
+import com.grayvines.roche.ui.shell.computeStarredEntries
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Before
@@ -58,7 +71,7 @@ class AccessibilityTest {
     @Test
     fun inboxPassesAccessibilityChecksInDarkAndLightThemes() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.INBOX, themeMode = ThemeMode.DARK),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.DARK,
         )
@@ -67,7 +80,7 @@ class AccessibilityTest {
     @Test
     fun inboxPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.LIGHT,
         )
@@ -76,7 +89,7 @@ class AccessibilityTest {
     @Test
     fun inboxPassesAccessibilityChecksAtLargeFontScales() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.INBOX, themeMode = ThemeMode.DARK),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.DARK,
             fontScale = 1.5f,
@@ -86,7 +99,7 @@ class AccessibilityTest {
     @Test
     fun inboxPassesAccessibilityChecksAtMaxFontScaleInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.LIGHT,
             fontScale = 2.0f,
@@ -96,8 +109,8 @@ class AccessibilityTest {
     @Test
     fun homePassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state =
-                populatedState(
+            slices =
+                populatedSlices(
                     activeTab = AppTab.HOME,
                     themeMode = ThemeMode.DARK,
                     includeCollectionDraw = true,
@@ -112,8 +125,8 @@ class AccessibilityTest {
     @Test
     fun homePassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state =
-                populatedState(
+            slices =
+                populatedSlices(
                     activeTab = AppTab.HOME,
                     themeMode = ThemeMode.LIGHT,
                     includeCollectionDraw = true,
@@ -128,8 +141,8 @@ class AccessibilityTest {
     @Test
     fun homePassesAccessibilityChecksAtLargeFontScale() {
         renderAndAudit(
-            state =
-                populatedState(
+            slices =
+                populatedSlices(
                     activeTab = AppTab.HOME,
                     themeMode = ThemeMode.DARK,
                     includeCollectionDraw = true,
@@ -145,8 +158,8 @@ class AccessibilityTest {
     @Test
     fun homePassesAccessibilityChecksAtMaxFontScaleInLightTheme() {
         renderAndAudit(
-            state =
-                populatedState(
+            slices =
+                populatedSlices(
                     activeTab = AppTab.HOME,
                     themeMode = ThemeMode.LIGHT,
                     includeCollectionDraw = true,
@@ -162,7 +175,7 @@ class AccessibilityTest {
     @Test
     fun feedsPassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.FEEDS, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.FEEDS, themeMode = ThemeMode.DARK),
             expectedVisibleText = SAMPLE_FEED_TITLE,
             themeMode = ThemeMode.DARK,
         )
@@ -171,7 +184,7 @@ class AccessibilityTest {
     @Test
     fun feedsPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.FEEDS, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.FEEDS, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = SAMPLE_FEED_TITLE,
             themeMode = ThemeMode.LIGHT,
         )
@@ -180,7 +193,7 @@ class AccessibilityTest {
     @Test
     fun starredPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.STARRED, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.STARRED, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.LIGHT,
         )
@@ -189,7 +202,7 @@ class AccessibilityTest {
     @Test
     fun offlinePassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.OFFLINE, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.OFFLINE, themeMode = ThemeMode.DARK),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.DARK,
         )
@@ -198,7 +211,7 @@ class AccessibilityTest {
     @Test
     fun queuePassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.QUEUE, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.QUEUE, themeMode = ThemeMode.DARK),
             expectedVisibleText = SAMPLE_PODCAST_TITLE,
             themeMode = ThemeMode.DARK,
         )
@@ -207,7 +220,7 @@ class AccessibilityTest {
     @Test
     fun listsPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.LISTS, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.LISTS, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = "Lists",
             themeMode = ThemeMode.LIGHT,
         )
@@ -216,7 +229,7 @@ class AccessibilityTest {
     @Test
     fun diaryPassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.DIARY, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.DIARY, themeMode = ThemeMode.DARK),
             expectedVisibleText = "Diary",
             themeMode = ThemeMode.DARK,
         )
@@ -225,7 +238,7 @@ class AccessibilityTest {
     @Test
     fun settingsPassesAccessibilityChecksInDarkTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.SETTINGS, themeMode = ThemeMode.DARK),
+            slices = populatedSlices(activeTab = AppTab.SETTINGS, themeMode = ThemeMode.DARK),
             expectedVisibleText = "Settings",
             themeMode = ThemeMode.DARK,
         )
@@ -234,7 +247,7 @@ class AccessibilityTest {
     @Test
     fun settingsPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state = populatedState(activeTab = AppTab.SETTINGS, themeMode = ThemeMode.LIGHT),
+            slices = populatedSlices(activeTab = AppTab.SETTINGS, themeMode = ThemeMode.LIGHT),
             expectedVisibleText = "Settings",
             themeMode = ThemeMode.LIGHT,
         )
@@ -243,13 +256,14 @@ class AccessibilityTest {
     @Test
     fun readerPassesAccessibilityChecksInLightTheme() {
         renderAndAudit(
-            state =
-                populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT)
-                    .copy(
-                        selectedReaderEntryId = SAMPLE_ARTICLE_ID,
-                        navBackStack =
-                            tabBaseBackStack(AppTab.INBOX) + RocheNavKey.Reader(SAMPLE_ARTICLE_ID),
-                    ),
+            slices =
+                populatedSlices(
+                    activeTab = AppTab.INBOX,
+                    themeMode = ThemeMode.LIGHT,
+                    navBackStack =
+                        tabBaseBackStack(AppTab.INBOX) + RocheNavKey.Reader(SAMPLE_ARTICLE_ID),
+                    selectedReaderEntryId = SAMPLE_ARTICLE_ID,
+                ),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.LIGHT,
         )
@@ -257,14 +271,15 @@ class AccessibilityTest {
 
     @Test
     fun searchOverlayPassesAccessibilityChecksInDarkTheme() {
-        val base = populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.DARK)
         renderAndAudit(
-            state =
-                base.copy(
-                    isSearchOpen = true,
+            slices =
+                populatedSlices(
+                    activeTab = AppTab.INBOX,
+                    themeMode = ThemeMode.DARK,
                     navBackStack = tabBaseBackStack(AppTab.INBOX) + RocheNavKey.Search,
+                    isSearchOpen = true,
                     searchQuery = "Accessible",
-                    searchResults = base.allEntries.take(1),
+                    limitSearchResultsToFirst = true,
                 ),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.DARK,
@@ -272,7 +287,7 @@ class AccessibilityTest {
     }
 
     private fun renderAndAudit(
-        state: MainUiState,
+        slices: MainScreenSlices,
         expectedVisibleText: String,
         themeMode: ThemeMode,
         fontScale: Float = 1.0f,
@@ -286,7 +301,7 @@ class AccessibilityTest {
             ) {
                 RocheTheme(themeMode = themeMode) {
                     MainScreen(
-                        state = state,
+                        slices = slices,
                         onAction = {},
                         onShareEntry = {},
                         onOpenExternalUrl = {},
@@ -309,11 +324,140 @@ class AccessibilityTest {
         }
     }
 
-    private fun populatedState(
+    @Suppress("LongParameterList")
+    private fun populatedSlices(
         activeTab: AppTab,
         themeMode: ThemeMode,
         includeCollectionDraw: Boolean = false,
-    ): MainUiState {
+        navBackStack: List<RocheNavKey> = tabBaseBackStack(activeTab),
+        selectedReaderEntryId: String? = null,
+        isSearchOpen: Boolean = false,
+        searchQuery: String = "",
+        limitSearchResultsToFirst: Boolean = false,
+    ): MainScreenSlices {
+        val fx = buildAccessibilityFixture(themeMode, includeCollectionDraw)
+        return MainScreenSlices.fromStatic(
+            navBackStack = navBackStack,
+            homeState =
+                HomeUiState(allEntries = fx.entries, catalog = fx.catalog, settings = fx.settings),
+            inboxState = fx.toInboxUiState(),
+            listsState =
+                ListsUiState(
+                    catalog = fx.catalog,
+                    readableEntryIds = fx.entryById.keys,
+                    settings = fx.settings,
+                ),
+            diaryState =
+                DiaryScreenUiState(
+                    catalog = fx.catalog,
+                    readableEntryIds = fx.entryById.keys,
+                    settings = fx.settings,
+                ),
+            queueState =
+                QueueUiState(
+                    entryById = fx.entryById,
+                    audioQueueEntryIds = fx.audioQueueIds,
+                    catalog = fx.catalog,
+                    settings = fx.settings,
+                ),
+            starredState = fx.toStarredUiState(),
+            feedsState =
+                FeedsUiState(
+                    feeds = fx.feeds,
+                    tags = fx.tags,
+                    settings = fx.settings,
+                ),
+            offlineState =
+                OfflineUiState(
+                    offlineEntries = computeOfflineEntries(fx.entries),
+                    entryById = fx.entryById,
+                    settings = fx.settings,
+                ),
+            readerState = fx.toReaderUiState(selectedReaderEntryId, activeTab, isSearchOpen),
+            searchState = fx.toSearchUiState(isSearchOpen, searchQuery, limitSearchResultsToFirst),
+            settingsState = SettingsUiState(settings = fx.settings, feeds = fx.feeds),
+        )
+    }
+
+    private fun buildAccessibilityFixture(
+        themeMode: ThemeMode,
+        includeCollectionDraw: Boolean,
+    ): AccessibilityFixture {
+        val entries = sampleAccessibilityEntries(includeCollectionDraw)
+        return AccessibilityFixture(
+            entries = entries,
+            entryById = entries.associateBy { it.id },
+            feeds = listOf(sampleActiveFeed(), sampleArchivedFeed()),
+            tags = listOf(TagItem(id = "tag-1", name = "accessibility", unreadCount = 2)),
+            catalog = sampleAccessibilityCatalog(includeCollectionDraw),
+            settings = Settings(themeMode = themeMode),
+            audioQueueIds = listOf(entries.last().id),
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private class AccessibilityFixture(
+        val entries: List<InboxEntry>,
+        val entryById: Map<String, InboxEntry>,
+        val feeds: List<FeedItem>,
+        val tags: List<TagItem>,
+        val catalog: CatalogSnapshot,
+        val settings: Settings,
+        val audioQueueIds: List<String>,
+    ) {
+        fun toInboxUiState(): InboxUiState =
+            InboxUiState(
+                isInitialLoading = false,
+                allEntries = entries,
+                visibleEntries = entries,
+                feeds = feeds,
+                tags = tags,
+                audioQueueEntryIds = audioQueueIds,
+                settings = settings,
+            )
+
+        fun toStarredUiState(): StarredUiState =
+            StarredUiState(
+                starredEntries = computeStarredEntries(entries),
+                entryById = entryById,
+                audioQueueEntryIds = audioQueueIds,
+                catalog = catalog,
+                settings = settings,
+            )
+
+        fun toReaderUiState(
+            selectedReaderEntryId: String?,
+            activeTab: AppTab,
+            isSearchOpen: Boolean,
+        ): ReaderUiState =
+            ReaderUiState(
+                selectedReaderEntryId = selectedReaderEntryId,
+                entryById = entryById,
+                feeds = feeds,
+                audioQueueEntryIds = audioQueueIds,
+                activeTab = activeTab,
+                isSearchOpen = isSearchOpen,
+                settings = settings,
+            )
+
+        fun toSearchUiState(
+            isSearchOpen: Boolean,
+            searchQuery: String,
+            limitSearchResultsToFirst: Boolean,
+        ): SearchUiState =
+            SearchUiState(
+                isSearchOpen = isSearchOpen,
+                searchQuery = searchQuery,
+                searchResults = if (limitSearchResultsToFirst) entries.take(1) else entries,
+                catalog = catalog,
+                allEntries = entries,
+                tags = tags,
+                audioQueueEntryIds = audioQueueIds,
+                settings = settings,
+            )
+    }
+
+    private fun sampleAccessibilityEntries(includeCollectionDraw: Boolean): List<InboxEntry> {
         val article = sampleArticleEntry()
         val freshUnread =
             article.copy(
@@ -323,38 +467,25 @@ class AccessibilityTest {
             )
         val archived = sampleArchivedEntry()
         val podcast = samplePodcastEntry()
-        val allEntries =
-            if (includeCollectionDraw) {
-                listOf(article, freshUnread, archived, podcast)
-            } else {
-                listOf(article, archived, podcast)
-            }
-        val feeds = listOf(sampleActiveFeed(), sampleArchivedFeed())
-        val tags = listOf(TagItem(id = "tag-1", name = "accessibility", unreadCount = 2))
-        val catalog =
-            if (includeCollectionDraw) {
-                CatalogSnapshot(
-                    wantQueues = sampleHomeWantQueues(),
-                    wantToReadPreview = listOf(sampleHomeWantPreview()),
-                    wantToReadEntryIds = setOf("want-a11y-1"),
-                    wantEntryIds = setOf("want-a11y-1"),
-                    generators = listOf(sampleCollectionGenerator()),
-                )
-            } else {
-                CatalogSnapshot()
-            }
-        return MainUiState(
-            activeTab = activeTab,
-            navBackStack = tabBaseBackStack(activeTab),
-            visibleEntries = allEntries,
-            allEntries = allEntries,
-            feeds = feeds,
-            tags = tags,
-            catalog = catalog,
-            audioQueueEntryIds = listOf(podcast.id),
-            settings = Settings(themeMode = themeMode),
-        )
+        return if (includeCollectionDraw) {
+            listOf(article, freshUnread, archived, podcast)
+        } else {
+            listOf(article, archived, podcast)
+        }
     }
+
+    private fun sampleAccessibilityCatalog(includeCollectionDraw: Boolean): CatalogSnapshot =
+        if (includeCollectionDraw) {
+            CatalogSnapshot(
+                wantQueues = sampleHomeWantQueues(),
+                wantToReadPreview = listOf(sampleHomeWantPreview()),
+                wantToReadEntryIds = setOf("want-a11y-1"),
+                wantEntryIds = setOf("want-a11y-1"),
+                generators = listOf(sampleCollectionGenerator()),
+            )
+        } else {
+            CatalogSnapshot()
+        }
 
     private fun sampleCollectionGenerator(): CollectionGeneratorState =
         CollectionGeneratorState(

@@ -68,8 +68,8 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TopHeaderCountPill
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -78,7 +78,7 @@ import java.util.Locale
 
 @Composable
 fun MediaCompanionScreen(
-    state: MainUiState,
+    state: ListsUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     overviewScrollState: ScrollState = rememberScrollState(),
@@ -114,7 +114,8 @@ fun MediaCompanionScreen(
                 activeList = activeList,
                 countBadge = headerCount,
                 canRankActiveList = effectiveDetailTotalCount >= 2,
-                showBackToHome = activeList == null && state.isUnpinnedDestination(AppTab.LISTS),
+                showBackToHome =
+                    activeList == null && state.settings.isUnpinnedDestination(AppTab.LISTS),
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
                 onOpenCreateList = { overlays.showCreateListDialog = true },
@@ -168,7 +169,7 @@ private fun resolveActiveCollectionState(
 @Composable
 @Suppress("LongParameterList")
 private fun MediaCompanionBody(
-    state: MainUiState,
+    state: ListsUiState,
     lists: List<CatalogListSummary>,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,

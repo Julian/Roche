@@ -189,17 +189,18 @@ class RankDragAndSkipFixesTest {
                     )
                 )
             }
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+            val uiJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", ids[0]))
-            val initial = viewModel.uiState.first { it.rankSession?.cluster?.isNotEmpty() == true }
+            val initial =
+                viewModel.modalState.first { it.rankSession?.cluster?.isNotEmpty() == true }
             val session0 = requireNotNull(initial.rankSession)
             val initialIds = session0.cluster.map { it.entryId }.toSet()
             assertEquals(setOf(ids[0], ids[1]), initialIds)
 
             viewModel.dispatch(MainAction.SkipRankCluster())
-            val afterSkip = viewModel.uiState.first { it.rankSession?.skipCount == 1 }
+            val afterSkip = viewModel.modalState.first { it.rankSession?.skipCount == 1 }
             val skipped = requireNotNull(afterSkip.rankSession)
             val skippedIds = skipped.cluster.map { it.entryId }.toSet()
 
@@ -222,18 +223,18 @@ class RankDragAndSkipFixesTest {
         repeat(4) {
             env.repository.catalog.recordComparison(listOf(listOf(anchorAlbum), listOf(ids[5])))
         }
-        val uiJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+        val uiJob = collectInBackground(viewModel.modalState)
+        viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
         viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-        val initial = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+        val initial = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
         val seenSubsets =
             mutableListOf(requireNotNull(initial.rankSession).cluster.map { it.entryId }.toSet())
 
         // All 6 subsets of size 5 from 6 items must appear before any subset repeats.
         for (step in 1..5) {
             viewModel.dispatch(MainAction.SkipRankCluster())
-            val state = viewModel.uiState.first { it.rankSession?.skipCount == step }
+            val state = viewModel.modalState.first { it.rankSession?.skipCount == step }
             val session = requireNotNull(state.rankSession)
             val subset = session.cluster.map { it.entryId }.toSet()
             assertEquals(5, subset.size)
@@ -245,7 +246,7 @@ class RankDragAndSkipFixesTest {
 
         // Skip #6 wraps cleanly without repeating Skip #5's board.
         viewModel.dispatch(MainAction.SkipRankCluster())
-        val wrapped = viewModel.uiState.first { it.rankSession?.skipCount == 6 }
+        val wrapped = viewModel.modalState.first { it.rankSession?.skipCount == 6 }
         val wrappedIds = requireNotNull(wrapped.rankSession).cluster.map { it.entryId }.toSet()
         assertNotEquals(seenSubsets.last(), wrappedIds)
         uiJob.cancel()
@@ -255,11 +256,11 @@ class RankDragAndSkipFixesTest {
     fun `skip after manual exclusion on 5-item list keeps item excluded and shows notice`() =
         runTest {
             seedMovies(5)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 5 } }
+            val uiJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 5 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-            val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+            val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
             val allIds = requireNotNull(started.rankSession).cluster.map { it.entryId }
             val activeFour = allIds.take(4)
             val excludedOne = allIds.last()
@@ -270,7 +271,7 @@ class RankDragAndSkipFixesTest {
                     manualExcludedIds = setOf(excludedOne),
                 )
             )
-            val noticed = viewModel.uiState.first { it.rankSession?.inlineNotice != null }
+            val noticed = viewModel.modalState.first { it.rankSession?.inlineNotice != null }
             val session = requireNotNull(noticed.rankSession)
             assertEquals(0, session.skipCount)
             assertTrue(session.inlineNotice!!.contains("excluded", ignoreCase = true))
@@ -281,11 +282,11 @@ class RankDragAndSkipFixesTest {
     fun `skip after manual exclusion on 6-item list swaps in unseen item while keeping excluded out`() =
         runTest {
             seedMovies(6)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
+            val uiJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 6 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-            val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+            val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
             val initialIds = requireNotNull(started.rankSession).cluster.map { it.entryId }
             val activeFour = initialIds.take(4)
             val excludedOne = initialIds.last()
@@ -296,7 +297,7 @@ class RankDragAndSkipFixesTest {
                     manualExcludedIds = setOf(excludedOne),
                 )
             )
-            val skipped = viewModel.uiState.first { it.rankSession?.skipCount == 1 }
+            val skipped = viewModel.modalState.first { it.rankSession?.skipCount == 1 }
             val nextSession = requireNotNull(skipped.rankSession)
             val nextIds = nextSession.cluster.map { it.entryId }.toSet()
 
@@ -311,25 +312,25 @@ class RankDragAndSkipFixesTest {
     fun `skip on 2-item list shows generic notice and DismissRankInlineNotice clears it cleanly`() =
         runTest {
             seedMovies(2)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
+            val uiJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-            viewModel.uiState.first { it.rankSession?.cluster?.size == 2 }
+            viewModel.modalState.first { it.rankSession?.cluster?.size == 2 }
 
             viewModel.dispatch(MainAction.SkipRankCluster())
-            val noticed = viewModel.uiState.first { it.rankSession?.inlineNotice != null }
+            val noticed = viewModel.modalState.first { it.rankSession?.inlineNotice != null }
             val firstNotice = requireNotNull(noticed.rankSession)
             assertEquals("No other combinations to compare right now", firstNotice.inlineNotice)
             assertEquals(1L, firstNotice.inlineNoticeSequence)
 
             viewModel.dispatch(MainAction.DismissRankInlineNotice)
-            val dismissed = viewModel.uiState.first { it.rankSession?.inlineNotice == null }
+            val dismissed = viewModel.modalState.first { it.rankSession?.inlineNotice == null }
             assertNull(dismissed.rankSession?.inlineNotice)
 
             // A second failed Skip re-displays the banner with a fresh sequence.
             viewModel.dispatch(MainAction.SkipRankCluster())
-            val reNoticed = viewModel.uiState.first { it.rankSession?.inlineNotice != null }
+            val reNoticed = viewModel.modalState.first { it.rankSession?.inlineNotice != null }
             assertEquals(2L, reNoticed.rankSession?.inlineNoticeSequence)
             uiJob.cancel()
         }
@@ -337,23 +338,23 @@ class RankDragAndSkipFixesTest {
     @Test
     fun `skip deprioritizes already-judged pair on 4-item list at k2`() = runTest {
         seedMovies(4)
-        val uiJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
+        val uiJob = collectInBackground(viewModel.modalState)
+        viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
 
         viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-        val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 4 }
+        val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 4 }
         val allFour = requireNotNull(started.rankSession).cluster.map { it.entryId }
         val judgedPair = allFour.take(2)
 
         viewModel.dispatch(MainAction.SetRankClusterSize(2, reloadCluster = false))
-        viewModel.uiState.first { it.rankSession?.targetClusterSize == 2 }
+        viewModel.modalState.first { it.rankSession?.targetClusterSize == 2 }
 
         viewModel.dispatch(MainAction.SubmitRankCluster(ordering = judgedPair.map(::listOf)))
-        val round1 = viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+        val round1 = viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
         val round1Ids = requireNotNull(round1.rankSession).cluster.map { it.entryId }.toSet()
 
         viewModel.dispatch(MainAction.SkipRankCluster())
-        val skipped = viewModel.uiState.first { it.rankSession?.skipCount == 1 }
+        val skipped = viewModel.modalState.first { it.rankSession?.skipCount == 1 }
         val skippedIds = requireNotNull(skipped.rankSession).cluster.map { it.entryId }.toSet()
 
         assertNotEquals(round1Ids, skippedIds)
@@ -365,15 +366,15 @@ class RankDragAndSkipFixesTest {
     fun `skip on list where all items are already shown sets inline notice inside sheet`() =
         runTest {
             seedMovies(4)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
+            val uiJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first { it.catalog.lists.any { list -> list.entryCount >= 4 } }
 
             viewModel.dispatch(MainAction.StartRankingSession("movies", null))
-            val initial = viewModel.uiState.first { it.rankSession?.cluster?.size == 4 }
+            val initial = viewModel.modalState.first { it.rankSession?.cluster?.size == 4 }
             assertNull(initial.rankSession?.inlineNotice)
 
             viewModel.dispatch(MainAction.SkipRankCluster())
-            val noticed = viewModel.uiState.first { it.rankSession?.inlineNotice != null }
+            val noticed = viewModel.modalState.first { it.rankSession?.inlineNotice != null }
             val noticeSession = requireNotNull(noticed.rankSession)
             assertEquals(0, noticeSession.skipCount)
             assertTrue(noticeSession.inlineNotice!!.contains("Compare size"))
@@ -381,12 +382,12 @@ class RankDragAndSkipFixesTest {
 
             // Lowering Compare size clears the inline notice and lets Skip draw a new pair.
             viewModel.dispatch(MainAction.SetRankClusterSize(2, reloadCluster = false))
-            val resized = viewModel.uiState.first { it.rankSession?.targetClusterSize == 2 }
+            val resized = viewModel.modalState.first { it.rankSession?.targetClusterSize == 2 }
             assertNull(resized.rankSession?.inlineNotice)
 
             val firstPair = requireNotNull(resized.rankSession).cluster.take(2).map { it.entryId }
             viewModel.dispatch(MainAction.SkipRankCluster(activeEntryIds = firstPair))
-            val skipped = viewModel.uiState.first { it.rankSession?.skipCount == 1 }
+            val skipped = viewModel.modalState.first { it.rankSession?.skipCount == 1 }
             assertNotEquals(
                 firstPair.toSet(),
                 requireNotNull(skipped.rankSession).cluster.map { it.entryId }.toSet(),

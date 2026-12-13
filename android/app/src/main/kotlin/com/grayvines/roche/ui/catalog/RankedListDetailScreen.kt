@@ -66,15 +66,15 @@ import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveTierColor
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import java.util.Locale
 import kotlin.math.sqrt
 
 @Composable
 internal fun RankedListDetailPane(
-    state: MainUiState,
+    state: ListsUiState,
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
     listState: LazyListState,

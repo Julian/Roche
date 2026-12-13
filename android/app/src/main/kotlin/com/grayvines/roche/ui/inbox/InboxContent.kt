@@ -95,8 +95,8 @@ import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -131,7 +131,7 @@ internal fun resolveInboxRowLayout(
 @Composable
 @Suppress("LongParameterList")
 fun InboxTabContent(
-    state: MainUiState,
+    state: InboxUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
@@ -196,7 +196,7 @@ fun InboxTabContent(
 
 @Composable
 internal fun InboxEntryListBody(
-    state: MainUiState,
+    state: InboxUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
@@ -253,7 +253,7 @@ internal fun InboxEntryListBody(
 
 @Composable
 private fun InboxEntryLazyList(
-    state: MainUiState,
+    state: InboxUiState,
     entries: List<InboxEntry>,
     dayBuckets: List<String?>,
     selectedFeed: FeedItem?,
@@ -300,7 +300,7 @@ private fun InboxEntryLazyList(
 private fun InboxEntryListItemBlock(
     entry: InboxEntry,
     dayBucket: String?,
-    state: MainUiState,
+    state: InboxUiState,
     isCompactWidth: Boolean,
     activeAudioEntryId: String?,
     nextQueuedAudioId: String?,
@@ -449,7 +449,7 @@ private fun YoutubeAutoBackfillEffect(
 private fun LazyListScope.youtubeBackfillFooterItem(
     selectedFeed: FeedItem?,
     selectedTag: String?,
-    state: MainUiState,
+    state: InboxUiState,
     onAction: (MainAction) -> Unit,
 ) {
     if (
@@ -479,7 +479,7 @@ private fun LazyListScope.youtubeBackfillFooterItem(
 
 @Composable
 private fun InboxEmptyOrLoadingPane(
-    state: MainUiState,
+    state: InboxUiState,
     selectedFeed: FeedItem?,
     selectedTag: String?,
     onAction: (MainAction) -> Unit,
@@ -674,7 +674,7 @@ internal fun resolveInboxDayBucket(
 @Composable
 @Suppress("LongParameterList")
 private fun InboxHeaderSection(
-    state: MainUiState,
+    state: InboxUiState,
     entries: List<InboxEntry>,
     selectedFeedId: String?,
     selectedTag: String?,
@@ -694,7 +694,7 @@ private fun InboxHeaderSection(
         }
     val scopeBackAction = resolveInboxScopeBackAction(hasScopeFilter, onAction)
     val onBackToHome: (() -> Unit)? =
-        if (!hasScopeFilter && state.isUnpinnedDestination(AppTab.INBOX)) {
+        if (!hasScopeFilter && state.settings.isUnpinnedDestination(AppTab.INBOX)) {
             { onAction(MainAction.SelectTab(AppTab.HOME)) }
         } else {
             null
@@ -751,7 +751,7 @@ private fun resolveInboxScopeBackAction(
     }
 
 private fun resolveInboxHeaderTitle(
-    state: MainUiState,
+    state: InboxUiState,
     selectedFeedId: String?,
     selectedTag: String?,
 ): String =
@@ -765,7 +765,7 @@ private fun resolveInboxHeaderTitle(
 @Composable
 @Suppress("LongParameterList")
 internal fun InboxHeaderActions(
-    state: MainUiState,
+    state: InboxUiState,
     selectedFeedId: String? = null,
     selectedTag: String?,
     unarchivedCount: Int,
@@ -816,7 +816,7 @@ internal fun InboxHeaderActions(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InboxTagFilterDrawer(
-    state: MainUiState,
+    state: InboxUiState,
     selectedTag: String?,
     onSelectTag: (String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -942,7 +942,7 @@ private fun InboxEmptyState(
 }
 
 internal fun resolveInboxFormatFilters(
-    state: MainUiState,
+    state: InboxUiState,
     selectedFeedId: String? = state.selectedFeedId,
 ): List<InboxFormatFilter> {
     val feedId = selectedFeedId ?: return InboxFormatFilter.chipFilters
@@ -963,7 +963,7 @@ internal fun resolveInboxFormatFilters(
 
 @Composable
 private fun InboxFilterStrip(
-    state: MainUiState,
+    state: InboxUiState,
     selectedFeedId: String?,
     onAction: (MainAction) -> Unit,
 ) {

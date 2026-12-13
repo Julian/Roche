@@ -62,6 +62,9 @@ import com.grayvines.roche.ui.settings.buildPeerMeshHealthSummary
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
+import com.grayvines.roche.ui.shell.addUrlOrFeed
+import com.grayvines.roche.ui.shell.entryContextId
+import com.grayvines.roche.ui.shell.feedContextId
 import com.grayvines.roche.ui.shell.resolveActivePlayerEntry
 import com.grayvines.roche.ui.shell.resolveActivePlayerFeed
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
@@ -152,7 +155,7 @@ class MainViewModelTest {
 
     @Test
     fun `OpenAddSheet populates prefilled url and title and CloseAddSheet resets both`() = runTest {
-        val collectJob = collectInBackground(viewModel.uiState)
+        val modalJob = collectInBackground(viewModel.modalState)
 
         viewModel.dispatch(MainAction.OpenContextSheet("item-1"))
         viewModel.dispatch(
@@ -162,25 +165,25 @@ class MainViewModelTest {
             )
         )
 
-        val opened = viewModel.uiState.first { it.isAddSheetOpen }
-        assertTrue(opened.isAddSheetOpen)
-        assertEquals("https://example.com/shared", opened.prefilledShareUrl)
-        assertEquals("Shared Headline", opened.prefilledShareTitle)
-        assertNull(opened.contextSheetEntryId)
+        val opened = viewModel.modalState.first { it.activeModal.addUrlOrFeed != null }
+        val addModal = requireNotNull(opened.activeModal.addUrlOrFeed)
+        assertEquals("https://example.com/shared", addModal.prefilledUrl)
+        assertEquals("Shared Headline", addModal.prefilledTitle)
+        assertNull(opened.activeModal.entryContextId)
 
         viewModel.dispatch(MainAction.CloseAddSheet)
-        val closed = viewModel.uiState.first { !it.isAddSheetOpen }
-        assertFalse(closed.isAddSheetOpen)
-        assertEquals("", closed.prefilledShareUrl)
-        assertEquals("", closed.prefilledShareTitle)
+        val closed = viewModel.modalState.first { it.activeModal.addUrlOrFeed == null }
+        assertNull(closed.activeModal.addUrlOrFeed)
 
-        collectJob.cancel()
+        modalJob.cancel()
     }
 
     @Test
     fun `SaveUrlOrFeed saves entry with prefilled title and clears reader and add sheet state`() =
         runTest {
-            val collectJob = collectInBackground(viewModel.uiState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val modalJob = collectInBackground(viewModel.modalState)
+            val readerJob = collectInBackground(viewModel.readerState)
 
             viewModel.dispatch(MainAction.OpenReader("item-1"))
             viewModel.dispatch(
@@ -197,11 +200,9 @@ class MainViewModelTest {
                 )
             )
 
-            val state = viewModel.uiState.first { it.statusBanner != null }
-            assertFalse(state.isAddSheetOpen)
-            assertEquals("", state.prefilledShareUrl)
-            assertEquals("", state.prefilledShareTitle)
-            assertNull(state.selectedReaderEntryId)
+            viewModel.shellState.first { it.statusBanner != null }
+            assertNull(viewModel.modalState.value.activeModal.addUrlOrFeed)
+            assertNull(viewModel.readerState.value.selectedReaderEntryId)
 
             val savedEntry =
                 repository.snapshot
@@ -215,13 +216,15 @@ class MainViewModelTest {
             assertEquals("Shared Article Title", savedEntry.title)
             assertEquals(listOf("reading", "systems"), savedEntry.tags)
 
-            collectJob.cancel()
+            shellJob.cancel()
+            modalJob.cancel()
+            readerJob.cancel()
         }
 
     @Test
     fun `UpdateReadProgress persists clamped progress to repository`() = runTest {
         database.dao().upsertItems(SeedData.items)
-        val collectJob = collectInBackground(viewModel.uiState)
+        val inboxJob = collectInBackground(viewModel.inboxState)
 
         viewModel.dispatch(MainAction.UpdateReadProgress(entryId = "item-1", progress = 0.65))
 
@@ -245,7 +248,7 @@ class MainViewModelTest {
                 .first { it.id == "item-1" }
         assertEquals(1.0, clamped.readProgress, 1e-6)
 
-        collectJob.cancel()
+        inboxJob.cancel()
     }
 
     @Test
@@ -253,71 +256,85 @@ class MainViewModelTest {
         runTest {
             database.dao().upsertFeeds(SeedData.feeds)
             database.dao().upsertItems(SeedData.items)
-            val collectJob = collectInBackground(viewModel.uiState)
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val feedsJob = collectInBackground(viewModel.feedsState)
+            val readerJob = collectInBackground(viewModel.readerState)
+            val modalJob = collectInBackground(viewModel.modalState)
+            val shellJob = collectInBackground(viewModel.shellState)
 
             // Select a feed and open reader + context sheet for item-1
             viewModel.dispatch(MainAction.FilterByFeed("feed-arxiv-cs-lg"))
             viewModel.dispatch(MainAction.OpenReader("item-1"))
             viewModel.dispatch(MainAction.OpenContextSheet("item-1"))
-            val beforeDelete =
-                viewModel.uiState.first { state ->
-                    state.allEntries.isNotEmpty() && state.selectedReaderEntryId == "item-1"
-                }
-            assertEquals("item-1", beforeDelete.selectedReaderEntryId)
+            val beforeDeleteInbox = viewModel.inboxState.first { it.allEntries.isNotEmpty() }
+            val beforeDeleteReader =
+                viewModel.readerState.first { it.selectedReaderEntryId == "item-1" }
+            assertEquals("item-1", beforeDeleteReader.selectedReaderEntryId)
 
             // Archive sets undoEvent, and DeleteEntry clears undoEvent while setting statusBanner
-            val item2 = beforeDelete.allEntries.first { it.id == "item-2" }
+            val item2 = beforeDeleteInbox.allEntries.first { it.id == "item-2" }
             viewModel.dispatch(MainAction.ToggleArchive(item2))
-            val afterArchive = viewModel.uiState.first { it.undoEvent != null }
+            val afterArchive = viewModel.shellState.first { it.undoEvent != null }
             assertEquals("item-2", afterArchive.undoEvent?.itemId)
             assertNull(afterArchive.statusBanner)
 
             // DeleteEntry closes reader & context sheet, clears undoEvent, and removes entry
             viewModel.dispatch(MainAction.DeleteEntry("item-1"))
-            val afterDeleteEntry =
-                viewModel.uiState.first { state ->
-                    state.allEntries.none { it.id == "item-1" } &&
-                        state.statusBanner?.startsWith("Deleted") == true
+            viewModel.inboxState.first { state -> state.allEntries.none { it.id == "item-1" } }
+            val afterDeleteShell =
+                viewModel.shellState.first { state ->
+                    state.statusBanner?.startsWith("Deleted") == true
                 }
-            assertNull(afterDeleteEntry.selectedReaderEntryId)
-            assertNull(afterDeleteEntry.contextSheetEntryId)
-            assertNull(afterDeleteEntry.undoEvent)
-            assertTrue(afterDeleteEntry.statusBanner?.startsWith("Deleted") == true)
+            assertNull(
+                viewModel.readerState
+                    .first { it.selectedReaderEntryId == null }
+                    .selectedReaderEntryId
+            )
+            assertNull(
+                viewModel.modalState
+                    .first { it.activeModal.entryContextId == null }
+                    .activeModal
+                    .entryContextId
+            )
+            assertNull(afterDeleteShell.undoEvent)
+            assertTrue(afterDeleteShell.statusBanner?.startsWith("Deleted") == true)
 
             // DeleteFeed clears selectedFeedId when that feed was selected
             viewModel.dispatch(MainAction.DeleteFeed("feed-arxiv-cs-lg"))
+            viewModel.feedsState.first { state ->
+                state.feeds.none { it.id == "feed-arxiv-cs-lg" }
+            }
             val afterDeleteFeed =
-                viewModel.uiState.first { state ->
-                    state.feeds.none { it.id == "feed-arxiv-cs-lg" } &&
-                        state.statusBanner?.startsWith("Unsubscribed") == true
+                viewModel.shellState.first { state ->
+                    state.statusBanner?.startsWith("Unsubscribed") == true
                 }
             assertNull(afterDeleteFeed.selectedFeedId)
             assertTrue(afterDeleteFeed.statusBanner?.startsWith("Unsubscribed") == true)
 
             // StartupSyncIfConfigured is silent when unconfigured or offline, and resets isSyncing
             viewModel.dispatch(MainAction.DismissMessages)
-            val dismissed = viewModel.uiState.first { it.statusBanner == null }
+            val dismissed = viewModel.shellState.first { it.statusBanner == null }
             assertFalse(dismissed.isSyncing)
             viewModel.triggerStartupSyncIfConfigured()
-            assertFalse(viewModel.uiState.value.isSyncing)
-            assertNull(viewModel.uiState.value.statusBanner)
+            assertFalse(viewModel.shellState.value.isSyncing)
+            assertNull(viewModel.shellState.value.statusBanner)
 
             // Standalone SyncNow (blank serverUrl) polls local feeds without error and resets
             // isSyncing
             viewModel.dispatch(MainAction.SyncNow)
             val afterStandaloneSync =
-                viewModel.uiState.first { !it.isSyncing && it.statusBanner != null }
+                viewModel.shellState.first { !it.isSyncing && it.statusBanner != null }
             assertFalse(afterStandaloneSync.isSyncing)
             assertEquals("Feeds are up to date", afterStandaloneSync.statusBanner)
 
             // SyncNow with configured serverUrl but missing pairing token reports Sync offline and
             // resets isSyncing to false in finally block
             viewModel.dispatch(MainAction.DismissMessages)
-            viewModel.uiState.first { it.statusBanner == null }
+            viewModel.shellState.first { it.statusBanner == null }
             settings.update { it.copy(serverUrl = "https://100.64.0.12:8080", bearerToken = "") }
             viewModel.dispatch(MainAction.SyncNow)
             val afterSync =
-                viewModel.uiState.first {
+                viewModel.shellState.first {
                     !it.isSyncing && it.statusBanner?.startsWith("Sync offline") == true
                 }
             assertFalse(afterSync.isSyncing)
@@ -325,15 +342,19 @@ class MainViewModelTest {
 
             // RefreshFeed sets statusBanner and resets isSyncing to false in finally block
             viewModel.dispatch(MainAction.DismissMessages)
-            viewModel.uiState.first { it.statusBanner == null }
+            viewModel.shellState.first { it.statusBanner == null }
             viewModel.dispatch(MainAction.RefreshFeed("feed-2"))
             val afterRefresh =
-                viewModel.uiState.first {
+                viewModel.shellState.first {
                     !it.isSyncing && it.statusBanner?.startsWith("Refresh failed") == true
                 }
             assertFalse(afterRefresh.isSyncing)
 
-            collectJob.cancel()
+            inboxJob.cancel()
+            feedsJob.cancel()
+            readerJob.cancel()
+            modalJob.cancel()
+            shellJob.cancel()
         }
 
     @Test
@@ -341,32 +362,34 @@ class MainViewModelTest {
         runTest {
             database.dao().upsertFeeds(SeedData.feeds)
             database.dao().upsertItems(SeedData.items)
-            val collectJob = collectInBackground(viewModel.uiState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val settingsJob = collectInBackground(viewModel.settingsState)
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.FEEDS))
             viewModel.dispatch(MainAction.FilterByFeed("feed-arxiv-cs-lg"))
-            val scoped = viewModel.uiState.first { it.selectedFeedId == "feed-arxiv-cs-lg" }
+            val scoped = viewModel.shellState.first { it.selectedFeedId == "feed-arxiv-cs-lg" }
             assertEquals("feed-arxiv-cs-lg", scoped.selectedFeedId)
             assertEquals(AppTab.FEEDS, scoped.scopeOriginTab)
 
             viewModel.dispatch(MainAction.NavigateBackFromScope)
             val returned =
-                viewModel.uiState.first {
+                viewModel.shellState.first {
                     it.selectedFeedId == null && it.activeTab == AppTab.FEEDS
                 }
             assertNull(returned.selectedFeedId)
             assertNull(returned.scopeOriginTab)
 
             viewModel.dispatch(MainAction.FilterByFeed("feed-arxiv-cs-lg"))
-            viewModel.uiState.first { it.selectedFeedId == "feed-arxiv-cs-lg" }
+            viewModel.shellState.first { it.selectedFeedId == "feed-arxiv-cs-lg" }
             viewModel.dispatch(MainAction.SelectTab(AppTab.INBOX))
-            val unscoped = viewModel.uiState.first { it.selectedFeedId == null }
+            val unscoped = viewModel.shellState.first { it.selectedFeedId == null }
             assertNull(unscoped.selectedFeedId)
             assertNull(unscoped.selectedTag)
 
             viewModel.dispatch(MainAction.OpenReader("item-1"))
             val afterRead =
-                viewModel.uiState.first { state ->
+                viewModel.inboxState.first { state ->
                     state.allEntries.any { it.id == "item-1" && it.isRead && !it.isUnread }
                 }
             assertTrue(afterRead.visibleEntries.any { it.id == "item-1" })
@@ -380,12 +403,12 @@ class MainViewModelTest {
                     AppTab.FEEDS,
                     AppTab.BOARDS,
                 ),
-                afterRead.settings.bottomNavTabs,
+                viewModel.settingsState.value.settings.bottomNavTabs,
             )
 
             viewModel.dispatch(MainAction.SetBottomNavSlot(1, AppTab.OFFLINE))
             val afterNavUpdate =
-                viewModel.uiState.first { it.settings.bottomNavTabs[1] == AppTab.OFFLINE }
+                viewModel.settingsState.first { it.settings.bottomNavTabs[1] == AppTab.OFFLINE }
             assertEquals(
                 listOf(
                     AppTab.HOME,
@@ -399,7 +422,9 @@ class MainViewModelTest {
 
             viewModel.dispatch(MainAction.ResetBottomNavTabs)
             val afterNavReset =
-                viewModel.uiState.first { it.settings.bottomNavTabs == AppTab.defaultBottomTabs }
+                viewModel.settingsState.first {
+                    it.settings.bottomNavTabs == AppTab.defaultBottomTabs
+                }
             assertEquals(
                 listOf(
                     AppTab.HOME,
@@ -410,7 +435,9 @@ class MainViewModelTest {
                 ),
                 afterNavReset.settings.bottomNavTabs,
             )
-            collectJob.cancel()
+            shellJob.cancel()
+            inboxJob.cancel()
+            settingsJob.cancel()
         }
 
     @Test
@@ -432,9 +459,9 @@ class MainViewModelTest {
                 )
             database.dao().upsertFeeds(mixedFeeds)
             database.dao().upsertTags(mixedTags)
-            val collectJob = collectInBackground(viewModel.uiState)
+            val feedsJob = collectInBackground(viewModel.feedsState)
             val state =
-                viewModel.uiState.first {
+                viewModel.feedsState.first {
                     it.feeds.size == mixedFeeds.size && it.tags.size == mixedTags.size
                 }
             assertEquals(
@@ -455,7 +482,7 @@ class MainViewModelTest {
                 listOf("Hacker News", "danluu.com", "arXiv cs.LG"),
                 unreadSorted.map { it.title },
             )
-            collectJob.cancel()
+            feedsJob.cancel()
         }
 
     @Test
@@ -506,14 +533,14 @@ class MainViewModelTest {
             ),
         )
 
-        val collectJob = collectInBackground(viewModel.uiState)
+        val shellJob = collectInBackground(viewModel.shellState)
         viewModel.dispatch(MainAction.PollFeedsOnDeviceNow)
         val updated =
-            viewModel.uiState.first {
+            viewModel.shellState.first {
                 it.statusBanner == "All cooperative feeds are up to date"
             }
         assertEquals("All cooperative feeds are up to date", updated.statusBanner)
-        collectJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
@@ -530,69 +557,76 @@ class MainViewModelTest {
                         status = "unread",
                     )
                 )
-            val collectJob = collectInBackground(viewModel.uiState)
+            val settingsJob = collectInBackground(viewModel.settingsState)
+            val feedsJob = collectInBackground(viewModel.feedsState)
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val shellJob = collectInBackground(viewModel.shellState)
 
             viewModel.dispatch(MainAction.SetReaderFontScale(1.15f))
-            val scaled = viewModel.uiState.first { it.settings.readerFontScale == 1.15f }
+            val scaled = viewModel.settingsState.first { it.settings.readerFontScale == 1.15f }
             assertEquals(1.15f, scaled.settings.readerFontScale, 0.001f)
 
             viewModel.dispatch(MainAction.RenameFeed("f-polish", "Renamed Feed"))
-            val renamed =
-                viewModel.uiState.first { state ->
-                    state.feeds.any { it.id == "f-polish" && it.title == "Renamed Feed" } &&
-                        state.visibleEntries.firstOrNull { it.id == "i-polish" }?.feedTitle ==
-                            "Renamed Feed" &&
-                        state.statusBanner == "Renamed feed to \"Renamed Feed\""
+            viewModel.feedsState.first { state ->
+                state.feeds.any { it.id == "f-polish" && it.title == "Renamed Feed" }
+            }
+            val renamedInbox =
+                viewModel.inboxState.first { state ->
+                    state.visibleEntries.firstOrNull { it.id == "i-polish" }?.feedTitle ==
+                        "Renamed Feed"
                 }
+            viewModel.shellState.first { it.statusBanner == "Renamed feed to \"Renamed Feed\"" }
             assertEquals(
                 "Renamed Feed",
-                renamed.visibleEntries.first { it.id == "i-polish" }.feedTitle,
+                renamedInbox.visibleEntries.first { it.id == "i-polish" }.feedTitle,
             )
 
             viewModel.dispatch(
                 MainAction.UpdateFeedUrl("f-polish", "https://updated-polish.example.com/feed.xml")
             )
             val urlUpdated =
-                viewModel.uiState.first { state ->
+                viewModel.feedsState.first { state ->
                     state.feeds.any {
                         it.id == "f-polish" &&
                             it.url == "https://updated-polish.example.com/feed.xml"
-                    } && state.statusBanner == "Updated feed URL"
+                    }
                 }
+            viewModel.shellState.first { it.statusBanner == "Updated feed URL" }
             assertEquals(
                 "https://updated-polish.example.com/feed.xml",
                 urlUpdated.feeds.first { it.id == "f-polish" }.url,
             )
 
             viewModel.dispatch(MainAction.UpdateFeedUrl("f-polish", "ftp://bad.example.com/rss"))
-            val urlFailed =
-                viewModel.uiState.first { state ->
-                    state.statusBanner?.startsWith("Feed URL update failed") == true
-                }
+            viewModel.shellState.first { state ->
+                state.statusBanner?.startsWith("Feed URL update failed") == true
+            }
             assertEquals(
                 "https://updated-polish.example.com/feed.xml",
-                urlFailed.feeds.first { it.id == "f-polish" }.url,
+                viewModel.feedsState.value.feeds.first { it.id == "f-polish" }.url,
             )
 
             viewModel.dispatch(MainAction.ApplyTagToFeed("f-polish", "Systems"))
-            val tagged =
-                viewModel.uiState.first { state ->
+            val taggedInbox =
+                viewModel.inboxState.first { state ->
                     state.visibleEntries
                         .firstOrNull { it.id == "i-polish" }
                         ?.tags
-                        ?.contains("systems") == true &&
-                        state.tags.any { it.name == "systems" } &&
-                        state.statusBanner == "Tagged 1 entry with #systems"
+                        ?.contains("systems") == true && state.tags.any { it.name == "systems" }
                 }
-            assertTrue(tagged.tags.any { it.name == "systems" })
+            viewModel.shellState.first { it.statusBanner == "Tagged 1 entry with #systems" }
+            assertTrue(taggedInbox.tags.any { it.name == "systems" })
 
             viewModel.dispatch(MainAction.ArchiveFeedUnread("f-polish"))
-            val archived =
-                viewModel.uiState.first { state ->
-                    state.visibleEntries.none { it.id == "i-polish" } && state.undoEvent != null
-                }
-            assertTrue(archived.undoEvent?.message?.isNotBlank() == true)
-            collectJob.cancel()
+            viewModel.inboxState.first { state ->
+                state.visibleEntries.none { it.id == "i-polish" }
+            }
+            val archivedShell = viewModel.shellState.first { it.undoEvent != null }
+            assertTrue(archivedShell.undoEvent?.message?.isNotBlank() == true)
+            settingsJob.cancel()
+            feedsJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
         }
 
     @Test
@@ -609,30 +643,45 @@ class MainViewModelTest {
                         status = "unread",
                     )
                 )
-            val collectJob = collectInBackground(viewModel.uiState)
+            val feedsJob = collectInBackground(viewModel.feedsState)
+            val modalJob = collectInBackground(viewModel.modalState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val inboxJob = collectInBackground(viewModel.inboxState)
 
             viewModel.dispatch(MainAction.OpenFeedContextSheet("f-archive"))
-            viewModel.uiState.first { it.feedContextSheetId == "f-archive" }
+            viewModel.modalState.first { it.activeModal.feedContextId == "f-archive" }
             viewModel.dispatch(MainAction.ToggleFeedArchive("f-archive"))
-            val feedArchived =
-                viewModel.uiState.first { state ->
-                    state.archivedFeeds.any { it.id == "f-archive" } &&
-                        state.activeFeeds.none { it.id == "f-archive" } &&
-                        state.feedContextSheetId == null &&
-                        state.statusBanner?.startsWith("Paused feed") == true
+            viewModel.feedsState.first { state ->
+                state.archivedFeeds.any { it.id == "f-archive" } &&
+                    state.activeFeeds.none { it.id == "f-archive" }
+            }
+            viewModel.modalState.first { it.activeModal.feedContextId == null }
+            val feedArchivedShell =
+                viewModel.shellState.first { state ->
+                    state.statusBanner?.startsWith("Paused feed") == true
                 }
-            assertTrue(feedArchived.statusBanner?.startsWith("Paused feed") == true)
-            assertTrue(feedArchived.allEntries.any { it.id == "i-archive" })
+            assertTrue(feedArchivedShell.statusBanner?.startsWith("Paused feed") == true)
+            assertTrue(
+                viewModel.inboxState
+                    .first { it.allEntries.any { e -> e.id == "i-archive" } }
+                    .allEntries
+                    .any { it.id == "i-archive" }
+            )
 
             viewModel.dispatch(MainAction.ToggleFeedArchive("f-archive"))
-            val feedUnarchived =
-                viewModel.uiState.first { state ->
-                    state.activeFeeds.any { it.id == "f-archive" } &&
-                        state.archivedFeeds.none { it.id == "f-archive" } &&
-                        state.statusBanner?.startsWith("Resumed feed") == true
+            viewModel.feedsState.first { state ->
+                state.activeFeeds.any { it.id == "f-archive" } &&
+                    state.archivedFeeds.none { it.id == "f-archive" }
+            }
+            val feedUnarchivedShell =
+                viewModel.shellState.first { state ->
+                    state.statusBanner?.startsWith("Resumed feed") == true
                 }
-            assertTrue(feedUnarchived.statusBanner?.startsWith("Resumed feed") == true)
-            collectJob.cancel()
+            assertTrue(feedUnarchivedShell.statusBanner?.startsWith("Resumed feed") == true)
+            feedsJob.cancel()
+            modalJob.cancel()
+            shellJob.cancel()
+            inboxJob.cancel()
         }
 
     @Test
@@ -719,11 +768,13 @@ class MainViewModelTest {
                     playerBackend = FakeAudioPlayerBackend(),
                 )
             try {
-                assertTrue(coldViewModel.uiState.value.isInitialLoading)
-                assertTrue(coldViewModel.uiState.value.visibleEntries.isEmpty())
+                assertTrue(coldViewModel.shellState.value.isInitialLoading)
+                assertTrue(coldViewModel.inboxState.value.isInitialLoading)
+                assertTrue(coldViewModel.inboxState.value.visibleEntries.isEmpty())
 
-                val collectJob = collectInBackground(coldViewModel.uiState)
-                val loadedState = coldViewModel.uiState.first { !it.isInitialLoading }
+                val inboxJob = collectInBackground(coldViewModel.inboxState)
+                val readerJob = collectInBackground(coldViewModel.readerState)
+                val loadedState = coldViewModel.inboxState.first { !it.isInitialLoading }
                 assertFalse(loadedState.isInitialLoading)
                 assertEquals(1, loadedState.visibleEntries.size)
                 val listEntry = loadedState.visibleEntries.single()
@@ -739,9 +790,9 @@ class MainViewModelTest {
 
                 coldViewModel.dispatch(MainAction.OpenReader("item-large"))
                 val readerState =
-                    coldViewModel.uiState.first {
+                    coldViewModel.readerState.first {
                         it.activeReaderEntry?.isRead == true &&
-                            it.activeReaderEntry?.contentHtml?.contains("Tail Marker") == true
+                            it.activeReaderEntry.contentHtml?.contains("Tail Marker") == true
                     }
                 assertEquals(
                     oversizedHtml.length,
@@ -749,13 +800,15 @@ class MainViewModelTest {
                 )
 
                 coldViewModel.dispatch(MainAction.CloseReader)
-                val closedState = coldViewModel.uiState.first { it.selectedReaderEntryId == null }
+                val closedState =
+                    coldViewModel.readerState.first { it.selectedReaderEntryId == null }
                 assertNull(closedState.readerContent)
 
                 val mathPlainText = "if x < 5 " + "word ".repeat(540) + "then y > 10"
                 assertEquals("3m", com.grayvines.roche.core.formatArticleMinutes(mathPlainText))
 
-                collectJob.cancel()
+                inboxJob.cancel()
+                readerJob.cancel()
             } finally {
                 coldViewModel.playerController.releaseController()
                 coldViewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
@@ -806,14 +859,18 @@ class MainViewModelTest {
             database.dao().upsertFeeds(listOf(testFeed("f-1", "Systems Blog"), podcastFeed))
             database.dao().upsertItems(listOf(ep1, articleMid, ep2, ep3))
 
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 4 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val queueJob = collectInBackground(viewModel.queueState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val starredJob = collectInBackground(viewModel.starredState)
+            val readerJob = collectInBackground(viewModel.readerState)
+            viewModel.inboxState.first { it.allEntries.size == 4 }
 
             // Audio Up Next accepts playable audio only; non-audio articles go to synced want:read
             viewModel.dispatch(MainAction.AddToQueue("ep-1"))
             viewModel.dispatch(MainAction.AddToQueue("art-mid"))
             viewModel.dispatch(MainAction.AddToQueue("ep-2"))
-            val queuedState = viewModel.uiState.first { it.queueEntries.size == 2 }
+            val queuedState = viewModel.queueState.first { it.queueEntries.size == 2 }
             assertEquals(listOf("ep-1", "ep-2"), queuedState.queueEntries.map { it.id })
             assertEquals("ep-1", queuedState.resolveNextQueuedAudioEntry(null)?.id)
 
@@ -822,88 +879,94 @@ class MainViewModelTest {
             viewModel.dispatch(MainAction.PlayAudioEntry("ep-1", openFullscreen = true))
             val playingEp1Player =
                 viewModel.playerState.first { it.currentEntryId == "ep-1" && !it.isBuffering }
-            val playingEp1 = viewModel.uiState.first { it.isPlayerFullscreenOpen }
+            viewModel.shellState.first { it.isPlayerFullscreenOpen }
             assertEquals(2.65f, playingEp1Player.playbackSpeed, 1e-3f)
             assertEquals(3, playingEp1Player.chapters.size)
             assertEquals("Tokio Internals", playingEp1Player.chapters[1].title)
-            assertEquals("ep-2", playingEp1.resolveNextQueuedAudioEntry("ep-1")?.id)
+            assertEquals("ep-2", viewModel.queueState.value.resolveNextQueuedAudioEntry("ep-1")?.id)
 
             // Seek ep-1 to 25%, then SkipToNextQueuedAudio: must NOT archive ep-1 or mark its
             // progress 1.0; rotates ep-1 behind ep-2 and starts ep-2; ep-1 stays in In Progress
             viewModel.dispatch(MainAction.SeekPlayerToFraction(0.25f))
-            viewModel.uiState.first {
+            viewModel.inboxState.first {
                 abs(it.allEntries.first { e -> e.id == "ep-1" }.readProgress - 0.25) < 1e-2
             }
             viewModel.dispatch(MainAction.SkipToNextQueuedAudio)
             viewModel.playerState.first { it.currentEntryId == "ep-2" && !it.isBuffering }
-            val playingEp2 =
-                viewModel.uiState.first {
+            val playingEp2Queue =
+                viewModel.queueState.first {
                     it.queueEntries.map { e -> e.id } == listOf("ep-2", "ep-1") &&
                         it.inProgressItems.any { item -> item.entryId == "ep-1" }
                 }
-            val skippedEp1 = playingEp2.allEntries.first { it.id == "ep-1" }
+            val skippedEp1 = viewModel.inboxState.value.allEntries.first { it.id == "ep-1" }
             assertFalse(skippedEp1.isArchived)
             assertEquals(0.25, skippedEp1.readProgress, 1e-2)
             assertEquals(
                 listOf("ep-2", "ep-1"),
-                playingEp2.queueEntries.map { it.id },
+                playingEp2Queue.queueEntries.map { it.id },
             )
-            assertFalse(playingEp2.allEntries.first { it.id == "art-mid" }.isArchived)
+            assertFalse(
+                viewModel.inboxState.value.allEntries.first { it.id == "art-mid" }.isArchived
+            )
 
             // Actual episode completion DOES mark ep-2 100% read & archived and autoplays ep-1
             viewModel.playerController.completeActiveEpisodeNow()
             viewModel.playerState.first { it.currentEntryId == "ep-1" && !it.isBuffering }
-            val afterEp2Completed =
-                viewModel.uiState.first {
+            val afterEp2CompletedInbox =
+                viewModel.inboxState.first {
                     it.allEntries.first { e -> e.id == "ep-2" }.isArchived &&
-                        it.queueEntries.map { e -> e.id } == listOf("ep-1") &&
                         !it.allEntries.first { e -> e.id == "ep-1" }.readAt.isNullOrBlank() &&
                         !it.allEntries.first { e -> e.id == "ep-2" }.readAt.isNullOrBlank()
                 }
-            val ep2History = afterEp2Completed.allEntries.first { it.id == "ep-2" }
-            val ep1History = afterEp2Completed.allEntries.first { it.id == "ep-1" }
+            val afterEp2CompletedQueue =
+                viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-1") }
+            val ep2History = afterEp2CompletedInbox.allEntries.first { it.id == "ep-2" }
+            val ep1History = afterEp2CompletedInbox.allEntries.first { it.id == "ep-1" }
             assertEquals(1.0, ep2History.readProgress, 1e-3)
             assertTrue(!ep1History.readAt.isNullOrBlank())
             assertTrue(!ep2History.readAt.isNullOrBlank())
             assertTrue(ep2History.isFinished)
             assertEquals("Played now · Finished", ep2History.formattedListeningHistoryLabel)
-            assertEquals(listOf("ep-1"), afterEp2Completed.queueEntries.map { it.id })
+            assertEquals(listOf("ep-1"), afterEp2CompletedQueue.queueEntries.map { it.id })
 
             // Verify favoriting/starring a podcast episode adds it to starredEntries
             viewModel.dispatch(MainAction.ToggleStar("ep-1"))
-            val starredState =
-                viewModel.uiState.first { state ->
-                    state.starredEntries.any { it.id == "ep-1" }
-                }
-            assertTrue(starredState.allEntries.first { it.id == "ep-1" }.isFavorite)
+            viewModel.starredState.first { state -> state.starredEntries.any { it.id == "ep-1" } }
+            assertTrue(
+                viewModel.inboxState
+                    .first { it.allEntries.first { e -> e.id == "ep-1" }.isFavorite }
+                    .allEntries
+                    .first { it.id == "ep-1" }
+                    .isFavorite
+            )
 
             // Reorder audio Up Next queue and test speed & podcast settings
             viewModel.dispatch(MainAction.AddToQueue("ep-3"))
-            viewModel.uiState.first {
+            viewModel.queueState.first {
                 it.queueEntries.map { e -> e.id } == listOf("ep-1", "ep-3")
             }
             viewModel.dispatch(MainAction.MoveQueueItemToTop("ep-3"))
             val reordered =
-                viewModel.uiState.first {
+                viewModel.queueState.first {
                     it.queueEntries.map { e -> e.id } == listOf("ep-3", "ep-1")
                 }
             assertEquals(listOf("ep-3", "ep-1"), reordered.queueEntries.map { it.id })
 
             viewModel.dispatch(MainAction.ReorderQueue(listOf("ep-1", "ep-3")))
             val dragReordered =
-                viewModel.uiState.first {
+                viewModel.queueState.first {
                     it.queueEntries.map { e -> e.id } == listOf("ep-1", "ep-3")
                 }
             assertEquals(listOf("ep-1", "ep-3"), dragReordered.queueEntries.map { it.id })
             viewModel.dispatch(MainAction.ReorderQueue(listOf("ep-3", "ep-1")))
-            viewModel.uiState.first {
+            viewModel.queueState.first {
                 it.queueEntries.map { e -> e.id } == listOf("ep-3", "ep-1")
             }
 
             viewModel.dispatch(
                 MainAction.SetPlaybackSpeed(speed = 2.75f, applyToCurrentPodcast = true)
             )
-            viewModel.uiState.first {
+            viewModel.readerState.first {
                 abs((it.resolveActivePlayerFeed("ep-1")?.customPlaybackSpeed ?: 0f) - 2.75f) < 1e-3f
             }
             assertEquals(2.75f, viewModel.playerState.value.playbackSpeed, 1e-3f)
@@ -912,14 +975,18 @@ class MainViewModelTest {
             // audio Up Next queue
             viewModel.dispatch(MainAction.MarkFeedEntryFinished("ep-1"))
             viewModel.playerState.first { it.currentEntryId == null }
+            viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-3") }
             val afterExplicitFinish =
-                viewModel.uiState.first {
-                    it.queueEntries.map { e -> e.id } == listOf("ep-3") &&
-                        it.allEntries.first { e -> e.id == "ep-1" }.isArchived
+                viewModel.inboxState.first {
+                    it.allEntries.first { e -> e.id == "ep-1" }.isArchived
                 }
             assertTrue(afterExplicitFinish.allEntries.first { it.id == "ep-1" }.isArchived)
 
-            collectJob.cancel()
+            inboxJob.cancel()
+            queueJob.cancel()
+            shellJob.cancel()
+            starredJob.cancel()
+            readerJob.cancel()
         }
 
     @Test
@@ -944,11 +1011,12 @@ class MainViewModelTest {
         database.dao().upsertFeeds(listOf(podcastFeed))
         database.dao().upsertItems(listOf(ep1, ep2))
 
-        val collectJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { it.allEntries.size == 2 }
+        val inboxJob = collectInBackground(viewModel.inboxState)
+        val queueJob = collectInBackground(viewModel.queueState)
+        viewModel.inboxState.first { it.allEntries.size == 2 }
         viewModel.dispatch(MainAction.AddToQueue("ep-a"))
         viewModel.dispatch(MainAction.AddToQueue("ep-b"))
-        viewModel.uiState.first { it.queueEntries.size == 2 }
+        viewModel.queueState.first { it.queueEntries.size == 2 }
         viewModel.dispatch(MainAction.PlayAudioEntry("ep-a"))
 
         viewModel.playerState.first {
@@ -969,9 +1037,10 @@ class MainViewModelTest {
         playerBackend.emitExternalPlayState(true)
         assertTrue(viewModel.playerController.state.value.isPlaying)
 
-        // Lock-screen Skip to Next advances to ep-b even when uiState has zero active UI
+        // Lock-screen Skip to Next advances to ep-b even when UI slices have zero active UI
         // subscribers (app in background).
-        collectJob.cancel()
+        inboxJob.cancel()
+        queueJob.cancel()
         viewModel.playerController.requestSkipToNext()
         viewModel.playerController.state.first { it.currentEntryId == "ep-b" && !it.isBuffering }
         assertEquals("Episode B", playerBackend.lastMetadata?.episodeTitle)
@@ -1013,23 +1082,21 @@ class MainViewModelTest {
             database.dao().upsertFeeds(listOf(podcastFeed))
             database.dao().upsertItems(listOf(ep))
 
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 1 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val settingsJob = collectInBackground(viewModel.settingsState)
+            viewModel.inboxState.first { it.allEntries.size == 1 }
 
             playerBackend.failNextLoad = true
             viewModel.dispatch(MainAction.PlayAudioEntry("ep-fail"))
-            val failedState =
-                viewModel.uiState.first {
-                    it.statusBanner == PodcastPlayerController.DEFAULT_PLAYBACK_ERROR_MESSAGE
-                }
+            viewModel.shellState.first {
+                it.statusBanner == PodcastPlayerController.DEFAULT_PLAYBACK_ERROR_MESSAGE
+            }
             assertFalse(viewModel.playerState.value.isPlaying)
             assertFalse(viewModel.playerState.value.isBuffering)
-            assertFalse(failedState.allEntries.first { it.id == "ep-fail" }.isArchived)
-            assertEquals(
-                0.0,
-                failedState.allEntries.first { it.id == "ep-fail" }.readProgress,
-                1e-4,
-            )
+            val failedEntry = viewModel.inboxState.value.allEntries.first { it.id == "ep-fail" }
+            assertFalse(failedEntry.isArchived)
+            assertEquals(0.0, failedEntry.readProgress, 1e-4)
 
             // Recovering when connection returns reloads and plays cleanly
             playerBackend.failNextLoad = false
@@ -1039,14 +1106,16 @@ class MainViewModelTest {
 
             // Toggle Smart Rewind off and back on
             viewModel.dispatch(MainAction.SetSmartRewind(false))
-            viewModel.uiState.first { !it.settings.smartRewindEnabled }
+            viewModel.settingsState.first { !it.settings.smartRewindEnabled }
             assertFalse(viewModel.playerState.first { !it.smartRewindEnabled }.smartRewindEnabled)
             viewModel.dispatch(MainAction.SetSmartRewind(true))
-            viewModel.uiState.first { it.settings.smartRewindEnabled }
+            viewModel.settingsState.first { it.settings.smartRewindEnabled }
             assertTrue(viewModel.playerState.first { it.smartRewindEnabled }.smartRewindEnabled)
 
             viewModel.playerController.stopAndClear()
-            collectJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
+            settingsJob.cancel()
         }
 
     @Test
@@ -1129,7 +1198,7 @@ class MainViewModelTest {
         }
 
     @Test
-    internal fun `uiState caches localNetworkTier without IPC on ticks and refreshes on sync`() =
+    internal fun `settingsState caches localNetworkTier without IPC on ticks and refreshes on sync`() =
         runTest {
             var currentTier = NetworkTier.CELLULAR
             var tierQueryCount = 0
@@ -1151,12 +1220,17 @@ class MainViewModelTest {
                     settingsRepository = settings,
                     playerBackend = localBackend,
                 )
-            val collectJob = collectInBackground(localVm.uiState)
+            val shellJob = collectInBackground(localVm.shellState)
+            val settingsJob = collectInBackground(localVm.settingsState)
+            val inboxJob = collectInBackground(localVm.inboxState)
+            val searchJob = collectInBackground(localVm.searchState)
+            val readerJob = collectInBackground(localVm.readerState)
             try {
                 assertEquals(1, tierQueryCount)
 
-                val initial = localVm.uiState.first { !it.isInitialLoading }
-                assertEquals(NetworkTier.CELLULAR, initial.localNetworkTier)
+                localVm.shellState.first { !it.isInitialLoading }
+                val initialSettings = localVm.settingsState.first()
+                assertEquals(NetworkTier.CELLULAR, initialSettings.localNetworkTier)
                 assertEquals(1, tierQueryCount)
 
                 val podcastFeed = testFeed("f-tier-pod", "Systems Cast").copy(feedType = "podcast")
@@ -1169,16 +1243,16 @@ class MainViewModelTest {
                         )
                 database.dao().upsertFeeds(listOf(podcastFeed))
                 database.dao().upsertItems(listOf(episode))
-                localVm.uiState.first { it.allEntries.size == 1 }
+                localVm.inboxState.first { it.allEntries.size == 1 }
 
                 localVm.dispatch(MainAction.SelectTab(AppTab.FEEDS))
-                localVm.uiState.first { it.activeTab == AppTab.FEEDS }
+                localVm.shellState.first { it.activeTab == AppTab.FEEDS }
                 localVm.dispatch(MainAction.UpdateSearchQuery("Episode"))
                 localVm.awaitBackgroundUiWorkForTest()
-                localVm.uiState.first { it.searchQuery == "Episode" }
+                localVm.searchState.first { it.searchQuery == "Episode" }
                 localVm.dispatch(MainAction.PlayAudioEntry("ep-tier-1"))
                 localVm.playerState.first { it.currentEntryId == "ep-tier-1" && !it.isBuffering }
-                localVm.uiState.first { it.activePlayerNotesContent != null }
+                localVm.readerState.first { it.activePlayerNotesContent != null }
                 localVm.playerController.cancelAutoTickerForTest()
                 localVm.dispatch(MainAction.SeekPlayerToMs(10_100L))
                 localVm.playerState.first { it.positionMs == 10_100L }
@@ -1221,25 +1295,27 @@ class MainViewModelTest {
 
                 // SyncNow and PollFeedsOnDeviceNow refresh localNetworkTier in TransientUiState
                 currentTier = NetworkTier.WIFI
-                assertEquals(NetworkTier.CELLULAR, localVm.uiState.value.localNetworkTier)
+                assertEquals(NetworkTier.CELLULAR, localVm.settingsState.value.localNetworkTier)
                 localVm.dispatch(MainAction.SyncNow)
+                localVm.shellState.first { !it.isSyncing }
                 val afterSync =
-                    localVm.uiState.first {
-                        !it.isSyncing && it.localNetworkTier == NetworkTier.WIFI
-                    }
+                    localVm.settingsState.first { it.localNetworkTier == NetworkTier.WIFI }
                 assertEquals(NetworkTier.WIFI, afterSync.localNetworkTier)
                 assertTrue(tierQueryCount > 1)
 
                 currentTier = NetworkTier.OFFLINE
                 localVm.dispatch(MainAction.PollFeedsOnDeviceNow)
+                localVm.shellState.first { !it.isSyncing }
                 val afterPoll =
-                    localVm.uiState.first {
-                        !it.isSyncing && it.localNetworkTier == NetworkTier.OFFLINE
-                    }
+                    localVm.settingsState.first { it.localNetworkTier == NetworkTier.OFFLINE }
                 assertEquals(NetworkTier.OFFLINE, afterPoll.localNetworkTier)
             } finally {
                 localVm.playerController.releaseController()
-                collectJob.cancel()
+                shellJob.cancel()
+                settingsJob.cancel()
+                inboxJob.cancel()
+                searchJob.cancel()
+                readerJob.cancel()
                 localVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             }
         }
@@ -1263,7 +1339,7 @@ class MainViewModelTest {
     }
 
     @Test
-    internal fun `decoupled playerState ticks emit zero root uiState updates and keep memoized lists identical`() =
+    internal fun `decoupled playerState ticks emit zero screen slice updates and keep memoized lists identical`() =
         runTest {
             val activeFeed = testFeed("f-pod-stage", "Systems Podcast").copy(feedType = "podcast")
             val archivedFeed = testFeed("f-arch-stage", "Archived Blog").copy(isActive = false)
@@ -1289,74 +1365,104 @@ class MainViewModelTest {
             database.dao().upsertFeeds(listOf(activeFeed, archivedFeed))
             database.dao().upsertItems(listOf(episode, article, episode2))
 
-            val collectJob = collectInBackground(viewModel.uiState)
-            val seeded = viewModel.uiState.first { it.allEntries.size == 3 && it.feeds.size == 2 }
+            val sliceJobs =
+                listOf(
+                    collectInBackground(viewModel.shellState),
+                    collectInBackground(viewModel.inboxState),
+                    collectInBackground(viewModel.feedsState),
+                    collectInBackground(viewModel.starredState),
+                    collectInBackground(viewModel.offlineState),
+                    collectInBackground(viewModel.queueState),
+                    collectInBackground(viewModel.searchState),
+                    collectInBackground(viewModel.readerState),
+                    collectInBackground(viewModel.modalState),
+                )
+            viewModel.inboxState.first { it.allEntries.size == 3 && it.feeds.size == 2 }
+            val seededSeq = viewModel.shellState.value.messageSequence
 
             viewModel.dispatch(MainAction.AddToQueue("ep-stage-1"))
             viewModel.dispatch(MainAction.AddToQueue("ep-stage-2"))
-            viewModel.uiState.first {
-                it.queueEntries.size == 2 && it.messageSequence >= seeded.messageSequence + 2L
-            }
+            viewModel.queueState.first { it.queueEntries.size == 2 }
+            viewModel.shellState.first { it.messageSequence >= seededSeq + 2L }
             viewModel.dispatch(MainAction.UpdateSearchQuery("Systems"))
             viewModel.dispatch(MainAction.PlayAudioEntry("ep-stage-1"))
             viewModel.awaitBackgroundUiWorkForTest()
 
             viewModel.playerState.first { it.currentEntryId == "ep-stage-1" && !it.isBuffering }
-            val beforeState =
-                viewModel.uiState.first {
-                    it.queueEntries.size == 2 &&
-                        it.searchQuery == "Systems" &&
-                        it.searchResults.size == 3 &&
-                        !it.allEntries.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank() &&
-                        it.activePlayerNotesContent != null &&
-                        it.isPlayerFullscreenOpen
+            val beforeInbox =
+                viewModel.inboxState.first {
+                    !it.allEntries.first { e -> e.id == "ep-stage-1" }.readAt.isNullOrBlank()
                 }
+            val beforeSearch =
+                viewModel.searchState.first {
+                    it.searchQuery == "Systems" && it.searchResults.size == 3
+                }
+            val beforeQueue = viewModel.queueState.first { it.queueEntries.size == 2 }
+            viewModel.readerState.first { it.activePlayerNotesContent != null }
+            viewModel.shellState.first { it.isPlayerFullscreenOpen }
             viewModel.playerController.cancelAutoTickerForTest()
-            assertEquals(3, beforeState.visibleEntries.size)
-            assertEquals(3, beforeState.searchResults.size)
-            assertEquals(1, beforeState.activeFeeds.size)
-            assertEquals(1, beforeState.archivedFeeds.size)
-            assertEquals(1, beforeState.starredEntries.size)
-            assertEquals(1, beforeState.offlineEntries.size)
+            assertEquals(3, beforeInbox.visibleEntries.size)
+            assertEquals(3, beforeSearch.searchResults.size)
+            assertEquals(
+                1,
+                viewModel.feedsState.first { it.activeFeeds.size == 1 }.activeFeeds.size,
+            )
+            assertEquals(1, viewModel.feedsState.value.archivedFeeds.size)
+            assertEquals(
+                1,
+                viewModel.starredState.first { it.starredEntries.size == 1 }.starredEntries.size,
+            )
+            assertEquals(
+                1,
+                viewModel.offlineState.first { it.offlineEntries.size == 1 }.offlineEntries.size,
+            )
 
             // Non-list transient UI updates (e.g. context sheet / snackbar) keep derived lists
             // reference-identical via reactive per-slice Flows
             viewModel.dispatch(MainAction.OpenContextSheet("art-stage-2"))
-            val afterSheetOpen = viewModel.uiState.first { it.contextSheetEntryId == "art-stage-2" }
-            assertSame(beforeState.visibleEntries, afterSheetOpen.visibleEntries)
-            assertSame(beforeState.searchResults, afterSheetOpen.searchResults)
-            assertSame(beforeState.queueEntries, afterSheetOpen.queueEntries)
+            viewModel.modalState.first { it.activeModal.entryContextId == "art-stage-2" }
+            assertSame(beforeInbox.visibleEntries, viewModel.inboxState.value.visibleEntries)
+            assertSame(beforeSearch.searchResults, viewModel.searchState.value.searchResults)
+            assertSame(beforeQueue.queueEntries, viewModel.queueState.value.queueEntries)
             viewModel.dispatch(MainAction.CloseContextSheet)
-            viewModel.uiState.first { it.contextSheetEntryId == null }
+            viewModel.modalState.first { it.activeModal.entryContextId == null }
 
             // 1-second playback ticks and sleep-timer updates emit on playerState ONLY with zero
-            // root uiState emissions
-            var uiStateEmissionCount = 0
-            val uiCountJob =
-                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    viewModel.uiState.collect { uiStateEmissionCount++ }
-                }
-            assertEquals(1, uiStateEmissionCount)
+            // shell/screen slice emissions
+            var sliceEmissionCount = 0
+            val countJobs =
+                listOf(
+                        viewModel.shellState,
+                        viewModel.inboxState,
+                        viewModel.queueState,
+                        viewModel.readerState,
+                    )
+                    .map { slice ->
+                        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                            slice.collect { sliceEmissionCount++ }
+                        }
+                    }
+            assertEquals(4, sliceEmissionCount)
 
             playerBackend.setSimulatedPositionMs(5_200L)
             assertTrue(viewModel.playerController.advanceSingleTick(tickCount = 1))
             val afterTick = viewModel.playerState.first { it.positionMs == 5_200L }
             assertEquals(5_200L, afterTick.positionMs)
-            assertEquals(1, uiStateEmissionCount)
+            assertEquals(4, sliceEmissionCount)
 
             viewModel.playerController.setSleepTimerMinutes(15)
             viewModel.playerState.first { it.sleepTimerRemainingSec == 900 }
-            assertEquals(1, uiStateEmissionCount)
+            assertEquals(4, sliceEmissionCount)
 
             playerBackend.setSimulatedPositionMs(8_400L)
             assertTrue(viewModel.playerController.advanceSingleTick(tickCount = 2))
             val afterSecondTick = viewModel.playerState.first { it.positionMs == 8_400L }
             assertEquals(899, afterSecondTick.sleepTimerRemainingSec)
-            assertEquals(1, uiStateEmissionCount)
-            uiCountJob.cancel()
+            assertEquals(4, sliceEmissionCount)
+            countJobs.forEach { it.cancel() }
 
             // Seeking on a shared controller without DB mutation updates playerState.positionMs
-            // with zero root uiState emissions
+            // with zero screen slice emissions
             val seekBackend = FakeAudioPlayerBackend()
             val seekScope =
                 CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
@@ -1367,41 +1473,57 @@ class MainViewModelTest {
                     settingsRepository = settings,
                     sharedPlayerController = seekController,
                 )
-            val seekCollectJob = collectInBackground(seekVm.uiState)
+            val seekSliceJobs =
+                listOf(
+                    collectInBackground(seekVm.shellState),
+                    collectInBackground(seekVm.inboxState),
+                    collectInBackground(seekVm.searchState),
+                    collectInBackground(seekVm.readerState),
+                )
             try {
                 seekVm.dispatch(MainAction.UpdateSearchQuery("Systems"))
                 seekVm.awaitBackgroundUiWorkForTest()
-                val initialSeekState =
-                    seekVm.uiState.first { !it.isInitialLoading && it.searchQuery == "Systems" }
+                val initialSeekInbox = seekVm.inboxState.first { !it.isInitialLoading }
+                seekVm.searchState.first { it.searchQuery == "Systems" }
                 seekController.playEntry(
-                    entry = initialSeekState.allEntries.first { it.id == "ep-stage-1" },
+                    entry = initialSeekInbox.allEntries.first { it.id == "ep-stage-1" },
                     sourceUriOrPath = "https://example.com/stage-1.mp3",
                     speed = 1.0f,
                     skipSilenceEnabled = false,
                 )
                 seekController.cancelAutoTickerForTest()
                 seekVm.playerState.first { it.currentEntryId == "ep-stage-1" && !it.isBuffering }
-                val seekBefore = seekVm.uiState.first { it.activePlayerNotesContent != null }
+                seekVm.readerState.first { it.activePlayerNotesContent != null }
+                val seekBeforeInbox = seekVm.inboxState.value
+                val seekBeforeSearch = seekVm.searchState.value
                 var seekUiEmissions = 0
-                val seekCountJob =
-                    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                        seekVm.uiState.collect { seekUiEmissions++ }
-                    }
+                val seekCountJobs =
+                    listOf(
+                            seekVm.shellState,
+                            seekVm.inboxState,
+                            seekVm.searchState,
+                            seekVm.readerState,
+                        )
+                        .map { slice ->
+                            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                                slice.collect { seekUiEmissions++ }
+                            }
+                        }
                 seekVm.dispatch(MainAction.SeekPlayerToMs(42_000L))
                 val afterSeek = seekVm.playerState.first { it.positionMs == 42_000L }
                 assertEquals(42_000L, afterSeek.positionMs)
-                assertEquals(1, seekUiEmissions)
-                assertSame(seekBefore.visibleEntries, seekVm.uiState.value.visibleEntries)
-                assertSame(seekBefore.searchResults, seekVm.uiState.value.searchResults)
-                seekCountJob.cancel()
+                assertEquals(4, seekUiEmissions)
+                assertSame(seekBeforeInbox.visibleEntries, seekVm.inboxState.value.visibleEntries)
+                assertSame(seekBeforeSearch.searchResults, seekVm.searchState.value.searchResults)
+                seekCountJobs.forEach { it.cancel() }
             } finally {
                 seekController.releaseController()
-                seekCollectJob.cancel()
+                seekSliceJobs.forEach { it.cancel() }
                 seekVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
                 seekScope.coroutineContext[Job]?.cancelAndJoin()
             }
             viewModel.playerController.stopAndClear()
-            collectJob.cancel()
+            sliceJobs.forEach { it.cancel() }
         }
 
     @Test
@@ -1441,9 +1563,9 @@ class MainViewModelTest {
                     sharedPlaybackOrchestrator = sharedOrchestrator,
                 )
             assertSame(sharedOrchestrator, localVm.playbackOrchestrator)
-            val collectJob = collectInBackground(localVm.uiState)
+            val inboxJob = collectInBackground(localVm.inboxState)
             try {
-                localVm.uiState.first { it.allEntries.size == 2 }
+                localVm.inboxState.first { it.allEntries.size == 2 }
                 localVm.dispatch(MainAction.PlayAudioEntry("ep-sync-1", openFullscreen = false))
                 localVm.playerState.first { it.currentEntryId == "ep-sync-1" && !it.isBuffering }
                 localVm.playerController.cancelAutoTickerForTest()
@@ -1462,7 +1584,7 @@ class MainViewModelTest {
                 assertFalse(localBackend.lastSkipSilence)
             } finally {
                 localVm.playerController.releaseController()
-                collectJob.cancel()
+                inboxJob.cancel()
                 localVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             }
         }
@@ -1514,12 +1636,13 @@ class MainViewModelTest {
                     )
                 val firstVm = ViewModelProvider(store1, factory)[MainViewModel::class.java]
                 vm1 = firstVm
-                val collect1 = collectInBackground(firstVm.uiState)
-                firstVm.uiState.first { it.allEntries.size == 2 }
+                val inboxJob1 = collectInBackground(firstVm.inboxState)
+                val queueJob1 = collectInBackground(firstVm.queueState)
+                firstVm.inboxState.first { it.allEntries.size == 2 }
 
                 firstVm.dispatch(MainAction.AddToQueue("ep-shared-1"))
                 firstVm.dispatch(MainAction.AddToQueue("ep-shared-2"))
-                firstVm.uiState.first { it.queueEntries.size == 2 }
+                firstVm.queueState.first { it.queueEntries.size == 2 }
                 firstVm.dispatch(MainAction.PlayAudioEntry("ep-shared-1"))
                 firstVm.playerState.first {
                     it.currentEntryId == "ep-shared-1" &&
@@ -1529,12 +1652,13 @@ class MainViewModelTest {
                 }
                 assertEquals(
                     "ep-shared-2",
-                    firstVm.uiState.value.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
+                    firstVm.queueState.value.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
                 )
                 sharedController.cancelAutoTickerForTest()
 
                 // Finish Activity 1: cancels vm1.viewModelScope and invokes vm1.onCleared()
-                collect1.cancel()
+                inboxJob1.cancel()
+                queueJob1.cancel()
                 store1.clear()
                 firstVm.viewModelScope.coroutineContext[Job]?.join()
 
@@ -1553,20 +1677,22 @@ class MainViewModelTest {
                 assertEquals("ep-shared-1", secondVm.playerState.value.currentEntryId)
                 assertTrue(secondVm.playerState.value.isPlaying)
 
-                val collect2 = collectInBackground(secondVm.uiState)
-                val liveState =
-                    secondVm.uiState.first {
-                        !it.isInitialLoading &&
-                            it.resolveActivePlayerEntry("ep-shared-1")?.id == "ep-shared-1"
+                val shellJob2 = collectInBackground(secondVm.shellState)
+                val readerJob2 = collectInBackground(secondVm.readerState)
+                secondVm.shellState.first { !it.isInitialLoading }
+                val liveReader =
+                    secondVm.readerState.first {
+                        it.resolveActivePlayerEntry("ep-shared-1")?.id == "ep-shared-1"
                     }
                 assertTrue(secondVm.playerState.value.isPlaying)
                 assertEquals(18_000L, secondVm.playerState.value.positionMs)
                 assertEquals(
                     "ep-shared-2",
-                    liveState.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
+                    liveReader.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
                 )
 
-                collect2.cancel()
+                shellJob2.cancel()
+                readerJob2.cancel()
             } finally {
                 store1.clear()
                 store2.clear()
@@ -1711,9 +1837,12 @@ class MainViewModelTest {
                     playerBackend = playerBackend,
                 )
             try {
-                // Before even starting a collector, initialValue already has cached entries
-                assertFalse(warmViewModel.uiState.value.isInitialLoading)
-                assertTrue(warmViewModel.uiState.value.visibleEntries.isNotEmpty())
+                // Before even starting a collector, shellState and inboxState initial values
+                // already have cached prewarmed entries without a loading spinner.
+                assertFalse(warmViewModel.shellState.value.isInitialLoading)
+                assertTrue(warmViewModel.shellState.value.inboxUnreadCount > 0)
+                assertFalse(warmViewModel.inboxState.value.isInitialLoading)
+                assertTrue(warmViewModel.inboxState.value.visibleEntries.isNotEmpty())
             } finally {
                 warmViewModel.playerController.releaseController()
                 warmViewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
@@ -1742,34 +1871,39 @@ class MainViewModelTest {
                     testItem(id = "item-fast-star", title = "Optimistic Star Target")
                         .copy(contentText = deepText, contentHtml = "<p>$deepText</p>")
                 )
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.visibleEntries.any { e -> e.id == "item-fast-star" } }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val searchJob = collectInBackground(viewModel.searchState)
+            val readerJob = collectInBackground(viewModel.readerState)
+            viewModel.inboxState.first { it.visibleEntries.any { e -> e.id == "item-fast-star" } }
 
-            // ToggleStar flips favorite immediately in uiState
+            // ToggleStar flips favorite immediately in inboxState
             viewModel.dispatch(MainAction.ToggleStar("item-fast-star"))
-            val starredState =
-                viewModel.uiState.first {
-                    it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite ==
-                        true
-                }
-            assertEquals("Added to Starred", starredState.statusBanner)
+            viewModel.inboxState.first {
+                it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite == true
+            }
+            assertEquals(
+                "Added to Starred",
+                viewModel.shellState.first { it.statusBanner == "Added to Starred" }.statusBanner,
+            )
 
             viewModel.dispatch(MainAction.ToggleStar("item-fast-star"))
-            val unstarredState =
-                viewModel.uiState.first {
-                    it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite ==
-                        false
-                }
-            assertEquals("Removed from Starred", unstarredState.undoEvent?.message)
+            viewModel.inboxState.first {
+                it.visibleEntries.firstOrNull { e -> e.id == "item-fast-star" }?.isFavorite == false
+            }
+            assertEquals(
+                "Removed from Starred",
+                viewModel.shellState.first { it.undoEvent != null }.undoEvent?.message,
+            )
 
             // OpenSearch -> UpdateSearchQuery finds deep text beyond 2KB list preview ->
             // CloseSearch
             viewModel.dispatch(MainAction.OpenSearch)
-            assertTrue(viewModel.uiState.first { it.isSearchOpen }.isSearchOpen)
+            assertTrue(viewModel.searchState.first { it.isSearchOpen }.isSearchOpen)
 
             viewModel.dispatch(MainAction.UpdateSearchQuery("DeepOverlayKeyword42"))
             val searched =
-                viewModel.uiState.first { state ->
+                viewModel.searchState.first { state ->
                     state.searchResults.any { it.id == "item-fast-star" }
                 }
             assertEquals("item-fast-star", searched.searchResults.single().id)
@@ -1778,20 +1912,24 @@ class MainViewModelTest {
             viewModel.dispatch(MainAction.OpenReader("item-fast-star"))
             assertEquals(
                 "item-fast-star",
-                viewModel.uiState
+                viewModel.readerState
                     .first { it.selectedReaderEntryId == "item-fast-star" }
                     .selectedReaderEntryId,
             )
             viewModel.dispatch(MainAction.CloseReader)
-            val backInSearch = viewModel.uiState.first { it.selectedReaderEntryId == null }
+            viewModel.readerState.first { it.selectedReaderEntryId == null }
+            val backInSearch = viewModel.searchState.first { it.isSearchOpen }
             assertTrue(backInSearch.isSearchOpen)
             assertEquals("DeepOverlayKeyword42", backInSearch.searchQuery)
 
             viewModel.dispatch(MainAction.CloseSearch)
-            val closedSearch = viewModel.uiState.first { !it.isSearchOpen }
+            val closedSearch = viewModel.searchState.first { !it.isSearchOpen }
             assertEquals("", closedSearch.searchQuery)
 
-            collectJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
+            searchJob.cancel()
+            readerJob.cancel()
         }
 
     @Test
@@ -1850,13 +1988,14 @@ class MainViewModelTest {
                         position = (idx + 1).toDouble(),
                     )
                 }
-            val collectJob = collectInBackground(viewModel.uiState)
+            val homeJob = collectInBackground(viewModel.homeState)
+            val modalJob = collectInBackground(viewModel.modalState)
             try {
-                assertTrue(viewModel.uiState.value.activeCollectionDraws.isEmpty())
+                assertTrue(viewModel.homeState.value.activeCollectionDraws.isEmpty())
 
                 viewModel.dispatch(MainAction.SetCollectionGeneratorEnabled(listId, true))
                 val drawn1 =
-                    viewModel.uiState.first {
+                    viewModel.homeState.first {
                         it.catalog.generatorFor(listId)?.currentDraw != null
                     }
                 val firstDraw = drawn1.catalog.generatorFor(listId)!!.currentDraw!!
@@ -1868,13 +2007,13 @@ class MainViewModelTest {
                 viewModel.dispatch(MainAction.SetCollectionGeneratorEnabled(listId, true))
                 assertEquals(
                     firstAlbumId,
-                    viewModel.uiState.value.catalog.generatorFor(listId)?.currentDraw?.entryId,
+                    viewModel.homeState.value.catalog.generatorFor(listId)?.currentDraw?.entryId,
                 )
 
                 // Finishing #1 item logs consumed and draws #2
                 viewModel.dispatch(MainAction.ConfirmFinishDraw(listId, "Loved the opener"))
                 val afterFirst =
-                    viewModel.uiState.first {
+                    viewModel.homeState.first {
                         val current = it.catalog.generatorFor(listId)?.currentDraw
                         current != null && current.entryId != firstAlbumId
                     }
@@ -1886,7 +2025,7 @@ class MainViewModelTest {
 
                 // Finishing #2 item opens FocusedRankSession comparing #1 and #2, then settles!
                 viewModel.dispatch(MainAction.ConfirmFinishDraw(listId, "Even better"))
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     it.rankSession != null && it.rankSession.cluster.size == 2
                 }
                 viewModel.dispatch(
@@ -1894,7 +2033,7 @@ class MainViewModelTest {
                         listOf(listOf(secondAlbumId), listOf(firstAlbumId))
                     )
                 )
-                val settled = viewModel.uiState.first { it.rankSession?.settlement != null }
+                val settled = viewModel.modalState.first { it.rankSession?.settlement != null }
                 assertEquals(1, settled.rankSession?.settlement?.rank)
                 assertEquals(2, settled.rankSession?.settlement?.totalCount)
 
@@ -1902,21 +2041,22 @@ class MainViewModelTest {
                 viewModel.dispatch(MainAction.CloseRankSession)
                 viewModel.dispatch(MainAction.ConfirmAbandonDraw(listId, "Not for me"))
                 val finishedPool =
-                    viewModel.uiState.first {
+                    viewModel.homeState.first {
                         it.catalog.generatorFor(listId)?.abandonedCount == 1
                     }
                 val finalGen = finishedPool.catalog.generatorFor(listId)!!
                 assertNull(finalGen.currentDraw)
                 assertEquals(2, finalGen.consumedCount)
             } finally {
-                collectJob.cancel()
+                homeJob.cancel()
+                modalJob.cancel()
             }
         }
 
     @Test
     fun `want queue priority scope completion rank handoff custom list add and tie grouping work without races`() =
         runTest {
-            val collectJob = collectInBackground(viewModel.uiState)
+            val modalJob = collectInBackground(viewModel.modalState)
             try {
                 // Seed one consumed movie so completing a Want movie has >= 2 items to rank
                 viewModel.dispatch(
@@ -1956,12 +2096,12 @@ class MainViewModelTest {
                         rankAfterLog = false,
                     )
                 )
-                viewModel.uiState.first { state ->
+                viewModel.modalState.first { state ->
                     state.catalog.wantQueues.any { it.entryCount == 2 }
                 }
                 viewModel.dispatch(MainAction.StartRankingSession("want:movie"))
                 val wantRankState =
-                    viewModel.uiState.first {
+                    viewModel.modalState.first {
                         it.rankSession != null && it.rankSession.cluster.size == 2
                     }
                 // Priority ranking MUST be scoped to the Want collection (not global null)
@@ -1986,7 +2126,7 @@ class MainViewModelTest {
                     MainAction.CompleteWantEntry(entryId = stalkerId, rankImmediately = true)
                 )
                 val qualityRankState =
-                    viewModel.uiState.first {
+                    viewModel.modalState.first {
                         it.rankSession != null && it.rankSession.focusEntryId == stalkerId
                     }
                 assertNull(qualityRankState.rankSession?.scopeCollectionId)
@@ -1996,7 +2136,7 @@ class MainViewModelTest {
                 // Create custom manual list and log+add directly into it
                 viewModel.dispatch(MainAction.CreateCustomCatalogList("Tarkovsky Essentials"))
                 val withCustomList =
-                    viewModel.uiState.first { state ->
+                    viewModel.modalState.first { state ->
                         state.catalog.lists.any { it.title == "Tarkovsky Essentials" }
                     }
                 val customListId =
@@ -2017,7 +2157,7 @@ class MainViewModelTest {
                     )
                 )
                 val populatedCustom =
-                    viewModel.uiState.first { state ->
+                    viewModel.modalState.first { state ->
                         state.catalog.lists
                             .firstOrNull { it.collectionId == customListId }
                             ?.entryCount == 1
@@ -2033,7 +2173,7 @@ class MainViewModelTest {
                     repository.catalog.loadCollectionEntries(customListId).single().entry.title,
                 )
             } finally {
-                collectJob.cancel()
+                modalJob.cancel()
             }
         }
 
@@ -2091,7 +2231,8 @@ class MainViewModelTest {
                     settingsRepository = settings,
                     playerBackend = FakeAudioPlayerBackend(),
                 )
-            val collectJob = collectInBackground(localVm.uiState)
+            val inboxJob = collectInBackground(localVm.inboxState)
+            val readerJob = collectInBackground(localVm.readerState)
             try {
                 val podcastFeed = testFeed("f-skip-pod", "Skip Cast").copy(feedType = "podcast")
                 val slowEp =
@@ -2112,7 +2253,7 @@ class MainViewModelTest {
                         )
                 database.dao().upsertFeeds(listOf(podcastFeed))
                 database.dao().upsertItems(listOf(slowEp, fastEp))
-                localVm.uiState.first { it.allEntries.size == 2 }
+                localVm.inboxState.first { it.allEntries.size == 2 }
 
                 localVm.dispatch(MainAction.PlayAudioEntry("ep-slow"))
                 slowStarted.await()
@@ -2121,7 +2262,7 @@ class MainViewModelTest {
                 localVm.dispatch(MainAction.PlayAudioEntry("ep-fast"))
                 localVm.playerState.first { it.currentEntryId == "ep-fast" && !it.isBuffering }
                 val hydratedFast =
-                    localVm.uiState.first {
+                    localVm.readerState.first {
                         it.activePlayerNotesContent?.itemId == "ep-fast" &&
                             it.activePlayerNotesContent.contentHtml == "<p>Fast notes</p>"
                     }
@@ -2134,7 +2275,8 @@ class MainViewModelTest {
             } finally {
                 slowGate.complete(Unit)
                 localVm.playerController.releaseController()
-                collectJob.cancel()
+                inboxJob.cancel()
+                readerJob.cancel()
                 localVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             }
         }
@@ -2276,15 +2418,23 @@ class MainViewModelTest {
                     playerBackend = playerBackend,
                 )
             try {
-                val collectJob = collectInBackground(slowVm.uiState)
-                assertEquals(AppTab.HOME, slowVm.uiState.value.activeTab)
+                val shellJob = collectInBackground(slowVm.shellState)
+                val modalJob = collectInBackground(slowVm.modalState)
+                val inboxJob = collectInBackground(slowVm.inboxState)
+                val queueJob = collectInBackground(slowVm.queueState)
+                assertEquals(AppTab.HOME, slowVm.shellState.value.activeTab)
 
                 slowVm.dispatch(
                     MainAction.OpenAddSheet(
                         prefilledUrl = "https://papers.example.com/consensus.pdf"
                     )
                 )
-                assertTrue(slowVm.uiState.first { it.isAddSheetOpen }.isAddSheetOpen)
+                assertNotNull(
+                    slowVm.modalState
+                        .first { it.activeModal.addUrlOrFeed != null }
+                        .activeModal
+                        .addUrlOrFeed
+                )
 
                 slowVm.dispatch(
                     MainAction.SaveUrlOrFeed(
@@ -2296,25 +2446,28 @@ class MainViewModelTest {
                 )
 
                 // Add sheet closes and item is persisted locally BEFORE networkGate completes!
-                val immediateState =
-                    slowVm.uiState.first {
-                        !it.isAddSheetOpen &&
-                            it.allEntries.any { e ->
-                                e.url == "https://papers.example.com/consensus.pdf"
-                            } &&
-                            it.catalog.wantQueues.any { q ->
-                                q.slug == "want:read" && q.entryCount == 1
-                            }
+                val closedModal = slowVm.modalState.first { it.activeModal.addUrlOrFeed == null }
+                val immediateInbox =
+                    slowVm.inboxState.first {
+                        it.allEntries.any { e ->
+                            e.url == "https://papers.example.com/consensus.pdf"
+                        }
                     }
-                assertFalse(immediateState.isAddSheetOpen)
+                val immediateQueue =
+                    slowVm.queueState.first {
+                        it.catalog.wantQueues.any { q ->
+                            q.slug == "want:read" && q.entryCount == 1
+                        }
+                    }
+                assertNull(closedModal.activeModal.addUrlOrFeed)
                 val savedPdf =
-                    immediateState.allEntries.first {
+                    immediateInbox.allEntries.first {
                         it.url == "https://papers.example.com/consensus.pdf"
                     }
                 assertFalse(savedPdf.inFeedInbox)
-                assertTrue(immediateState.visibleEntries.none { it.id == savedPdf.id })
+                assertTrue(immediateInbox.visibleEntries.none { it.id == savedPdf.id })
                 assertTrue(
-                    immediateState.catalog.wantQueues.any {
+                    immediateQueue.catalog.wantQueues.any {
                         it.slug == "want:read" && it.entryCount == 1
                     }
                 )
@@ -2322,7 +2475,12 @@ class MainViewModelTest {
                 // Subscribe Feed mode also dismisses sheet immediately while RSS autodiscovery is
                 // gated
                 slowVm.dispatch(MainAction.OpenAddSheet(prefilledUrl = "https://blog.example.com"))
-                assertTrue(slowVm.uiState.first { it.isAddSheetOpen }.isAddSheetOpen)
+                assertNotNull(
+                    slowVm.modalState
+                        .first { it.activeModal.addUrlOrFeed != null }
+                        .activeModal
+                        .addUrlOrFeed
+                )
                 slowVm.dispatch(
                     MainAction.SaveUrlOrFeed(
                         url = "https://blog.example.com",
@@ -2333,17 +2491,21 @@ class MainViewModelTest {
                 )
                 // While discovery is running in the background, isSyncing is true and sheet is
                 // closed!
-                val whileDiscovering = slowVm.uiState.first { !it.isAddSheetOpen }
-                assertFalse(whileDiscovering.isAddSheetOpen)
+                val whileDiscovering =
+                    slowVm.modalState.first { it.activeModal.addUrlOrFeed == null }
+                assertNull(whileDiscovering.activeModal.addUrlOrFeed)
 
                 networkGate.complete(Unit)
                 val subscribedState =
-                    slowVm.uiState.first { state ->
+                    slowVm.inboxState.first { state ->
                         state.visibleEntries.any { it.url == "https://blog.example.com/p1" }
                     }
                 assertTrue(subscribedState.visibleEntries.all { it.inFeedInbox })
                 assertTrue(subscribedState.visibleEntries.none { it.id == savedPdf.id })
-                collectJob.cancel()
+                shellJob.cancel()
+                modalJob.cancel()
+                inboxJob.cancel()
+                queueJob.cancel()
             } finally {
                 slowVm.playerController.releaseController()
                 slowVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
@@ -2398,8 +2560,8 @@ class MainViewModelTest {
                     playerBackend = playerBackend,
                 )
             try {
-                val collectJob = collectInBackground(problemVm.uiState)
-                problemVm.uiState.first { !it.isInitialLoading }
+                val shellJob = collectInBackground(problemVm.shellState)
+                problemVm.shellState.first { !it.isInitialLoading }
 
                 problemVm.dispatch(
                     MainAction.PairWithServer(
@@ -2408,13 +2570,13 @@ class MainViewModelTest {
                     )
                 )
                 val rateLimitedBanner =
-                    problemVm.uiState
+                    problemVm.shellState
                         .first { it.statusBanner?.contains("Try again in 42s") == true }
                         .statusBanner
                 assertTrue(rateLimitedBanner?.startsWith("Pairing failed") == true)
 
                 problemVm.dispatch(MainAction.DismissMessages)
-                problemVm.uiState.first { it.statusBanner == null }
+                problemVm.shellState.first { it.statusBanner == null }
 
                 problemVm.dispatch(
                     MainAction.PairWithServer(
@@ -2423,7 +2585,7 @@ class MainViewModelTest {
                     )
                 )
                 val invalidCodeBanner =
-                    problemVm.uiState
+                    problemVm.shellState
                         .first {
                             it.statusBanner?.contains("invalid or expired", ignoreCase = true) ==
                                 true
@@ -2432,13 +2594,13 @@ class MainViewModelTest {
                 assertTrue(invalidCodeBanner?.startsWith("Pairing failed") == true)
 
                 problemVm.dispatch(MainAction.DismissMessages)
-                problemVm.uiState.first { it.statusBanner == null }
+                problemVm.shellState.first { it.statusBanner == null }
                 settings.update {
                     it.copy(serverUrl = "https://100.64.0.12:8080", bearerToken = "revoked-tok")
                 }
                 problemVm.dispatch(MainAction.SyncNow)
                 val tokenRevokedBanner =
-                    problemVm.uiState
+                    problemVm.shellState
                         .first {
                             !it.isSyncing &&
                                 it.statusBanner?.contains("re-pair", ignoreCase = true) == true
@@ -2446,7 +2608,7 @@ class MainViewModelTest {
                         .statusBanner
                 assertTrue(tokenRevokedBanner?.contains("Settings") == true)
 
-                collectJob.cancel()
+                shellJob.cancel()
             } finally {
                 problemVm.playerController.releaseController()
                 problemVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()

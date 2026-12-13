@@ -19,7 +19,8 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.BoardsUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import java.time.Instant
 import java.time.ZoneId
@@ -301,22 +302,45 @@ private fun resolveLinkedFeedTitle(linkedEntry: InboxEntry?, fallback: BoardItem
         ?: fallback.linkedFeedTitle
 
 internal fun resolveLiveBoardReaderItem(
-    state: MainUiState,
+    boardItemsByBoardId: Map<String, List<BoardItemView>>,
+    paginationByBoardId: Map<String, BoardPaginationState>,
     boardId: String,
     externalId: String,
+    boardReaderState: BoardReaderUiState? = null,
 ): BoardItemView? {
-    val fromSnapshot =
-        state.boardItemsByBoardId[boardId]?.firstOrNull { it.externalId == externalId }
+    val fromSnapshot = boardItemsByBoardId[boardId]?.firstOrNull { it.externalId == externalId }
     if (fromSnapshot != null) return fromSnapshot
     val fromEphemeral =
-        state.boardPaginationByBoardId[boardId]?.ephemeralItems?.firstOrNull {
-            it.externalId == externalId
-        }
+        paginationByBoardId[boardId]?.ephemeralItems?.firstOrNull { it.externalId == externalId }
     if (fromEphemeral != null) return fromEphemeral
-    val reader =
-        state.boardReaderState?.takeIf { it.boardId == boardId && it.externalId == externalId }
+    val reader = boardReaderState?.takeIf { it.boardId == boardId && it.externalId == externalId }
     return reader?.content?.item ?: reader?.initialItem
 }
+
+internal fun resolveLiveBoardReaderItem(
+    state: BoardsUiState,
+    boardId: String,
+    externalId: String,
+): BoardItemView? =
+    resolveLiveBoardReaderItem(
+        boardItemsByBoardId = state.boardItemsByBoardId,
+        paginationByBoardId = state.paginationByBoardId,
+        boardId = boardId,
+        externalId = externalId,
+        boardReaderState = state.readerState,
+    )
+
+internal fun resolveLiveBoardReaderItem(
+    state: ModalUiState,
+    boardId: String,
+    externalId: String,
+): BoardItemView? =
+    resolveLiveBoardReaderItem(
+        boardItemsByBoardId = state.boardItemsByBoardId,
+        paginationByBoardId = state.boardPaginationByBoardId,
+        boardId = boardId,
+        externalId = externalId,
+    )
 
 internal fun resolveBoardStoryKindBadge(item: BoardItemView): String? =
     when {

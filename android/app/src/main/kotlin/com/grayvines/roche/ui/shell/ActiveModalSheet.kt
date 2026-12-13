@@ -7,7 +7,7 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 
 /**
  * Typed representation of the single active modal bottom sheet overlay, replacing 23 flat boolean
- * and nullable ID flags previously spread across `TransientUiState` and `MainUiState`.
+ * and nullable ID flags previously spread across `TransientUiState`.
  *
  * [CatalogDetail] natively preserves its underlying navigation stack when the user opens
  * [EditEntrySheet] from within a detail sheet (`editingEntryId != null`).
@@ -118,6 +118,12 @@ internal val ActiveModalSheet?.isCastPickerOpen: Boolean
 
 internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
     get() = this is ActiveModalSheet.SmartTubeRemote
+
+internal val ActiveModalSheet?.isCatalogOverlayModal: Boolean
+    get() =
+        this is ActiveModalSheet.CatalogDetail ||
+            this is ActiveModalSheet.CatalogEntryContext ||
+            this is ActiveModalSheet.EditCatalogEntry
 
 internal fun ActiveModalSheet?.openCatalogDetail(entryId: String): ActiveModalSheet? {
     val nextStack = pushCatalogDetailEntry(catalogDetailStack, entryId)

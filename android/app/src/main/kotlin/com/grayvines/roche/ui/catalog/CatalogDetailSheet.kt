@@ -75,7 +75,7 @@ import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.diary.DiaryEditLogDialogHost
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -87,7 +87,7 @@ import java.util.Locale
 @Composable
 internal fun CatalogDetailBottomSheet(
     entryId: String,
-    state: MainUiState,
+    state: ModalUiState,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -131,19 +131,19 @@ internal fun CatalogDetailBottomSheet(
 }
 
 @Composable
-private fun rememberCatalogDetailModel(entryId: String, state: MainUiState): CatalogDetailModel? =
+private fun rememberCatalogDetailModel(entryId: String, state: ModalUiState): CatalogDetailModel? =
     remember(
         entryId,
         state.catalog,
         state.catalogDetail,
         state.catalogDetailParsedMetadata,
         state.catalogDetailLogs,
-        state.diary.entries,
+        state.diaryEntries,
         state.activeCollection.entries,
         state.activeWantQueue.entries,
         state.starredCollection.entries,
-        state.workspaceSearch.matchedCatalogEntries,
-        state.catalogBrowseSearch.matches,
+        state.searchCatalogMatches,
+        state.browseCatalogMatches,
     ) {
         buildCatalogDetailModel(entryId, state)
     }
@@ -152,7 +152,7 @@ private fun rememberCatalogDetailModel(entryId: String, state: MainUiState): Cat
 private fun rememberPreviousDetailTitle(
     entryId: String,
     previousEntryId: String?,
-    state: MainUiState,
+    state: ModalUiState,
 ): String? =
     remember(
         previousEntryId,
@@ -160,8 +160,8 @@ private fun rememberPreviousDetailTitle(
         state.activeCollection.entries,
         state.activeWantQueue.entries,
         state.starredCollection.entries,
-        state.workspaceSearch.matchedCatalogEntries,
-        state.catalogBrowseSearch.matches,
+        state.searchCatalogMatches,
+        state.browseCatalogMatches,
     ) {
         previousEntryId?.let { prevId ->
             state.catalogDetail?.takeIf { it.entry.id == entryId }?.previousEntryTitle
@@ -173,7 +173,7 @@ private fun rememberPreviousDetailTitle(
 @Composable
 private fun CatalogDetailModalBody(
     model: CatalogDetailModel,
-    state: MainUiState,
+    state: ModalUiState,
     previousTitle: String?,
     isEnriching: Boolean,
     scrollState: androidx.compose.foundation.ScrollState,

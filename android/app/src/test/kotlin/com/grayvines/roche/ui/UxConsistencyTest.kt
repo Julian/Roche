@@ -28,8 +28,8 @@ import com.grayvines.roche.ui.feeds.resolveFeedsEmptyMessage
 import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.inbox.resolveInboxRowLayout
 import com.grayvines.roche.ui.queue.shouldShowWantQueueRankNumber
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.reduceUiAction
@@ -282,7 +282,7 @@ class UxConsistencyTest {
         assertEquals(InboxFormatFilter.VIDEOS, restored.activeFormatFilter)
 
         val singleShapeWithExplicitFormat =
-            MainUiState(
+            InboxUiState(
                 activeFormatFilter = InboxFormatFilter.VIDEOS,
                 allEntries =
                     listOf(

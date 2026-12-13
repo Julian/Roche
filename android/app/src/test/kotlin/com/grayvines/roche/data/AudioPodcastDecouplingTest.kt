@@ -37,8 +37,8 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.playback.hasNextQueuedAudio
 import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
 import java.time.Instant
@@ -632,7 +632,7 @@ class AudioPodcastDecouplingTest {
 
         // Mixed feed with plain + narrated articles keeps format strip visible
         val mixedRssFeed =
-            MainUiState(
+            InboxUiState(
                 selectedFeedId = "f-1",
                 activeFilter = InboxFilter.ALL,
                 allEntries = listOf(plainArticle, narratedArticle),
@@ -775,12 +775,14 @@ class AudioPodcastDecouplingTest {
                     )
                     val vm = MainViewModel(repository = repo, settingsRepository = env.settings)
                     try {
-                        val collectJob = collectInBackground(vm.uiState)
-                        vm.uiState.first { it.allEntries.any { e -> e.id == "i-narrated-2" } }
+                        val inboxJob = collectInBackground(vm.inboxState)
+                        val readerJob = collectInBackground(vm.readerState)
+                        val shellJob = collectInBackground(vm.shellState)
+                        vm.inboxState.first { it.allEntries.any { e -> e.id == "i-narrated-2" } }
 
                         vm.dispatch(MainAction.OpenReader("i-narrated-2"))
-                        val opened = vm.uiState.first { it.selectedReaderEntryId == "i-narrated-2" }
-                        assertFalse(opened.isPlayerFullscreenOpen)
+                        vm.readerState.first { it.selectedReaderEntryId == "i-narrated-2" }
+                        assertFalse(vm.shellState.value.isPlayerFullscreenOpen)
 
                         vm.dispatch(
                             MainAction.PlayAudioEntry("i-narrated-2", openFullscreen = false)
@@ -797,7 +799,9 @@ class AudioPodcastDecouplingTest {
                             dao.getItemById("i-narrated-2")!!.readProgress,
                             1e-6,
                         )
-                        collectJob.cancel()
+                        inboxJob.cancel()
+                        readerJob.cancel()
+                        shellJob.cancel()
                     } finally {
                         vm.playerController.releaseController()
                         runBlocking { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }

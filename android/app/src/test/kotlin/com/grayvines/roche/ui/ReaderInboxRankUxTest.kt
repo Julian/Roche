@@ -18,8 +18,9 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.catalog.creatorFieldLabelForKind
 import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.reader.shouldRestoreReaderScroll
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.resolveAddFabAction
 import com.grayvines.roche.ui.shell.resolveNextScopeOrigin
@@ -113,7 +114,7 @@ class ReaderInboxRankUxTest {
     @Test
     fun `resolveInboxFormatFilters hides format row on single-type feeds`() {
         val podOnlyState =
-            MainUiState(
+            InboxUiState(
                 selectedFeedId = "pod-1",
                 activeFilter = InboxFilter.ALL,
                 allEntries =
@@ -182,20 +183,22 @@ class ReaderInboxRankUxTest {
                 role = CollectionRole.WANT,
             )
         val state =
-            MainUiState(
-                activeTab = AppTab.QUEUE,
+            QueueUiState(
                 selectedWantCollectionId = null,
                 catalog = CatalogSnapshot(wantQueues = listOf(wantToRead, wantMovies)),
             )
 
-        val action = resolveAddFabAction(state)
+        val action = resolveAddFabAction(AppTab.QUEUE, queueState = state)
         assertTrue(action is MainAction.OpenQuickLogSheet)
         val quickLog = action as MainAction.OpenQuickLogSheet
         assertTrue(quickLog.defaultToWant)
         assertEquals(EntryKind.MOVIE, quickLog.prefillKind)
 
         val explicitWantRead = state.copy(selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID)
-        assertTrue(resolveAddFabAction(explicitWantRead) is MainAction.OpenAddSheet)
+        assertTrue(
+            resolveAddFabAction(AppTab.QUEUE, queueState = explicitWantRead)
+                is MainAction.OpenAddSheet
+        )
     }
 
     @Test

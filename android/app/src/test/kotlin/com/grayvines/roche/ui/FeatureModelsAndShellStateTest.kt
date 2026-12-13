@@ -27,14 +27,15 @@ import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
 import com.grayvines.roche.ui.inbox.resolveInboxRowLayout
 import com.grayvines.roche.ui.inbox.resolveVisible
 import com.grayvines.roche.ui.settings.resolveSyncHealthPresentation
+import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SettingsNavKey
+import com.grayvines.roche.ui.shell.SettingsUiState
+import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
-import com.grayvines.roche.ui.shell.activeSettingsSubpage
 import com.grayvines.roche.ui.shell.entriesForScope
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.reduceUiAction
@@ -147,11 +148,12 @@ class FeatureModelsAndShellStateTest {
         val now = Instant.parse("2026-11-22T12:30:00Z")
         val cfg = Settings(serverUrl = "https://roche.example.ts.net", bearerToken = "tok-1")
 
-        val unconfigured = resolveSyncHealthPresentation(MainUiState(), false, DarkRocheColors, now)
+        val unconfigured =
+            resolveSyncHealthPresentation(SettingsUiState(), false, DarkRocheColors, now)
         assertEquals("Server Not Yet Paired", unconfigured.statusTitle)
 
         val authErr =
-            MainUiState(
+            SettingsUiState(
                 settings = cfg,
                 hasBearerToken = true,
                 syncStatus = SyncStatusState(lastError = "401 Unauthorized", isAuthError = true),
@@ -161,7 +163,7 @@ class FeatureModelsAndShellStateTest {
         assertEquals(DarkRocheColors.accentIndianRed, authRes.dotColor)
 
         val offlineState =
-            MainUiState(
+            SettingsUiState(
                 settings = cfg,
                 hasBearerToken = true,
                 localNetworkTier = NetworkTier.OFFLINE,
@@ -172,7 +174,7 @@ class FeatureModelsAndShellStateTest {
         )
 
         val issueState =
-            MainUiState(
+            SettingsUiState(
                 settings = cfg,
                 hasBearerToken = true,
                 syncStatus = SyncStatusState(lastError = "Connection timed out"),
@@ -182,7 +184,7 @@ class FeatureModelsAndShellStateTest {
         assertEquals(DarkRocheColors.accentEcru, issueRes.dotColor)
 
         val syncedState =
-            MainUiState(
+            SettingsUiState(
                 settings = cfg,
                 hasBearerToken = true,
                 syncStatus = SyncStatusState(lastSyncedAtIso = "2026-11-22T12:18:00Z"),
@@ -198,24 +200,23 @@ class FeatureModelsAndShellStateTest {
         env.repository.audioQueue.enqueue("q-1")
         env.repository.audioQueue.enqueue("q-2")
         env.repository.audioQueue.enqueue("q-3")
-        val collectJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { it.queueEntries.size == 3 }
+        val queueJob = collectInBackground(viewModel.queueState)
+        val shellJob = collectInBackground(viewModel.shellState)
+        viewModel.queueState.first { it.queueEntries.size == 3 }
 
         viewModel.dispatch(MainAction.RemoveFromQueue("q-2"))
+        viewModel.queueState.first { it.queueEntries.map(InboxEntry::id) == listOf("q-1", "q-3") }
         val afterRemove =
-            viewModel.uiState.first {
-                it.queueEntries.map(InboxEntry::id) == listOf("q-1", "q-3") &&
-                    it.undoEvent?.kind is UndoActionKind.RestoreQueueItem
-            }
+            viewModel.shellState.first { it.undoEvent?.kind is UndoActionKind.RestoreQueueItem }
         assertEquals("q-2", afterRemove.undoEvent?.itemId)
 
         viewModel.dispatch(MainAction.UndoLastArchive)
-        val restored =
-            viewModel.uiState.first {
-                it.queueEntries.map(InboxEntry::id) == listOf("q-1", "q-2", "q-3")
-            }
-        assertNull(restored.undoEvent)
-        collectJob.cancel()
+        viewModel.queueState.first {
+            it.queueEntries.map(InboxEntry::id) == listOf("q-1", "q-2", "q-3")
+        }
+        assertNull(viewModel.shellState.first { it.undoEvent == null }.undoEvent)
+        queueJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
@@ -230,48 +231,53 @@ class FeatureModelsAndShellStateTest {
                 )
             )
         env.repository.catalog.addCollectionEntry(STARRED_COLLECTION_ID, albumId)
-        val collectJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { albumId in it.catalog.starredEntryIds }
+        val starredJob = collectInBackground(viewModel.starredState)
+        val shellJob = collectInBackground(viewModel.shellState)
+        viewModel.starredState.first { albumId in it.catalog.starredEntryIds }
 
         viewModel.dispatch(MainAction.RemoveWantEntry(STARRED_COLLECTION_ID, albumId))
+        viewModel.starredState.first { albumId !in it.catalog.starredEntryIds }
         val afterRemove =
-            viewModel.uiState.first {
-                albumId !in it.catalog.starredEntryIds &&
-                    it.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
+            viewModel.shellState.first {
+                it.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
             }
         assertTrue(afterRemove.undoEvent?.message?.contains("Starred") == true)
 
-        val isRestored: (MainUiState) -> Boolean = { st -> albumId in st.catalog.starredEntryIds }
-        val postUndoStates = CopyOnWriteArrayList<MainUiState>()
-        val restoredDeferred = CompletableDeferred<MainUiState>()
+        val isRestored: (StarredUiState) -> Boolean = { st ->
+            albumId in st.catalog.starredEntryIds
+        }
+        val postUndoStates = CopyOnWriteArrayList<Pair<StarredUiState, Boolean>>()
+        val restoredDeferred = CompletableDeferred<StarredUiState>()
         val undoTraceJob =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.uiState.collect { st ->
-                    postUndoStates.add(st)
+                viewModel.starredState.collect { st ->
+                    postUndoStates.add(st to (viewModel.shellState.value.undoEvent == null))
                     if (isRestored(st)) {
                         restoredDeferred.complete(st)
                     }
                 }
             }
         viewModel.dispatch(MainAction.UndoLastArchive)
-        val restored = restoredDeferred.await()
+        restoredDeferred.await()
         undoTraceJob.cancel()
-        assertNull(restored.undoEvent)
-        assertTrue(postUndoStates.any(isRestored))
-        assertTrue(postUndoStates.all { st -> !isRestored(st) || st.undoEvent == null })
-        collectJob.cancel()
+        assertNull(viewModel.shellState.value.undoEvent)
+        assertTrue(postUndoStates.any { (st, _) -> isRestored(st) })
+        assertTrue(postUndoStates.all { (st, undoCleared) -> !isRestored(st) || undoCleared })
+        starredJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
     fun `LaunchCollectionDraw and PlayMusicTrack route unified MusicLaunchEffect flow`() = runTest {
         seedFeedItems("f-d", listOf("art-draw-1"))
         val effects = mutableListOf<MusicLaunchEffect>()
-        val uiJob = collectInBackground(viewModel.uiState)
+        val homeJob = collectInBackground(viewModel.homeState)
+        val readerJob = collectInBackground(viewModel.readerState)
         val effectJob =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 viewModel.musicLaunchEffects.collect { effects.add(it) }
             }
-        viewModel.uiState.first { "art-draw-1" in it.readableEntryIds }
+        viewModel.homeState.first { "art-draw-1" in it.readableEntryIds }
 
         val albumDraw =
             CollectionDrawSnapshot(
@@ -317,18 +323,19 @@ class FeatureModelsAndShellStateTest {
                 title = "Readable Essay",
             )
         viewModel.dispatch(MainAction.LaunchCollectionDraw(readableArticleDraw))
-        val readerOpened = viewModel.uiState.first { it.selectedReaderEntryId == "art-draw-1" }
+        val readerOpened = viewModel.readerState.first { it.selectedReaderEntryId == "art-draw-1" }
         assertEquals("art-draw-1", readerOpened.selectedReaderEntryId)
 
         effectJob.cancel()
-        uiJob.cancel()
+        homeJob.cancel()
+        readerJob.cancel()
     }
 
     @Test
     fun `EnrichAndLaunchMusicDraw uses fallback resolve key and clears resolving spinner`() =
         runTest {
             val effects = mutableListOf<MusicLaunchEffect>()
-            val uiJob = collectInBackground(viewModel.uiState)
+            val homeJob = collectInBackground(viewModel.homeState)
             val effectJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     viewModel.musicLaunchEffects.collect { effects.add(it) }
@@ -348,10 +355,10 @@ class FeatureModelsAndShellStateTest {
                 effects,
             )
             assertNull(
-                viewModel.uiState.first { it.resolvingMusicEntryId == null }.resolvingMusicEntryId
+                viewModel.homeState.first { it.resolvingMusicEntryId == null }.resolvingMusicEntryId
             )
             effectJob.cancel()
-            uiJob.cancel()
+            homeJob.cancel()
         }
 
     @Test
@@ -402,8 +409,8 @@ class FeatureModelsAndShellStateTest {
 
     @Test
     fun `ResetSettingsToHub and catalog detail stack transitions update state cleanly`() = runTest {
-        val uiJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first { !it.isInitialLoading }
+        val shellJob = collectInBackground(viewModel.shellState)
+        viewModel.shellState.first { !it.isInitialLoading }
         viewModel.dispatch(MainAction.SelectTab(AppTab.SETTINGS))
         viewModel.dispatch(MainAction.OpenSettingsSubpage(SettingsNavKey.Server))
         assertEquals(
@@ -419,9 +426,8 @@ class FeatureModelsAndShellStateTest {
             listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
             viewModel.navBackStack.value,
         )
-        assertEquals(
-            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.SETTINGS)),
-            viewModel.uiState.first { it.navBackStack.activeSettingsSubpage == null }.navBackStack,
+        assertNull(
+            viewModel.shellState.first { it.activeSettingsSubpage == null }.activeSettingsSubpage
         )
 
         val stacked =
@@ -436,37 +442,34 @@ class FeatureModelsAndShellStateTest {
         val closed = reduceUiAction(popped, MainAction.CloseCatalogDetailSheet)
         assertTrue(closed.catalogDetailStack.isEmpty())
         assertNull(closed.catalogDetailEntryId)
-        uiJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
     fun `isUnpinnedDestination identifies tabs not in bottom nav while excluding Home`() {
-        val state =
-            MainUiState(
-                settings =
-                    Settings(
-                        bottomNavTabs =
-                            listOf(
-                                AppTab.HOME,
-                                AppTab.INBOX,
-                                AppTab.LISTS,
-                                AppTab.DIARY,
-                                AppTab.SETTINGS,
-                            )
+        val settings =
+            Settings(
+                bottomNavTabs =
+                    listOf(
+                        AppTab.HOME,
+                        AppTab.INBOX,
+                        AppTab.LISTS,
+                        AppTab.DIARY,
+                        AppTab.SETTINGS,
                     )
             )
-        assertFalse(state.isUnpinnedDestination(AppTab.HOME))
-        assertFalse(state.isUnpinnedDestination(AppTab.INBOX))
-        assertFalse(state.isUnpinnedDestination(AppTab.SETTINGS))
-        assertTrue(state.isUnpinnedDestination(AppTab.OFFLINE))
-        assertTrue(state.isUnpinnedDestination(AppTab.QUEUE))
-        assertTrue(state.isUnpinnedDestination(AppTab.FEEDS))
+        assertFalse(settings.isUnpinnedDestination(AppTab.HOME))
+        assertFalse(settings.isUnpinnedDestination(AppTab.INBOX))
+        assertFalse(settings.isUnpinnedDestination(AppTab.SETTINGS))
+        assertTrue(settings.isUnpinnedDestination(AppTab.OFFLINE))
+        assertTrue(settings.isUnpinnedDestination(AppTab.QUEUE))
+        assertTrue(settings.isUnpinnedDestination(AppTab.FEEDS))
     }
 
     @Test
     fun `entriesForScope respects hasPrecomputedBuckets and falls back to allEntries when unset`() {
         val e1 = sampleEntry(id = "e1", feedId = "f1", tags = listOf("Rust"))
-        val rawState = MainUiState(allEntries = listOf(e1))
+        val rawState = InboxUiState(allEntries = listOf(e1))
         assertEquals(
             listOf("e1"),
             rawState.entriesForScope(feedId = "f1", tag = null).map { it.id },
@@ -477,7 +480,7 @@ class FeatureModelsAndShellStateTest {
         )
 
         val emptyPrecomputed =
-            MainUiState(
+            InboxUiState(
                 allEntries = listOf(e1),
                 unscopedInboxEntries = emptyList(),
                 entriesByFeedId = emptyMap(),
@@ -492,12 +495,14 @@ class FeatureModelsAndShellStateTest {
     @Test
     fun `ManualRefresh finishes cleanly without leaving spinner stuck when unconfigured`() =
         runTest {
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { !it.isInitialLoading }
+            val shellJob = collectInBackground(viewModel.shellState)
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            viewModel.shellState.first { !it.isInitialLoading }
             viewModel.dispatch(MainAction.ManualRefresh)
-            val settled = viewModel.uiState.first { !it.isManualRefreshing && !it.isSyncing }
+            val settled = viewModel.inboxState.first { !it.isManualRefreshing && !it.isSyncing }
             assertFalse(settled.isManualRefreshing)
-            uiJob.cancel()
+            shellJob.cancel()
+            inboxJob.cancel()
         }
 
     private suspend fun seedFeedItems(feedId: String, itemIds: List<String>) {

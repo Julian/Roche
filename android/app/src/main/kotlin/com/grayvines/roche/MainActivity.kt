@@ -41,6 +41,7 @@ import com.grayvines.roche.ui.reader.LocalOfflineCacheDir
 import com.grayvines.roche.ui.reader.LocalPdfDocumentStore
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
+import com.grayvines.roche.ui.shell.MainScreenSlices
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.VideoLaunchEffect
@@ -351,10 +352,9 @@ internal fun MainScreenContentHost(
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val slices = remember(viewModel) { MainScreenSlices.fromViewModel(viewModel) }
     MainScreen(
-        state = state,
-        navBackStack = state.navBackStack,
+        slices = slices,
         playerStateFlow = viewModel.playerState,
         castStateFlow = viewModel.castState,
         smartTubeStateFlow = viewModel.smartTubeState,

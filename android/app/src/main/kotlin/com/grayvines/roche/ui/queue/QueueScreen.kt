@@ -75,7 +75,7 @@ import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -84,7 +84,7 @@ import java.util.Locale
 
 @Composable
 fun QueueTabContent(
-    state: MainUiState,
+    state: QueueUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
@@ -182,7 +182,7 @@ private fun resolvePrioritizeCollectionId(
             isLoadingQueue && activeQueue.entryCount >= MIN_RANKABLE_QUEUE_SIZE
     }
 
-internal fun computeQueueCountBadge(state: MainUiState): Int {
+internal fun computeQueueCountBadge(state: QueueUiState): Int {
     val countedIds = HashSet<String>(state.catalog.wantEntryIds)
     var total = state.catalog.wantItemCount
     for (item in state.inProgressItems) {
@@ -196,7 +196,7 @@ internal fun computeQueueCountBadge(state: MainUiState): Int {
 
 @Composable
 private fun QueueTabScaffold(
-    state: MainUiState,
+    state: QueueUiState,
     queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,
     entries: List<RankedCatalogEntry>,
@@ -237,7 +237,7 @@ private fun QueueTabScaffold(
         header = {
             QueueHeaderBar(
                 countBadge = computeQueueCountBadge(state),
-                showBackToHome = state.isUnpinnedDestination(AppTab.QUEUE),
+                showBackToHome = state.settings.isUnpinnedDestination(AppTab.QUEUE),
                 hasFilterableEntries = hasFilterableEntries,
                 selectedSort = selectedSort,
                 isFilterActive = isFilterActive,
@@ -368,7 +368,7 @@ private fun WantQueueInlineFilterBar(
 @Composable
 @Suppress("LongParameterList")
 private fun UnifiedQueuePane(
-    state: MainUiState,
+    state: QueueUiState,
     queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,
     totalLoadedCount: Int,
@@ -492,7 +492,7 @@ private fun buildInProgressBadgeMap(inProgress: List<InProgressItem>): Map<Strin
 @Composable
 @Suppress("LongParameterList")
 private fun UnifiedQueueLazyList(
-    state: MainUiState,
+    state: QueueUiState,
     listState: LazyListState,
     inProgress: List<InProgressItem>,
     queues: List<CatalogListSummary>,
@@ -574,7 +574,7 @@ private fun UnifiedQueueLazyList(
 
 @Suppress("LongParameterList")
 private fun LazyListScope.unifiedQueueBodyItems(
-    state: MainUiState,
+    state: QueueUiState,
     inProgress: List<InProgressItem>,
     queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,

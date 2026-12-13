@@ -38,9 +38,10 @@ import com.grayvines.roche.playback.formatAdjustedRemaining
 import com.grayvines.roche.playback.isAllowedServiceMediaUri
 import com.grayvines.roche.playback.isPlayerCmdAllowedForCaller
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
+import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
+import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.playerDrawerTab
 import com.grayvines.roche.ui.shell.reduceUiAction
@@ -218,7 +219,7 @@ class PodcastMedia3PlaybackTest {
             assertTrue(backend.skipSilenceEnabled)
 
             val initialReadAt =
-                vm.uiState
+                vm.inboxState
                     .first { !it.allEntries.first().readAt.isNullOrBlank() }
                     .allEntries
                     .first()
@@ -251,7 +252,7 @@ class PodcastMedia3PlaybackTest {
     }
 
     @Test
-    fun `persisted skipSilenceEnabled false syncs immediately into initial uiState and backend`() =
+    fun `persisted skipSilenceEnabled false syncs immediately into initial state and backend`() =
         runTest {
             settings.update {
                 it.copy(
@@ -278,10 +279,10 @@ class PodcastMedia3PlaybackTest {
                     playerBackend = backend,
                 )
             val vm = MainViewModel(repo, settings, sharedPlayerController = controller)
-            val collectJob = collectInBackground(vm.uiState)
+            val collectJob = collectInBackground(vm.shellState)
             try {
                 assertFalse(vm.playerState.value.skipSilenceEnabled)
-                vm.uiState.first { !it.isInitialLoading }
+                vm.shellState.first { !it.isInitialLoading }
                 vm.playerState.first { !it.skipSilenceEnabled }
                 assertFalse(backend.skipSilenceEnabled)
 
@@ -515,8 +516,11 @@ class PodcastMedia3PlaybackTest {
 
         val closed = reduceUiAction(retapped, MainAction.SelectPlayerDrawerTab(null))
         assertNull(closed.activeModal.playerDrawerTab)
-        assertTrue(MainUiState(activePlayerDrawerTab = PlayerDrawerTab.UP_NEXT).hasOpenModalSheet)
-        assertFalse(MainUiState(activePlayerDrawerTab = null).hasOpenModalSheet)
+        assertTrue(
+            ShellUiState(activeModal = ActiveModalSheet.PlayerDrawer(PlayerDrawerTab.UP_NEXT))
+                .hasOpenModalSheet
+        )
+        assertFalse(ShellUiState(activeModal = null).hasOpenModalSheet)
     }
 
     @Test
@@ -750,14 +754,14 @@ class PodcastMedia3PlaybackTest {
                 activeJobs.joinAll()
             }
         }
-        val collectJob = collectInBackground(vm.uiState)
+        val collectJob = collectInBackground(vm.inboxState)
         try {
-            vm.uiState.first { it.allEntries.size == 1 }
+            vm.inboxState.first { it.allEntries.size == 1 }
             vm.dispatch(MainAction.PlayAudioEntry("ep-1"))
             vm.playerState.first {
                 it.currentEntryId == "ep-1" && it.isPlaying && !it.isBuffering
             }
-            vm.uiState.first { !it.allEntries.first().readAt.isNullOrBlank() }
+            vm.inboxState.first { !it.allEntries.first().readAt.isNullOrBlank() }
             controller.cancelAutoTickerForTest()
             drainJobs()
             syncRequests.clear()

@@ -65,8 +65,8 @@ import com.grayvines.roche.ui.components.ServerRackIcon
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.player.CastDevicesPanel
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.SettingsNavKey
+import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -75,7 +75,7 @@ import kotlin.math.roundToInt
 
 @Composable
 fun SettingsTabContent(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     SettingsHubPage(
@@ -88,7 +88,7 @@ fun SettingsTabContent(
 @Composable
 internal fun SettingsSubpageContent(
     page: SettingsNavKey,
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
     onImportOpml: () -> Unit = {},
@@ -128,12 +128,12 @@ internal fun SettingsSubpageContent(
 
 @Composable
 internal fun SettingsHubPage(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onOpenSubpage: (SettingsNavKey) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val showBackToHome = state.isUnpinnedDestination(AppTab.SETTINGS)
+    val showBackToHome = state.settings.isUnpinnedDestination(AppTab.SETTINGS)
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
             RocheTabTopHeader(
@@ -169,7 +169,7 @@ internal fun SettingsHubPage(
 
 @Composable
 private fun SettingsPreferencesIndexCard(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onOpenSubpage: (SettingsNavKey) -> Unit,
 ) {
@@ -258,7 +258,7 @@ private fun SettingsCastHubRow(onClick: () -> Unit) {
 
 @Composable
 private fun SettingsServerHubRow(
-    state: MainUiState,
+    state: SettingsUiState,
     onSync: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -313,7 +313,7 @@ private fun SettingsServerHubRow(
 
 @Composable
 private fun SettingsMoreViewsCard(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -321,11 +321,6 @@ private fun SettingsMoreViewsCard(
     val unpinnedTabs =
         AppTab.bottomTabCandidates.filter { it !in currentTabs && it != AppTab.SETTINGS }
     if (unpinnedTabs.isEmpty()) return
-
-    val totalStarred =
-        remember(state.starredEntries, state.catalog.starredEntryIds) {
-            (state.starredEntries.map { it.id } + state.catalog.starredEntryIds).distinct().size
-        }
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         RocheSectionHeader(label = "More Views")
@@ -336,7 +331,7 @@ private fun SettingsMoreViewsCard(
                 }
                 SettingsDrilldownRow(
                     title = "Open ${tab.label}",
-                    subtitle = resolveUnpinnedTabSubtitle(tab, state, totalStarred),
+                    subtitle = resolveUnpinnedTabSubtitle(tab, state),
                     onClick = { onAction(MainAction.SelectTab(tab)) },
                     modifier = Modifier.testTag("settings_unpinned_tab_${tab.name.lowercase()}"),
                 ) {
@@ -375,7 +370,7 @@ internal fun SettingsCastPage(
 
 @Composable
 internal fun SettingsAppearancePage(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -413,7 +408,7 @@ internal fun SettingsAppearancePage(
 
 @Composable
 private fun InboxAndHomeSettingsContent(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -549,7 +544,7 @@ internal fun SettingsSubPageHeader(
 
 @Composable
 internal fun ThemeAndFontPickers(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -644,7 +639,7 @@ private fun ReaderFontScaleSettingRow(
 
 @Composable
 private fun PodcastPlaybackSettingsContent(
-    state: MainUiState,
+    state: SettingsUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -693,7 +688,7 @@ private fun PodcastPlaybackSettingsContent(
 }
 
 @Composable
-internal fun HomeDrawsStatusLines(state: MainUiState) {
+internal fun HomeDrawsStatusLines(state: SettingsUiState) {
     val enabled = state.enabledGenerators
     if (!state.settings.showCollectionDrawsOnHome || enabled.isEmpty()) return
     val colors = LocalRocheColors.current
@@ -819,7 +814,7 @@ internal fun SettingsIconContainer(content: @Composable () -> Unit) {
     }
 }
 
-private fun buildAppearanceSummary(state: MainUiState): String {
+private fun buildAppearanceSummary(state: SettingsUiState): String {
     val theme = if (state.settings.themeMode == ThemeMode.LIGHT) "Paper Light" else "Dark Ink"
     val font = if (state.settings.headlineFont == HeadlineFont.SERIF) "Serif" else "Sans"
     val density = if (state.settings.ultraDenseRows) "Compact" else "Comfortable"
@@ -828,23 +823,21 @@ private fun buildAppearanceSummary(state: MainUiState): String {
 
 private fun resolveUnpinnedTabSubtitle(
     tab: AppTab,
-    state: MainUiState,
-    totalStarred: Int,
+    state: SettingsUiState,
 ): String =
     when (tab) {
         AppTab.HOME -> "Quick access to Home widgets"
         AppTab.INBOX -> "Chronological stream from subscribed feeds"
         AppTab.BOARDS -> formatBoardsUnpinnedSubtitle(state)
-        AppTab.DIARY -> "Chronological consumption log (${state.catalog.consumedCount} logged)"
-        AppTab.QUEUE ->
-            "${state.inProgressItems.size} in progress · ${state.catalog.wantItemCount} want"
-        AppTab.OFFLINE -> "${state.offlineEntries.size} cached articles & episodes"
-        AppTab.STARRED -> "$totalStarred starred entries"
+        AppTab.DIARY -> "Chronological consumption log (${state.consumedCount} logged)"
+        AppTab.QUEUE -> "${state.inProgressCount} in progress · ${state.wantItemCount} want"
+        AppTab.OFFLINE -> "${state.offlineEntryCount} cached articles & episodes"
+        AppTab.STARRED -> "${state.totalStarredCount} starred entries"
         AppTab.LISTS -> "Ranked collections & custom lists"
         else -> "Open ${tab.label}"
     }
 
-internal fun formatBoardsUnpinnedSubtitle(state: MainUiState): String {
+internal fun formatBoardsUnpinnedSubtitle(state: SettingsUiState): String {
     val totalCount = state.boards.size
     val activeCount = state.boards.count { it.isActive }
     return when {

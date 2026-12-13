@@ -4,8 +4,10 @@ import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
+import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
@@ -20,6 +22,7 @@ import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.reconcileBoardPaginationMap
+import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.home.computeInProgressItems
 import com.grayvines.roche.ui.inbox.EntryProjections
 import com.grayvines.roche.ui.inbox.FeedProjections
@@ -27,24 +30,23 @@ import com.grayvines.roche.ui.inbox.resolveVisible
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.search.SearchProjection
 import com.grayvines.roche.ui.search.buildSearchProjection
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.scan
-import kotlinx.coroutines.flow.stateIn
 
 private data class ShellSettingsKey(
     val themeMode: ThemeMode,
     val headlineFont: HeadlineFont,
     val readerFontScale: Float,
     val bottomNavTabs: List<AppTab>,
-    val serverUrl: String,
 )
 
 private data class ShellTransientKey(
@@ -68,7 +70,7 @@ private data class ShellNavKey(
     val isPlayerFullscreenOpen: Boolean,
 )
 
-private data class HomeCoreKey(
+internal data class HomeCoreKey(
     val entryProjections: EntryProjections,
     val inProgressItems: List<InProgressItem>,
     val catalog: CatalogSnapshot,
@@ -87,18 +89,34 @@ internal data class BoardsSnapshotKey(
     val ephemeralSnapshot: RepositorySnapshot?,
 )
 
-private data class QueueCoreKey(
+internal data class QueueCoreKey(
+    val entryById: Map<String, InboxEntry>,
+    val audioQueueEntryIds: List<String>,
     val queueEntries: List<InboxEntry>,
     val inProgressItems: List<InProgressItem>,
     val catalog: CatalogSnapshot,
     val readableEntryIds: Set<String>,
 )
 
-private data class FeedsCoreKey(
+internal data class StarredCoreKey(
+    val starredEntries: List<InboxEntry>,
+    val entryById: Map<String, InboxEntry>,
+    val audioQueueEntryIds: List<String>,
+    val readableEntryIds: Set<String>,
+    val catalog: CatalogSnapshot,
+)
+
+internal data class FeedsCoreKey(
     val feeds: List<FeedItem>,
     val feedProjections: FeedProjections,
     val tags: List<TagItem>,
-    val entries: List<InboxEntry>,
+)
+
+internal data class ReaderCoreKey(
+    val entryById: Map<String, InboxEntry>,
+    val feeds: List<FeedItem>,
+    val audioQueueEntryIds: List<String>,
+    val queueEntries: List<InboxEntry>,
 )
 
 private data class ReaderScopeKey(
@@ -107,9 +125,18 @@ private data class ReaderScopeKey(
     val selectedTag: String?,
 )
 
+private data class SearchCoreKey(
+    val entryProjections: EntryProjections,
+    val catalog: CatalogSnapshot,
+    val tags: List<TagItem>,
+    val audioQueueEntryIds: List<String>,
+)
+
 private data class SearchSliceInput(
     val entryProjections: EntryProjections,
     val catalog: CatalogSnapshot,
+    val tags: List<TagItem>,
+    val audioQueueEntryIds: List<String>,
     val search: SearchFeatureState,
     val settings: Settings,
 )
@@ -141,13 +168,17 @@ internal data class ModalCoreKey(
     val feeds: List<FeedItem>,
     val boards: List<BoardSummary>,
     val boardItems: Map<String, List<BoardItemView>>,
+    val audioQueueEntryIds: List<String>,
     val catalog: CatalogSnapshot,
     val entryById: Map<String, InboxEntry>,
     val ephemeralSnapshot: RepositorySnapshot?,
 )
 
-private fun MainUiSliceDeps.initialRedactedSettings(): Settings =
+private fun MainUiSliceDeps.currentRedactedSettings(): Settings =
     (latestSettings() ?: Settings()).redactedForUi()
+
+internal fun MainUiSliceDeps.currentLiveSnapshot(): RepositorySnapshot? =
+    latestSnapshot() ?: sharedSnapshotFlow.replayCache.lastOrNull()
 
 private fun MainUiSliceDeps.hasEphemeralBoardItems(): Boolean =
     boardsFeature.state.value.paginationByBoardId.values.any { it.ephemeralItems.isNotEmpty() }
@@ -177,7 +208,6 @@ private fun buildShellSettingsKey(settings: Settings): ShellSettingsKey =
         headlineFont = settings.headlineFont,
         readerFontScale = settings.readerFontScale,
         bottomNavTabs = settings.bottomNavTabs,
-        serverUrl = settings.serverUrl,
     )
 
 private fun TransientUiState.toShellKey(): ShellTransientKey =
@@ -233,7 +263,6 @@ private fun buildShellUiStateSnapshot(
         headlineFont = sKey.headlineFont,
         readerFontScale = sKey.readerFontScale,
         bottomNavTabs = sKey.bottomNavTabs,
-        serverUrl = sKey.serverUrl,
         inboxUnreadCount = unreadCount,
     )
 }
@@ -242,9 +271,6 @@ internal fun buildShellStateFlow(
     deps: MainUiSliceDeps,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<ShellUiState> {
-    val initSnap = deps.latestSnapshot()
-    val initUnread = initSnap?.entries?.count { it.inFeedInbox && it.isNew } ?: 0
-    val initSettingsKey = buildShellSettingsKey(deps.initialRedactedSettings())
     val snapshotHeaderFlow =
         deps.sharedSnapshotFlow
             .map { snap -> false to snap.entries.count { it.inFeedInbox && it.isNew } }
@@ -271,21 +297,50 @@ internal fun buildShellStateFlow(
             buildShellUiStateSnapshot(deps, isLoading, unreadCount, sKey)
         }
         .distinctUntilChanged()
-        .stateIn(
-            scope = deps.scope,
-            started = SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            initialValue =
-                buildShellUiStateSnapshot(deps, initSnap == null, initUnread, initSettingsKey),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val snap = deps.currentLiveSnapshot()
+            val unread = snap?.entries?.count { it.inFeedInbox && it.isNew } ?: 0
+            buildShellUiStateSnapshot(
+                deps = deps,
+                isLoading = snap == null,
+                unreadCount = unread,
+                sKey = buildShellSettingsKey(deps.currentRedactedSettings()),
+            )
+        }
 }
+
+internal fun assembleHomeUiState(
+    deps: MainUiSliceDeps,
+    coreKey: HomeCoreKey?,
+    settings: Settings,
+): HomeUiState =
+    if (coreKey == null) {
+        HomeUiState(
+            resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
+            isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+            settings = settings,
+        )
+    } else {
+        HomeUiState(
+            allEntries = coreKey.entryProjections.entries,
+            entryById = coreKey.entryProjections.entryById,
+            readableEntryIds = coreKey.entryProjections.readableEntryIds,
+            inProgressItems = coreKey.inProgressItems,
+            catalog = coreKey.catalog,
+            offlineEntryCount = coreKey.entryProjections.offlineEntries.size,
+            resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
+            isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+            settings = settings,
+        )
+    }
 
 internal fun buildHomeStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<HomeUiState> {
     val homeCoreFlow =
-        coreEntriesFlow
+        coreEntries.flow
             .map {
                 HomeCoreKey(
                     entryProjections = it.entryProjections,
@@ -300,83 +355,88 @@ internal fun buildHomeStateFlow(
             deps.inboxFeedsFeature.isManualRefreshing,
         )
     return combine(homeCoreFlow, redactedSettingsFlow, triggers) { coreKey, settings, _ ->
-            HomeUiState(
-                allEntries = coreKey.entryProjections.entries,
-                entryById = coreKey.entryProjections.entryById,
-                readableEntryIds = coreKey.entryProjections.readableEntryIds,
-                inProgressItems = coreKey.inProgressItems,
-                catalog = coreKey.catalog,
-                offlineEntryCount = coreKey.entryProjections.offlineEntries.size,
-                resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+            assembleHomeUiState(deps, coreKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            scope = deps.scope,
-            started = SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            initialValue =
-                HomeUiState(
-                    resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
-                    isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                    settings = deps.initialRedactedSettings(),
-                ),
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val coreKey =
+                coreEntries.current()?.let {
+                    HomeCoreKey(
+                        entryProjections = it.entryProjections,
+                        inProgressItems = it.inProgressItems,
+                        catalog = it.catalogProjections.catalog,
+                    )
+                }
+            assembleHomeUiState(deps, coreKey, deps.currentRedactedSettings())
+        }
+}
+
+internal fun assembleInboxUiState(
+    deps: MainUiSliceDeps,
+    core: CoreEntriesDerived?,
+    settings: Settings,
+): InboxUiState {
+    val local = deps.transientState.value
+    val nav = deps.navBackStack.value
+    val isSyncing = local.isSyncing || deps.inboxFeedsFeature.isSyncActive.value
+    if (core == null) {
+        return InboxUiState(
+            isInitialLoading = true,
+            activeFilter = local.activeFilter,
+            activeFormatFilter = local.activeFormatFilter,
+            selectedTag = nav.selectedTag,
+            selectedFeedId = nav.selectedFeedId,
+            scopeOriginTab = nav.scopeOriginTab,
+            isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+            isSyncing = isSyncing,
+            inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+            refreshingFeedIds = local.refreshingFeedIds,
+            backfillingFeedId = local.backfillingFeedId,
+            feedBackfillCursors = local.feedBackfillCursors,
+            settings = settings,
         )
+    }
+    return InboxUiState(
+        isInitialLoading = false,
+        activeFilter = core.activeFilter,
+        activeFormatFilter = core.activeFormatFilter,
+        selectedTag = nav.selectedTag,
+        selectedFeedId = nav.selectedFeedId,
+        scopeOriginTab = nav.scopeOriginTab,
+        allEntries = core.entryProjections.entries,
+        visibleEntries = core.scopeBuckets.resolveVisible(nav.selectedFeedId, nav.selectedTag),
+        unscopedInboxEntries = core.scopeBuckets.unscopedEntries,
+        entriesByFeedId = core.scopeBuckets.entriesByFeedId,
+        entriesByTag = core.scopeBuckets.entriesByTag,
+        hasPrecomputedBuckets = true,
+        entryById = core.entryProjections.entryById,
+        readableEntryIds = core.entryProjections.readableEntryIds,
+        feeds = core.snapshot.feeds,
+        tags = core.snapshot.tags,
+        audioQueueEntryIds = core.queueItemIds,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        isSyncing = isSyncing,
+        inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+        refreshingFeedIds = local.refreshingFeedIds,
+        backfillingFeedId = local.backfillingFeedId,
+        feedBackfillCursors = local.feedBackfillCursors,
+        settings = settings,
+    )
 }
 
 internal fun buildInboxStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<InboxUiState> {
-    val initLocal = deps.transientState.value
-    val initNav = deps.navBackStack.value
     val triggers = buildInboxStateTriggers(deps)
-    return combine(coreEntriesFlow, redactedSettingsFlow, triggers) { core, settings, _ ->
-            val local = deps.transientState.value
-            val nav = deps.navBackStack.value
-            InboxUiState(
-                isInitialLoading = false,
-                activeFilter = core.activeFilter,
-                activeFormatFilter = core.activeFormatFilter,
-                selectedTag = nav.selectedTag,
-                selectedFeedId = nav.selectedFeedId,
-                scopeOriginTab = nav.scopeOriginTab,
-                allEntries = core.entryProjections.entries,
-                visibleEntries =
-                    core.scopeBuckets.resolveVisible(nav.selectedFeedId, nav.selectedTag),
-                unscopedInboxEntries = core.scopeBuckets.unscopedEntries,
-                entriesByFeedId = core.scopeBuckets.entriesByFeedId,
-                entriesByTag = core.scopeBuckets.entriesByTag,
-                entryById = core.entryProjections.entryById,
-                readableEntryIds = core.entryProjections.readableEntryIds,
-                feeds = core.snapshot.feeds,
-                tags = core.snapshot.tags,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                isSyncing = local.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
-                inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                refreshingFeedIds = local.refreshingFeedIds,
-                backfillingFeedId = local.backfillingFeedId,
-                feedBackfillCursors = local.feedBackfillCursors,
-                settings = settings,
-            )
+    return combine(coreEntries.flow, redactedSettingsFlow, triggers) { core, settings, _ ->
+            assembleInboxUiState(deps, core, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            InboxUiState(
-                isInitialLoading = true,
-                activeFilter = initLocal.activeFilter,
-                activeFormatFilter = initLocal.activeFormatFilter,
-                selectedTag = initNav.selectedTag,
-                selectedFeedId = initNav.selectedFeedId,
-                scopeOriginTab = initNav.scopeOriginTab,
-                isSyncing = initLocal.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleInboxUiState(deps, coreEntries.current(), deps.currentRedactedSettings())
+        }
 }
 
 internal fun buildInboxStateTriggers(deps: MainUiSliceDeps): Flow<Unit> =
@@ -402,15 +462,6 @@ internal fun buildBoardsStateFlow(
     deps: MainUiSliceDeps,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<BoardsUiState> {
-    val initSnap = deps.latestSnapshot()
-    val initBoards = deps.boardsFeature.state.value
-    val initBoardReader = deps.navBackStack.value.selectedBoardReader
-    val initActiveReader =
-        initBoards.readerState?.takeIf {
-            initBoardReader != null &&
-                it.boardId == initBoardReader.boardId &&
-                it.externalId == initBoardReader.externalId
-        }
     val snapshotBoardsFlow =
         deps.sharedSnapshotFlow
             .map { snap -> snap.toBoardsSnapshotKey(deps.hasEphemeralBoardItems()) }
@@ -430,23 +481,11 @@ internal fun buildBoardsStateFlow(
             assembleBoardsUiState(deps, snapKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            BoardsUiState(
-                isInitialLoading = initSnap == null,
-                boards = initSnap?.boards.orEmpty(),
-                boardItemsByBoardId = initSnap?.boardItems.orEmpty(),
-                selectedBoardId = initBoards.selectedBoardId,
-                streamFilter = initBoards.streamFilter,
-                filterQuery = initBoards.filterQuery,
-                selectedReaderBoardId = initBoardReader?.boardId,
-                selectedReaderExternalId = initBoardReader?.externalId,
-                readerState = initActiveReader,
-                retainedBoardReader = initBoards.retainedBoardReader,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val snapKey =
+                deps.currentLiveSnapshot().toBoardsSnapshotKey(deps.hasEphemeralBoardItems())
+            assembleBoardsUiState(deps, snapKey, deps.currentRedactedSettings())
+        }
 }
 
 internal fun assembleBoardsUiState(
@@ -498,9 +537,25 @@ private fun RepositorySnapshot?.toBoardsSnapshotKey(includeSnapshot: Boolean): B
         )
     }
 
+internal fun assembleListsUiState(
+    deps: MainUiSliceDeps,
+    catalog: CatalogSnapshot,
+    readableIds: Set<String>,
+    settings: Settings,
+): ListsUiState =
+    ListsUiState(
+        catalog = catalog,
+        selectedCatalogCollectionId = deps.transientState.value.selectedCatalogCollectionId,
+        activeCollection = deps.catalogCollectionFeature.activeCollectionState.value,
+        readableEntryIds = readableIds,
+        resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
+
 internal fun buildListsStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<ListsUiState> {
     val triggers =
@@ -511,66 +566,89 @@ internal fun buildListsStateFlow(
             deps.inboxFeedsFeature.isManualRefreshing,
         )
     return combine(
-            coreEntriesFlow
+            coreEntries.flow
                 .map { it.catalogProjections.catalog to it.entryProjections.readableEntryIds }
                 .distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
         ) { (catalog, readableIds), settings, _ ->
-            ListsUiState(
-                catalog = catalog,
-                selectedCatalogCollectionId = deps.transientState.value.selectedCatalogCollectionId,
-                activeCollection = deps.catalogCollectionFeature.activeCollectionState.value,
-                readableEntryIds = readableIds,
-                resolvingMusicEntryId = deps.drawLauncherFeature.resolvingMusicEntryId.value,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+            assembleListsUiState(deps, catalog, readableIds, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            ListsUiState(
-                selectedCatalogCollectionId = deps.transientState.value.selectedCatalogCollectionId,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val core = coreEntries.current()
+            assembleListsUiState(
+                deps = deps,
+                catalog = core?.catalogProjections?.catalog ?: CatalogSnapshot(),
+                readableIds = core?.entryProjections?.readableEntryIds.orEmpty(),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
 }
+
+internal fun assembleDiaryUiState(
+    deps: MainUiSliceDeps,
+    catalog: CatalogSnapshot,
+    readableIds: Set<String>,
+    settings: Settings,
+): DiaryScreenUiState =
+    DiaryScreenUiState(
+        diary = deps.diaryFeature.diaryState.value,
+        catalog = catalog,
+        readableEntryIds = readableIds,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
 
 internal fun buildDiaryStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<DiaryScreenUiState> {
     val triggers =
         mergeStateTriggers(deps.diaryFeature.diaryState, deps.inboxFeedsFeature.isManualRefreshing)
     return combine(
-            coreEntriesFlow
+            coreEntries.flow
                 .map { it.catalogProjections.catalog to it.entryProjections.readableEntryIds }
                 .distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
         ) { (catalog, readableIds), settings, _ ->
-            DiaryScreenUiState(
-                diary = deps.diaryFeature.diaryState.value,
-                catalog = catalog,
-                readableEntryIds = readableIds,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+            assembleDiaryUiState(deps, catalog, readableIds, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            DiaryScreenUiState(settings = deps.initialRedactedSettings()),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val core = coreEntries.current()
+            assembleDiaryUiState(
+                deps = deps,
+                catalog = core?.catalogProjections?.catalog ?: CatalogSnapshot(),
+                readableIds = core?.entryProjections?.readableEntryIds.orEmpty(),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
 }
+
+internal fun assembleQueueUiState(
+    deps: MainUiSliceDeps,
+    coreKey: QueueCoreKey?,
+    settings: Settings,
+): QueueUiState =
+    QueueUiState(
+        entryById = coreKey?.entryById.orEmpty(),
+        audioQueueEntryIds = coreKey?.audioQueueEntryIds.orEmpty(),
+        queueEntries = coreKey?.queueEntries.orEmpty(),
+        inProgressItems = coreKey?.inProgressItems.orEmpty(),
+        catalog = coreKey?.catalog ?: CatalogSnapshot(),
+        selectedWantCollectionId = deps.transientState.value.selectedWantCollectionId,
+        activeWantQueue = deps.catalogCollectionFeature.activeWantQueueState.value,
+        readableEntryIds = coreKey?.readableEntryIds.orEmpty(),
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
 
 internal fun buildQueueStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<QueueUiState> {
     val triggers =
@@ -580,44 +658,61 @@ internal fun buildQueueStateFlow(
             deps.inboxFeedsFeature.isManualRefreshing,
         )
     return combine(
-            coreEntriesFlow
-                .map {
-                    QueueCoreKey(
-                        queueEntries = it.queueEntries,
-                        inProgressItems = it.inProgressItems,
-                        catalog = it.catalogProjections.catalog,
-                        readableEntryIds = it.entryProjections.readableEntryIds,
-                    )
-                }
-                .distinctUntilChanged(),
+            coreEntries.flow.map(::toQueueCoreKey).distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
         ) { coreKey, settings, _ ->
-            QueueUiState(
-                queueEntries = coreKey.queueEntries,
-                inProgressItems = coreKey.inProgressItems,
-                catalog = coreKey.catalog,
-                selectedWantCollectionId = deps.transientState.value.selectedWantCollectionId,
-                activeWantQueue = deps.catalogCollectionFeature.activeWantQueueState.value,
-                readableEntryIds = coreKey.readableEntryIds,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+            assembleQueueUiState(deps, coreKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            QueueUiState(
-                selectedWantCollectionId = deps.transientState.value.selectedWantCollectionId,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleQueueUiState(
+                deps = deps,
+                coreKey = coreEntries.current()?.let(::toQueueCoreKey),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
 }
+
+internal fun toQueueCoreKey(core: CoreEntriesDerived): QueueCoreKey =
+    QueueCoreKey(
+        entryById = core.entryProjections.entryById,
+        audioQueueEntryIds = core.queueItemIds,
+        queueEntries = core.queueEntries,
+        inProgressItems = core.inProgressItems,
+        catalog = core.catalogProjections.catalog,
+        readableEntryIds = core.entryProjections.readableEntryIds,
+    )
+
+internal fun assembleStarredUiState(
+    deps: MainUiSliceDeps,
+    coreKey: StarredCoreKey?,
+    settings: Settings,
+): StarredUiState =
+    StarredUiState(
+        starredEntries = coreKey?.starredEntries.orEmpty(),
+        entryById = coreKey?.entryById.orEmpty(),
+        audioQueueEntryIds = coreKey?.audioQueueEntryIds.orEmpty(),
+        starredCollection = deps.catalogCollectionFeature.starredCollectionState.value,
+        catalog = coreKey?.catalog ?: CatalogSnapshot(),
+        readableEntryIds = coreKey?.readableEntryIds.orEmpty(),
+        inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
+
+internal fun toStarredCoreKey(core: CoreEntriesDerived): StarredCoreKey =
+    StarredCoreKey(
+        starredEntries = core.entryProjections.starredEntries,
+        entryById = core.entryProjections.entryById,
+        audioQueueEntryIds = core.queueItemIds,
+        readableEntryIds = core.entryProjections.readableEntryIds,
+        catalog = core.catalogProjections.catalog,
+    )
 
 internal fun buildStarredStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<StarredUiState> {
     val triggers =
@@ -627,91 +722,94 @@ internal fun buildStarredStateFlow(
             deps.inboxFeedsFeature.isManualRefreshing,
         )
     return combine(
-            coreEntriesFlow
-                .map {
-                    Triple(
-                        it.entryProjections.starredEntries,
-                        it.entryProjections.readableEntryIds,
-                        it.catalogProjections.catalog,
-                    )
-                }
-                .distinctUntilChanged(),
+            coreEntries.flow.map(::toStarredCoreKey).distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
-        ) { (starred, readableIds, catalog), settings, _ ->
-            StarredUiState(
-                starredEntries = starred,
-                starredCollection = deps.catalogCollectionFeature.starredCollectionState.value,
-                catalog = catalog,
-                readableEntryIds = readableIds,
-                inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+        ) { coreKey, settings, _ ->
+            assembleStarredUiState(deps, coreKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            StarredUiState(settings = deps.initialRedactedSettings()),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleStarredUiState(
+                deps = deps,
+                coreKey = coreEntries.current()?.let(::toStarredCoreKey),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
 }
+
+internal fun assembleFeedsUiState(
+    deps: MainUiSliceDeps,
+    coreKey: FeedsCoreKey?,
+    settings: Settings,
+): FeedsUiState =
+    FeedsUiState(
+        feeds = coreKey?.feeds.orEmpty(),
+        activeFeeds = coreKey?.feedProjections?.activeFeeds.orEmpty(),
+        archivedFeeds = coreKey?.feedProjections?.archivedFeeds.orEmpty(),
+        tags = coreKey?.tags.orEmpty(),
+        selectedTag = deps.navBackStack.value.selectedTag,
+        refreshingFeedIds = deps.transientState.value.refreshingFeedIds,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
+
+internal fun toFeedsCoreKey(core: CoreEntriesDerived): FeedsCoreKey =
+    FeedsCoreKey(
+        feeds = core.snapshot.feeds,
+        feedProjections = core.feedProjections,
+        tags = core.snapshot.tags,
+    )
 
 internal fun buildFeedsStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<FeedsUiState> {
-    val feedsCoreFlow =
-        coreEntriesFlow
-            .map {
-                FeedsCoreKey(
-                    feeds = it.snapshot.feeds,
-                    feedProjections = it.feedProjections,
-                    tags = it.snapshot.tags,
-                    entries = it.entryProjections.entries,
-                )
-            }
-            .distinctUntilChanged()
     val triggers =
         mergeStateTriggers(
-            deps.transientState.map { it.refreshingFeedIds to it.isSyncing }.distinctUntilChanged(),
+            deps.navBackStack.map { it.selectedTag }.distinctUntilChanged(),
+            deps.transientState.map { it.refreshingFeedIds }.distinctUntilChanged(),
             deps.inboxFeedsFeature.isManualRefreshing,
-            deps.inboxFeedsFeature.isSyncActive,
-            deps.inboxFeedsFeature.syncStatus,
         )
-    return combine(feedsCoreFlow, redactedSettingsFlow, triggers) { coreKey, settings, _ ->
-            val local = deps.transientState.value
-            FeedsUiState(
-                feeds = coreKey.feeds,
-                activeFeeds = coreKey.feedProjections.activeFeeds,
-                archivedFeeds = coreKey.feedProjections.archivedFeeds,
-                tags = coreKey.tags,
-                allEntries = coreKey.entries,
-                refreshingFeedIds = local.refreshingFeedIds,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                isSyncing = local.isSyncing || deps.inboxFeedsFeature.isSyncActive.value,
-                syncStatus = deps.inboxFeedsFeature.syncStatus.value,
-                settings = settings,
-            )
+    return combine(
+            coreEntries.flow.map(::toFeedsCoreKey).distinctUntilChanged(),
+            redactedSettingsFlow,
+            triggers,
+        ) { coreKey, settings, _ ->
+            assembleFeedsUiState(deps, coreKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            FeedsUiState(
-                isSyncing =
-                    deps.transientState.value.isSyncing ||
-                        deps.inboxFeedsFeature.isSyncActive.value,
-                syncStatus = deps.inboxFeedsFeature.syncStatus.value,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleFeedsUiState(
+                deps = deps,
+                coreKey = coreEntries.current()?.let(::toFeedsCoreKey),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
+}
+
+internal fun assembleOfflineUiState(
+    deps: MainUiSliceDeps,
+    offlineEntries: List<InboxEntry>,
+    entryById: Map<String, InboxEntry>,
+    settings: Settings,
+): OfflineUiState {
+    val sizes = deps.inboxFeedsFeature.offlineSizes.value
+    return OfflineUiState(
+        offlineEntries = offlineEntries,
+        entryById = entryById,
+        offlineBytesByEntryId = sizes.bytesByEntryId,
+        totalOfflineCacheBytes = sizes.totalBytes,
+        inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+        isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
+        settings = settings,
+    )
 }
 
 internal fun buildOfflineStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<OfflineUiState> {
     val triggers =
@@ -721,36 +819,39 @@ internal fun buildOfflineStateFlow(
             deps.inboxFeedsFeature.isManualRefreshing,
         )
     return combine(
-            coreEntriesFlow.map { it.entryProjections.offlineEntries }.distinctUntilChanged(),
+            coreEntries.flow
+                .map { it.entryProjections.offlineEntries to it.entryProjections.entryById }
+                .distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
-        ) { offlineEntries, settings, _ ->
-            val sizes = deps.inboxFeedsFeature.offlineSizes.value
-            OfflineUiState(
-                offlineEntries = offlineEntries,
-                offlineBytesByEntryId = sizes.bytesByEntryId,
-                totalOfflineCacheBytes = sizes.totalBytes,
-                inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                isManualRefreshing = deps.inboxFeedsFeature.isManualRefreshing.value,
-                settings = settings,
-            )
+        ) { (offlineEntries, entryById), settings, _ ->
+            assembleOfflineUiState(deps, offlineEntries, entryById, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            OfflineUiState(settings = deps.initialRedactedSettings()),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val core = coreEntries.current()
+            assembleOfflineUiState(
+                deps = deps,
+                offlineEntries = core?.entryProjections?.offlineEntries.orEmpty(),
+                entryById = core?.entryProjections?.entryById.orEmpty(),
+                settings = deps.currentRedactedSettings(),
+            )
+        }
 }
+
+internal fun toReaderCoreKey(core: CoreEntriesDerived): ReaderCoreKey =
+    ReaderCoreKey(
+        entryById = core.entryProjections.entryById,
+        feeds = core.snapshot.feeds,
+        audioQueueEntryIds = core.queueItemIds,
+        queueEntries = core.queueEntries,
+    )
 
 internal fun buildReaderStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<ReaderUiState> {
-    val initNav = deps.navBackStack.value
-    val initReader = deps.readerFeature.state.value
-    val initReaderId = initNav.selectedReaderEntryId
     val triggers =
         mergeStateTriggers(
             deps.readerFeature.state,
@@ -765,43 +866,36 @@ internal fun buildReaderStateFlow(
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
         )
     return combine(
-            coreEntriesFlow
-                .map { it.entryProjections.entryById to it.snapshot.feeds }
-                .distinctUntilChanged(),
+            coreEntries.flow.map(::toReaderCoreKey).distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
-        ) { (entryById, feeds), settings, _ ->
-            assembleReaderUiState(deps, entryById, feeds, settings)
+        ) { coreKey, settings, _ ->
+            assembleReaderUiState(deps, coreKey, settings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            ReaderUiState(
-                selectedReaderEntryId = initReaderId,
-                isReaderHydrating =
-                    initReaderId != null && initReaderId in initReader.activeHydratingIds,
-                readerContentResetSeq = initReader.contentResetSeq,
-                activeTab = initNav.activeTab,
-                isSearchOpen = initNav.isSearchOpen,
-                selectedFeedId = initNav.selectedFeedId,
-                selectedTag = initNav.selectedTag,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            val coreKey =
+                coreEntries.current()?.let(::toReaderCoreKey)
+                    ?: ReaderCoreKey(
+                        entryById = emptyMap(),
+                        feeds = emptyList(),
+                        audioQueueEntryIds = emptyList(),
+                        queueEntries = emptyList(),
+                    )
+            assembleReaderUiState(deps, coreKey, deps.currentRedactedSettings())
+        }
 }
 
 internal fun assembleReaderUiState(
     deps: MainUiSliceDeps,
-    entryById: Map<String, InboxEntry>,
-    feeds: List<FeedItem>,
+    coreKey: ReaderCoreKey,
     settings: Settings,
 ): ReaderUiState {
     val reader = deps.readerFeature.state.value
     val nav = deps.navBackStack.value
     val selectedId = nav.selectedReaderEntryId
     val activeEntry = selectedId?.let { id ->
-        entryById[id]?.let { base ->
+        coreKey.entryById[id]?.let { base ->
             val full =
                 reader.readerContent?.takeIf { it.itemId == base.id }
                     ?: reader.activePlayerNotesContent?.takeIf { it.itemId == base.id }
@@ -811,16 +905,19 @@ internal fun assembleReaderUiState(
     return ReaderUiState(
         selectedReaderEntryId = selectedId,
         activeReaderEntry = activeEntry,
-        entryById = entryById,
+        entryById = coreKey.entryById,
         readerContent = reader.readerContent,
         activePlayerNotesContent = reader.activePlayerNotesContent,
+        feeds = coreKey.feeds,
+        audioQueueEntryIds = coreKey.audioQueueEntryIds,
+        queueEntries = coreKey.queueEntries,
         isReaderHydrating = selectedId != null && selectedId in reader.activeHydratingIds,
         readerContentResetSeq = reader.contentResetSeq,
         inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
         activeTab = nav.activeTab,
         isSearchOpen = nav.isSearchOpen,
         selectedFeedId = nav.selectedFeedId,
-        selectedFeedTitle = feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
+        selectedFeedTitle = coreKey.feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
         selectedTag = nav.selectedTag,
         settings = settings,
     )
@@ -828,10 +925,9 @@ internal fun assembleReaderUiState(
 
 internal fun buildSearchStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
     redactedSettingsFlow: Flow<Settings>,
 ): StateFlow<SearchUiState> {
-    val initSearch = deps.searchFeature.state.value
     val triggers =
         mergeStateTriggers(
             deps.searchFeature.state,
@@ -840,15 +936,24 @@ internal fun buildSearchStateFlow(
             deps.inboxFeedsFeature.inFlightOfflineEntryIds,
         )
     return combine(
-            coreEntriesFlow
-                .map { it.entryProjections to it.catalogProjections.catalog }
+            coreEntries.flow
+                .map {
+                    SearchCoreKey(
+                        entryProjections = it.entryProjections,
+                        catalog = it.catalogProjections.catalog,
+                        tags = it.snapshot.tags,
+                        audioQueueEntryIds = it.queueItemIds,
+                    )
+                }
                 .distinctUntilChanged(),
             redactedSettingsFlow,
             triggers,
-        ) { (entryProj, catalog), settings, _ ->
+        ) { coreKey, settings, _ ->
             SearchSliceInput(
-                entryProjections = entryProj,
-                catalog = catalog,
+                entryProjections = coreKey.entryProjections,
+                catalog = coreKey.catalog,
+                tags = coreKey.tags,
+                audioQueueEntryIds = coreKey.audioQueueEntryIds,
                 search =
                     deps.searchFeature.state.value.copy(
                         isSearchOpen = deps.navBackStack.value.isSearchOpen
@@ -862,15 +967,41 @@ internal fun buildSearchStateFlow(
         .filterNotNull()
         .map { it.uiState }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            SearchUiState(
-                isSearchOpen = deps.navBackStack.value.isSearchOpen,
-                searchQuery = initSearch.searchQuery,
-                settings = deps.initialRedactedSettings(),
-            ),
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleSearchSnapshotNow(deps, coreEntries.current(), deps.currentRedactedSettings())
+        }
+}
+
+internal fun assembleSearchSnapshotNow(
+    deps: MainUiSliceDeps,
+    core: CoreEntriesDerived?,
+    settings: Settings,
+): SearchUiState {
+    val search =
+        deps.searchFeature.state.value.copy(isSearchOpen = deps.navBackStack.value.isSearchOpen)
+    if (core == null) {
+        return SearchUiState(
+            isSearchOpen = search.isSearchOpen,
+            searchQuery = search.searchQuery,
+            catalogBrowseSearch = deps.catalogCollectionFeature.catalogBrowseState.value,
+            inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+            settings = settings,
         )
+    }
+    return reduceSearchSliceMemo(
+            prev = null,
+            input =
+                SearchSliceInput(
+                    entryProjections = core.entryProjections,
+                    catalog = core.catalogProjections.catalog,
+                    tags = core.snapshot.tags,
+                    audioQueueEntryIds = core.queueItemIds,
+                    search = search,
+                    settings = settings,
+                ),
+            deps = deps,
+        )
+        .uiState
 }
 
 private fun reduceSearchSliceMemo(
@@ -907,6 +1038,8 @@ private fun reduceSearchSliceMemo(
             allEntries = input.entryProjections.entries,
             entryById = input.entryProjections.entryById,
             readableEntryIds = input.entryProjections.readableEntryIds,
+            tags = input.tags,
+            audioQueueEntryIds = input.audioQueueEntryIds,
             inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
             settings = input.settings,
         )
@@ -921,8 +1054,6 @@ private fun reduceSearchSliceMemo(
 }
 
 internal fun buildSettingsStateFlow(deps: MainUiSliceDeps): StateFlow<SettingsUiState> {
-    val initSnapKey = deps.latestSnapshot().toSettingsSnapshotKey()
-    val initRawSettings = deps.latestSettings() ?: Settings()
     val snapshotSettingsFlow =
         deps.sharedSnapshotFlow
             .map { snap -> snap.toSettingsSnapshotKey() }
@@ -946,11 +1077,13 @@ internal fun buildSettingsStateFlow(deps: MainUiSliceDeps): StateFlow<SettingsUi
             assembleSettingsUiState(deps, rawSettings, snapKey)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            assembleSettingsUiState(deps, initRawSettings, initSnapKey),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleSettingsUiState(
+                deps = deps,
+                rawSettings = deps.latestSettings() ?: Settings(),
+                snapKey = deps.currentLiveSnapshot().toSettingsSnapshotKey(),
+            )
+        }
 }
 
 internal fun assembleSettingsUiState(
@@ -1014,40 +1147,46 @@ private fun RepositorySnapshot?.toSettingsSnapshotKey(): SettingsSnapshotKey {
     )
 }
 
+internal data class ModalCatalogOverlayFallback(
+    val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
+    val diaryEntries: List<DiaryEntryItem> = emptyList(),
+    val searchCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
+    val browseCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
+)
+
+internal fun toModalCoreKey(deps: MainUiSliceDeps, core: CoreEntriesDerived?): ModalCoreKey =
+    if (core == null) {
+        ModalCoreKey(
+            tags = emptyList(),
+            feeds = emptyList(),
+            boards = emptyList(),
+            boardItems = emptyMap(),
+            audioQueueEntryIds = emptyList(),
+            catalog = CatalogSnapshot(),
+            entryById = emptyMap(),
+            ephemeralSnapshot = null,
+        )
+    } else {
+        ModalCoreKey(
+            tags = core.snapshot.tags,
+            feeds = core.snapshot.feeds,
+            boards = core.snapshot.boards,
+            boardItems = core.snapshot.boardItems,
+            audioQueueEntryIds = core.queueItemIds,
+            catalog = core.catalogProjections.catalog,
+            entryById = core.entryProjections.entryById,
+            ephemeralSnapshot = if (deps.hasEphemeralBoardItems()) core.snapshot else null,
+        )
+    }
+
 internal fun buildModalStateFlow(
     deps: MainUiSliceDeps,
-    coreEntriesFlow: SharedFlow<CoreEntriesDerived>,
+    coreEntries: CoreEntriesSource,
 ): StateFlow<ModalUiState> {
-    val modalCoreFlow =
-        coreEntriesFlow
-            .map { core ->
-                ModalCoreKey(
-                    tags = core.snapshot.tags,
-                    feeds = core.snapshot.feeds,
-                    boards = core.snapshot.boards,
-                    boardItems = core.snapshot.boardItems,
-                    catalog = core.catalogProjections.catalog,
-                    entryById = core.entryProjections.entryById,
-                    ephemeralSnapshot = if (deps.hasEphemeralBoardItems()) core.snapshot else null,
-                )
-            }
-            .distinctUntilChanged()
-    val modalTriggers =
-        mergeStateTriggers(
-            deps.transientState
-                .map { it.activeModal to it.enrichingCatalogEntryIds }
-                .distinctUntilChanged(),
-            deps.navBackStack.map { it.activeTab }.distinctUntilChanged(),
-            deps.rankSessionFeature.session,
-            deps.catalogDetailFeature.loadedState,
-            deps.catalogDetailFeature.editingEntryState,
-            deps.catalogDetailFeature.contextMembershipState,
-            deps.diaryFeature.detailLogsState,
-            deps.boardsFeature.state
-                .map { it.paginationByBoardId to it.refreshingBoardIds }
-                .distinctUntilChanged(),
-            deps.inboxFeedsFeature.inFlightOfflineEntryIds,
-        )
+    val modalCoreFlow = buildModalCoreFlow(deps, coreEntries)
+    val modalTriggers = buildModalTriggersFlow(deps)
     return combine(modalCoreFlow, deps.settingsFeature.settingsForUi, modalTriggers) {
             coreKey,
             rawSettings,
@@ -1055,18 +1194,102 @@ internal fun buildModalStateFlow(
             assembleModalUiState(deps, coreKey, rawSettings)
         }
         .distinctUntilChanged()
-        .stateIn(
-            deps.scope,
-            SharingStarted.WhileSubscribed(deps.stopTimeoutMillis),
-            ModalUiState(
-                activeModal = deps.transientState.value.activeModal,
-                rankSession = deps.rankSessionFeature.session.value,
-                hasBearerToken = deps.latestSettings()?.bearerToken?.isNotBlank() == true,
-                activeTab = deps.navBackStack.value.activeTab,
-                settings = deps.initialRedactedSettings(),
-            ),
-        )
+        .stateInRefreshingSlice(deps.scope, deps.stopTimeoutMillis) {
+            assembleModalUiState(
+                deps = deps,
+                coreKey = toModalCoreKey(deps, coreEntries.current()),
+                rawSettings = deps.latestSettings() ?: Settings(),
+            )
+        }
 }
+
+internal fun buildModalCoreFlow(
+    deps: MainUiSliceDeps,
+    coreEntries: CoreEntriesSource,
+): Flow<ModalCoreKey> =
+    coreEntries.flow.map { core -> toModalCoreKey(deps, core) }.distinctUntilChanged()
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun buildModalTriggersFlow(deps: MainUiSliceDeps): Flow<Unit> {
+    val gatedOverlayTriggers =
+        deps.transientState
+            .map {
+                (it.activeModal is ActiveModalSheet.FeedContext) to
+                    it.activeModal.isCatalogOverlayModal
+            }
+            .distinctUntilChanged()
+            .flatMapLatest { (isFeedContext, isCatalogOverlay) ->
+                buildModalGatedOverlayFlow(deps, isFeedContext, isCatalogOverlay)
+            }
+    return mergeStateTriggers(
+        deps.transientState
+            .map { it.activeModal to it.enrichingCatalogEntryIds }
+            .distinctUntilChanged(),
+        deps.navBackStack.map { it.activeTab }.distinctUntilChanged(),
+        deps.rankSessionFeature.session,
+        deps.catalogDetailFeature.loadedState,
+        deps.catalogDetailFeature.editingEntryState,
+        deps.catalogDetailFeature.contextMembershipState,
+        deps.diaryFeature.detailLogsState,
+        deps.boardsFeature.state
+            .map { it.paginationByBoardId to it.refreshingBoardIds }
+            .distinctUntilChanged(),
+        deps.inboxFeedsFeature.inFlightOfflineEntryIds,
+        gatedOverlayTriggers,
+    )
+}
+
+internal fun buildModalGatedOverlayFlow(
+    deps: MainUiSliceDeps,
+    isFeedContext: Boolean,
+    isCatalogOverlay: Boolean,
+): Flow<Unit> {
+    val flows =
+        buildList<Flow<*>> {
+            if (isFeedContext) {
+                add(
+                    deps.transientState
+                        .map { it.backfillingFeedId to it.feedBackfillCursors }
+                        .distinctUntilChanged()
+                )
+            }
+            if (isCatalogOverlay) {
+                add(deps.catalogCollectionFeature.activeCollectionState)
+                add(deps.catalogCollectionFeature.starredCollectionState)
+                add(deps.catalogCollectionFeature.activeWantQueueState)
+                add(deps.diaryFeature.diaryState.map { it.entries }.distinctUntilChanged())
+                add(
+                    deps.searchFeature.state
+                        .map { it.workspaceSearch.matchedCatalogEntries }
+                        .distinctUntilChanged()
+                )
+                add(
+                    deps.catalogCollectionFeature.catalogBrowseState
+                        .map { it.matches }
+                        .distinctUntilChanged()
+                )
+            }
+        }
+    return if (flows.isEmpty()) flowOf(Unit) else mergeStateTriggers(flows)
+}
+
+internal fun resolveModalCatalogFallback(
+    deps: MainUiSliceDeps,
+    isCatalogOverlay: Boolean,
+): ModalCatalogOverlayFallback =
+    if (isCatalogOverlay) {
+        ModalCatalogOverlayFallback(
+            activeCollection = deps.catalogCollectionFeature.activeCollectionState.value,
+            starredCollection = deps.catalogCollectionFeature.starredCollectionState.value,
+            activeWantQueue = deps.catalogCollectionFeature.activeWantQueueState.value,
+            diaryEntries = deps.diaryFeature.diaryState.value.entries,
+            searchCatalogMatches =
+                deps.searchFeature.state.value.workspaceSearch.matchedCatalogEntries,
+            browseCatalogMatches = deps.catalogCollectionFeature.catalogBrowseState.value.matches,
+        )
+    } else {
+        ModalCatalogOverlayFallback()
+    }
 
 internal fun assembleModalUiState(
     deps: MainUiSliceDeps,
@@ -1076,6 +1299,8 @@ internal fun assembleModalUiState(
     val local = deps.transientState.value
     val loadedDetail = deps.catalogDetailFeature.loadedState.value
     val boards = deps.boardsFeature.state.value
+    val isFeedContext = local.activeModal is ActiveModalSheet.FeedContext
+    val fallback = resolveModalCatalogFallback(deps, local.activeModal.isCatalogOverlayModal)
     return ModalUiState(
         activeModal = local.activeModal,
         rankSession = deps.rankSessionFeature.session.value,
@@ -1095,6 +1320,15 @@ internal fun assembleModalUiState(
             deps.reconcileBoardsPagination(boards, coreKey.ephemeralSnapshot),
         refreshingBoardIds = boards.refreshingBoardIds,
         inFlightOfflineEntryIds = deps.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+        audioQueueEntryIds = coreKey.audioQueueEntryIds,
+        backfillingFeedId = if (isFeedContext) local.backfillingFeedId else null,
+        feedBackfillCursors = if (isFeedContext) local.feedBackfillCursors else emptyMap(),
+        activeCollection = fallback.activeCollection,
+        starredCollection = fallback.starredCollection,
+        activeWantQueue = fallback.activeWantQueue,
+        diaryEntries = fallback.diaryEntries,
+        searchCatalogMatches = fallback.searchCatalogMatches,
+        browseCatalogMatches = fallback.browseCatalogMatches,
         catalog = coreKey.catalog,
         entryById = coreKey.entryById,
         settings = rawSettings.redactedForUi(),
