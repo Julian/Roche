@@ -1,13 +1,13 @@
 use chrono::{DateTime, Utc};
-use roche_core::boards::{BoardOrderMode, BoardSourceSpec, BoardType};
-use serde::{Deserialize, Serialize};
-use url::Url;
-
-use super::{
-    activity::SyncTombstone,
+use roche_core::{
+    boards::{BoardOrderMode, BoardSourceSpec, BoardType},
     hrw::{NetworkTier, PeerNode},
     identity::canonicalize_sync_url,
 };
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use super::activity::SyncTombstone;
 use crate::{
     db::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,

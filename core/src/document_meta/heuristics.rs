@@ -75,7 +75,7 @@ const AFFILIATION_KEYWORDS: [&str; 32] = [
 
 /// Returns `true` when a PDF `/Title` metadata field looks like a software placeholder or raw filename.
 #[must_use]
-pub fn is_junk_pdf_title(raw: &str) -> bool {
+pub(super) fn is_junk_pdf_title(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.len() < 3 {
         return true;
@@ -111,7 +111,7 @@ pub fn is_junk_pdf_title(raw: &str) -> bool {
 
 /// Returns `true` when a PDF `/Author` metadata field looks like an OS username or placeholder.
 #[must_use]
-pub fn is_junk_pdf_author(raw: &str) -> bool {
+pub(super) fn is_junk_pdf_author(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.len() < 2 {
         return true;
@@ -123,7 +123,9 @@ pub fn is_junk_pdf_author(raw: &str) -> bool {
 /// Extracts title, authors, publication date, abstract, DOI, and arXiv ID from font-sized layout lines
 /// taken from page 1 of a PDF.
 #[must_use]
-pub fn extract_metadata_from_layout_lines(lines: &[LayoutLine]) -> ExtractedDocumentMetadata {
+pub(super) fn extract_metadata_from_layout_lines(
+    lines: &[LayoutLine],
+) -> ExtractedDocumentMetadata {
     let cleaned_lines: Vec<LayoutLine> = lines
         .iter()
         .filter_map(|l| {

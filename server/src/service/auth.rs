@@ -328,7 +328,7 @@ impl AuthService<'_> {
         if peer_id.is_empty() || peer_id.len() > 64 {
             return Err(AppError::bad_request("peer_id must be 1..=64 characters"));
         }
-        if peer_id.eq_ignore_ascii_case(crate::db::SERVER_PEER_ID) {
+        if peer_id.eq_ignore_ascii_case(roche_core::hrw::SERVER_PEER_ID) {
             return Err(AppError::forbidden(
                 "Client devices cannot use the reserved server peer_id",
             ));

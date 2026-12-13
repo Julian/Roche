@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 
 use sqlx::QueryBuilder;
-use url::Url;
 
 use super::ItemRepo;
 use crate::{
     db::{
-        DbError, DbResult as Result,
+        DbResult as Result,
         entries_core::IS_UNREAD_INBOX_ENTRY_SQL,
         query_util::{
             exec_chunked_by_ids, exec_chunked_with_size, fetch_chunked_scalar_with_builder,
@@ -150,7 +149,8 @@ impl ItemRepo<'_> {
                 let mut qb = QueryBuilder::new(
                     "SELECT entry_id FROM collection_entries WHERE collection_id = ",
                 );
-                qb.push_bind(crate::db::UP_NEXT_COLLECTION_ID).push(" AND entry_id IN (");
+                qb.push_bind(roche_core::identity::UP_NEXT_COLLECTION_ID)
+                    .push(" AND entry_id IN (");
                 push_bound_id_list(&mut qb, chunk);
                 qb.push(")");
                 qb
@@ -162,155 +162,5 @@ impl ItemRepo<'_> {
 
         tx.commit().await?;
         Ok(u64::try_from(archived_ids.len()).unwrap_or(u64::MAX))
-    }
-
-    pub async fn normalize_legacy_html_summaries(
-        &self,
-        normalize: fn(&str, Option<&Url>) -> (String, Option<String>),
-    ) -> Result<u64> {
-        let candidates = sqlx::query!(
-            "SELECT e.id,
-                    COALESCE(e.url, '') AS \"url!: String\",
-                    e.summary AS \"summary!: String\"
-             FROM entries e
-             LEFT JOIN entry_content ec ON ec.entry_id = e.id
-             WHERE e.summary IS NOT NULL
-               AND (
-                 length(e.summary) > 320
-                 OR (
-                   (ec.content_html IS NULL OR ec.content_html = '' OR e.summary = ec.content_html)
-                   AND (e.summary LIKE '%<%' OR e.summary LIKE '%&%;%')
-                 )
-               )",
-        )
-        .fetch_all(self.pool)
-        .await?;
-
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-
-        let normalized: Vec<(String, String, Option<String>)> =
-            tokio::task::spawn_blocking(move || {
-                candidates
-                    .into_iter()
-                    .filter_map(|row| {
-                        let id = row.id;
-                        let url_str = row.url;
-                        let raw_summary = row.summary;
-                        let base_url = Url::parse(&url_str).ok();
-                        let (excerpt, thumb) = normalize(&raw_summary, base_url.as_ref());
-                        if excerpt == raw_summary { None } else { Some((id, excerpt, thumb)) }
-                    })
-                    .collect()
-            })
-            .await
-            .map_err(|e| {
-                DbError::Internal(format!("Summary normalization worker task failed: {e}"))
-            })?;
-
-        if normalized.is_empty() {
-            return Ok(0);
-        }
-
-        let count = u64::try_from(normalized.len()).unwrap_or(0);
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        for (id, excerpt, thumb) in normalized {
-            sqlx::query!(
-                "INSERT INTO entry_content (entry_id, content_html, content_type)
-                 SELECT id, summary, 'article' FROM entries WHERE id = ?
-                 ON CONFLICT(entry_id) DO UPDATE SET
-                     content_html = COALESCE(NULLIF(entry_content.content_html, ''), (SELECT summary FROM entries WHERE id = ?))",
-                id,
-                id,
-            )
-            .execute(tx.conn())
-            .await?;
-
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query(
-                "UPDATE entries
-                 SET thumbnail_url = COALESCE(thumbnail_url, ?),
-                     summary = ?,
-                     hlc = ?
-                 WHERE id = ?",
-            )
-            .bind(thumb)
-            .bind(excerpt)
-            .bind(&entry_hlc)
-            .bind(&id)
-            .execute(tx.conn())
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(count)
-    }
-
-    pub async fn backfill_missing_thumbnails(
-        &self,
-        extract_thumb: fn(Option<&str>, Option<&Url>) -> Option<String>,
-    ) -> Result<u64> {
-        let candidates = sqlx::query!(
-            "SELECT e.id,
-                    COALESCE(e.url, '') AS \"url!: String\",
-                    ec.content_html AS \"content_html?: String\",
-                    e.thumbnail_url
-             FROM entries e
-             LEFT JOIN entry_content ec ON ec.entry_id = e.id
-             WHERE (
-                 e.thumbnail_url IS NULL
-                 AND (
-                   (ec.content_html IS NOT NULL AND (ec.content_html LIKE '%<img%' OR ec.content_html LIKE '%<IMG%'))
-                   OR e.url LIKE '%youtube.com/%'
-                   OR e.url LIKE '%youtu.be/%'
-                 )
-               )
-               OR e.thumbnail_url LIKE '%.svg'
-               OR e.thumbnail_url LIKE '%.svg?%'
-               OR e.thumbnail_url LIKE '%/images/core/emoji/%'
-               OR e.thumbnail_url LIKE '%/wpcom-smileys/%'
-               OR e.thumbnail_url LIKE '%/twemoji/%'",
-        )
-        .fetch_all(self.pool)
-        .await?;
-
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-
-        let updates: Vec<(String, Option<String>)> = tokio::task::spawn_blocking(move || {
-            candidates
-                .into_iter()
-                .filter_map(|row| {
-                    let id = row.id;
-                    let url_str = row.url;
-                    let html_opt = row.content_html;
-                    let old_thumb = row.thumbnail_url;
-                    let base_url = Url::parse(&url_str).ok();
-                    let new_thumb = extract_thumb(html_opt.as_deref(), base_url.as_ref());
-                    (new_thumb != old_thumb).then_some((id, new_thumb))
-                })
-                .collect()
-        })
-        .await
-        .map_err(|e| DbError::Internal(format!("Thumbnail backfill worker task failed: {e}")))?;
-
-        if updates.is_empty() {
-            return Ok(0);
-        }
-
-        let count = u64::try_from(updates.len()).unwrap_or(0);
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        for (id, thumb) in updates {
-            let entry_hlc = tx.next_hlc().await?;
-            sqlx::query("UPDATE entries SET thumbnail_url = ?, hlc = ? WHERE id = ?")
-                .bind(thumb)
-                .bind(&entry_hlc)
-                .bind(&id)
-                .execute(tx.conn())
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(count)
     }
 }

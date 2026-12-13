@@ -2,11 +2,11 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use super::*;
-use crate::db::WANT_TO_READ_COLLECTION_ID;
 use crate::db::{
     ActivityAction, ActivityEntityType, ArchiveBatchScope, ConsumptionStatus, ContentType, Db,
     FeedType, ItemStatus, MediaType, ReadAtPatch,
 };
+use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 
 #[tokio::test]
 async fn test_unique_constraints_for_feed_and_manual_items() {
@@ -264,7 +264,7 @@ async fn test_multi_token_search_across_tags_feed_title_and_backfill_activity() 
 }
 
 #[tokio::test]
-async fn test_default_published_sort_summary_normalization_and_archive_batch() {
+async fn test_default_published_sort_and_archive_batch() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let items = db.items();
 
@@ -284,7 +284,7 @@ async fn test_default_published_sort_summary_normalization_and_archive_batch() {
             url: &url_new,
             author: None,
             published_at: Some(newer_pub),
-            summary: Some("<figure><img src=\"https://example.com/a.png\"></figure><p>Clean &amp; fast summary</p>"),
+            summary: Some("Clean & fast summary"),
             content_type: ContentType::Article,
         })
         .await
@@ -312,55 +312,6 @@ async fn test_default_published_sort_summary_normalization_and_archive_batch() {
     let list_sorted = items.list(None, None, None).await.unwrap();
     assert_eq!(list_sorted[0].id, item_new.id);
     assert_eq!(list_sorted[1].id, item_old.id);
-
-    let normalized_count = items
-        .normalize_legacy_html_summaries(|raw, _| {
-            if raw.contains("Clean &amp; fast") {
-                ("Clean & fast summary".to_owned(), Some("https://example.com/a.png".to_owned()))
-            } else {
-                (raw.to_owned(), None)
-            }
-        })
-        .await
-        .unwrap();
-    assert_eq!(normalized_count, 1);
-    let refreshed_new = items.get(&item_new.id).await.unwrap().unwrap();
-    assert_eq!(refreshed_new.summary.as_deref(), Some("Clean & fast summary"));
-    assert!(refreshed_new.content_html.as_deref().unwrap().contains("<figure>"));
-    assert_eq!(refreshed_new.thumbnail_url.as_deref(), Some("https://example.com/a.png"));
-
-    let url_angle = Url::parse("https://example.com/angle-post").unwrap();
-    let item_angle = items
-        .create(&NewItem {
-            feed_id: Some(&feed.id),
-            title: "Angle Post",
-            url: &url_angle,
-            author: None,
-            published_at: None,
-            summary: Some("<p>Use &lt;div&gt; or x &lt; y &gt; z</p>"),
-            content_type: ContentType::Article,
-        })
-        .await
-        .unwrap();
-    let decode_angle = |raw: &str, _: Option<&Url>| {
-        if raw.starts_with("<p>") && raw.ends_with("</p>") {
-            (
-                raw.trim_start_matches("<p>")
-                    .trim_end_matches("</p>")
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">"),
-                None,
-            )
-        } else {
-            (raw.to_owned(), None)
-        }
-    };
-    assert_eq!(items.normalize_legacy_html_summaries(decode_angle).await.unwrap(), 1);
-    let after_first = items.get(&item_angle.id).await.unwrap().unwrap();
-    assert_eq!(after_first.summary.as_deref(), Some("Use <div> or x < y > z"));
-    assert_eq!(items.normalize_legacy_html_summaries(decode_angle).await.unwrap(), 0);
-    let after_second = items.get(&item_angle.id).await.unwrap().unwrap();
-    assert_eq!(after_second.summary.as_deref(), Some("Use <div> or x < y > z"));
 
     let url_huge = Url::parse("https://example.com/huge-essay").unwrap();
     let huge_html = format!("<p>{}</p>", "a".repeat(70_000));
@@ -392,7 +343,6 @@ async fn test_default_published_sort_summary_normalization_and_archive_batch() {
     let meta_new = metadata_only.iter().find(|i| i.id == item_new.id).unwrap();
     assert!(meta_new.content_html.is_none());
     assert_eq!(meta_new.summary.as_deref(), Some("Clean & fast summary"));
-    assert_eq!(meta_new.thumbnail_url.as_deref(), Some("https://example.com/a.png"));
 
     let custom_read_ts =
         DateTime::parse_from_rfc3339("2026-03-31T09:30:00Z").unwrap().with_timezone(&Utc);
@@ -406,7 +356,7 @@ async fn test_default_published_sort_summary_normalization_and_archive_batch() {
     assert_eq!(read_new.status, ItemStatus::Unread);
     assert_eq!(read_new.read_at, Some(custom_read_ts));
     // `count_unread` counts Feed Inbox unread items (`inbox_state = 'unread'`), excluding manual `want:read` items
-    assert_eq!(items.count_unread().await.unwrap(), 3);
+    assert_eq!(items.count_unread().await.unwrap(), 2);
 
     let unread_only = items
         .list_filtered(&ItemFilter { is_read: Some(false), ..Default::default() })
@@ -460,14 +410,14 @@ async fn test_default_published_sort_summary_normalization_and_archive_batch() {
     let scope =
         ArchiveBatchScope::from_request(&["   ".to_string()], Some(&feed.id), true).unwrap();
     let archived = items.archive_batch(&scope).await.unwrap();
-    assert_eq!(archived, 3);
+    assert_eq!(archived, 2);
     assert_eq!(items.count_by_status(ItemStatus::Unread).await.unwrap(), 0);
-    assert_eq!(items.count_by_status(ItemStatus::Archived).await.unwrap(), 3);
+    assert_eq!(items.count_by_status(ItemStatus::Archived).await.unwrap(), 2);
     let still_in_wtr = items.get(&huge_item.id).await.unwrap().unwrap();
     assert!(still_in_wtr.in_want_to_read);
 
     let archive_changes = db.sync().list_changes_since(before_archive_id, 10).await.unwrap();
-    assert_eq!(archive_changes.len(), 3);
+    assert_eq!(archive_changes.len(), 2);
     assert!(archive_changes.iter().all(|c| c.action == ActivityAction::Archive));
 }
 

@@ -11,7 +11,7 @@ use crate::domain::PodcastFeedSettings;
 /// - Space/quoted (`AntennaPod`-style): otherwise tokenizes on whitespace while preserving
 ///   `"quoted phrases"` together (an unclosed trailing quote treats the remainder as one phrase).
 #[must_use]
-pub fn parse_podcast_filter_terms(raw: &str) -> Vec<String> {
+fn parse_podcast_filter_terms(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Vec::new();

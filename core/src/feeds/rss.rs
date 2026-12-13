@@ -348,7 +348,7 @@ impl RssParser {
     }
 
     #[must_use]
-    pub fn parse_duration_seconds(raw: &str) -> Option<i64> {
+    pub(super) fn parse_duration_seconds(raw: &str) -> Option<i64> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return None;

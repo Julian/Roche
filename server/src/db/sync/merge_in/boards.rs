@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use roche_core::{
     boards::{BOARD_STATE_GRACE_HOURS, BoardOrderMode},
     crdt::{BoardItemStateSnapshot, lww_incoming_wins, resolve_merged_board_item_state},
+    hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt, resolve_or_synthesize_hlc},
+    hrw::normalize_consecutive_failures,
     identity::{board_natural_key, deterministic_board_id},
 };
 use sqlx::SqliteConnection;
@@ -11,8 +13,6 @@ use sqlx::SqliteConnection;
 use super::{
     super::{
         SyncRepo,
-        hlc::{clamp_incoming_timestamp, clamp_incoming_timestamp_opt, resolve_or_synthesize_hlc},
-        hrw::normalize_consecutive_failures,
         models::{PreparedSyncBoard, PreparedSyncBoardItem, SyncBoardItemStateRecord},
     },
     MergeContext,
@@ -902,8 +902,8 @@ mod tests {
             .unwrap();
 
         let refreshed = db.boards().get(&board.id).await.unwrap().unwrap();
-        assert!(!crate::db::should_peer_poll_feed(
-            crate::db::SERVER_PEER_ID,
+        assert!(!roche_core::hrw::should_peer_poll_feed(
+            roche_core::hrw::SERVER_PEER_ID,
             &[],
             &refreshed,
             Utc::now()

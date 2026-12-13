@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Datelike, Utc};
+use roche_core::identity::{
+    STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, canonicalize_sync_url,
+    collection_entry_natural_key, deterministic_item_id, item_natural_key,
+};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 #[cfg(test)]
 use url::Url;
@@ -42,10 +46,6 @@ use crate::{
         entries_core::{
             self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
             EntryStateUpsert, resolve_dedup_entry_id,
-        },
-        sync::{
-            STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, canonicalize_sync_url,
-            deterministic_item_id, item_natural_key,
         },
     },
     domain::{ProgressSource, READER_AUTO_READ_THRESHOLD},
@@ -120,7 +120,7 @@ pub async fn set_collection_flag_membership_in_tx(
     present: bool,
     now: DateTime<Utc>,
 ) -> std::result::Result<(), sqlx::Error> {
-    let nat_key = crate::db::sync::collection_entry_natural_key(collection_id, entry_id);
+    let nat_key = collection_entry_natural_key(collection_id, entry_id);
     if present {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key).await?;
         let ce_hlc = tx.next_hlc().await?;
@@ -627,6 +627,7 @@ impl ItemRepo<'_> {
     /// deletes `consumed` diary logs (recording sync tombstones), resets the item to
     /// `Unread` / `progress = 0.0` / `read_at = NULL`, and re-attaches saved non-feed items
     /// to `Want to Read`.
+    #[cfg(test)]
     pub async fn unfinish_reader_item(&self, id: &str) -> Result<bool> {
         self.unfinish_reader_item_with_options(id, true).await
     }
@@ -760,6 +761,7 @@ impl ItemRepo<'_> {
 
     /// Atomically toggles `is_favorite` (Starred membership) for a live item in one transaction,
     /// returning `Ok(Some(new_is_favorite))` or `Ok(None)` if not found.
+    #[cfg(test)]
     pub async fn toggle_star(&self, id: &str) -> Result<Option<bool>> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1161,7 +1163,7 @@ impl ItemRepo<'_> {
             .execute(tx.conn())
             .await?;
             for col_id in detached_item_cols {
-                let nat_key = crate::db::sync::collection_entry_natural_key(&col_id, item_id);
+                let nat_key = collection_entry_natural_key(&col_id, item_id);
                 SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
                     .await?;
             }
@@ -1237,7 +1239,7 @@ impl ItemRepo<'_> {
             .execute(tx.conn())
             .await?;
             for col_id in detached_cols {
-                let nat_key = crate::db::sync::collection_entry_natural_key(&col_id, item_id);
+                let nat_key = collection_entry_natural_key(&col_id, item_id);
                 SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
                     .await?;
             }
@@ -1272,10 +1274,12 @@ impl ItemRepo<'_> {
         .deleted)
     }
 
+    #[cfg(test)]
     pub async fn delete(&self, id: &str) -> Result<bool> {
         Ok(self.delete_returning_outcome(id).await?.deleted)
     }
 
+    #[cfg(test)]
     pub(crate) async fn delete_returning_outcome(&self, id: &str) -> Result<ItemDeleteOutcome> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;

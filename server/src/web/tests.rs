@@ -351,7 +351,7 @@ async fn test_spa_assets_etag_immutable_cache_and_login_csrf_logout() {
     assert_eq!(after_logout_page.status(), StatusCode::SEE_OTHER);
     assert_eq!(after_logout_page.headers().get(header::LOCATION).unwrap(), "/login");
 
-    let after_logout_api = get_authed(&app, "/api/v1/items", &cookie).await;
+    let after_logout_api = get_authed(&app, "/api/v1/items/inbox", &cookie).await;
     assert_eq!(after_logout_api.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -370,7 +370,7 @@ async fn test_dual_auth_isolation_precedence_peer_sync_expiry_and_masked_csrf() 
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/items")
+                .uri("/api/v1/items/inbox")
                 .header(header::AUTHORIZATION, format!("Bearer {web_raw_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -384,7 +384,7 @@ async fn test_dual_auth_isolation_precedence_peer_sync_expiry_and_masked_csrf() 
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/items")
+                .uri("/api/v1/items/inbox")
                 .header(header::AUTHORIZATION, "Bearer invalid-device-token")
                 .header(header::COOKIE, &web_cookie)
                 .body(Body::empty())
@@ -484,7 +484,7 @@ async fn test_dual_auth_isolation_precedence_peer_sync_expiry_and_masked_csrf() 
     .unwrap();
     let expired_get = get_authed(&app, "/", &web_cookie).await;
     assert_eq!(expired_get.status(), StatusCode::SEE_OTHER);
-    let expired_api = get_authed(&app, "/api/v1/items", &web_cookie).await;
+    let expired_api = get_authed(&app, "/api/v1/items/inbox", &web_cookie).await;
     assert_eq!(expired_api.status(), StatusCode::UNAUTHORIZED);
 
     let workers =
@@ -709,7 +709,7 @@ async fn test_security_headers_breach_and_host_cookie_enforcement() {
 
     // 2. Over forwarded HTTPS, unprefixed `roche_session` cookie is rejected (blocks HTTP cookie-tossing)
     for (uri, expected_status) in
-        [("/", StatusCode::SEE_OTHER), ("/api/v1/items", StatusCode::UNAUTHORIZED)]
+        [("/", StatusCode::SEE_OTHER), ("/api/v1/items/inbox", StatusCode::UNAUTHORIZED)]
     {
         let mut tossed_req = Request::builder()
             .uri(uri)
@@ -766,11 +766,11 @@ async fn test_mixed_https_http_localhost_cookie_precedence_and_cleanup() {
     let (db, app) = setup_web_app(Config::default()).await;
     let (dead_host_cookie, csrf1) = login_browser(&db, &app).await;
 
-    // 1. HTTP logout while carrying __Host-roche_session and legacy __Host-roche_flash clears BOTH
+    // 1. HTTP logout while carrying __Host-roche_session clears both session cookies
     let logout_resp = post_json_authed(
         &app,
         "/api/v1/auth/logout",
-        &format!("{dead_host_cookie}; __Host-roche_flash=n:Leftover"),
+        &dead_host_cookie,
         Some(&csrf1),
         serde_json::json!({}),
     )
@@ -778,8 +778,6 @@ async fn test_mixed_https_http_localhost_cookie_precedence_and_cleanup() {
     assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
     assert!(find_set_cookie(&logout_resp, "__Host-roche_session=;").unwrap().contains("Max-Age=0"));
     assert!(find_set_cookie(&logout_resp, "roche_session=;").unwrap().contains("Max-Age=0"));
-    assert!(find_set_cookie(&logout_resp, "__Host-roche_flash=;").unwrap().contains("Max-Age=0"));
-    assert!(find_set_cookie(&logout_resp, "roche_flash=;").unwrap().contains("Max-Age=0"));
 
     // 2. HTTP login while browser still sends stale __Host-roche_session and __Host-roche_logged_out=1
     //    clears both stale __Host-* cookies and mints a fresh unprefixed roche_session
@@ -814,7 +812,7 @@ async fn test_mixed_https_http_localhost_cookie_precedence_and_cleanup() {
     //    both SPA shell and API authenticate cleanly without looping to /login
     let combined = format!("{dead_host_cookie}; {fresh_plain_cookie}");
     assert_eq!(get_authed(&app, "/", &combined).await.status(), StatusCode::OK);
-    assert_eq!(get_authed(&app, "/api/v1/items", &combined).await.status(), StatusCode::OK);
+    assert_eq!(get_authed(&app, "/api/v1/items/inbox", &combined).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1292,12 +1290,6 @@ async fn test_spa_api_contracts_security_and_background_refresh() {
     let bad_detail_json = read_body_json(bad_detail).await;
     assert_eq!(bad_detail_json["status_filter"], "engaged");
 
-    let bad_list = get_authed(&app, "/api/v1/catalog/lists/books?status=bogus", &cookie).await;
-    assert_eq!(bad_list.status(), StatusCode::BAD_REQUEST);
-
-    let all_list = get_authed(&app, "/api/v1/catalog/lists/books?status=all", &cookie).await;
-    assert_eq!(all_list.status(), StatusCode::OK);
-
     // Entry detail merge preview error is sanitized + log_history has ConsumptionLogRow fields
     let entry_detail = read_body_json(
         get_authed(
@@ -1410,6 +1402,22 @@ fn strip_css_comments(css: &str) -> String {
     out
 }
 
+fn split_light_dark_value(value: &str) -> Option<(&str, &str)> {
+    let inner = value.strip_prefix("light-dark(")?.strip_suffix(')')?;
+    let mut depth = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                return Some((inner[..idx].trim(), inner[idx + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse_css_theme_blocks(css: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
     let cleaned = strip_css_comments(css);
     let mut blocks = Vec::new();
@@ -1423,17 +1431,31 @@ fn parse_css_theme_blocks(css: &str) -> Vec<(String, std::collections::HashMap<S
         let Some(close) = after_root[open + 1..].find('}') else {
             break;
         };
-        let mut vars = std::collections::HashMap::new();
+        let mut light_vars = std::collections::HashMap::new();
+        let mut dark_vars = std::collections::HashMap::new();
+        let mut has_light_dark = false;
         for decl in after_root[open + 1..open + 1 + close].split(';') {
             let trimmed = decl.trim();
             if let Some(prop) = trimmed.strip_prefix("--")
-                && let Some((name, value)) = prop.split_once(':')
+                && let Some((name, raw_value)) = prop.split_once(':')
             {
-                vars.insert(format!("--{}", name.trim()), value.trim().to_owned());
+                let key = format!("--{}", name.trim());
+                let val = raw_value.trim();
+                if let Some((light_val, dark_val)) = split_light_dark_value(val) {
+                    has_light_dark = true;
+                    light_vars.insert(key.clone(), light_val.to_owned());
+                    dark_vars.insert(key, dark_val.to_owned());
+                } else {
+                    light_vars.insert(key.clone(), val.to_owned());
+                    dark_vars.insert(key, val.to_owned());
+                }
             }
         }
-        if !vars.is_empty() {
-            blocks.push((selector, vars));
+        if has_light_dark {
+            blocks.push((format!("{selector} [light]"), light_vars));
+            blocks.push((format!("{selector} [dark]"), dark_vars));
+        } else if !light_vars.is_empty() {
+            blocks.push((selector, light_vars));
         }
         search = &after_root[open + 1 + close + 1..];
     }
@@ -1746,8 +1768,6 @@ fn test_safe_local_redirect_and_login_return_to() {
     assert_eq!(safe_login_return_to(Some("/login")), "/");
     assert_eq!(safe_login_return_to(Some("/api")), "/");
     assert_eq!(safe_login_return_to(Some("/api/v1/items")), "/");
-    assert_eq!(safe_login_return_to(Some("/web")), "/");
-    assert_eq!(safe_login_return_to(Some("/web/foo")), "/");
     assert_eq!(safe_login_return_to(Some("/inbox?kind=article")), "/inbox?kind=article");
 }
 
@@ -2131,7 +2151,11 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
     }
     // Also place started_books[0] into Want to Read so finishing it clears Want membership
     db.catalog()
-        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &started_books[0], None)
+        .add_collection_entry(
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+            &started_books[0],
+            None,
+        )
         .await
         .unwrap();
 
@@ -2146,7 +2170,7 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
         .await
         .unwrap();
     db.catalog()
-        .add_collection_entry(crate::db::UP_NEXT_COLLECTION_ID, &legacy_up_next.id, None)
+        .add_collection_entry(roche_core::identity::UP_NEXT_COLLECTION_ID, &legacy_up_next.id, None)
         .await
         .unwrap();
 
@@ -2178,7 +2202,7 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
     assert!(
         queues_arr.iter().all(|q| {
             q["collection"]["id"].as_str().expect("queue.collection.id")
-                != crate::db::UP_NEXT_COLLECTION_ID
+                != roche_core::identity::UP_NEXT_COLLECTION_ID
         }),
         "up_next must be hidden from queues"
     );
@@ -2342,11 +2366,11 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
         .await
         .unwrap();
     db.catalog()
-        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &item_a.id, None)
+        .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &item_a.id, None)
         .await
         .unwrap();
     db.catalog()
-        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &item_z.id, None)
+        .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &item_z.id, None)
         .await
         .unwrap();
 
@@ -2356,7 +2380,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
         "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
     )
     .bind(added_t1)
-    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+    .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
     .bind(&item_a.id)
     .execute(db.pool())
     .await
@@ -2365,7 +2389,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
         "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
     )
     .bind(added_t2)
-    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+    .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
     .bind(&item_z.id)
     .execute(db.pool())
     .await
@@ -2374,7 +2398,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     // Rank Alpha > Zulu in Want to Read priority scope so `?sort=priority` differs from default.
     db.catalog()
         .append_comparison(
-            Some(crate::db::WANT_TO_READ_COLLECTION_ID),
+            Some(roche_core::identity::WANT_TO_READ_COLLECTION_ID),
             &[vec![item_a.id.clone()], vec![item_z.id.clone()]],
             None,
         )

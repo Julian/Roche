@@ -26,7 +26,8 @@ pub struct MathRunConfig {
 
 impl MathRunConfig {
     /// Configuration for raw PDF page-stream layout extraction (`y` increases upward).
-    pub const PDF_LAYOUT: Self = Self { vertical_axis: VerticalAxis::Up, script_size_ratio: 0.82 };
+    pub(crate) const PDF_LAYOUT: Self =
+        Self { vertical_axis: VerticalAxis::Up, script_size_ratio: 0.82 };
 
     /// Configuration for Poppler `pdftohtml -xml` reflow (`top` increases downward).
     pub const XML_REFLOW: Self =

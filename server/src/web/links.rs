@@ -1,11 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use roche_core::identity::canonicalize_sync_url;
+
 pub use crate::util::url_guard::sanitize_public_http_href as sanitize_non_local_href;
-use crate::{
-    db::{CatalogEntry, canonicalize_sync_url},
-    domain::EntryKind,
-    service::RocheService,
-};
+use crate::{db::CatalogEntry, domain::EntryKind, service::RocheService};
 
 const IGNORED_WEB_MUSIC_SCHEMES: [&str; 7] =
     ["youtube_music", "apple_music", "tidal", "deezer", "qobuz", "amazon_music", "bandcamp"];

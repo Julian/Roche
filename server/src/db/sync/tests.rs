@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
+use roche_core::{hlc::*, hrw::*, identity::*};
 use serde::Deserialize;
 use url::Url;
 
-use super::*;
+use super::{merge_out::compute_collection_memberships_digest, *};
 use crate::db::{
     ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, Db, EntryKind, Feed,
     FeedType, InboxState, ItemFilter, ItemStatus, ManualItemInput, NewItem, PollBatch,
@@ -2394,7 +2395,7 @@ async fn test_manual_item_tombstone_deletes_want_to_read_item() {
 
 #[test]
 fn test_hlc_drift_cap_and_saturation_without_wrap() {
-    use super::hlc::{MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS, resolve_or_synthesize_hlc};
+    use roche_core::hlc::{MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS, resolve_or_synthesize_hlc};
 
     let now_ms: i64 = 1_794_920_000_000;
     let far_future = HlcTimestamp::new(now_ms + 365 * 86_400_000, 42, "skewed-peer");
@@ -3892,7 +3893,7 @@ async fn test_graph_tombstones_resolve_remapped_ids_in_same_sync_batch() {
 
     // Verify retired 1001_albums placeholder UUID is no longer protected
     assert!(
-        !crate::db::is_protected_system_collection_id("9eb44de7-bdfb-5bea-85d1-be913c542d8b"),
+        !is_protected_system_collection_id("9eb44de7-bdfb-5bea-85d1-be913c542d8b"),
         "retired 1001_albums placeholder must not be protected after migration 013"
     );
 
@@ -3996,7 +3997,7 @@ async fn test_graph_tombstones_resolve_remapped_ids_in_same_sync_batch() {
             tombstones: vec![
                 SyncTombstone {
                     entity_type: ActivityEntityType::CollectionEntry,
-                    natural_key: crate::db::collection_entry_natural_key(list_alias_id, &dup.id),
+                    natural_key: collection_entry_natural_key(list_alias_id, &dup.id),
                     deleted_at: future_ts + chrono::Duration::seconds(5),
                     hlc: tomb_hlc.clone(),
                 },
@@ -4050,7 +4051,7 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
     // 2. HlcClock::witness clamps u16::MAX rollover at the drift ceiling
     let mut clock = HlcClock::new("server", None);
     let now_ms = 1_700_000_000_000i64;
-    let drift_ceiling = now_ms + hlc::MAX_CLOCK_DRIFT_MS;
+    let drift_ceiling = now_ms + MAX_CLOCK_DRIFT_MS;
     let overflow_remote = HlcTimestamp::new(drift_ceiling, u16::MAX, "rogue");
     let witnessed = clock.witness(&overflow_remote, now_ms);
     assert_eq!(witnessed.wall_ms, drift_ceiling, "rollover must not exceed max_allowed_wall");
@@ -4111,7 +4112,7 @@ async fn test_hlc_sanitization_timestamp_clamping_and_recorded_at_pruning() {
     .fetch_one(db.pool())
     .await
     .unwrap();
-    let max_allowed = Utc::now() + chrono::Duration::milliseconds(hlc::MAX_CLOCK_DRIFT_MS + 5_000);
+    let max_allowed = Utc::now() + chrono::Duration::milliseconds(MAX_CLOCK_DRIFT_MS + 5_000);
     assert!(created_at <= max_allowed);
     assert!(updated_at <= max_allowed);
     assert!(published_at.unwrap() <= max_allowed);
@@ -4397,7 +4398,7 @@ async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
         .execute(db.pool())
         .await
         .unwrap();
-    let auto_id = crate::db::sync::deterministic_auto_consumption_log_id(&album.id);
+    let auto_id = deterministic_auto_consumption_log_id(&album.id);
     db.sync()
         .merge_peer_state(&PeerSyncRequest {
             peer_id: "peer-old".to_owned(),
@@ -4473,7 +4474,7 @@ async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
         .unwrap();
     let capped_w = db.sync().get_peer_weight("mobile-1").await.unwrap().unwrap();
     assert!(
-        capped_w <= crate::db::sync::hrw::MAX_CELLULAR_PEER_WEIGHT,
+        capped_w <= roche_core::hrw::MAX_CELLULAR_PEER_WEIGHT,
         "Cellular switch must cap prior Wifi weight"
     );
 

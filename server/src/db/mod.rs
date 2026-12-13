@@ -22,8 +22,13 @@ mod tags;
 mod tests;
 mod tv_devices;
 pub(crate) mod tx;
-mod types;
 
+pub use crate::domain::{
+    ActivityAction, ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus,
+    ContentType, EntryKind, EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS,
+    InboxState, ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
+    ReadAtPatch, SortOrder,
+};
 pub use audio_queue::{
     AudioQueueError, AudioQueueRepo, AudioQueueResponse, AudioQueueResult,
     MAX_AUDIO_QUEUE_REORDER_IDS,
@@ -41,19 +46,18 @@ pub use boards::{
 pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
     BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogExportSnapshot, CatalogRepo,
-    CatalogResult, CollectionGeneratorState, CollectionPageMeta, CollectionRankableIds,
-    CollectionRankingInputs, CollectionSummary, ComparedMemberStub, ComparisonRecord,
-    ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter, DynamicCollectionRule, EntryDetailView,
-    EntryIdentifier, ExportCatalogEntry, ExportCollectionEntry, ExportCollectionGenerator,
-    ExportComparison, ExportConsumptionLog, LocalDocDbAppliedItem, LocalDocDbBatch,
-    LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch, PREFERRED_IDENTIFIER_SCHEMES,
-    SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
-    SongDedupMetadataOp, SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput, WantQueueSort,
-    WantSearchMatch, choose_deterministic_entry_id, derive_manual_collection_slug_and_id,
-    external_identifier_label, external_identifier_url, external_identifier_url_for_kind,
-    matches_dynamic_collection_rule, normalize_identifier_scheme, normalize_identifier_value,
-    parse_dynamic_collection_rule, strip_album_edition_suffix,
+    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogRepo, CatalogResult,
+    CollectionGeneratorState, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
+    CollectionSummary, ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView,
+    DiaryKindFilter, DynamicCollectionRule, EntryDetailView, EntryIdentifier,
+    LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
+    ManualWantQueueBatch, PREFERRED_IDENTIFIER_SCHEMES, SongDedupApplyCounts, SongDedupApplyPlan,
+    SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
+    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
+    choose_deterministic_entry_id, derive_manual_collection_slug_and_id, external_identifier_label,
+    external_identifier_url, external_identifier_url_for_kind, matches_dynamic_collection_rule,
+    normalize_identifier_scheme, normalize_identifier_value, parse_dynamic_collection_rule,
+    strip_album_edition_suffix,
 };
 pub use error::{DbError, DbResult};
 pub use feeds::{
@@ -64,35 +68,19 @@ pub use items::NewItem;
 pub use items::{Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput};
 #[cfg(test)]
 pub use maintenance::verify_and_heal_fts_index;
-pub(crate) use maintenance::{prepare_pre_v010_schema_if_needed, verify_foreign_key_integrity};
+pub(crate) use maintenance::verify_foreign_key_integrity;
 pub use media::{Media, MediaRepo, NewMediaSpec};
 pub use sync::{
-    ABSOLUTE_MAX_BACKOFF_SECS, ActivityEntry, DEFAULT_MAX_BACKOFF_SECS, DEFAULT_ONLINE_PEER_WEIGHT,
-    HlcClock, HlcTimestamp, MAX_CONSECUTIVE_FAILURES, MAX_PEER_WEIGHT, MIN_PEER_WEIGHT,
-    NetworkTier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
-    PreparedSyncEntry, SERVER_PEER_ID, STARRED_COLLECTION_ID, SyncBoardItemRecord,
-    SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
+    PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
+    SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
     SyncCollectionGeneratorRecord, SyncCollectionMembershipGroup,
     SyncCollectionMembershipsSnapshot, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryRecord, SyncEntryState, SyncFeedSource,
-    SyncRepo, SyncTombstone, THROUGHPUT_EWMA_ALPHA, UP_NEXT_COLLECTION_ID,
-    WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, WANT_TO_READ_TITLE, board_natural_key,
-    canonical_ordering_json, canonicalize_sync_url, collection_entry_natural_key,
-    compute_collection_memberships_digest, compute_throughput_weight, deterministic_board_id,
-    deterministic_comparison_id, deterministic_consumption_log_id, deterministic_feed_id,
-    deterministic_system_collection_id, deterministic_title_entry_id, feed_phase_offset_secs,
-    is_protected_system_collection_id, next_phase_slot_at_or_after, next_scheduled_poll_epoch_secs,
-    should_peer_poll_feed, target_poll_interval_secs, update_throughput_ewma,
+    SyncRepo, SyncTombstone,
 };
-pub use tags::{ItemTag, Tag, TagRepo};
+pub use tags::{Tag, TagRepo};
 pub use tv_devices::{TvDeviceRepo, TvDeviceRow, TvDeviceSummary};
-pub(crate) use tx::{DbExportSnapshot, ReadTx, WriteLock, WriteTx};
-pub use types::{
-    ActivityAction, ActivityEntityType, ArchiveBatchScope, CollectionRole, ConsumptionStatus,
-    ContentType, EntryKind, EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS,
-    InboxState, ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
-    ReadAtPatch, SortOrder,
-};
+pub(crate) use tx::{ReadTx, WriteLock, WriteTx};
 
 /// Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) for use with `ESCAPE '\'`.
 pub(crate) fn escape_like_literal(value: &str) -> String {
@@ -151,17 +139,6 @@ impl Db {
         begin_write(&self.pool, &self.write_lock).await
     }
 
-    /// Loads a consistent point-in-time export snapshot of all database tables in one read tx.
-    pub(crate) async fn load_export_snapshot(
-        &self,
-        max_items: usize,
-    ) -> DbResult<DbExportSnapshot> {
-        let mut tx = begin_read(&self.pool).await?;
-        let snap = tx.load_export_snapshot(max_items).await?;
-        tx.commit().await?;
-        Ok(snap)
-    }
-
     /// Connects to the SQLite database at `database_path` and runs all embedded migrations.
     pub async fn connect(database_path: impl AsRef<Path>) -> Result<Self> {
         let path = database_path.as_ref();
@@ -210,7 +187,6 @@ impl Db {
             .connect_with(connect_options)
             .await?;
 
-        prepare_pre_v010_schema_if_needed(&pool).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         verify_foreign_key_integrity(&pool).await?;
         if let Some(file_path) = file_path_for_perms {
@@ -218,7 +194,6 @@ impl Db {
         }
 
         let db = Self { pool, write_lock: WriteLock::new() };
-        db.run_startup_maintenance().await;
         maintenance::verify_and_heal_fts_index_with_lock(&db.pool, &db.write_lock).await?;
 
         Ok(db)

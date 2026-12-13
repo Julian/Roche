@@ -3,6 +3,8 @@
 pub mod boards;
 pub mod classify;
 pub mod crdt;
+#[cfg(test)]
+mod cross_stack_tests;
 pub mod document_meta;
 pub mod domain;
 pub mod external_links;

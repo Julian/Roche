@@ -6,7 +6,7 @@ use roche_core::external_links::EXTERNAL_ID_DISPLAY_ORDER;
 use serde::{Deserialize, Serialize};
 
 pub use crate::db::error::{DbError as CatalogError, DbResult as CatalogResult};
-use crate::db::types::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor};
+use crate::domain::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor};
 
 #[must_use]
 pub fn is_dynamic_rule(rule_json: Option<&str>) -> bool {
@@ -375,15 +375,6 @@ impl DiaryKindFilter {
         }
         Ok(Self::Only(kind))
     }
-
-    #[must_use]
-    pub const fn query_param_value(self) -> Option<&'static str> {
-        match self {
-            Self::DefaultNonSong => None,
-            Self::All => Some("all"),
-            Self::Only(kind) => Some(kind.as_str()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,45 +692,6 @@ pub struct ManualWantQueueBatch {
     pub compared_members: Vec<CatalogEntry>,
     pub uncompared_slice: Vec<CatalogEntry>,
     pub added_at_by_id: HashMap<String, DateTime<Utc>>,
-}
-
-/// Exported catalog entry record (alias for [`CatalogEntry`]).
-pub type ExportCatalogEntry = CatalogEntry;
-
-/// Exported consumption log record (alias for [`ConsumptionLogRow`]).
-pub type ExportConsumptionLog = ConsumptionLogRow;
-
-/// Exported comparison ordering record (alias for [`ComparisonRecord`]).
-pub type ExportComparison = ComparisonRecord;
-
-/// Exported `collection_entries` membership row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
-pub struct ExportCollectionEntry {
-    pub collection_id: String,
-    pub entry_id: String,
-    pub position: Option<f64>,
-    pub added_at: DateTime<Utc>,
-}
-
-/// Exported `collection_generators` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
-pub struct ExportCollectionGenerator {
-    pub collection_id: String,
-    pub enabled: bool,
-    pub current_entry_id: Option<String>,
-    pub drawn_at: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// Complete, point-in-time snapshot of unified catalog tables for full data export.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CatalogExportSnapshot {
-    pub entries: Vec<CatalogEntry>,
-    pub collections: Vec<CollectionSummary>,
-    pub collection_entries: Vec<ExportCollectionEntry>,
-    pub consumption_log: Vec<ConsumptionLogRow>,
-    pub comparisons: Vec<ComparisonRecord>,
-    pub collection_generators: Vec<ExportCollectionGenerator>,
 }
 
 /// Database-ready payload for a single locally imported document (PDF or HTML).

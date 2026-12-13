@@ -42,34 +42,6 @@ pub fn validate_ordering(ordering: &[Vec<String>]) -> Result<(), String> {
     Ok(())
 }
 
-/// Decomposes a k-way ordering into `(winner, loser)` pairs; ties emit both directions.
-#[must_use]
-pub fn to_pairs(ordering: &[Vec<String>]) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    for (gi, winners) in ordering.iter().enumerate() {
-        for losers in &ordering[gi + 1..] {
-            for w in winners {
-                for l in losers {
-                    if w != l {
-                        pairs.push((w.clone(), l.clone()));
-                    }
-                }
-            }
-        }
-    }
-    for group in ordering {
-        for (i, a) in group.iter().enumerate() {
-            for b in &group[i + 1..] {
-                if a != b {
-                    pairs.push((a.clone(), b.clone()));
-                    pairs.push((b.clone(), a.clone()));
-                }
-            }
-        }
-    }
-    pairs
-}
-
 /// Canonical connected component extracted from comparison orderings for EP inference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EpComponent {

@@ -6,21 +6,21 @@ use roche_core::{
     feeds::{
         is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
     },
-};
-use sqlx::SqliteConnection;
-
-use super::super::{
-    STARRED_COLLECTION_ID, SyncRepo,
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
         resolve_or_synthesize_hlc,
     },
     hrw::normalize_consecutive_failures,
     identity::{
-        canonicalize_sync_url, deterministic_entity_uuid, deterministic_feed_id,
-        deterministic_item_id, deterministic_tag_id, feed_natural_key,
+        STARRED_COLLECTION_ID, canonicalize_sync_url, deterministic_entity_uuid,
+        deterministic_feed_id, deterministic_item_id, deterministic_tag_id, feed_natural_key,
         is_protected_system_collection_id, item_natural_key, tag_natural_key,
     },
+};
+use sqlx::SqliteConnection;
+
+use super::super::{
+    SyncRepo,
     models::{
         InsertedItemCandidate, PreparedSyncEntry, SyncCollectionEntryRecord, SyncCollectionSpec,
         SyncEntryRecord, SyncEntryState, SyncFeedSource,

@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use roche_core::identity::{
+    deterministic_enclosure_media_id, deterministic_entity_uuid,
+    deterministic_video_enclosure_media_id,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
@@ -8,10 +12,6 @@ use uuid::Uuid;
 use super::{
     ActivityAction, ActivityEntityType, DbResult as Result, MediaType, SyncRepo, WriteLock,
     entries_core,
-    sync::{
-        deterministic_enclosure_media_id, deterministic_entity_uuid,
-        deterministic_video_enclosure_media_id,
-    },
 };
 use crate::util::clock::now_utc;
 
@@ -497,14 +497,6 @@ impl<'a> MediaRepo<'a> {
             )
             .await?;
         }
-        Ok(())
-    }
-
-    pub async fn delete(&self, id: &str) -> Result<()> {
-        let now = now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        Self::delete_local_in_tx(tx.conn(), id, now).await?;
-        tx.commit().await?;
         Ok(())
     }
 

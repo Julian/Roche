@@ -1,5 +1,8 @@
 use chrono::{DateTime, Utc};
-use roche_core::boards::{DiscussionLink, extract_discussions_with_hn_ids};
+use roche_core::{
+    boards::{DiscussionLink, extract_discussions_with_hn_ids},
+    identity::STARRED_COLLECTION_ID,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use url::Url;
@@ -12,16 +15,12 @@ mod queries;
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests;
 
-#[allow(unused_imports)]
-pub use fts::SearchTerm;
-
 pub use super::entries_core::{
     IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL,
 };
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
-    ItemStatusFilter, STARRED_COLLECTION_ID, SortOrder, WriteLock,
-    entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
+    ItemStatusFilter, SortOrder, WriteLock, entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
 
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};

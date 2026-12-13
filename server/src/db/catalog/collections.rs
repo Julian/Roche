@@ -3,9 +3,12 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use roche_core::domain::{
-    ListStatusFilter, default_list_status_filter, is_want_to_read_base_slug,
-    parse_dynamic_collection_rule,
+use roche_core::{
+    domain::{
+        ListStatusFilter, default_list_status_filter, is_want_to_read_base_slug,
+        parse_dynamic_collection_rule,
+    },
+    identity::{collection_entry_natural_key, deterministic_system_collection_id},
 };
 
 use super::{
@@ -16,11 +19,13 @@ use super::{
         raw_entry_columns,
     },
 };
-use crate::db::{
-    WriteTx,
-    entries_core::{self, EntryInsertParams},
-    sync::{SyncRepo, collection_entry_natural_key, deterministic_system_collection_id},
-    types::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor},
+use crate::{
+    db::{
+        WriteTx,
+        entries_core::{self, EntryInsertParams},
+        sync::SyncRepo,
+    },
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor},
 };
 
 impl CatalogRepo<'_> {
@@ -722,6 +727,7 @@ impl CatalogRepo<'_> {
         Ok(removed)
     }
 
+    #[cfg(test)]
     pub async fn want_entry(
         &self,
         input: &UpsertEntryInput,
@@ -1290,12 +1296,11 @@ impl CatalogRepo<'_> {
         entry_ids: &[String],
     ) -> CatalogResult<(
         HashMap<String, (EntryKind, Vec<String>, Option<i32>)>,
-        HashMap<String, Vec<crate::db::types::ConsumptionStatus>>,
+        HashMap<String, Vec<crate::domain::ConsumptionStatus>>,
         HashMap<String, Vec<String>>,
     )> {
         let mut meta = HashMap::new();
-        let mut statuses: HashMap<String, Vec<crate::db::types::ConsumptionStatus>> =
-            HashMap::new();
+        let mut statuses: HashMap<String, Vec<crate::domain::ConsumptionStatus>> = HashMap::new();
         let mut by_col: HashMap<String, Vec<String>> = HashMap::new();
         if entry_ids.is_empty() {
             return Ok((meta, statuses, by_col));
@@ -1320,7 +1325,7 @@ impl CatalogRepo<'_> {
             return Ok((meta, statuses, by_col));
         }
 
-        let st_rows: Vec<(String, crate::db::types::ConsumptionStatus)> =
+        let st_rows: Vec<(String, crate::domain::ConsumptionStatus)> =
             crate::db::query_util::fetch_chunked_by_ids(
                 &mut *conn,
                 &active_ids,
@@ -1461,8 +1466,8 @@ fn derive_want_collection_slug_and_label(trimmed: &str) -> CatalogResult<(String
                 ))
             })?
             .to_owned();
-        let label = if slug == crate::db::WANT_TO_READ_SLUG {
-            crate::db::WANT_TO_READ_TITLE.to_owned()
+        let label = if slug == roche_core::identity::WANT_TO_READ_SLUG {
+            roche_core::identity::WANT_TO_READ_TITLE.to_owned()
         } else {
             format!("Want: {}", kind.display_label())
         };
@@ -1471,7 +1476,10 @@ fn derive_want_collection_slug_and_label(trimmed: &str) -> CatalogResult<(String
         let base_slug =
             trimmed.strip_prefix("want:").unwrap_or(trimmed).to_ascii_lowercase().replace('-', "_");
         if is_want_to_read_base_slug(&base_slug) {
-            Ok((crate::db::WANT_TO_READ_SLUG.to_owned(), crate::db::WANT_TO_READ_TITLE.to_owned()))
+            Ok((
+                roche_core::identity::WANT_TO_READ_SLUG.to_owned(),
+                roche_core::identity::WANT_TO_READ_TITLE.to_owned(),
+            ))
         } else {
             let slug = format!("want:{base_slug}");
             let label = EntryKind::parse_flexible(&base_slug).map_or_else(

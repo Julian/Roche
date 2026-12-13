@@ -3,9 +3,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, Datelike, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use roche_core::identity_norm::{
-    choose_deterministic_entry_id, normalize_identifier_scheme, normalize_identifier_value,
-    normalize_spotify_identifier, strip_album_edition_suffix,
+use roche_core::{
+    identity::deterministic_title_entry_id,
+    identity_norm::{
+        choose_deterministic_entry_id, normalize_identifier_scheme, normalize_identifier_value,
+        normalize_spotify_identifier, strip_album_edition_suffix,
+    },
 };
 
 use super::{
@@ -17,11 +20,13 @@ use super::{
         collection_immutable_reason, is_dynamic_rule, raw_entry_columns,
     },
 };
-use crate::db::{
-    WriteTx,
-    entries_core::{self, EntryInsertParams},
-    sync::{SyncRepo, deterministic_title_entry_id},
-    types::{ActivityAction, ActivityEntityType, CollectionRole, ContentType, EntryKind},
+use crate::{
+    db::{
+        WriteTx,
+        entries_core::{self, EntryInsertParams},
+        sync::SyncRepo,
+    },
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, ContentType, EntryKind},
 };
 
 impl CatalogRepo<'_> {
@@ -241,8 +246,10 @@ impl CatalogRepo<'_> {
             }
             let lower = trimmed.to_lowercase();
             if seen.insert(lower.clone()) {
-                let det_id =
-                    crate::db::deterministic_title_entry_id(EntryKind::Artist.as_str(), &lower);
+                let det_id = roche_core::identity::deterministic_title_entry_id(
+                    EntryKind::Artist.as_str(),
+                    &lower,
+                );
                 det_pairs.push((lower.clone(), det_id));
             }
             let ascii_lower = trimmed.to_ascii_lowercase();
@@ -487,7 +494,7 @@ impl CatalogRepo<'_> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), id).await? else {
             return Err(CatalogError::NotFound(format!("Entry '{id}'")));
         };
-        if crate::db::is_protected_system_collection_id(&canon_id) {
+        if roche_core::identity::is_protected_system_collection_id(&canon_id) {
             return Err(CatalogError::Conflict(format!(
                 "Protected system collection '{canon_id}' cannot be edited"
             )));
@@ -1035,7 +1042,7 @@ impl CatalogRepo<'_> {
         let mut matched_id = if let Some(explicit_id) =
             input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
-            if crate::db::is_protected_system_collection_id(explicit_id) {
+            if roche_core::identity::is_protected_system_collection_id(explicit_id) {
                 return Err(CatalogError::Conflict(format!(
                     "Protected system collection '{explicit_id}' cannot be modified via entry upsert"
                 )));
@@ -1058,7 +1065,7 @@ impl CatalogRepo<'_> {
                     && let Some(canon_owner) =
                         Self::follow_merged_id_in_tx(tx.conn(), &owner_id).await?
                 {
-                    if crate::db::is_protected_system_collection_id(&canon_owner) {
+                    if roche_core::identity::is_protected_system_collection_id(&canon_owner) {
                         continue;
                     }
                     // Avoid colliding a podcast episode with a podcast/feed when both mention feed_url
@@ -1083,7 +1090,7 @@ impl CatalogRepo<'_> {
         }
 
         if let Some(ref existing_id) = matched_id {
-            if crate::db::is_protected_system_collection_id(existing_id) {
+            if roche_core::identity::is_protected_system_collection_id(existing_id) {
                 return Err(CatalogError::Conflict(format!(
                     "Protected system collection '{existing_id}' cannot be modified via entry upsert"
                 )));

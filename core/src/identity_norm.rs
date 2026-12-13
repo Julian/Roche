@@ -9,7 +9,7 @@ use crate::{
     url_guard::decode_percent_utf8,
 };
 
-pub const EDITION_KEYWORDS: [&str; 15] = [
+const EDITION_KEYWORDS: [&str; 15] = [
     "deluxe",
     "standard",
     "remaster",
@@ -221,7 +221,7 @@ pub fn normalize_musicbrainz_id(raw: &str, entity_segment: &str) -> Option<Strin
 }
 
 #[must_use]
-pub fn normalize_wikipedia_identifier(raw: &str) -> String {
+fn normalize_wikipedia_identifier(raw: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw)
         && parsed
             .host_str()

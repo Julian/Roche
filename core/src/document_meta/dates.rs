@@ -12,7 +12,7 @@ pub struct ParsedPublicationDate {
 
 /// Parses a PDF Info date (`D:YYYYMMDDHHmmSS+HH'mm'` or `YYYYMMDD`) into a UTC timestamp.
 #[must_use]
-pub fn parse_pdf_date(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_pdf_date(raw: &str) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     let cleaned =
         trimmed.strip_prefix("D:").or_else(|| trimmed.strip_prefix("d:")).unwrap_or(trimmed);

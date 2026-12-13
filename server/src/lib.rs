@@ -262,7 +262,6 @@ impl RocheServer {
     pub async fn run(cfg: config::Config) -> anyhow::Result<()> {
         let runtime = network_runtime_for(cfg.server.network_mode);
         let db = db::Db::connect(&cfg.storage.database_path).await?;
-        service::run_content_startup_maintenance(&db).await;
         let (listen_cfg, mut ts_identity) = Self::resolve_listen_config(&cfg, runtime).await?;
 
         let addr = listen_cfg.listen_addr();
@@ -505,9 +504,7 @@ impl RocheServer {
     }
 
     pub(crate) async fn connect_db(cfg: &config::Config) -> anyhow::Result<db::Db> {
-        let db = db::Db::connect(&cfg.storage.database_path).await?;
-        service::run_content_startup_maintenance(&db).await;
-        Ok(db)
+        db::Db::connect(&cfg.storage.database_path).await
     }
 
     pub(crate) async fn connect_service(

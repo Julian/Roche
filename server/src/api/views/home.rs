@@ -4,22 +4,70 @@ use std::{
 };
 
 use axum::{Json, extract::State};
+use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use serde::{Deserialize, Serialize};
 
 use super::{ViewHydrationInput, render_title_html_map};
 use crate::{
-    api::{
-        error::{ApiError, ProblemQuery},
-        items::ItemListQuery,
+    api::error::{ApiError, ProblemQuery},
+    db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
+    domain::{
+        CollectionRole, ConsumptionStatus, ContentType, ItemSortField, ItemStatusFilter, SortOrder,
     },
-    db::{
-        CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage,
-        WANT_TO_READ_COLLECTION_ID,
-    },
-    domain::{CollectionRole, ConsumptionStatus, ItemSortField, ItemStatusFilter},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
     web::links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
 };
+
+#[derive(Debug, Default, Deserialize)]
+pub(in crate::api) struct InboxPageQuery {
+    status: Option<ItemStatusFilter>,
+    feed_id: Option<String>,
+    tag_id: Option<String>,
+    #[serde(default)]
+    collection_id: Option<String>,
+    #[serde(default)]
+    inbox_only: Option<bool>,
+    #[serde(default)]
+    in_progress_only: Option<bool>,
+    content_type: Option<ContentType>,
+    #[serde(default)]
+    has_audio: Option<bool>,
+    #[serde(default)]
+    podcast_only: Option<bool>,
+    is_favorite: Option<bool>,
+    is_read: Option<bool>,
+    include_content: Option<bool>,
+    search: Option<String>,
+    sort: Option<ItemSortField>,
+    order: Option<SortOrder>,
+    page: Option<usize>,
+    per_page: Option<usize>,
+}
+
+impl From<InboxPageQuery> for ItemFilter {
+    fn from(q: InboxPageQuery) -> Self {
+        Self {
+            status: q.status,
+            feed_id: q.feed_id,
+            tag_id: q.tag_id,
+            collection_id: q.collection_id,
+            inbox_only: q.inbox_only,
+            in_progress_only: q.in_progress_only,
+            content_type: q.content_type,
+            has_audio: q.has_audio,
+            podcast_only: q.podcast_only,
+            is_favorite: q.is_favorite,
+            is_read: q.is_read,
+            include_content: q.include_content,
+            search: q.search,
+            sort: q.sort,
+            order: q.order,
+            page: q.page,
+            per_page: q.per_page,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub(in crate::api) struct InboxPagePayload {
@@ -30,7 +78,7 @@ pub(in crate::api) struct InboxPagePayload {
 
 pub(in crate::api) async fn inbox_page_get(
     State(service): State<Arc<RocheService>>,
-    ProblemQuery(query): ProblemQuery<ItemListQuery>,
+    ProblemQuery(query): ProblemQuery<InboxPageQuery>,
 ) -> Result<Json<InboxPagePayload>, ApiError> {
     let page = service.items().query().with_filter(ItemFilter::from(query)).list_page().await?;
     let title_html =

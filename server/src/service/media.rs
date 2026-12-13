@@ -43,15 +43,6 @@ impl MediaService<'_> {
         Ok(MediaStream { content_type, filename, total_len, file })
     }
 
-    pub async fn delete(&self, id: &str) -> Result<(), AppError> {
-        let repo = self.service.db.media();
-        let media = repo.get(id).await?.ok_or_else(|| AppError::not_found("Media not found"))?;
-
-        self.service.media_store.remove(&media.path).await?;
-        repo.delete(id).await?;
-        Ok(())
-    }
-
     /// Unlinks underlying media files from [`MediaStore`] before deleting their DB rows so an
     /// I/O error never strands an untracked orphan file on disk.
     pub(super) async fn remove_media_files_and_rows(

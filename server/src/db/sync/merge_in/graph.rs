@@ -1,21 +1,24 @@
 use std::{cmp::Ordering, collections::HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::crdt::lww_incoming_wins;
-use sqlx::SqliteConnection;
-
-use super::super::{
-    STARRED_COLLECTION_ID, SyncRepo, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG,
+use roche_core::{
+    crdt::lww_incoming_wins,
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
         resolve_or_synthesize_hlc,
     },
     identity::{
+        STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG,
         canonical_ordering_json, collection_entry_natural_key,
         deterministic_auto_consumption_log_id, deterministic_comparison_id,
         deterministic_consumption_log_id, deterministic_system_collection_id,
         is_protected_system_collection_id,
     },
+};
+use sqlx::SqliteConnection;
+
+use super::super::{
+    SyncRepo,
     models::{
         PreparedSyncEntry, SyncCollectionEntryRecord, SyncCollectionGeneratorRecord,
         SyncCollectionSpec, SyncComparisonRecord, SyncConsumptionLogRecord,

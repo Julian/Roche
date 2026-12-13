@@ -1,12 +1,15 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use roche_core::identity::STARRED_COLLECTION_ID;
+#[cfg(test)]
+use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite};
 
 use super::{
     IS_FEED_INBOX_ITEM_SQL, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item,
-    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, STARRED_COLLECTION_ID,
-    item_select_query_builder, push_item_select_projection,
+    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, item_select_query_builder,
+    push_item_select_projection,
 };
 use crate::db::{
     DbResult as Result, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField, ItemStatus,
@@ -98,6 +101,7 @@ impl ItemRepo<'_> {
         Ok(found.into_iter().collect())
     }
 
+    #[cfg(test)]
     pub async fn list(
         &self,
         status: Option<ItemStatus>,
@@ -108,6 +112,7 @@ impl ItemRepo<'_> {
         Self::list_in_tx(&mut conn, status, feed_id, limit).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn list_in_tx(
         conn: &mut SqliteConnection,
         status: Option<ItemStatus>,

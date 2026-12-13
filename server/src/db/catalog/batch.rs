@@ -4,9 +4,15 @@ use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
-use roche_core::identity_norm::{
-    choose_deterministic_entry_id, normalize_identifier_scheme, normalize_identifier_value,
-    normalize_spotify_identifier,
+use roche_core::{
+    identity::{
+        WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, is_protected_system_collection_id,
+        item_natural_key,
+    },
+    identity_norm::{
+        choose_deterministic_entry_id, normalize_identifier_scheme, normalize_identifier_value,
+        normalize_spotify_identifier,
+    },
 };
 
 use super::{
@@ -20,13 +26,8 @@ use super::{
     },
 };
 use crate::{
-    db::{
-        TagRepo, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, WriteTx, entries_core,
-        sync::{SyncRepo, item_natural_key},
-        types::{
-            ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor, InboxState,
-        },
-    },
+    db::{TagRepo, WriteTx, entries_core, sync::SyncRepo},
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor, InboxState},
     ranking::validate_ordering,
 };
 
@@ -497,7 +498,7 @@ impl CatalogRepo<'_> {
             let Some(canon_id) = Self::follow_merged_id_in_tx(&mut *conn, &det_id).await? else {
                 continue;
             };
-            if crate::db::is_protected_system_collection_id(&canon_id) {
+            if is_protected_system_collection_id(&canon_id) {
                 continue;
             }
             let existing: Option<(EntryKind, String)> = sqlx::query_as(
@@ -879,7 +880,7 @@ impl CatalogRepo<'_> {
                     "Collection '{label}' conflicts with an immutable dynamic/feed/tag collection"
                 )));
             }
-            if crate::db::is_protected_system_collection_id(&ex_id) {
+            if is_protected_system_collection_id(&ex_id) {
                 Self::validate_protected_collection_batch_target_in_tx(
                     tx.conn(),
                     &ex_id,
@@ -976,7 +977,7 @@ impl CatalogRepo<'_> {
         target_id: &str,
         now: DateTime<Utc>,
     ) -> CatalogResult<()> {
-        if crate::db::is_protected_system_collection_id(target_id) {
+        if is_protected_system_collection_id(target_id) {
             return Err(CatalogError::Conflict(format!(
                 "Collection '{derived_slug}' conflicts with a protected system collection"
             )));
@@ -1374,10 +1375,12 @@ fn derive_batch_collection_slug_and_id(
 mod tests {
     use chrono::TimeZone;
 
+    use roche_core::identity::STARRED_COLLECTION_ID;
+
     use crate::db::{
         BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput,
         BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogError, CollectionRole,
-        ConsumptionStatus, Db, EntryIdentifier, EntryKind, STARRED_COLLECTION_ID, UpsertEntryInput,
+        ConsumptionStatus, Db, EntryIdentifier, EntryKind, UpsertEntryInput,
     };
 
     fn sample_catalog_batch(dry_run: bool) -> CatalogBatchInput {
@@ -1513,7 +1516,8 @@ mod tests {
     async fn test_custom_want_collection_slug_and_id_converge_across_manual_want_and_batch() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let catalog = db.catalog();
-        let expected_id = crate::db::deterministic_system_collection_id("want:weekend_watch");
+        let expected_id =
+            roche_core::identity::deterministic_system_collection_id("want:weekend_watch");
 
         let manual = catalog
             .create_manual_collection("Weekend Watch", None, CollectionRole::Want, None, None)
@@ -1537,7 +1541,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(prefixed.slug.as_deref(), Some("want:autumn_queue"));
-        assert_eq!(prefixed.id, crate::db::deterministic_system_collection_id("want:autumn_queue"));
+        assert_eq!(
+            prefixed.id,
+            roche_core::identity::deterministic_system_collection_id("want:autumn_queue")
+        );
 
         let empty_err = catalog
             .create_manual_collection("Empty Want", Some("WANT:"), CollectionRole::Want, None, None)

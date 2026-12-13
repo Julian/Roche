@@ -1,6 +1,11 @@
 use chrono::{DateTime, Utc};
-use roche_core::crdt::{
-    EntryStateSnapshot, merge_entry_state_for_duplicate_fold, rewrite_ordering_after_merge,
+use roche_core::{
+    crdt::{
+        EntryStateSnapshot, merge_entry_state_for_duplicate_fold, rewrite_ordering_after_merge,
+    },
+    identity::{
+        canonical_ordering_json, deterministic_auto_consumption_log_id, deterministic_comparison_id,
+    },
 };
 use sqlx::SqliteConnection;
 
@@ -10,14 +15,13 @@ use super::{
         CatalogEntry, CatalogError, CatalogResult, RawEntryRow, is_dynamic_rule, raw_entry_columns,
     },
 };
-use crate::db::{
-    MediaRepo, WriteTx,
-    entries_core::{self, EntryStateUpsert},
-    sync::{
-        SyncRepo, canonical_ordering_json, deterministic_auto_consumption_log_id,
-        deterministic_comparison_id,
+use crate::{
+    db::{
+        MediaRepo, WriteTx,
+        entries_core::{self, EntryStateUpsert},
+        sync::SyncRepo,
     },
-    types::{ActivityAction, ActivityEntityType, CollectionRole, InboxState},
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, InboxState},
 };
 
 impl CatalogRepo<'_> {
@@ -80,7 +84,7 @@ impl CatalogRepo<'_> {
             (None, None) => {}
             (Some((dup_role, dup_dynamic)), _)
                 if dup_dynamic
-                    || crate::db::is_protected_system_collection_id(dup_resolved)
+                    || roche_core::identity::is_protected_system_collection_id(dup_resolved)
                     || matches!(
                         dup_role,
                         CollectionRole::System | CollectionRole::Feed | CollectionRole::Tag

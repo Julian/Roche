@@ -2,7 +2,7 @@
 // intentionally so EP inference matches Python (`choix`) and Kotlin (`EpRankingEngine`) to 1e-12.
 #![allow(clippy::similar_names, clippy::suboptimal_flops, clippy::suspicious_operation_groupings)]
 
-pub mod board;
+mod board;
 mod cluster;
 mod ep;
 mod math;
@@ -10,17 +10,12 @@ mod quantiles;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+pub(crate) use self::cluster::confusability;
 pub use self::{
     board::{RankBoard, RankBoardRow},
-    cluster::{
-        SelectedCluster, confusability, select_cluster, select_cluster_prioritized,
-        select_cluster_prioritized_refs,
-    },
-    ep::{
-        EpComponent, extract_ep_components, infer_scores, solve_ep_component, to_pairs,
-        validate_ordering,
-    },
-    math::cody_erfc,
+    cluster::{SelectedCluster, select_cluster_prioritized},
+    ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
     quantiles::{
         QuantilesWithUncompared, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
         sort_by_score_with_ties,
@@ -30,14 +25,14 @@ pub use crate::domain::MAX_FOCUSED_ROUNDS;
 
 pub const EP_SOLVER_VERSION: u32 = 1;
 pub const PRIOR_ALPHA: f64 = 1.0;
-pub const COLD_START_VARIANCE: f64 = 1.0 / PRIOR_ALPHA;
+const COLD_START_VARIANCE: f64 = 1.0 / PRIOR_ALPHA;
 pub const MIN_K: usize = 2;
 pub const MAX_K_DEFAULT: usize = 5;
-pub const MAX_COMPARISON_WIDTH: usize = 64;
-pub const MIN_CONFUSABILITY: f64 = 0.15;
+pub(crate) const MAX_COMPARISON_WIDTH: usize = 64;
+const MIN_CONFUSABILITY: f64 = 0.15;
 pub const RANDOM_SEED_EVERY: usize = 5;
 pub const N_QUANTILES: usize = 5;
-pub const TIER_LETTERS: [char; N_QUANTILES] = ['D', 'C', 'B', 'A', 'S'];
+const TIER_LETTERS: [char; N_QUANTILES] = ['D', 'C', 'B', 'A', 'S'];
 pub const MEAN_TIE_EPSILON: f64 = 1e-5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -149,7 +144,8 @@ mod tests {
 
         let mut rng = rand::rng();
         let focus = vec!["a".to_owned()];
-        let cluster = select_cluster(&scores, &items, 5, false, Some(&focus), &mut rng);
+        let cluster = select_cluster_prioritized(&scores, &items, 5, false, Some(&focus), &mut rng)
+            .ordered_ids;
         assert_eq!(cluster, vec!["a".to_owned()]);
     }
 

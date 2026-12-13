@@ -3,13 +3,14 @@
 use std::{path::PathBuf, sync::Arc};
 
 use chrono::Utc;
+use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use url::Url;
 
 use super::*;
 use crate::{
     db::{
         ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, Db, EntryIdentifier,
-        EntryKind, ManualItemInput, WANT_TO_READ_COLLECTION_ID,
+        EntryKind, ManualItemInput,
     },
     media::MediaStore,
 };

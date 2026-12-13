@@ -679,7 +679,7 @@ impl BoardService<'_> {
     /// Undoes completion on a promoted board entry (deleting `'consumed'` logs and resetting
     /// `read_at = NULL`, `read_progress = 0.0`, preserving `inbox_state = 'none'`) WITHOUT
     /// forcibly adding the entry to `Want to Read`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn unfinish_board_entry(&self, entry_id: &str) -> Result<(), AppError> {
         self.service.items().unfinish_reader_item_with_options(entry_id, false).await
     }

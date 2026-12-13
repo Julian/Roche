@@ -1,30 +1,29 @@
-pub mod arxiv;
-pub mod opml;
-pub mod podcast;
-pub mod podcast_filter;
-pub mod rss;
+mod arxiv;
+mod opml;
+mod podcast;
+mod podcast_filter;
+mod rss;
 mod rss_supplemental;
-pub mod youtube;
-pub mod youtube_browse;
+mod youtube;
+mod youtube_browse;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
 use chrono::{DateTime, Utc};
 pub use opml::OpmlDocument;
 pub use podcast::{
-    MAX_PODCAST_CHAPTERS, PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
-    extract_podcast_metadata_from_value, merge_podcast_metadata_json, normalize_podcast_chapters,
-    parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+    PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
+    extract_podcast_metadata_from_value, merge_podcast_metadata_json, parse_podcast_json_chapters,
     sanitize_entry_metadata_podcast_fields,
 };
-pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
+pub use podcast_filter::matches_podcast_episode_filter;
 pub use rss::{RssFeed, RssItem, RssParser};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 pub use youtube::{YouTubeFeed, YouTubeParser, YouTubeVideo};
 pub use youtube_browse::{
-    YouTubeBrowseItem, YouTubeBrowsePage, parse_clock_duration_secs, parse_relative_published_at,
-    parse_youtube_browse_continuation, parse_youtube_browse_html,
+    YouTubeBrowseItem, YouTubeBrowsePage, parse_youtube_browse_continuation,
+    parse_youtube_browse_html,
 };
 
 use crate::{
@@ -38,7 +37,7 @@ use crate::{
     url_guard::parse_public_url,
 };
 
-pub const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
+pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
 
 /// Validated feed creation source: a full [`Url`], a 24-character `YouTube` channel ID (`UC...`),
 /// or a bare `YouTube` `@handle` (e.g. `@3Blue1Brown`).
@@ -188,7 +187,7 @@ impl<'de> Deserialize<'de> for FeedSource {
 /// Excludes `rel="enclosure"` links so episode/article webpage permalinks (including `<guid>` / `<id>`)
 /// take priority over media enclosures.
 #[must_use]
-pub fn select_entry_link(links: &[feed_rs::model::Link]) -> Option<Url> {
+pub(super) fn select_entry_link(links: &[feed_rs::model::Link]) -> Option<Url> {
     links
         .iter()
         .filter(|l| l.rel.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("alternate")))
@@ -203,7 +202,7 @@ pub fn select_entry_link(links: &[feed_rs::model::Link]) -> Option<Url> {
 
 /// Shared helper to extract the UTC publication/update timestamp (truncated to whole seconds) from a `feed-rs` entry.
 #[must_use]
-pub fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<DateTime<Utc>> {
+pub(super) fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<DateTime<Utc>> {
     entry
         .published
         .as_ref()

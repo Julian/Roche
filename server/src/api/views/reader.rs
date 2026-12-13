@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roche_core::math::render_inline_math_html;
+use roche_core::{identity::canonicalize_sync_url, math::render_inline_math_html};
 use serde::{Deserialize, Serialize};
 
 use super::{render_reader_content_html, resolve_entry_reader_rank_info};
@@ -16,7 +16,7 @@ use crate::{
         http_media,
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
-    db::{Feed, Item, LiveBoardDiscussion, canonicalize_sync_url},
+    db::{Feed, Item, LiveBoardDiscussion},
     domain::{EntryKind, EntryTriageState, MediaType},
     feeds::{PodcastChapter, extract_podcast_metadata_from_value},
     service::{ItemDetail, RocheService},

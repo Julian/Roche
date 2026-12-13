@@ -87,7 +87,7 @@ pub fn parse_youtube_browse_continuation(
 /// Parses a `YouTube` badge clock duration such as `"13:39"`, `"1:02:05"`, or `"45"` into whole
 /// seconds, ignoring non-numeric labels like `"SHORTS"`, `"LIVE"`, or `"UPCOMING"`.
 #[must_use]
-pub fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
+fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -131,7 +131,7 @@ pub fn parse_clock_duration_secs(raw: &str) -> Option<i64> {
 /// Handles formats such as `"2 weeks ago"`, `"2w ago"`, `"3 months ago"`, `"1 year ago"`,
 /// `"Streamed 4 days ago"`, and `"Premiered 3 hours ago"` (truncated to whole seconds).
 #[must_use]
-pub fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let base = now.trunc_subsecs(0);
     for segment in raw.split(['•', '·']) {
         if let Some(delta_secs) = parse_relative_segment_secs(segment)

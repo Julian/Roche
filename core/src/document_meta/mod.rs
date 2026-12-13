@@ -10,15 +10,12 @@ use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    dates::{ParsedPublicationDate, parse_pdf_date, parse_publication_date_str},
+    dates::{ParsedPublicationDate, parse_publication_date_str},
     external_apis::{
         CrossrefWorkCandidate, parse_crossref_search_works_json,
         parse_crossref_work_candidate_json, parse_crossref_work_json, parse_datacite_doi_json,
     },
-    heuristics::{
-        extract_metadata_from_layout_lines, extract_metadata_from_plain_text, is_junk_pdf_author,
-        is_junk_pdf_title, split_author_names,
-    },
+    heuristics::{extract_metadata_from_plain_text, split_author_names},
     identifiers::{
         encode_doi_for_url_path, extract_all_arxiv_ids_from_text, extract_all_dois_from_text,
         extract_arxiv_id_from_doi, extract_arxiv_id_from_text, extract_doi_from_text,
@@ -33,10 +30,6 @@ pub use self::{
         crossref_work_matches_paper, document_metadata_matches_paper,
         select_verified_crossref_match,
     },
-};
-pub use crate::math::{
-    latex_expr_to_plain_text, render_inline_math_html, render_latex_expr_to_mathml,
-    strip_inline_math_delimiters,
 };
 
 /// Structured bibliographic metadata auto-discovered from a PDF, HTML page, arXiv, or Crossref.

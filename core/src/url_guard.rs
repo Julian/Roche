@@ -96,7 +96,7 @@ pub fn sanitize_public_http_href(raw: &str) -> Option<&str> {
 /// Returns `true` if a lowercased, trailing-dot-stripped domain name belongs to a
 /// local, private, or Tailnet namespace.
 #[must_use]
-pub fn is_local_or_tailnet_domain(normalized_domain: &str) -> bool {
+fn is_local_or_tailnet_domain(normalized_domain: &str) -> bool {
     normalized_domain == "home.arpa"
         || normalized_domain.ends_with(".home.arpa")
         || normalized_domain.ends_with(".ts.net")
@@ -229,7 +229,7 @@ pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> 
 }
 
 #[must_use]
-pub fn is_non_thumbnail_url(url: &Url) -> bool {
+pub(crate) fn is_non_thumbnail_url(url: &Url) -> bool {
     let path_lower = url.path().to_ascii_lowercase();
     if std::path::Path::new(&path_lower)
         .extension()

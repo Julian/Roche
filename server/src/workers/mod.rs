@@ -327,7 +327,7 @@ mod tests {
             .upsert_peer_node(
                 "stale-peer-99",
                 "Old Phone",
-                crate::db::NetworkTier::Wifi,
+                roche_core::hrw::NetworkTier::Wifi,
                 1.0,
                 old_ts,
             )

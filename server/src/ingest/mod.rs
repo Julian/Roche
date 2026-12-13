@@ -8,11 +8,9 @@ use std::{
     time::Duration,
 };
 
-#[allow(unused_imports)]
-pub use boards::{
-    BOARD_ITEM_FETCH_CONCURRENCY, BoardAdapter, BoardIngester, BoardPageFetch, BoardPollOutcome,
-    HackerNewsAdapter, board_poll_lock_key,
-};
+#[cfg(test)]
+pub use boards::{BoardAdapter, HackerNewsAdapter};
+pub use boards::{BoardIngester, board_poll_lock_key};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};

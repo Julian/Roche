@@ -1,10 +1,10 @@
 use url::Url;
 
 use crate::{
-    domain::{ContentType, FeedType},
+    domain::ContentType,
     media_urls::{
-        arxiv_pdf_url, extract_youtube_video_id, is_arxiv_host, is_direct_audio_url,
-        is_direct_pdf_url, is_direct_video_url, is_youtube_url,
+        arxiv_pdf_url, extract_youtube_video_id, is_direct_audio_url, is_direct_pdf_url,
+        is_direct_video_url,
     },
 };
 
@@ -33,14 +33,15 @@ pub fn is_valid_pdf_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn infer_feed_type(url: &Url) -> FeedType {
-    if is_arxiv_host(url.host_str()) {
-        FeedType::Arxiv
-    } else if is_youtube_url(url) {
-        FeedType::Youtube
+pub(crate) fn infer_feed_type(url: &Url) -> crate::domain::FeedType {
+    if crate::media_urls::is_arxiv_host(url.host_str()) {
+        crate::domain::FeedType::Arxiv
+    } else if crate::media_urls::is_youtube_url(url) {
+        crate::domain::FeedType::Youtube
     } else {
-        FeedType::Rss
+        crate::domain::FeedType::Rss
     }
 }
 
