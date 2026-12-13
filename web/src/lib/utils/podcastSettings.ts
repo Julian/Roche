@@ -36,13 +36,13 @@ export function createDefaultPodcastSettingsDraft(): PodcastSettingsDraft {
   };
 }
 
-export function skipSilenceValueToChoice(value: boolean | null | undefined): SkipSilenceChoice {
+function skipSilenceValueToChoice(value: boolean | null | undefined): SkipSilenceChoice {
   if (value === true) return 'on';
   if (value === false) return 'off';
   return 'inherit';
 }
 
-export function skipSilenceChoiceToValue(choice: SkipSilenceChoice): boolean | null {
+function skipSilenceChoiceToValue(choice: SkipSilenceChoice): boolean | null {
   if (choice === 'on') return true;
   if (choice === 'off') return false;
   return null;
@@ -111,7 +111,7 @@ export function parseMinDurationSecsInput(raw: NumericDraftInput): number | null
   return Math.max(1, Math.min(MAX_MIN_DURATION_SECS, Math.round(parsed)));
 }
 
-export function normalizePodcastFilterInput(raw: string | null | undefined): string {
+function normalizePodcastFilterInput(raw: string | null | undefined): string {
   return (raw ?? '').trim().slice(0, MAX_PODCAST_FILTER_CHARS);
 }
 

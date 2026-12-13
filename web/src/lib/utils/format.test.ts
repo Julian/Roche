@@ -192,7 +192,19 @@ describe('format utilities', () => {
     expect(formatIsoDateInput(null)).toBe('');
 
     const twoHoursAfterLocalMidnight = new Date(2026, 3, 15, 2, 0, 0).getTime();
+    expect(formatRelativeAge('2026-04-15', new Date(2026, 3, 15, 0, 0, 30).getTime())).toBe(
+      'just now',
+    );
+    expect(formatRelativeAge('2026-04-15', new Date(2026, 3, 15, 0, 5, 0).getTime())).toBe(
+      '5m ago',
+    );
     expect(formatRelativeAge('2026-04-15', twoHoursAfterLocalMidnight)).toBe('2h ago');
+    expect(formatRelativeAge('2026-04-15', new Date(2026, 3, 16, 0, 0, 0).getTime())).toBe(
+      '1d ago',
+    );
+    expect(formatRelativeAge('2026-04-15', new Date(2026, 4, 14, 0, 0, 0).getTime())).toBe(
+      '29d ago',
+    );
     expect(formatRelativeAge('2026-01-01', twoHoursAfterLocalMidnight)).toBe('Jan 1, 2026');
     expect(formatRelativeAge('invalid', twoHoursAfterLocalMidnight)).toBe('');
 

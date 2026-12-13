@@ -5,6 +5,7 @@ class ModalsStore {
   quickLogTab = $state<QuickLogTab>('media');
   shortcutsOpen = $state(false);
   castModalOpen = $state(false);
+  anyOpen = $derived(this.quickLogOpen || this.shortcutsOpen || this.castModalOpen);
 
   openQuickLog(tab: QuickLogTab = 'media'): void {
     this.shortcutsOpen = false;
@@ -41,26 +42,8 @@ class ModalsStore {
     this.castModalOpen = true;
   }
 
-  toggleCastModal(): void {
-    if (this.castModalOpen) {
-      this.castModalOpen = false;
-    } else {
-      this.openCastModal();
-    }
-  }
-
   closeCastModal(): void {
     this.castModalOpen = false;
-  }
-
-  closeAll(): void {
-    this.quickLogOpen = false;
-    this.shortcutsOpen = false;
-    this.castModalOpen = false;
-  }
-
-  get anyOpen(): boolean {
-    return this.quickLogOpen || this.shortcutsOpen || this.castModalOpen;
   }
 }
 

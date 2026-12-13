@@ -286,7 +286,7 @@ export async function removeItemFromQueue(
 const VIDEO_EMBED_GENERIC_LABEL_RE = /^(?:watch on youtube|watch on vimeo|youtube video|vimeo video)$/i;
 const VIDEO_EMBED_SUFFIX_RE = /\s*·\s*Watch on (?:YouTube|Vimeo)$/i;
 
-export function resolveVideoEmbedTitle(
+function resolveVideoEmbedTitle(
   figure: Element | null,
   fallbackTitle: string | null | undefined,
 ): string {

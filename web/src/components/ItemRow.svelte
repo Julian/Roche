@@ -346,7 +346,7 @@
 </script>
 
 <li
-  class="inbox-row js-kbd-row"
+  class="inbox-row"
   class:is-selected={selected}
   class:is-compact={compact}
   class:is-finished={Boolean(finishedRankTarget)}
@@ -391,7 +391,7 @@
     <div class="inbox-title-line">
       <a
         href={primaryHref}
-        class="inbox-title js-kbd-open"
+        class="inbox-title"
         target={opensExternally && !canCastYouTube ? '_blank' : undefined}
         rel={opensExternally ? 'noopener noreferrer' : undefined}
         onclick={handleVideoPrimaryClick}

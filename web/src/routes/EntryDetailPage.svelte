@@ -33,6 +33,7 @@
     statusBadgeClass,
     stripMathDelimiters,
   } from '../lib/utils/format';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import ExternalLinks from '../components/ExternalLinks.svelte';
   import Icons from '../components/Icons.svelte';
@@ -457,7 +458,7 @@
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && editOpen && !modals.anyOpen) {
+      if (e.key === 'Escape' && editOpen && !modals.anyOpen && !hasOpenAutoPopover()) {
         e.preventDefault();
         closeEditDrawer(true);
       }

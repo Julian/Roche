@@ -53,12 +53,18 @@ export interface CastableVideoTarget {
 
 class SmartTubeStore {
   devices = $state<TvDevice[]>([]);
-  loadingDevices = $state(false);
   activeDeviceId = $state<string | null>(null);
   activePlayback = $state<ActiveTvPlayback | null>(null);
   deviceOnline = $state<Record<string, boolean>>({});
   checkingStatusId = $state<string | null>(null);
-  busyAction = $state(false);
+
+  activeDevice = $derived(
+    this.activeDeviceId
+      ? (this.devices.find((d) => d.id === this.activeDeviceId) ?? null)
+      : null,
+  );
+  isConnected = $derived(this.activeDevice !== null);
+  hasActivePlayback = $derived(this.activePlayback !== null);
 
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #visibilityHandler: (() => void) | null = null;
@@ -71,21 +77,7 @@ class SmartTubeStore {
     this.#restoreActiveDeviceId();
   }
 
-  get activeDevice(): TvDevice | null {
-    if (!this.activeDeviceId) return null;
-    return this.devices.find((d) => d.id === this.activeDeviceId) ?? null;
-  }
-
-  get isConnected(): boolean {
-    return this.activeDevice !== null;
-  }
-
-  get hasActivePlayback(): boolean {
-    return this.activePlayback !== null;
-  }
-
   async loadDevices(): Promise<void> {
-    this.loadingDevices = true;
     try {
       const res = await api.get<TvDevicesResponse>('/api/v1/tv/devices');
       this.devices = res.devices;
@@ -101,8 +93,6 @@ class SmartTubeStore {
       }
     } catch {
       // Ignore quietly during bootstrap or offline startup.
-    } finally {
-      this.loadingDevices = false;
     }
   }
 
@@ -223,7 +213,6 @@ class SmartTubeStore {
       toast.show('No TV connected.', { isError: true });
       return false;
     }
-    this.busyAction = true;
     try {
       const startSec =
         typeof opts.startSeconds === 'number' &&
@@ -277,8 +266,6 @@ class SmartTubeStore {
         isError: true,
       });
       return false;
-    } finally {
-      this.busyAction = false;
     }
   }
 
@@ -293,7 +280,6 @@ class SmartTubeStore {
       toast.show('No TV connected.', { isError: true });
       return false;
     }
-    this.busyAction = true;
     try {
       const res = await api.post<TvQueueResponse>(
         `/api/v1/tv/devices/${encodeURIComponent(device.id)}/queue`,
@@ -315,8 +301,6 @@ class SmartTubeStore {
         isError: true,
       });
       return false;
-    } finally {
-      this.busyAction = false;
     }
   }
 
@@ -416,7 +400,6 @@ class SmartTubeStore {
     this.devices = [];
     this.deviceOnline = {};
     this.checkingStatusId = null;
-    this.busyAction = false;
     this.#queuedItemsByVideoId.clear();
   }
 

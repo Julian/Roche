@@ -3,8 +3,8 @@
 
 export const MIN_K = 2;
 export const MAX_K_DEFAULT = 5;
-export const MAX_COVERED_CLUSTERS = 12;
-export const MAX_EXCLUDED_TOKENS = 24;
+const MAX_COVERED_CLUSTERS = 12;
+const MAX_EXCLUDED_TOKENS = 24;
 
 export type ExclusionReason = 'manual' | 'size';
 
@@ -44,7 +44,7 @@ export function activeCardCount(state: RankBucketState): number {
   return state.buckets.reduce((sum, b) => sum + b.length, 0);
 }
 
-export function findCardPosition(
+function findCardPosition(
   buckets: string[][],
   id: string,
 ): { bucketIdx: number; itemIdx: number } | null {
@@ -325,7 +325,7 @@ export function manualExcludedIds(state: RankBucketState): string[] {
   return out;
 }
 
-export function shortClusterToken(id: string): string {
+function shortClusterToken(id: string): string {
   return id.slice(0, 8);
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -11,16 +11,14 @@
   import PlaybackSettingsPopover from './PlaybackSettingsPopover.svelte';
 
   let audioEl = $state<HTMLAudioElement | null>(null);
-  let playerBarEl = $state<HTMLElement | null>(null);
   let drawerEl = $state<HTMLElement | null>(null);
   let settingsPopoverEl = $state<HTMLElement | null>(null);
   let drawerTriggerEl = $state<HTMLButtonElement | null>(null);
   let speedTriggerEl = $state<HTMLButtonElement | null>(null);
-  let activePopover = $state<'none' | 'upnext' | 'settings'>('none');
+  let drawerOpen = $state(false);
+  let settingsOpen = $state(false);
   let draggingTime = $state<number | null>(null);
 
-  let drawerOpen = $derived(activePopover === 'upnext');
-  let settingsOpen = $derived(activePopover === 'settings');
   let speedButtonTitle = $derived.by(() => {
     const parts = [`Playback settings · ${formatSpeedDisplay(player.rate)}`];
     if (player.hasPodcastSpeedOverride) parts.push('podcast speed');
@@ -56,68 +54,67 @@
     void chromecast.isConnected;
     draggingTime = null;
     if (!player.track) {
-      activePopover = 'none';
+      closeDrawer(false);
+      closeSettings(false);
     }
   });
 
-  $effect(() => {
-    if (activePopover === 'none' || typeof document === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closePopover(true);
+  function hidePopoverSafely(el: HTMLElement | null): void {
+    if (!el || typeof el.hidePopover !== 'function') return;
+    try {
+      if (el.matches(':popover-open')) {
+        el.hidePopover();
       }
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      if (!playerBarEl) return;
-      const target = e.target as Node | null;
-      if (target && !playerBarEl.contains(target)) {
-        activePopover = 'none';
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('pointerdown', onPointerDown);
-    };
-  });
-
-  function toggleDrawer(): void {
-    const next = activePopover === 'upnext' ? 'none' : 'upnext';
-    activePopover = next;
-    if (next === 'upnext') {
-      if (!audioQueue.loaded) {
-        void audioQueue.load();
-      }
-      void tick().then(() => {
-        drawerEl?.focus();
-      });
+    } catch {
+      // Ignore if popover is already closed or unsupported
     }
   }
 
-  function toggleSettingsPopover(): void {
-    const next = activePopover === 'settings' ? 'none' : 'settings';
-    activePopover = next;
-    if (next === 'settings') {
-      if (!feedPrefs.loaded) {
-        void feedPrefs.ensureLoaded();
-      }
-      void tick().then(() => {
-        settingsPopoverEl?.focus();
-      });
+  function handleDrawerBeforeToggle(e: ToggleEvent): void {
+    const isOpen = e.newState === 'open';
+    drawerOpen = isOpen;
+    if (isOpen && !audioQueue.loaded) {
+      void audioQueue.load();
     }
   }
 
-  function closePopover(restoreFocus = false): void {
-    const prev = activePopover;
-    activePopover = 'none';
+  function handleDrawerToggle(e: ToggleEvent): void {
+    if (e.newState === 'open' && drawerOpen) {
+      drawerEl?.focus();
+    } else if (e.newState === 'closed') {
+      drawerOpen = false;
+    }
+  }
+
+  function handleSettingsBeforeToggle(e: ToggleEvent): void {
+    const isOpen = e.newState === 'open';
+    settingsOpen = isOpen;
+    if (isOpen && !feedPrefs.loaded) {
+      void feedPrefs.ensureLoaded();
+    }
+  }
+
+  function handleSettingsToggle(e: ToggleEvent): void {
+    if (e.newState === 'open' && settingsOpen) {
+      settingsPopoverEl?.focus();
+    } else if (e.newState === 'closed') {
+      settingsOpen = false;
+    }
+  }
+
+  function closeDrawer(restoreFocus = false): void {
+    hidePopoverSafely(drawerEl);
+    drawerOpen = false;
     if (restoreFocus) {
-      if (prev === 'upnext') {
-        drawerTriggerEl?.focus();
-      } else if (prev === 'settings') {
-        speedTriggerEl?.focus();
-      }
+      drawerTriggerEl?.focus();
+    }
+  }
+
+  function closeSettings(restoreFocus = false): void {
+    hidePopoverSafely(settingsPopoverEl);
+    settingsOpen = false;
+    if (restoreFocus) {
+      speedTriggerEl?.focus();
     }
   }
 
@@ -126,6 +123,12 @@
     return () => {
       player.bindAudioElement(null);
     };
+  });
+
+  $effect(() => {
+    void player.hasActiveTrack;
+    void player.hasNextQueued;
+    player.syncMediaSessionNextTrack();
   });
 
   onMount(() => {
@@ -157,7 +160,6 @@
 </script>
 
 <aside
-  bind:this={playerBarEl}
   id="roche-player-bar"
   class="player-bar"
   aria-label="Audio player"
@@ -270,7 +272,7 @@
         class:is-open={drawerOpen}
         aria-expanded={drawerOpen}
         aria-controls="roche-up-next-drawer"
-        onclick={toggleDrawer}
+        popovertarget="roche-up-next-drawer"
       >
         <span>Up Next</span>
         {#if audioQueue.count > 0}
@@ -288,7 +290,7 @@
         aria-label={`Playback settings, current speed ${formatSpeedDisplay(player.rate)}`}
         aria-expanded={settingsOpen}
         aria-controls="roche-playback-settings-popover"
-        onclick={toggleSettingsPopover}
+        popovertarget="roche-playback-settings-popover"
       >
         <span class="speed-toggle-label">{formatSpeedDisplay(player.rate)}</span>
         {#if player.hasActivePodcastOverrides}
@@ -336,45 +338,49 @@
     </div>
   </div>
 
-  {#if drawerOpen && player.track}
-    <section
-      bind:this={drawerEl}
-      id="roche-up-next-drawer"
-      class="up-next-drawer"
-      tabindex="-1"
-      aria-label="Up Next audio queue"
-    >
+  <section
+    bind:this={drawerEl}
+    id="roche-up-next-drawer"
+    popover="auto"
+    class="up-next-drawer"
+    tabindex="-1"
+    aria-label="Up Next audio queue"
+    onbeforetoggle={handleDrawerBeforeToggle}
+    ontoggle={handleDrawerToggle}
+  >
+    {#if drawerOpen && player.track}
       <AudioQueueList
         compact
         showHeader
         heading="Up Next"
-        onClose={() => closePopover(true)}
+        onClose={() => closeDrawer(true)}
       />
       <div class="up-next-drawer-footer">
         <a
           class="up-next-full-link"
           href="/queue"
-          onclick={() => {
-            activePopover = 'none';
-          }}
+          onclick={() => closeDrawer(false)}
         >
           Open full Queue page →
         </a>
       </div>
-    </section>
-  {/if}
+    {/if}
+  </section>
 
-  {#if settingsOpen && player.track}
-    <section
-      bind:this={settingsPopoverEl}
-      id="roche-playback-settings-popover"
-      class="up-next-drawer settings-popover"
-      tabindex="-1"
-      aria-label="Playback speed and trim settings"
-    >
-      <PlaybackSettingsPopover onClose={() => closePopover(true)} />
-    </section>
-  {/if}
+  <section
+    bind:this={settingsPopoverEl}
+    id="roche-playback-settings-popover"
+    popover="auto"
+    class="up-next-drawer settings-popover"
+    tabindex="-1"
+    aria-label="Playback speed and trim settings"
+    onbeforetoggle={handleSettingsBeforeToggle}
+    ontoggle={handleSettingsToggle}
+  >
+    {#if settingsOpen && player.track}
+      <PlaybackSettingsPopover onClose={() => closeSettings(true)} />
+    {/if}
+  </section>
 </aside>
 
 <style>
@@ -388,18 +394,19 @@
   }
 
   .up-next-drawer {
-    position: absolute;
-    bottom: calc(100% + 0.5rem);
-    right: var(--page-gutter);
+    position: fixed;
+    inset: auto var(--page-gutter) calc(var(--bottom-dock-height, 4rem) + 0.5rem) auto;
+    margin: 0;
     width: min(29rem, calc(100vw - 1.5rem));
-    max-height: min(65vh, 29rem);
+    max-height: min(65vh, 29rem, calc(100dvh - var(--bottom-dock-height, 4rem) - 1.5rem));
     overflow-y: auto;
+    color: var(--ink);
     background: var(--paper);
     border: 1px solid var(--control-border);
     border-radius: 3px;
     padding: 0.85rem 0.95rem;
     box-shadow: 0 -8px 28px var(--shadow-art);
-    z-index: 85;
+    pointer-events: auto;
   }
 
   .up-next-drawer:focus {
@@ -601,8 +608,7 @@
       padding: 0.55rem 1rem;
     }
     .up-next-drawer {
-      right: 0.75rem;
-      left: 0.75rem;
+      inset: auto 0.75rem calc(var(--bottom-dock-height, 4rem) + 0.5rem) 0.75rem;
       width: auto;
     }
     .player-controls {

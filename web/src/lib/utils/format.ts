@@ -131,32 +131,40 @@ export function parseDisplayDate(iso: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+const MONTH_DAY_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+});
+const MONTH_YEAR_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'long',
+  year: 'numeric',
+});
+const WEEKDAY_FMT = new Intl.DateTimeFormat('en-US', {
+  weekday: 'long',
+});
+const RELATIVE_TIME_FMT = new Intl.RelativeTimeFormat('en-US', {
+  style: 'narrow',
+  numeric: 'always',
+});
+
 export function formatShortDate(iso: string | null | undefined): string {
   const d = parseDisplayDate(iso);
-  if (!d) return '';
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return d ? SHORT_DATE_FMT.format(d) : '';
 }
 
 export function formatMonthDay(iso: string | null | undefined): string {
   const d = parseDisplayDate(iso);
-  if (!d) return '';
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
+  return d ? MONTH_DAY_FMT.format(d) : '';
 }
 
 export function formatMonthYear(iso: string): string {
   const d = parseDisplayDate(iso);
-  if (!d) return 'Undated';
-  return d.toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric',
-  });
+  return d ? MONTH_YEAR_FMT.format(d) : 'Undated';
 }
 
 export function formatIsoDateInput(iso: string | null | undefined): string {
@@ -174,25 +182,16 @@ export function formatDayGroupHeading(iso: string | null | undefined, now = new 
   const todayLocal = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const itemLocal = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
   const diffDays = Math.round((todayLocal - itemLocal) / 86_400_000);
-  const full = d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
   if (diffDays === 0) {
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return `Today · ${short}`;
+    return `Today · ${MONTH_DAY_FMT.format(d)}`;
   }
   if (diffDays === 1) {
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return `Yesterday · ${short}`;
+    return `Yesterday · ${MONTH_DAY_FMT.format(d)}`;
   }
   if (diffDays > 1 && diffDays < 7) {
-    const wd = d.toLocaleDateString('en-US', { weekday: 'long' });
-    const short = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return `${wd} · ${short}`;
+    return `${WEEKDAY_FMT.format(d)} · ${MONTH_DAY_FMT.format(d)}`;
   }
-  return full;
+  return SHORT_DATE_FMT.format(d);
 }
 
 export function formatRelativeAge(iso: string | null | undefined, now = Date.now()): string {
@@ -202,12 +201,12 @@ export function formatRelativeAge(iso: string | null | undefined, now = Date.now
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 60) return 'just now';
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 60) return RELATIVE_TIME_FMT.format(-mins, 'minute');
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
+  if (hrs < 24) return RELATIVE_TIME_FMT.format(-hrs, 'hour');
   const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
-  return formatShortDate(iso);
+  if (days < 30) return RELATIVE_TIME_FMT.format(-days, 'day');
+  return SHORT_DATE_FMT.format(d);
 }
 
 export function formatCommentsLabel(count: number | null | undefined): string {

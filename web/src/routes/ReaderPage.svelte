@@ -28,6 +28,7 @@
   } from '../lib/utils/format';
   import { extractEpisodeChapters, findActiveChapterIndex } from '../lib/utils/chapters';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
+  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
     addItemToQueue,
     attachProseVideoEmbedHandlers,
@@ -510,7 +511,7 @@
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen) return;
+      if (modals.anyOpen || hasOpenAutoPopover()) return;
       const target = e.target as HTMLElement | null;
       if (
         e.metaKey ||
@@ -1011,7 +1012,7 @@
     data-pdf-mode={pdfMode ?? undefined}
   >
     <article
-      class="reader-article js-reader-root"
+      class="reader-article"
       data-item-id={data.detail.id}
       data-reader-size={fontSizeIdx}
     >

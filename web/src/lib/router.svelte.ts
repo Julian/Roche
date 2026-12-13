@@ -134,21 +134,11 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
 class RouterStore {
   pathname = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
   search = $state(typeof window !== 'undefined' ? window.location.search : '');
-  hash = $state(typeof window !== 'undefined' ? window.location.hash : '');
   navVersion = $state(0);
+  route = $derived(matchRoute(this.pathname, this.search));
+  activeNav = $derived(activeNavForRoute(this.route));
+  fullPath = $derived(`${this.pathname}${this.search}`);
   #initialized = false;
-
-  get route(): RouteMatch {
-    return matchRoute(this.pathname, this.search);
-  }
-
-  get activeNav(): NavSection {
-    return activeNavForRoute(this.route);
-  }
-
-  get fullPath(): string {
-    return `${this.pathname}${this.search}`;
-  }
 
   init(): void {
     if (this.#initialized || typeof window === 'undefined') return;
@@ -158,11 +148,11 @@ class RouterStore {
     const canonical = canonicalizePath(window.location.pathname);
     if (canonical !== window.location.pathname) {
       window.history.replaceState(null, '', `${canonical}${window.location.search}${window.location.hash}`);
-      this.syncFromWindow();
+      this.#syncFromWindow();
     }
 
     window.addEventListener('popstate', (event: PopStateEvent) => {
-      this.syncFromWindow();
+      this.#syncFromWindow();
       const savedY =
         event.state && typeof (event.state as { scrollY?: unknown }).scrollY === 'number'
           ? (event.state as { scrollY: number }).scrollY
@@ -221,10 +211,9 @@ class RouterStore {
     });
   }
 
-  syncFromWindow(): void {
+  #syncFromWindow(): void {
     this.pathname = window.location.pathname;
     this.search = window.location.search;
-    this.hash = window.location.hash;
     this.navVersion += 1;
   }
 
@@ -251,7 +240,7 @@ class RouterStore {
       }
       window.history.pushState({ scrollY: 0 }, '', nextUrl);
     }
-    this.syncFromWindow();
+    this.#syncFromWindow();
 
     if (!opts.preserveScroll) {
       if (parsed.hash) {
