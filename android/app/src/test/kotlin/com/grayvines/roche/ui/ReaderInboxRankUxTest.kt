@@ -13,9 +13,10 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.catalog.creatorFieldLabelForKind
-import com.grayvines.roche.ui.inbox.resolveInboxStripFilters
+import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.reader.shouldRestoreReaderScroll
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
@@ -88,8 +89,10 @@ class ReaderInboxRankUxTest {
         assertTrue(matchesScope(finishedPaper, InboxFilter.ALL, null, "f-1"))
         assertTrue(matchesScope(dismissedPaper, InboxFilter.ALL, null, "f-1"))
 
-        assertTrue(matchesScope(newPaper, InboxFilter.PAPERS, "ml", null))
-        assertFalse(matchesScope(newPaper, InboxFilter.PODCASTS, "ml", null))
+        assertTrue(matchesScope(newPaper, InboxFilter.UNREAD, "ml", null, InboxFormatFilter.PAPERS))
+        assertFalse(
+            matchesScope(newPaper, InboxFilter.UNREAD, "ml", null, InboxFormatFilter.PODCASTS)
+        )
         assertTrue(matchesScope(dismissedPaper, InboxFilter.ARCHIVED, "ml", null))
     }
 
@@ -108,7 +111,7 @@ class ReaderInboxRankUxTest {
     }
 
     @Test
-    fun `resolveInboxStripFilters hides irrelevant format tabs on single-type feeds`() {
+    fun `resolveInboxFormatFilters hides format row on single-type feeds`() {
         val podOnlyState =
             MainUiState(
                 selectedFeedId = "pod-1",
@@ -119,10 +122,7 @@ class ReaderInboxRankUxTest {
                         sampleEntry(id = "e2", feedId = "pod-1", contentType = ContentType.AUDIO),
                     ),
             )
-        assertEquals(
-            listOf(InboxFilter.UNREAD, InboxFilter.FINISHED, InboxFilter.ARCHIVED, InboxFilter.ALL),
-            resolveInboxStripFilters(podOnlyState),
-        )
+        assertEquals(emptyList<InboxFormatFilter>(), resolveInboxFormatFilters(podOnlyState))
 
         val mixedFeedState =
             podOnlyState.copy(
@@ -130,7 +130,7 @@ class ReaderInboxRankUxTest {
                     podOnlyState.allEntries +
                         sampleEntry(id = "e3", feedId = "pod-1", contentType = ContentType.ARTICLE)
             )
-        assertEquals(InboxFilter.inboxStripFilters, resolveInboxStripFilters(mixedFeedState))
+        assertEquals(InboxFormatFilter.chipFilters, resolveInboxFormatFilters(mixedFeedState))
     }
 
     @Test

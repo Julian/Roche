@@ -33,6 +33,8 @@ import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,6 +59,7 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.LISTS,
+                            navBackStack = tabBaseBackStack(AppTab.LISTS),
                             selectedCatalogCollectionId = listA.collectionId,
                             catalog = CatalogSnapshot(lists = listOf(listA, listB)),
                             activeCollection =
@@ -101,6 +104,7 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.STARRED,
+                            navBackStack = tabBaseBackStack(AppTab.STARRED),
                             catalog =
                                 CatalogSnapshot(starredEntryIds = setOf(entry1.id, entry2.id)),
                             starredCollection =
@@ -143,6 +147,7 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             isSearchOpen = true,
+                            navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Search),
                             searchQuery = "Solaris",
                             workspaceSearch =
                                 WorkspaceSearchResult(
@@ -202,6 +207,7 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.LISTS,
+                            navBackStack = tabBaseBackStack(AppTab.LISTS),
                             selectedCatalogCollectionId = listA.collectionId,
                             catalog =
                                 CatalogSnapshot(lists = listOf(listA, listB, listC, drawList)),
@@ -327,6 +333,7 @@ class CatalogEntryContextSheetTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.STARRED,
+                            navBackStack = tabBaseBackStack(AppTab.STARRED),
                             allEntries = listOf(readerItem),
                             activeModal = ActiveModalSheet.CatalogEntryContext(target),
                         ),

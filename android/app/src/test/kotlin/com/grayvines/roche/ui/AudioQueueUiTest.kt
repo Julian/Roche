@@ -3,13 +3,11 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.TestRocheEnv
-import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
-import com.grayvines.roche.data.migrateAudioQueueToUpNext
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
@@ -37,7 +35,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
-class AudioQueueMigrationAndUiTest {
+class AudioQueueUiTest {
     @TempDir lateinit var tempDir: File
     private lateinit var env: TestRocheEnv
 
@@ -50,51 +48,6 @@ class AudioQueueMigrationAndUiTest {
     fun tearDown() {
         env.close()
     }
-
-    @Test
-    fun `migrateAudioQueueToUpNext merges legacy IDs after synced entries without clobbering`() =
-        runTest {
-            seedAudioEpisodes(listOf("synced-1", "legacy-1", "legacy-2", "archived-1"))
-            env.database
-                .dao()
-                .upsertItem(
-                    buildAudioRow("archived-1").copy(status = "archived", inboxState = "dismissed"),
-                    markDirty = false,
-                )
-            // Peer already synced synced-1 into UP_NEXT_COLLECTION_ID
-            env.repository.audioQueue.enqueue("synced-1", AudioQueuePlacement.END)
-            env.settings.update {
-                it.copy(
-                    queueItemIds = listOf("legacy-1", "synced-1", "archived-1", "legacy-2"),
-                    migratedAudioQueueToUpNext = false,
-                )
-            }
-
-            migrateAudioQueueToUpNext(
-                repository = env.repository,
-                settingsRepository = env.settings,
-                snapshotFlow = env.repository.snapshot,
-            )
-
-            assertEquals(
-                listOf("synced-1", "legacy-1", "legacy-2"),
-                env.repository.audioQueue.getQueueEntryIds(),
-            )
-            val afterSettings = env.settings.settings.first()
-            assertTrue(afterSettings.migratedAudioQueueToUpNext)
-            assertEquals(emptyList<String>(), afterSettings.queueItemIds)
-
-            // Idempotent on second invocation
-            migrateAudioQueueToUpNext(
-                repository = env.repository,
-                settingsRepository = env.settings,
-                snapshotFlow = env.repository.snapshot,
-            )
-            assertEquals(
-                listOf("synced-1", "legacy-1", "legacy-2"),
-                env.repository.audioQueue.getQueueEntryIds(),
-            )
-        }
 
     @Test
     fun `QueueFeatureModel mutations and clear undo persist to synced AudioQueueStore`() = runTest {

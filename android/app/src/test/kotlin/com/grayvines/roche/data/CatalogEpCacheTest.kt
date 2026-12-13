@@ -296,7 +296,7 @@ class CatalogEpCacheTest {
         val expectedIds =
             setOf(STATELESS_ART_ID, STATELESS_PAPER_ID, STATELESS_VIDEO_ID, STATELESS_POD_ID)
         assertEquals(expectedIds.size, dao.countItems())
-        assertEquals(expectedIds, dao.getAllItems().map { it.id }.toSet())
+        assertEquals(expectedIds, dao.getAllPreviewItems().map { it.id }.toSet())
 
         val repoSnap = repository.snapshot.first()
         val entriesById = repoSnap.entries.associateBy { it.id }

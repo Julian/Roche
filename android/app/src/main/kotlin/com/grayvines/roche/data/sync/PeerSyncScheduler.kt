@@ -11,15 +11,12 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.PersistableBundle
-import com.grayvines.roche.core.isLoopbackHost
-import com.grayvines.roche.core.isTailnetOnlyHost
 import com.grayvines.roche.core.isTailscaleUlaAddress
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.extractTailnetDomains
 import java.net.InetAddress
 import java.net.NetworkInterface
-import java.net.URI
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -254,18 +251,6 @@ object PeerSyncScheduler {
     private const val IMMEDIATE_SYNC_DEADLINE_MS = 30_000L
     private const val EXTRA_LEGACY_REQUIRES_VPN = "requires_vpn"
     private const val EXTRA_NETWORK_ANY_CONFIGURED = "network_any_configured"
-    private const val EXTRA_TAILNET_SERVER_HINT = "tailnet_server_hint"
-
-    internal fun requiresVpnForServerUrl(serverUrl: String): Boolean {
-        val trimmed = serverUrl.trim()
-        if (trimmed.isEmpty()) return false
-        val host = runCatching {
-            URI(trimmed.replace(" ", "%20")).host?.trim()?.lowercase(Locale.ROOT)
-        }
-            .getOrNull()
-            .orEmpty()
-        return host.isNotEmpty() && !isLoopbackHost(host) && isTailnetOnlyHost(host)
-    }
 
     internal fun shouldKeepExistingPeriodicJob(
         isPersisted: Boolean,
@@ -278,11 +263,10 @@ object PeerSyncScheduler {
             !legacyRequiresVpnExtra &&
             networkAnyConfiguredExtra
 
-    fun schedulePeriodicSync(context: Context, serverUrl: String = "") {
+    fun schedulePeriodicSync(context: Context) {
         runCatchingIgnoring {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
-            val tailnetServerHint = requiresVpnForServerUrl(serverUrl)
             val pending = scheduler.getPendingJob(PEER_SYNC_JOB_ID)
             if (
                 pending != null &&
@@ -299,10 +283,7 @@ object PeerSyncScheduler {
             }
             val serviceComponent = ComponentName(appContext, PeerSyncJobService::class.java)
             val extras =
-                PersistableBundle().apply {
-                    putBoolean(EXTRA_NETWORK_ANY_CONFIGURED, true)
-                    putBoolean(EXTRA_TAILNET_SERVER_HINT, tailnetServerHint)
-                }
+                PersistableBundle().apply { putBoolean(EXTRA_NETWORK_ANY_CONFIGURED, true) }
             val jobInfo =
                 JobInfo.Builder(PEER_SYNC_JOB_ID, serviceComponent)
                     .setPeriodic(PERIODIC_SYNC_INTERVAL_MS)
@@ -315,17 +296,13 @@ object PeerSyncScheduler {
         }
     }
 
-    fun scheduleImmediateSync(context: Context, serverUrl: String = "") {
+    fun scheduleImmediateSync(context: Context) {
         runCatchingIgnoring {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
-            val tailnetServerHint = requiresVpnForServerUrl(serverUrl)
             val serviceComponent = ComponentName(appContext, PeerSyncJobService::class.java)
             val extras =
-                PersistableBundle().apply {
-                    putBoolean(EXTRA_NETWORK_ANY_CONFIGURED, true)
-                    putBoolean(EXTRA_TAILNET_SERVER_HINT, tailnetServerHint)
-                }
+                PersistableBundle().apply { putBoolean(EXTRA_NETWORK_ANY_CONFIGURED, true) }
             val jobInfo =
                 JobInfo.Builder(PEER_SYNC_IMMEDIATE_JOB_ID, serviceComponent)
                     .setMinimumLatency(0L)

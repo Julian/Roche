@@ -17,7 +17,6 @@ import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isBareYoutubeHandle
-import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
@@ -449,32 +448,6 @@ internal constructor(
                 } else {
                     enrichEntryOnlineInternal(cleanId)
                 }
-            }
-        }
-
-    suspend fun saveUrlOrFeed(
-        inputUrl: String,
-        titleOverride: String?,
-        tagCsv: String,
-        feedType: FeedType? = null,
-    ): SaveUrlResult =
-        withContext(Dispatchers.Default) {
-            val trimmedUrl = normalizeUserSubmittedUrl(inputUrl)
-            if (isLikelyFeedUrl(trimmedUrl)) {
-                val feedTitle =
-                    subscribeFeedLocal(
-                        url = trimmedUrl,
-                        titleOverride = titleOverride,
-                        requestedFeedType = feedType,
-                    )
-                mutationNotifier.notifyLocalMutation()
-                SaveUrlResult(title = feedTitle, kind = SavedResourceKind.FEED)
-            } else {
-                addUrlToWantToRead(
-                    inputUrl = trimmedUrl,
-                    titleOverride = titleOverride,
-                    tagCsv = tagCsv,
-                )
             }
         }
 

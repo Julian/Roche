@@ -95,9 +95,6 @@ interface CollectionDao {
     @Query("SELECT * FROM collection_entries")
     suspend fun getAllCollectionEntries(): List<CollectionEntryEntity>
 
-    @Query("SELECT * FROM collection_entries WHERE isLocalDirty = 1")
-    suspend fun getDirtyCollectionEntries(): List<CollectionEntryEntity>
-
     @Query("SELECT * FROM collection_entries WHERE isLocalDirty = 1 ORDER BY hlc ASC LIMIT :limit")
     suspend fun getDirtyMembershipsPage(limit: Int): List<CollectionEntryEntity>
 
@@ -184,32 +181,6 @@ interface CollectionDao {
     suspend fun getSyncManualMemberships(): List<SyncCollectionMembershipDigestRow>
 
     @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC"
-    )
-    suspend fun getActiveEntriesForCollection(
-        collectionId: String,
-        consumedOnly: Boolean = false,
-    ): List<EntryEntity>
-
-    @Query(
-        "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY ce.addedAt DESC, ce.entryId DESC"
-    )
-    suspend fun getActiveEntriesWithAddedAt(
-        collectionId: String,
-        consumedOnly: Boolean = false,
-    ): List<EntryWithAddedAt>
-
-    @Query(
         "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +
@@ -225,165 +196,6 @@ interface CollectionDao {
         consumedOnly: Boolean = false,
         kindsJson: String? = null,
     ): List<EntryWithAddedAt>
-
-    // --- Parameterized Manual / Generator Collection Queries ---
-
-    @Query(
-        "SELECT e.kind AS kind, COUNT(*) AS count " +
-            "FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "GROUP BY e.kind ORDER BY count DESC, e.kind ASC"
-    )
-    suspend fun getCollectionKindCounts(
-        collectionId: String,
-        consumedOnly: Boolean,
-    ): List<KindCountRow>
-
-    @Query(
-        "SELECT COUNT(*) FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE"
-    )
-    suspend fun countManualCollectionMembers(
-        collectionId: String,
-        consumedOnly: Boolean,
-    ): Int
-
-    @Query(
-        "SELECT e.id AS id, e.kind AS kind, e.title AS title FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND ce.entryId IN (:ids) " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE"
-    )
-    suspend fun getCollectionMemberStubsIn(
-        collectionId: String,
-        ids: List<String>,
-        consumedOnly: Boolean,
-    ): List<ComparedMemberStubRow>
-
-    @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND ce.entryId IN (:ids) " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE"
-    )
-    suspend fun getCollectionMembersIn(
-        collectionId: String,
-        ids: List<String>,
-        consumedOnly: Boolean,
-    ): List<EntryEntity>
-
-    @Query(
-        "SELECT COUNT(*) FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND e.kind IN (SELECT value FROM json_each(:kindsJson)) " +
-            "AND $CONSUMED_FILTER_PREDICATE"
-    )
-    suspend fun countCollectionEntriesByKinds(
-        collectionId: String,
-        consumedOnly: Boolean,
-        kindsJson: String,
-        excludedJson: String?,
-    ): Int
-
-    @Suppress("LongParameterList")
-    @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND (:kindsJson IS NULL OR e.kind IN (SELECT value FROM json_each(:kindsJson))) " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
-    )
-    suspend fun getCollectionEntriesPage(
-        collectionId: String,
-        consumedOnly: Boolean,
-        kindsJson: String?,
-        excludedJson: String?,
-        limit: Int,
-        offset: Int,
-    ): List<EntryEntity>
-
-    @Query(
-        "SELECT COUNT(*) FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $TITLE_ID_BEFORE_PREDICATE " +
-            "AND $CONSUMED_FILTER_PREDICATE"
-    )
-    suspend fun countCollectionEntriesBefore(
-        collectionId: String,
-        title: String,
-        id: String,
-        consumedOnly: Boolean,
-        excludedJson: String? = null,
-    ): Int
-
-    @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "AND $TITLE_ID_BEFORE_PREDICATE " +
-            "ORDER BY LOWER(e.title) DESC, e.id DESC LIMIT 1"
-    )
-    suspend fun getCollectionEntryPrev(
-        collectionId: String,
-        title: String,
-        id: String,
-        consumedOnly: Boolean,
-        excludedJson: String?,
-    ): EntryEntity?
-
-    @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "AND $TITLE_ID_AFTER_PREDICATE " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT 1"
-    )
-    suspend fun getCollectionEntryNext(
-        collectionId: String,
-        title: String,
-        id: String,
-        consumedOnly: Boolean,
-        excludedJson: String?,
-    ): EntryEntity?
-
-    @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_FILTER_PREDICATE " +
-            "ORDER BY RANDOM() LIMIT :limit"
-    )
-    suspend fun getRandomCollectionEntries(
-        collectionId: String,
-        limit: Int,
-        consumedOnly: Boolean,
-    ): List<EntryEntity>
 
     @Query(
         "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl " +

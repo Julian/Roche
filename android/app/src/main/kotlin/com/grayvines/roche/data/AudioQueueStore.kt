@@ -7,7 +7,6 @@ import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.clearAudioQueueInTx
 import com.grayvines.roche.data.local.enqueueAudioEntryInTx
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
-import com.grayvines.roche.data.local.mergeLegacyAudioQueueInTx
 import com.grayvines.roche.data.local.moveAudioQueueEntryToEndInTx
 import com.grayvines.roche.data.local.removeAudioQueueEntryInTx
 import com.grayvines.roche.data.local.reorderAudioQueueInTx
@@ -116,19 +115,6 @@ internal constructor(
                 previousIndex = previousIndex,
                 nodeId = nodeId,
             )
-        }
-        if (result.changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return result.queueEntryIds
-    }
-
-    suspend fun mergeLegacyQueueIds(legacyIds: List<String>): List<String> {
-        if (legacyIds.isEmpty()) return dao.getAudioQueueEntryIds()
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx {
-            dao.mergeLegacyAudioQueueInTx(legacyIds, nodeId = nodeId)
         }
         if (result.changed) {
             mutationNotifier.notifyLocalMutation()

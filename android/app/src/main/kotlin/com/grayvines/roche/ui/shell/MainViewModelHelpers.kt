@@ -3,7 +3,6 @@ package com.grayvines.roche.ui.shell
 import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.savedstate.serialization.decodeFromSavedState
-import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
@@ -24,16 +23,8 @@ internal fun restoreSavedNavigationState(
     savedStateHandle: SavedStateHandle
 ): SavedNavigationUiState? {
     val savedBundle = savedStateHandle.remove<Bundle>(MainViewModel.SAVED_NAV_STATE_KEY)
-    if (savedBundle != null) {
-        runCatching { decodeFromSavedState(SavedNavigationUiState.serializer(), savedBundle) }
-            .getOrNull()
-            ?.let {
-                return it
-            }
-    }
-    val savedJson = savedStateHandle.remove<String>(MainViewModel.SAVED_NAV_JSON_KEY)
-    return savedJson?.let { raw ->
-        runCatching { coreJson.decodeFromString(SavedNavigationUiState.serializer(), raw) }
+    return savedBundle?.let { bundle ->
+        runCatching { decodeFromSavedState(SavedNavigationUiState.serializer(), bundle) }
             .getOrNull()
     }
 }

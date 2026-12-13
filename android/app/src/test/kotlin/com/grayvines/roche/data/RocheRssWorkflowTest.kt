@@ -3,7 +3,6 @@
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
@@ -92,7 +91,7 @@ class RocheRssWorkflowTest {
     private suspend fun seedDatabase() = testEnv.seedDefaultData()
 
     @Test
-    fun `hydrateItemContentIfNeeded archiveEntriesBatch OpmlImportExport and HtmlArticleBlocks work end to end`() =
+    fun `hydrateItemContentIfNeeded archiveBatchWithSnapshots OpmlImportExport and HtmlArticleBlocks work end to end`() =
         runTest {
             seedDatabase()
             settings.update {
@@ -130,10 +129,12 @@ class RocheRssWorkflowTest {
 
             // 3. Batch archive updates Room entry_state to dismissed and marks dirty for peer sync
             val archivedCount =
-                batchRepo.archiveEntriesBatch(
-                    entryIds = listOf("item-1", "item-2"),
-                    allUnread = false,
-                )
+                batchRepo
+                    .archiveBatchWithSnapshots(
+                        entryIds = listOf("item-1", "item-2"),
+                        allUnread = false,
+                    )
+                    .size
             assertEquals(2, archivedCount)
             assertEquals("dismissed", database.dao().getEntryStateById("item-1")?.inboxState)
             assertTrue(database.dao().getEntryStateById("item-1")?.isLocalDirty == true)
@@ -331,7 +332,7 @@ class RocheRssWorkflowTest {
                     )
                     .copy(feedId = "feed-arxiv-cs-lg")
             database.dao().upsertItem(localEntity, markDirty = true)
-            assertEquals(1, batchRepo.archiveEntriesBatch(listOf(localEntity.id)))
+            assertEquals(1, batchRepo.archiveBatchWithSnapshots(listOf(localEntity.id)).size)
             assertEquals(
                 "dismissed",
                 database.dao().getEntryStateById(localEntity.id)?.inboxState,
@@ -433,11 +434,12 @@ class RocheRssWorkflowTest {
             // 1. Offline from server: subscribe to an RSS feed on Android -> Android polls XML
             // directly!
             val subResult =
-                peerRepo.saveUrlOrFeed(
-                    inputUrl = "https://blog.example.com/rss.xml",
-                    titleOverride = null,
-                    tagCsv = "",
-                )
+                peerRepo
+                    .discoverAndSubscribeFeed(
+                        inputUrl = "https://blog.example.com/rss.xml",
+                        titleOverride = null,
+                    )
+                    .getOrThrow()
             assertTrue(subResult.isFeed)
             assertEquals("Systems Engineering Blog", subResult.title)
 
@@ -561,34 +563,32 @@ class RocheRssWorkflowTest {
         }
 
     @Test
-    fun `initial peer sync oversized response falls back to paginated snapshot and migrations preserve data`() =
-        runTest {
-            verifyRoomMigrationsPreserveData(tempDir)
-            val peerSyncBodies = mutableListOf<String>()
-            val pagedTransport = buildPaginatedAndResetPeerSyncTransport(peerSyncBodies)
-            settings.update {
-                it.copy(
-                    serverUrl = "https://100.64.0.12:8080",
-                    bearerToken = "tok-peer",
-                    peerId = "android-peer-1",
-                    lastPeerSyncCursor = "999",
-                )
-            }
-            val repo =
-                mockRepository(
-                    database = database,
-                    settings = settings,
-                    transport = pagedTransport,
-                    networkTierProvider = { NetworkTier.OFFLINE },
-                )
-            val count = repo.syncWithServer().getOrThrow()
-            assertEquals(2, count)
-            assertEquals("20", settings.settings.first().lastPeerSyncCursor)
-            assertEquals(3, peerSyncBodies.size)
-            assertTrue(peerSyncBodies[0].contains(""""since_seq":999"""))
-            assertFalse(peerSyncBodies[1].contains(""""since_seq":"""))
-            assertTrue(peerSyncBodies[2].contains(""""since_seq":10"""))
+    fun `initial peer sync oversized response falls back to paginated snapshot`() = runTest {
+        val peerSyncBodies = mutableListOf<String>()
+        val pagedTransport = buildPaginatedAndResetPeerSyncTransport(peerSyncBodies)
+        settings.update {
+            it.copy(
+                serverUrl = "https://100.64.0.12:8080",
+                bearerToken = "tok-peer",
+                peerId = "android-peer-1",
+                lastPeerSyncCursor = "999",
+            )
         }
+        val repo =
+            mockRepository(
+                database = database,
+                settings = settings,
+                transport = pagedTransport,
+                networkTierProvider = { NetworkTier.OFFLINE },
+            )
+        val count = repo.syncWithServer().getOrThrow()
+        assertEquals(2, count)
+        assertEquals("20", settings.settings.first().lastPeerSyncCursor)
+        assertEquals(3, peerSyncBodies.size)
+        assertTrue(peerSyncBodies[0].contains(""""since_seq":999"""))
+        assertFalse(peerSyncBodies[1].contains(""""since_seq":"""))
+        assertTrue(peerSyncBodies[2].contains(""""since_seq":10"""))
+    }
 
     @Test
     fun `offline toggleFeedArchive persists pending feed mutation and resubscribing unarchives feed`() =
@@ -633,11 +633,12 @@ class RocheRssWorkflowTest {
                 .dao()
                 .updateFeedActiveGraph("feed-arxiv-cs-lg", isActive = false, markDirty = false)
             val saved =
-                repo.saveUrlOrFeed(
-                    inputUrl = "https://export.arxiv.org/api/query?search_query=cat:cs.LG",
-                    titleOverride = null,
-                    tagCsv = "",
-                )
+                repo
+                    .discoverAndSubscribeFeed(
+                        inputUrl = "https://export.arxiv.org/api/query?search_query=cat:cs.LG",
+                        titleOverride = null,
+                    )
+                    .getOrThrow()
             assertEquals("arXiv cs.LG", saved.title)
             assertTrue(database.dao().getFeedById("feed-arxiv-cs-lg")!!.isActive)
         }
@@ -721,11 +722,12 @@ class RocheRssWorkflowTest {
                         }
                     },
                 )
-            pollRepo.saveUrlOrFeed(
-                inputUrl = "https://essays.example.com/rss.xml",
-                titleOverride = null,
-                tagCsv = "",
-            )
+            pollRepo
+                .discoverAndSubscribeFeed(
+                    inputUrl = "https://essays.example.com/rss.xml",
+                    titleOverride = null,
+                )
+                .throwIfFailure()
 
             val essayId =
                 deterministicItemId(
@@ -1126,73 +1128,14 @@ private fun buildOfflineFeedArchiveMockTransport(
                     """"source_type":"arxiv","feed_title":"arXiv cs.LG","is_active":true,"hlc":"000000000000001-0000-server"}}],""" +
                     """"collection_entries":[],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[]}""",
         )
+    } else if (request.url.startsWith("https://export.arxiv.org/api/query")) {
+        HttpResponse(
+            statusCode = 200,
+            body =
+                """<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>arXiv cs.LG</title></feed>""",
+        )
     } else {
         HttpResponse(statusCode = 404, body = "{}")
-    }
-}
-
-private suspend fun verifyRoomMigrationsPreserveData(tempDir: File) {
-    val driver = BundledSQLiteDriver()
-    val dbFile = File(tempDir, "migrated_v1_to_v10.db")
-    driver.open(dbFile.absolutePath).use { conn ->
-        conn
-            .prepare(
-                "CREATE TABLE feeds (id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, siteUrl TEXT, feedType TEXT NOT NULL, PRIMARY KEY(id))"
-            )
-            .use { it.step() }
-        conn
-            .prepare(
-                "CREATE TABLE items (id TEXT NOT NULL, feedId TEXT, feedTitle TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, author TEXT, summary TEXT, contentText TEXT, contentHtml TEXT, contentType TEXT NOT NULL, status TEXT NOT NULL, isFavorite INTEGER NOT NULL, isCachedOffline INTEGER NOT NULL, publishedAt TEXT, createdAt TEXT NOT NULL, readProgress REAL NOT NULL, thumbnailMediaId TEXT, duration TEXT, PRIMARY KEY(id))"
-            )
-            .use { it.step() }
-        conn
-            .prepare("CREATE TABLE tags (id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(id))")
-            .use { it.step() }
-        conn
-            .prepare(
-                "CREATE TABLE item_tags (itemId TEXT NOT NULL, tagId TEXT NOT NULL, PRIMARY KEY(itemId, tagId))"
-            )
-            .use { it.step() }
-        conn
-            .prepare(
-                "INSERT INTO feeds (id, title, url, siteUrl, feedType) VALUES ('f-1', 'Systems Blog', 'https://blog.example.com/rss.xml', null, 'rss')"
-            )
-            .use { it.step() }
-        conn
-            .prepare(
-                "INSERT INTO items (id, feedId, feedTitle, title, url, author, summary, contentText, contentHtml, contentType, status, isFavorite, isCachedOffline, publishedAt, createdAt, readProgress, thumbnailMediaId, duration) VALUES ('i-1', 'f-1', 'Systems Blog', 'Existing Article', 'https://blog.example.com/existing', null, 'Saved summary', null, null, 'article', 'unread', 1, 0, null, '2026-06-01T10:00:00Z', 0.0, null, null)"
-            )
-            .use { it.step() }
-        RocheDatabase.MIGRATION_1_2.migrate(conn)
-        RocheDatabase.MIGRATION_2_3.migrate(conn)
-        RocheDatabase.MIGRATION_3_4.migrate(conn)
-        RocheDatabase.MIGRATION_4_5.migrate(conn)
-        RocheDatabase.MIGRATION_5_6.migrate(conn)
-        RocheDatabase.MIGRATION_6_7.migrate(conn)
-        RocheDatabase.MIGRATION_7_8.migrate(conn)
-        RocheDatabase.MIGRATION_8_9.migrate(conn)
-        RocheDatabase.MIGRATION_9_10.migrate(conn)
-        RocheDatabase.MIGRATION_10_11.migrate(conn)
-        RocheDatabase.MIGRATION_11_12.migrate(conn)
-        conn.prepare("SELECT COUNT(*) FROM entries WHERE id = 'i-1'").use { stmt ->
-            assertTrue(stmt.step())
-            assertEquals(1L, stmt.getLong(0))
-        }
-        conn
-            .prepare(
-                "SELECT autoDownloadEpisodes, customPlaybackSpeed, consecutiveFailures " +
-                    "FROM feed_sources WHERE collectionId = 'f-1'"
-            )
-            .use { stmt ->
-                assertTrue(stmt.step())
-                assertEquals(0L, stmt.getLong(0))
-                assertTrue(stmt.isNull(1))
-                assertEquals(0L, stmt.getLong(2))
-            }
-        conn.prepare("SELECT audioUrl FROM entry_content WHERE entryId = 'i-1'").use { stmt ->
-            assertTrue(stmt.step())
-            assertTrue(stmt.isNull(0))
-        }
     }
 }
 

@@ -161,7 +161,9 @@ class RepositoryDecompositionTest {
                 )
                 .getOrThrow()
         // Clear board_item_states so unfinishBoardItem must genuinely write seenAt
-        env.database.inWriteTx { env.database.dao().deleteBoardItemState(created.id, "42") }
+        env.database.inWriteTx {
+            env.database.dao().pruneExpiredBoardItemStates("2099-01-01T00:00:00Z")
+        }
         assertNull(env.database.dao().getBoardItemState(created.id, "42"))
         probe.reset()
 

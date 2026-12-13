@@ -83,21 +83,12 @@ enum class InboxFilter(val label: String) {
     ALL("All"),
     UNREAD("New"),
     FINISHED("Finished"),
-    ARTICLES("Articles"),
-    PAPERS("Papers"),
-    VIDEOS("Videos"),
-    PODCASTS("Podcasts"),
-    AUDIO(LABEL_AUDIO),
     STARRED("Starred"),
     ARCHIVED("Dismissed");
 
     companion object {
         /** Primary status tabs shown in the Inbox strip. */
         val statusStripFilters: List<InboxFilter> = listOf(UNREAD, FINISHED, ARCHIVED, ALL)
-
-        /** Filters shown in the Inbox strip (Starred lives on the dedicated Starred tab). */
-        val inboxStripFilters: List<InboxFilter> =
-            listOf(UNREAD, FINISHED, ARCHIVED, ALL, ARTICLES, PAPERS, VIDEOS, PODCASTS, AUDIO)
     }
 }
 
@@ -113,16 +104,6 @@ enum class InboxFormatFilter(val label: String) {
     companion object {
         val chipFilters: List<InboxFormatFilter> =
             listOf(ALL, ARTICLES, PAPERS, VIDEOS, PODCASTS, AUDIO)
-
-        fun fromLegacyInboxFilter(filter: InboxFilter): InboxFormatFilter? =
-            when (filter) {
-                InboxFilter.ARTICLES -> ARTICLES
-                InboxFilter.PAPERS -> PAPERS
-                InboxFilter.VIDEOS -> VIDEOS
-                InboxFilter.PODCASTS -> PODCASTS
-                InboxFilter.AUDIO -> AUDIO
-                else -> null
-            }
     }
 }
 

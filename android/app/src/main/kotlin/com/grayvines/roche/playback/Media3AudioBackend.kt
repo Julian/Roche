@@ -119,19 +119,6 @@ private class RealMediaControllerClient(
     }
 }
 
-internal data class PendingLoadRequest(
-    val source: String,
-    val initialPositionMs: Long,
-    val fallbackDurationMs: Long,
-    val speed: Float,
-    val skipSilenceEnabled: Boolean,
-    val hasNextQueuedAudio: Boolean,
-    val metadata: AudioPlaybackMetadata?,
-    val playWhenReady: Boolean,
-    val remoteAudioUrl: String? = null,
-    val publicArtworkUrl: String? = null,
-)
-
 internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
     private var positionMs: Long = 0L
     private var durationMs: Long = DEFAULT_FALLBACK_DURATION_MS
@@ -214,7 +201,7 @@ internal constructor(
     internal var lastMetadataKey: SessionMetadataKey? = null
     internal var lastHasNextQueuedAudio: Boolean = false
     internal var lastSkipSilenceEnabled: Boolean = false
-    internal var lastLoadRequest: PendingLoadRequest? = null
+    internal var lastLoadRequest: AudioLoadRequest? = null
     internal var desiredPlayWhenReady: Boolean = false
     internal var cachedArtworkUrl: String? = null
     internal var cachedArtworkBytes: ByteArray? = null
@@ -348,15 +335,10 @@ internal constructor(
             request.fallbackDurationMs.takeIf { it > 0L } ?: DEFAULT_FALLBACK_DURATION_MS
         val clampedInitial = request.initialPositionMs.coerceIn(0L, safeFallback)
         val pending =
-            PendingLoadRequest(
+            request.copy(
                 source = request.source.trim(),
                 initialPositionMs = clampedInitial,
                 fallbackDurationMs = safeFallback,
-                speed = request.speed,
-                skipSilenceEnabled = request.skipSilenceEnabled,
-                hasNextQueuedAudio = request.hasNextQueuedAudio,
-                metadata = request.metadata,
-                playWhenReady = request.playWhenReady,
                 remoteAudioUrl =
                     CastAudioSourceResolver.resolvePublicAudioUrl(
                         remoteAudioUrl = request.remoteAudioUrl,
@@ -379,7 +361,7 @@ internal constructor(
         targetScope.launch { startLoadOnMain(pending, loadId) }
     }
 
-    private suspend fun startLoadOnMain(pending: PendingLoadRequest, loadId: Long) {
+    private suspend fun startLoadOnMain(pending: AudioLoadRequest, loadId: Long) {
         if (loadGeneration.get() != loadId) return
         lastLoadRequest = pending
         desiredPlayWhenReady = pending.playWhenReady
@@ -416,7 +398,7 @@ internal constructor(
 
     private fun applyMediaItemOnMain(
         client: Media3SessionClient,
-        pending: PendingLoadRequest,
+        pending: AudioLoadRequest,
         loadId: Long,
     ) {
         val effective = lastLoadRequest ?: pending

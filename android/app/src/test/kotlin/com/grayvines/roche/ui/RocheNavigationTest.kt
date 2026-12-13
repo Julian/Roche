@@ -179,7 +179,7 @@ class RocheNavigationTest {
     }
 
     @Test
-    fun `SavedNavigationUiState round-trips backStack, strips FullscreenPlayer, and migrates legacy JSON`() {
+    fun `SavedNavigationUiState round-trips backStack and strips FullscreenPlayer`() {
         val navStack =
             listOf(
                 RocheNavKey.Tab(AppTab.HOME),
@@ -203,23 +203,6 @@ class RocheNavigationTest {
         val restoredWithPlayer = SavedNavigationUiState(backStack = navStack)
         assertFalse(
             restoredWithPlayer.resolveInitialBackStack().any { it is RocheNavKey.FullscreenPlayer }
-        )
-
-        val legacyJson =
-            """{"activeTab":"INBOX","selectedFeedId":"feed-legacy",""" +
-                """"scopeOriginTab":"FEEDS","isSearchOpen":true,""" +
-                """"selectedReaderEntryId":"entry-legacy"}"""
-        val legacyDecoded =
-            coreJson.decodeFromString(SavedNavigationUiState.serializer(), legacyJson)
-        assertEquals(
-            listOf(
-                RocheNavKey.Tab(AppTab.HOME),
-                RocheNavKey.Tab(AppTab.FEEDS),
-                RocheNavKey.ScopedInbox(feedId = "feed-legacy", tag = null),
-                RocheNavKey.Search,
-                RocheNavKey.Reader("entry-legacy"),
-            ),
-            legacyDecoded.resolveInitialBackStack(),
         )
     }
 

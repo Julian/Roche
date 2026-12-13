@@ -168,8 +168,8 @@ class PeerSyncScaleAndPaginationTest {
         assertEquals(0L, extractSinceSeq(requestBodies[1]))
         assertTrue(requestBodies[1].contains("song-dirty-1"))
         assertFalse(requestBodies[1].contains("song-clean-0001"))
-        assertTrue(dao.getDirtyEntries().isEmpty())
-        assertTrue(dao.getDirtyCollectionEntries().isEmpty())
+        assertTrue(dao.getDirtyEntriesPage(limit = 100).isEmpty())
+        assertTrue(dao.getDirtyMembershipsPage(limit = 100).isEmpty())
         assertEquals("55", env.settings.settings.first().lastPeerSyncCursor)
     }
 
@@ -261,7 +261,7 @@ class PeerSyncScaleAndPaginationTest {
             assertNull(dao.getCollectionEntry("col-a", "song-dup"))
             assertNotNull(dao.getComparisonById("cmp-legacy-prefix"))
             assertNotNull(dao.getComparisonById("cmp-legacy-case"))
-            assertTrue(dao.getAllComparisons().any { it.orderingJson.contains("song-01") })
+            assertTrue(dao.getAllComparisonsForTest().any { it.orderingJson.contains("song-01") })
 
             val outgoing =
                 buildTrackedPeerSyncRequest(

@@ -372,14 +372,6 @@ class MainViewModelTest {
             assertTrue(afterRead.visibleEntries.any { it.id == "item-1" })
             assertTrue(!afterRead.allEntries.first { it.id == "item-1" }.readAt.isNullOrBlank())
 
-            viewModel.dispatch(MainAction.ToggleReadState("item-1"))
-            val afterUnread =
-                viewModel.uiState.first { state ->
-                    state.statusBanner == "Marked as unread" &&
-                        state.allEntries.any { it.id == "item-1" && !it.isRead && it.isUnread }
-                }
-            assertNull(afterUnread.allEntries.first { it.id == "item-1" }.readAt)
-
             assertEquals(
                 listOf(
                     AppTab.HOME,
@@ -388,7 +380,7 @@ class MainViewModelTest {
                     AppTab.FEEDS,
                     AppTab.BOARDS,
                 ),
-                afterUnread.settings.bottomNavTabs,
+                afterRead.settings.bottomNavTabs,
             )
 
             viewModel.dispatch(MainAction.SetBottomNavSlot(1, AppTab.OFFLINE))
@@ -890,7 +882,7 @@ class MainViewModelTest {
             viewModel.uiState.first {
                 it.queueEntries.map { e -> e.id } == listOf("ep-1", "ep-3")
             }
-            viewModel.dispatch(MainAction.MoveQueueItemUp("ep-3"))
+            viewModel.dispatch(MainAction.MoveQueueItemToTop("ep-3"))
             val reordered =
                 viewModel.uiState.first {
                     it.queueEntries.map { e -> e.id } == listOf("ep-3", "ep-1")

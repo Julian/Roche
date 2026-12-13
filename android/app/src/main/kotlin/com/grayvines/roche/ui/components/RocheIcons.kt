@@ -554,80 +554,6 @@ fun DismissIcon(
     }
 }
 
-/**
- * Custom two-drawer filing cabinet icon for archiving entries, plus an upward-tray unarchive icon
- * when viewing the Archived filter.
- */
-@Composable
-fun FilingCabinetIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-    isArchived: Boolean = false,
-    size: Dp = 18.dp,
-) {
-    val pathA = remember { Path() }
-    val pathB = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val strokeWidth = this.size.minDimension * STROKE_FRACTION
-        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val trayWingY = if (isArchived) CHEVRON_WING_Y else OFFLINE_CHEVRON_WING_Y
-        if (!isArchived) {
-            drawFilingCabinet(tint = tint, stroke = stroke, strokeWidth = strokeWidth)
-        } else {
-            drawArrowTray(
-                trayPath = pathA,
-                chevronPath = pathB,
-                tint = tint,
-                stroke = stroke,
-                strokeWidth = strokeWidth,
-                arrowTipY = ARROW_TOP_Y,
-                chevronWingY = trayWingY,
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawFilingCabinet(tint: Color, stroke: Stroke, strokeWidth: Float) {
-    val width = size.width
-    val height = size.height
-    val left = width * CABINET_LEFT
-    val top = height * CABINET_TOP
-    val boxWidth = width * CABINET_WIDTH
-    val boxHeight = height * CABINET_HEIGHT
-
-    drawRoundRect(
-        color = tint,
-        topLeft = Offset(left, top),
-        size = Size(boxWidth, boxHeight),
-        cornerRadius = CornerRadius(width * CORNER_FRACTION, width * CORNER_FRACTION),
-        style = stroke,
-    )
-    val midY = height * 0.5f
-    drawLine(
-        color = tint,
-        start = Offset(left, midY),
-        end = Offset(left + boxWidth, midY),
-        strokeWidth = strokeWidth,
-        cap = StrokeCap.Round,
-    )
-    val handleLeft = width * HANDLE_START
-    val handleRight = width * HANDLE_END
-    drawLine(
-        color = tint,
-        start = Offset(handleLeft, height * TOP_HANDLE_Y),
-        end = Offset(handleRight, height * TOP_HANDLE_Y),
-        strokeWidth = strokeWidth,
-        cap = StrokeCap.Round,
-    )
-    drawLine(
-        color = tint,
-        start = Offset(handleLeft, height * BOTTOM_HANDLE_Y),
-        end = Offset(handleRight, height * BOTTOM_HANDLE_Y),
-        strokeWidth = strokeWidth,
-        cap = StrokeCap.Round,
-    )
-}
-
 @Suppress("LongParameterList")
 private fun DrawScope.drawArrowTray(
     trayPath: Path,
@@ -1150,14 +1076,7 @@ fun CastConnectedIcon(
 private const val STROKE_FRACTION = 0.085f
 private const val CABINET_LEFT = 0.16f
 private const val CABINET_RIGHT = 0.84f
-private const val CABINET_TOP = 0.12f
-private const val CABINET_WIDTH = 0.68f
-private const val CABINET_HEIGHT = 0.76f
 private const val CORNER_FRACTION = 0.08f
-private const val HANDLE_START = 0.38f
-private const val HANDLE_END = 0.62f
-private const val TOP_HANDLE_Y = 0.31f
-private const val BOTTOM_HANDLE_Y = 0.69f
 private const val TRAY_TOP_Y = 0.56f
 private const val TRAY_BOTTOM_Y = 0.84f
 private const val ARROW_TOP_Y = 0.16f

@@ -567,8 +567,6 @@ internal class OfflineCacheManager(
         }
     }
 
-    internal suspend fun totalOfflineCacheBytes(): Long = cachedBytesByEntryId().values.sum()
-
     internal suspend fun enforceOfflineDiskQuota(protectedItemId: String? = null) {
         val itemsRoot = layout.itemsDir ?: return
         if (maxOfflineCacheBytes <= 0L) return

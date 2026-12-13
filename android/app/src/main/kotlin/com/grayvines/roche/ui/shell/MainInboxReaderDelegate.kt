@@ -106,7 +106,6 @@ internal class MainInboxReaderDelegate(
             MainAction.UndoLastArchive -> performUndoArchive()
             MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries()
             is MainAction.ToggleStar -> performToggleStar(action.entryId)
-            is MainAction.ToggleReadState -> performToggleReadState(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
             is MainAction.FetchFullArticle ->
@@ -302,18 +301,6 @@ internal class MainInboxReaderDelegate(
 
     internal fun reconcileOptimisticStars(persistedById: Map<String, Boolean>) {
         starCoordinator.reconcile(persistedById)
-    }
-
-    private suspend fun performToggleReadState(entryId: String) {
-        val isRead = host.repository.toggleReadState(entryId)
-        host.updateTransient {
-            it.copy(
-                activeModal = it.activeModal.clearEntryContext(),
-                undoEvent = null,
-                statusBanner = if (isRead) "Marked as read" else "Marked as unread",
-                messageSequence = it.messageSequence + 1,
-            )
-        }
     }
 
     private suspend fun performToggleOffline(entryId: String) {
@@ -779,7 +766,6 @@ internal suspend fun dispatchQueueFeedAudioMutation(
         is MainAction.AddToQueue -> queueFeature.addToQueue(action.entryId, action.playNext)
         is MainAction.RemoveFromQueue ->
             queueFeature.removeFromQueue(action.entryId, showBanner = true)
-        is MainAction.MoveQueueItemUp -> queueFeature.moveUp(action.entryId)
         is MainAction.MoveQueueItemToTop -> queueFeature.moveToTop(action.entryId)
         is MainAction.MoveQueueItemToEnd -> queueFeature.moveToEnd(action.entryId)
         is MainAction.ReorderQueue -> queueFeature.reorder(action.orderedEntryIds)

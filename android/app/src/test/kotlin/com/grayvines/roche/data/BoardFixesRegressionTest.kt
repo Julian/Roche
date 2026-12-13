@@ -235,19 +235,19 @@ class BoardFixesRegressionTest {
                 )
             try {
                 val created =
-                    repo
+                    repo.boards
                         .createBoard(BoardAdapterType.HACKER_NEWS, "top", "My Custom HN")
                         .getOrThrow()
                 assertEquals("My Custom HN", created.title)
 
                 val readded =
-                    repo
+                    repo.boards
                         .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                         .getOrThrow()
                 assertEquals("My Custom HN", readded.title)
 
                 val updated =
-                    repo
+                    repo.boards
                         .updateBoard(created.id, orderMode = BoardOrderMode.CHRONOLOGICAL)
                         .getOrThrow()
                 assertEquals(BoardOrderMode.CHRONOLOGICAL, updated.orderMode)
@@ -263,8 +263,8 @@ class BoardFixesRegressionTest {
                 )
                 currentTier = NetworkTier.OFFLINE
 
-                assertTrue(repo.refreshBoard(created.id).isFailure)
-                assertTrue(repo.refreshAllBoards().isFailure)
+                assertTrue(repo.boards.refreshBoard(created.id).isFailure)
+                assertTrue(repo.boards.refreshAllBoards().isFailure)
                 val afterOffline = dao.getBoardById(created.id)!!
                 assertNull(afterOffline.lastError)
                 assertEquals(0, afterOffline.consecutiveFailures)

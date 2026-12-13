@@ -107,12 +107,7 @@ class MainActivity : ComponentActivity() {
                 rootConfig = rootConfig,
                 onHandleMusicLaunch = ::handleMusicLaunchEffect,
                 onOpenExternalUrl = ::openUrlInBrowser,
-                onScheduleSync = { serverUrl ->
-                    PeerSyncScheduler.schedulePeriodicSync(
-                        context = this@MainActivity,
-                        serverUrl = serverUrl,
-                    )
-                },
+                onScheduleSync = { PeerSyncScheduler.schedulePeriodicSync(this@MainActivity) },
             )
             CompositionLocalProvider(
                 LocalThumbnailLoader provides thumbnailLoader,
@@ -304,7 +299,6 @@ class MainActivity : ComponentActivity() {
 
 internal data class RootShellConfig(
     val isInitialLoading: Boolean,
-    val serverUrl: String,
     val themeMode: ThemeMode,
     val headlineFont: HeadlineFont,
     val readerFontScale: Float,
@@ -313,7 +307,6 @@ internal data class RootShellConfig(
 internal fun ShellUiState.toRootShellConfig(): RootShellConfig =
     RootShellConfig(
         isInitialLoading = isInitialLoading,
-        serverUrl = serverUrl,
         themeMode = themeMode,
         headlineFont = headlineFont,
         readerFontScale = readerFontScale,
@@ -325,7 +318,7 @@ internal fun MainActivityLaunchEffects(
     rootConfig: RootShellConfig,
     onHandleMusicLaunch: suspend (MusicLaunchEffect) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-    onScheduleSync: (String) -> Unit,
+    onScheduleSync: () -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, lifecycleOwner) {
@@ -342,9 +335,9 @@ internal fun MainActivityLaunchEffects(
             }
         }
     }
-    LaunchedEffect(rootConfig.isInitialLoading, rootConfig.serverUrl) {
+    LaunchedEffect(rootConfig.isInitialLoading) {
         if (!rootConfig.isInitialLoading) {
-            onScheduleSync(rootConfig.serverUrl)
+            onScheduleSync()
         }
     }
 }

@@ -46,7 +46,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AppGraph(context: Context) : AutoCloseable {
@@ -289,8 +288,7 @@ class AppGraph(context: Context) : AutoCloseable {
         networkTierProvider.isVpnTransportActive()
         appScope.launch {
             settings.prewarm()
-            val current = settings.settings.first()
-            PeerSyncScheduler.schedulePeriodicSync(appContext, current.serverUrl)
+            PeerSyncScheduler.schedulePeriodicSync(appContext)
         }
         appScope.launch { repository.prewarm() }
     }

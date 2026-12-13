@@ -32,6 +32,8 @@ import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Before
 import org.junit.Rule
@@ -243,7 +245,11 @@ class AccessibilityTest {
         renderAndAudit(
             state =
                 populatedState(activeTab = AppTab.INBOX, themeMode = ThemeMode.LIGHT)
-                    .copy(selectedReaderEntryId = SAMPLE_ARTICLE_ID),
+                    .copy(
+                        selectedReaderEntryId = SAMPLE_ARTICLE_ID,
+                        navBackStack =
+                            tabBaseBackStack(AppTab.INBOX) + RocheNavKey.Reader(SAMPLE_ARTICLE_ID),
+                    ),
             expectedVisibleText = SAMPLE_ARTICLE_TITLE,
             themeMode = ThemeMode.LIGHT,
         )
@@ -256,6 +262,7 @@ class AccessibilityTest {
             state =
                 base.copy(
                     isSearchOpen = true,
+                    navBackStack = tabBaseBackStack(AppTab.INBOX) + RocheNavKey.Search,
                     searchQuery = "Accessible",
                     searchResults = base.allEntries.take(1),
                 ),
@@ -338,6 +345,7 @@ class AccessibilityTest {
             }
         return MainUiState(
             activeTab = activeTab,
+            navBackStack = tabBaseBackStack(activeTab),
             visibleEntries = allEntries,
             allEntries = allEntries,
             feeds = feeds,

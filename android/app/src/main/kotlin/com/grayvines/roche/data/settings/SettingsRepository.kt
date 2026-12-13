@@ -153,14 +153,11 @@ internal constructor(
                 prefs[KEY_BOTTOM_NAV_TABS] = updated.bottomNavTabs.joinToString(",") { it.name }
             }
             prefs[KEY_LAST_PEER_SYNC_CURSOR] = updated.lastPeerSyncCursor
-            prefs[KEY_QUEUE_ITEM_IDS] = updated.queueItemIds.joinToString(",")
             prefs[KEY_DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed
             prefs[KEY_SKIP_SILENCE_ENABLED] = updated.skipSilenceEnabled
             prefs[KEY_SMART_REWIND_ENABLED] = updated.smartRewindEnabled
             prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
             prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
-            prefs[KEY_MIGRATED_NON_AUDIO_QUEUE] = updated.migratedNonAudioQueueToWantRead
-            prefs[KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT] = updated.migratedAudioQueueToUpNext
             persistedEditCount.incrementAndGet()
             latestSettings = updated
         }
@@ -249,13 +246,6 @@ internal constructor(
                             .let { AppTab.normalizeSideTabs(it) }
                     } ?: AppTab.defaultSideTabs,
                 lastPeerSyncCursor = this[KEY_LAST_PEER_SYNC_CURSOR].orEmpty(),
-                queueItemIds =
-                    this[KEY_QUEUE_ITEM_IDS]
-                        ?.split(',')
-                        ?.map { it.trim() }
-                        ?.filter { it.isNotBlank() }
-                        ?.distinct()
-                        .orEmpty(),
                 defaultPlaybackSpeed =
                     this[KEY_DEFAULT_PLAYBACK_SPEED] ?: Settings.DEFAULT_PLAYBACK_SPEED,
                 skipSilenceEnabled = this[KEY_SKIP_SILENCE_ENABLED] ?: false,
@@ -263,8 +253,6 @@ internal constructor(
                 showCollectionDrawsOnHome = this[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] ?: true,
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
                 hasUndecryptableToken = rawStoredToken.isNotEmpty() && decodedToken.isEmpty(),
-                migratedNonAudioQueueToWantRead = this[KEY_MIGRATED_NON_AUDIO_QUEUE] ?: false,
-                migratedAudioQueueToUpNext = this[KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT] ?: false,
             )
             .clamped()
     }
@@ -282,17 +270,12 @@ internal constructor(
         internal val KEY_READER_FONT_SCALE = floatPreferencesKey("reader_font_scale")
         internal val KEY_BOTTOM_NAV_TABS = stringPreferencesKey("bottom_nav_tabs")
         internal val KEY_LAST_PEER_SYNC_CURSOR = stringPreferencesKey("last_peer_sync_cursor")
-        internal val KEY_QUEUE_ITEM_IDS = stringPreferencesKey("queue_item_ids")
         internal val KEY_DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
         internal val KEY_SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled")
         internal val KEY_SMART_REWIND_ENABLED = booleanPreferencesKey("smart_rewind_enabled")
         internal val KEY_SHOW_COLLECTION_DRAWS_ON_HOME =
             booleanPreferencesKey("show_collection_draws_on_home")
         internal val KEY_RANK_CLUSTER_SIZE = intPreferencesKey("rank_cluster_size")
-        internal val KEY_MIGRATED_NON_AUDIO_QUEUE =
-            booleanPreferencesKey("migrated_non_audio_queue_to_want_read")
-        internal val KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT =
-            booleanPreferencesKey("migrated_audio_queue_to_up_next")
 
         fun create(context: Context): SettingsRepository {
             val appContext = context.applicationContext

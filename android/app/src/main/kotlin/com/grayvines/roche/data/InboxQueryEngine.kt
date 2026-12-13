@@ -41,24 +41,15 @@ internal fun matchesInboxFilter(
     filter: InboxFilter,
     formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
 ): Boolean {
-    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(filter)
-    val effectiveFormat =
-        if (formatFilter != InboxFormatFilter.ALL) {
-            formatFilter
-        } else {
-            legacyFormat ?: InboxFormatFilter.ALL
-        }
     val matchesStatus =
-        when {
-            legacyFormat != null -> entry.isNew
-            filter == InboxFilter.UNREAD -> entry.isNew
-            filter == InboxFilter.FINISHED -> entry.isFinished
-            filter == InboxFilter.ARCHIVED -> entry.isDismissed
-            filter == InboxFilter.ALL -> true
-            filter == InboxFilter.STARRED -> entry.isFavorite
-            else -> entry.isNew
+        when (filter) {
+            InboxFilter.UNREAD -> entry.isNew
+            InboxFilter.FINISHED -> entry.isFinished
+            InboxFilter.ARCHIVED -> entry.isDismissed
+            InboxFilter.ALL -> true
+            InboxFilter.STARRED -> entry.isFavorite
         }
-    return matchesStatus && matchesInboxFormatFilter(entry, effectiveFormat)
+    return matchesStatus && matchesInboxFormatFilter(entry, formatFilter)
 }
 
 internal fun matchesInboxFormatFilter(

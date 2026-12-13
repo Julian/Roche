@@ -85,7 +85,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                     status = ConsumptionStatus.STARTED,
                     notes = "First listen",
                 )
-            val initialLog = dao.getAllConsumptionLogs().single { it.entryId == entryId }
+            val initialLog = dao.getConsumptionLogsForEntry(entryId).single()
             assertEquals("started", initialLog.status)
             assertEquals("First listen", initialLog.notes)
             assertTrue(initialLog.isLocalDirty)
@@ -180,7 +180,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                     status = ConsumptionStatus.CONSUMED,
                     notes = "Desert planet",
                 )
-            val secondLog = dao.getAllConsumptionLogs().single { it.entryId == secondEntryId }
+            val secondLog = dao.getConsumptionLogsForEntry(secondEntryId).single()
             reconcilePeerSyncResponse(
                 dao = dao,
                 writeLock = database.writeLock,
@@ -268,7 +268,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                     maxOfflineCacheBytes = 220L,
                 )
 
-            assertEquals(400L, manager.totalOfflineCacheBytes())
+            assertEquals(400L, manager.cachedBytesByEntryId().values.sum())
             assertEquals(100L, manager.cachedBytesByEntryId()["item-unread-oldest"])
 
             manager.enforceOfflineDiskQuota(protectedItemId = "item-protected")
@@ -282,7 +282,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
             assertEquals(false, dao.getItemStateById("item-unread-oldest")?.isCachedOffline)
             assertEquals(true, dao.getItemStateById("item-unread-mid")?.isCachedOffline)
             assertEquals(true, dao.getItemStateById("item-protected")?.isCachedOffline)
-            assertEquals(200L, manager.totalOfflineCacheBytes())
+            assertEquals(200L, manager.cachedBytesByEntryId().values.sum())
 
             // Verify inFlightEntryIds tracks active download and clears on completion
             dao.upsertItem(
@@ -359,7 +359,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 notes = "Mentions HyperbolicQuorumToken42 in chapter 4",
             )
 
-            val result = repository.searchWorkspace("HyperbolicQuorumToken42")
+            val result = repository.inbox.searchWorkspace("HyperbolicQuorumToken42")
             assertEquals(listOf("item-fts-1"), result.entries.map { it.id })
             assertTrue(
                 result.snippetsByEntryId["item-fts-1"].orEmpty().contains("HyperbolicQuorumToken42")
@@ -370,7 +370,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 result.matchedDiaryLogs.single().notes.orEmpty().contains("HyperbolicQuorumToken42")
             )
 
-            assertEquals(WorkspaceSearchResult(), repository.searchWorkspace("   \u0000  "))
+            assertEquals(WorkspaceSearchResult(), repository.inbox.searchWorkspace("   \u0000  "))
         }
 
     @Test
@@ -651,7 +651,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 writeLock = database.writeLock,
             )
             assertNull(dao.getFeedById("feed-deleted-midpoll"))
-            assertTrue(dao.getAllItems().none { it.feedId == "feed-deleted-midpoll" })
+            assertTrue(dao.getAllPreviewItems().none { it.feedId == "feed-deleted-midpoll" })
 
             // Local-only shared PDFs (`localpdf://...`) are never evicted by global disk quota
             val cacheDir = File(tempDir, "localpdf_quota")

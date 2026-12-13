@@ -259,29 +259,6 @@ internal suspend fun RocheDao.restoreAudioQueueItemInTx(
     return AudioQueueMutationResult(changed = changed, queueEntryIds = next)
 }
 
-internal suspend fun RocheDao.mergeLegacyAudioQueueInTx(
-    legacyIds: List<String>,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): AudioQueueMutationResult {
-    val existingRows = getCollectionMemberships(UP_NEXT_COLLECTION_ID)
-    val currentIds = existingRows.map { it.entryId }
-    val currentSet = currentIds.toHashSet()
-    val toAppend = resolveLiveAudioEntryIdsInTx(legacyIds).filterNot { it in currentSet }
-    if (toAppend.isEmpty()) {
-        return AudioQueueMutationResult(changed = false, queueEntryIds = currentIds)
-    }
-    val targetIds = currentIds + toAppend
-    ensureUpNextSpecExists()
-    val changed =
-        applyAudioQueueOrderInTx(
-            existingRows = existingRows,
-            targetIds = targetIds,
-            clearTombstoneIds = toAppend.toSet(),
-            nodeId = nodeId,
-        )
-    return AudioQueueMutationResult(changed = changed, queueEntryIds = targetIds)
-}
-
 internal suspend fun RocheDao.applyAudioQueueOrderInTx(
     existingRows: List<CollectionEntryEntity>,
     targetIds: List<String>,

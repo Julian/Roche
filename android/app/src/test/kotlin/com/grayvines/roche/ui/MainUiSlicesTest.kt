@@ -1,8 +1,6 @@
 package com.grayvines.roche.ui
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BoardItemView
@@ -86,14 +84,14 @@ class MainUiSlicesTest {
                 }
 
     private fun createViewModel(
-        savedStateHandle: SavedStateHandle? = null,
+        initialSavedNavigationState: SavedNavigationUiState? = null,
         sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
     ): MainViewModel =
         MainViewModel(
                 repository = env.repository,
                 settingsRepository = env.settings,
-                savedStateHandle = savedStateHandle,
                 sliceStopTimeoutMillis = sliceStopTimeoutMillis,
+                initialSavedNavigationState = initialSavedNavigationState,
             )
             .also(createdViewModels::add)
 
@@ -357,13 +355,11 @@ class MainUiSlicesTest {
     fun `readerState matches MainUiState hydration and restores isReaderHydrating from SavedState`() =
         runTest {
             seedFeedAndEntries("feed-rdr", listOf("rdr-1" to "unread"))
-            val savedJson =
-                coreJson.encodeToString(
-                    SavedNavigationUiState.serializer(),
-                    SavedNavigationUiState(selectedReaderEntryId = "rdr-1"),
+            val saved =
+                SavedNavigationUiState(
+                    backStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Reader("rdr-1"))
                 )
-            val handle = SavedStateHandle(mapOf(MainViewModel.SAVED_NAV_JSON_KEY to savedJson))
-            val vm = createViewModel(savedStateHandle = handle)
+            val vm = createViewModel(initialSavedNavigationState = saved)
 
             assertEquals("rdr-1", vm.readerState.value.selectedReaderEntryId)
             assertTrue(vm.readerState.value.isReaderHydrating)

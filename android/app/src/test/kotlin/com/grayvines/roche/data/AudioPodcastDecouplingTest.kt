@@ -32,10 +32,11 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.playback.hasNextQueuedAudio
-import com.grayvines.roche.ui.inbox.resolveInboxStripFilters
+import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -598,15 +599,30 @@ class AudioPodcastDecouplingTest {
 
         assertEquals(
             listOf("e-art", "e-narrated"),
-            RocheRepository.filterEntries(all, InboxFilter.ARTICLES).map(InboxEntry::id),
+            RocheRepository.filterEntries(
+                    all,
+                    InboxFilter.UNREAD,
+                    formatFilter = InboxFormatFilter.ARTICLES,
+                )
+                .map(InboxEntry::id),
         )
         assertEquals(
             listOf("e-pod"),
-            RocheRepository.filterEntries(all, InboxFilter.PODCASTS).map(InboxEntry::id),
+            RocheRepository.filterEntries(
+                    all,
+                    InboxFilter.UNREAD,
+                    formatFilter = InboxFormatFilter.PODCASTS,
+                )
+                .map(InboxEntry::id),
         )
         assertEquals(
             listOf("e-narrated", "e-pod", "e-mp3"),
-            RocheRepository.filterEntries(all, InboxFilter.AUDIO).map(InboxEntry::id),
+            RocheRepository.filterEntries(
+                    all,
+                    InboxFilter.UNREAD,
+                    formatFilter = InboxFormatFilter.AUDIO,
+                )
+                .map(InboxEntry::id),
         )
 
         assertTrue(matchesSearchScopeFilter(podcastEp, SearchScopeFilter.PODCASTS))
@@ -621,7 +637,7 @@ class AudioPodcastDecouplingTest {
                 activeFilter = InboxFilter.ALL,
                 allEntries = listOf(plainArticle, narratedArticle),
             )
-        assertEquals(InboxFilter.inboxStripFilters, resolveInboxStripFilters(mixedRssFeed))
+        assertEquals(InboxFormatFilter.chipFilters, resolveInboxFormatFilters(mixedRssFeed))
 
         // Queue helpers treat narrated articles as playable audio
         val queueIds = listOf("e-art", "e-narrated", "e-pod")
@@ -697,12 +713,12 @@ class AudioPodcastDecouplingTest {
                     // Scroll progress = 0.95 stays New (no auto-Finish); >= 0.98 auto-Finishes
                     // an Article; Dismiss deletes the consumed log and moves it to Dismissed.
                     repo.updateReadProgress("i-narrated", 0.95, fromAudioPlayback = false)
-                    assertTrue(dao.getAllConsumptionLogs().none { it.entryId == "i-narrated" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isEmpty())
                     repo.updateReadProgress("i-narrated", 1.0, fromAudioPlayback = false)
-                    assertTrue(dao.getAllConsumptionLogs().any { it.entryId == "i-narrated" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isNotEmpty())
                     assertEquals("article", dao.getEntryById("i-narrated")?.kind)
                     repo.setArchiveStateWithSnapshot("i-narrated", archived = true)
-                    assertTrue(dao.getAllConsumptionLogs().none { it.entryId == "i-narrated" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isEmpty())
 
                     // Scroll progress = 1.0 (fromAudioPlayback = false) on UNREAD podcast episode
                     // must NOT auto-log; audio playback >= 0.98 DOES auto-Finish.
@@ -738,13 +754,13 @@ class AudioPodcastDecouplingTest {
                         )
                     )
                     repo.updateReadProgress("i-pod-prog", 1.0, fromAudioPlayback = false)
-                    assertTrue(dao.getAllConsumptionLogs().none { it.entryId == "i-pod-prog" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-pod-prog").isEmpty())
                     repo.updateReadProgress("i-pod-prog", 0.99, fromAudioPlayback = true)
-                    assertTrue(dao.getAllConsumptionLogs().any { it.entryId == "i-pod-prog" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-pod-prog").isNotEmpty())
 
                     // Audio playback progress >= 0.98 DOES auto-Finish under EntryKind.ARTICLE
                     repo.updateReadProgress("i-narrated", 0.99, fromAudioPlayback = true)
-                    assertTrue(dao.getAllConsumptionLogs().any { it.entryId == "i-narrated" })
+                    assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isNotEmpty())
                     assertEquals("article", dao.getEntryById("i-narrated")?.kind)
 
                     // ViewModel: OpenReader opens narrated article in Reader (not fullscreen

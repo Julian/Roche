@@ -32,6 +32,7 @@ import com.grayvines.roche.data.remote.YOUTUBE_CONSENT_COOKIE
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.inbox.canBackfillYoutubeScope
 import com.grayvines.roche.ui.inbox.shouldAutoBackfillYoutube
 import com.grayvines.roche.ui.shell.MainAction
@@ -301,7 +302,14 @@ class YoutubeBrowseBackfillTest {
             shouldAutoBackfillYoutube(ytFeed, 9, 10, null, null, activeFilter = InboxFilter.ALL)
         )
         assertTrue(
-            shouldAutoBackfillYoutube(ytFeed, 9, 10, null, null, activeFilter = InboxFilter.VIDEOS)
+            shouldAutoBackfillYoutube(
+                ytFeed,
+                9,
+                10,
+                null,
+                null,
+                activeFormatFilter = InboxFormatFilter.VIDEOS,
+            )
         )
         assertFalse(
             shouldAutoBackfillYoutube(
@@ -330,7 +338,7 @@ class YoutubeBrowseBackfillTest {
                 10,
                 null,
                 null,
-                activeFilter = InboxFilter.ARTICLES,
+                activeFormatFilter = InboxFormatFilter.ARTICLES,
             )
         )
         assertFalse(shouldAutoBackfillYoutube(ytFeed, 9, 10, null, null, selectedTag = "math"))

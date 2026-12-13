@@ -108,14 +108,14 @@ class BoardSyncAndStorageTest {
         val repo = mockRepository(env.database, env.settings, transport = fake.transport)
         try {
             val created =
-                repo
+                repo.boards
                     .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                     .getOrThrow()
             assertEquals("Hacker News", created.title)
             assertEquals(4, created.visibleItemCount)
             assertFalse(env.database.dao().getAllEntries().any { it.title == "Deep Dive Post" })
 
-            val reader1 = repo.loadBoardItemReader(created.id, "1001").getOrThrow()
+            val reader1 = repo.boards.loadBoardItemReader(created.id, "1001").getOrThrow()
             assertFalse(reader1.isSelfPost)
             assertTrue(reader1.contentHtml.orEmpty().contains("Full extracted article body"))
             assertEquals(1, fake.articleFetches)
@@ -126,21 +126,22 @@ class BoardSyncAndStorageTest {
             assertNotNull(env.database.dao().getBoardItemState(created.id, "1001")?.seenAt)
             assertFalse(env.database.dao().getAllEntries().any { it.title == "Deep Dive Post" })
 
-            repo.loadBoardItemReader(created.id, "1001").throwIfFailure()
+            repo.boards.loadBoardItemReader(created.id, "1001").throwIfFailure()
             assertEquals(1, fake.articleFetches)
 
-            val askReader = repo.loadBoardItemReader(created.id, "1002").getOrThrow()
+            val askReader = repo.boards.loadBoardItemReader(created.id, "1002").getOrThrow()
             assertTrue(askReader.isSelfPost)
             assertTrue(askReader.contentHtml.orEmpty().contains("favorite pragmas"))
 
-            assertTrue(repo.dismissBoardItem(created.id, "1001"))
+            assertTrue(repo.boards.dismissBoardItem(created.id, "1001"))
             val snapDismissed = repo.snapshot.first()
             assertEquals(3, snapDismissed.boards.single().visibleItemCount)
             assertEquals(1, snapDismissed.boards.single().dismissedItemCount)
             assertTrue(repo.undismissBoardItem(created.id, "1001"))
             assertEquals(4, repo.snapshot.first().boards.single().visibleItemCount)
 
-            val livePage = repo.fetchLiveBoardPage(created.id, offset = 3, limit = 2).getOrThrow()
+            val livePage =
+                repo.boards.fetchLiveBoardPage(created.id, offset = 3, limit = 2).getOrThrow()
             assertEquals(listOf("1004"), livePage.items.map { it.externalId })
             assertTrue(livePage.items.single().isEphemeralPageItem)
             assertFalse(livePage.hasMore)
@@ -156,11 +157,14 @@ class BoardSyncAndStorageTest {
             val fake = FakeBoardTransport()
             val repo = mockRepository(env.database, env.settings, transport = fake.transport)
             try {
-                val created = repo.createBoard(BoardAdapterType.HACKER_NEWS, "top").getOrThrow()
+                val created =
+                    repo.boards.createBoard(BoardAdapterType.HACKER_NEWS, "top").getOrThrow()
                 val dao = env.database.dao()
 
                 val queuePromote =
-                    repo.promoteBoardItem(created.id, "1001", BoardPromoteAction.QUEUE).getOrThrow()
+                    repo.boards
+                        .promoteBoardItem(created.id, "1001", BoardPromoteAction.QUEUE)
+                        .getOrThrow()
                 assertFalse(queuePromote.wasExistingEntry)
                 assertEquals(
                     deterministicItemId(null, "https://blog.example.com/deep"),
@@ -184,7 +188,9 @@ class BoardSyncAndStorageTest {
                 assertTrue(itemView.isInQueue && !itemView.isStarred)
 
                 val starPromote =
-                    repo.promoteBoardItem(created.id, "1001", BoardPromoteAction.STAR).getOrThrow()
+                    repo.boards
+                        .promoteBoardItem(created.id, "1001", BoardPromoteAction.STAR)
+                        .getOrThrow()
                 assertTrue(starPromote.wasExistingEntry)
                 assertEquals(queuePromote.entryId, starPromote.entryId)
                 verifyArxivCanonicalDedupPromote(repo, dao, created.id)
@@ -207,7 +213,7 @@ class BoardSyncAndStorageTest {
         assertNotNull(arxivView.linkedEntryId)
         assertTrue(arxivView.isInQueue)
         val finishArxiv =
-            repo
+            repo.boards
                 .promoteBoardItem(
                     boardId = boardId,
                     externalId = "1003",
@@ -228,7 +234,7 @@ class BoardSyncAndStorageTest {
             )
         )
 
-        repo.unfinishBoardItem(boardId, "1003", finishArxiv.entryId).getOrThrow()
+        repo.boards.unfinishBoardItem(boardId, "1003", finishArxiv.entryId).getOrThrow()
         val unfinishedView =
             repo.snapshot.first().boardItems.getValue(boardId).first { it.externalId == "1003" }
         assertFalse(unfinishedView.isFinished)
