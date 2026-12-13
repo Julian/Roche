@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -39,7 +38,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,12 +50,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -82,23 +78,18 @@ import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.HeaderActionButton
-import com.grayvines.roche.ui.components.MoreDotsIcon
-import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
-import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
-import com.grayvines.roche.ui.queue.QueueDragGripHandle
-import com.grayvines.roche.ui.queue.QueueDragReorderState
+import com.grayvines.roche.ui.queue.AudioUpNextEpisodeRow
+import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
 import com.grayvines.roche.ui.queue.moveItemInList
-import com.grayvines.roche.ui.queue.queueLongPressDrag
 import com.grayvines.roche.ui.queue.rememberQueueDragReorderState
 import com.grayvines.roche.ui.reader.ReaderBodyContent
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.abs
 import kotlinx.coroutines.delay
@@ -359,6 +350,9 @@ internal fun PlayerContentDrawerSheet(
                             onMoveToTop = { targetId ->
                                 onAction(MainAction.MoveQueueItemToTop(targetId))
                             },
+                            onMoveToEnd = { targetId ->
+                                onAction(MainAction.MoveQueueItemToEnd(targetId))
+                            },
                             onReorderQueue = { orderedIds ->
                                 onAction(MainAction.ReorderQueue(orderedIds))
                             },
@@ -495,6 +489,7 @@ private fun PlayerUpNextTabBody(
     listState: LazyListState,
     onPlayEntry: (String) -> Unit,
     onMoveToTop: (String) -> Unit,
+    onMoveToEnd: (String) -> Unit,
     onReorderQueue: (List<String>) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
 ) {
@@ -526,182 +521,63 @@ private fun PlayerUpNextTabBody(
     val displayEntries = dragState.resolveDisplayEntries(entries)
     val currentIds = remember(displayEntries) { displayEntries.map { it.id } }
     val canReorder = displayEntries.size > 1
-    LazyColumn(
-        state = listState,
-        userScrollEnabled = dragState.draggedEntryId == null,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth().testTag("player_up_next_list"),
-    ) {
-        itemsIndexed(items = displayEntries, key = { _, item -> item.id }) { index, item ->
-            val isDragging = dragState.draggedEntryId == item.id
-            PlayerUpNextEpisodeRow(
-                position = index + 1,
-                entry = item,
-                canReorder = canReorder,
-                canMoveUp = index > 0,
-                canMoveDown = index < currentIds.lastIndex,
-                isDragging = isDragging,
-                dragState = dragState,
-                onPlay = { onPlayEntry(item.id) },
-                onMoveToTop = { onMoveToTop(item.id) },
-                onMoveUp = { onReorderQueue(moveItemInList(currentIds, index, index - 1)) },
-                onMoveDown = { onReorderQueue(moveItemInList(currentIds, index, index + 1)) },
-                onRemove = { onRemoveFromQueue(item.id) },
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .graphicsLayer {
-                            if (isDragging) {
-                                translationY = dragState.dragOffsetY
-                                shadowElevation = 8.dp.toPx()
-                            }
-                        }
-                        .animateItem(
-                            placementSpec =
-                                if (isDragging) {
-                                    null
-                                } else {
-                                    spring<IntOffset>(stiffness = Spring.StiffnessMediumLow)
-                                }
-                        ),
-            )
-        }
-    }
-}
-
-@Composable
-@Suppress("LongParameterList")
-private fun PlayerUpNextEpisodeRow(
-    position: Int,
-    entry: InboxEntry,
-    canReorder: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    isDragging: Boolean,
-    dragState: QueueDragReorderState,
-    onPlay: () -> Unit,
-    onMoveToTop: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onRemove: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    var showMenu by rememberSaveable(entry.id) { mutableStateOf(false) }
-    val subtitle = buildString {
-        append(entry.feedTitle)
-        entry.duration
-            ?.takeIf { it.isNotBlank() }
-            ?.let { dur ->
-                append(" · ")
-                append(dur)
-            }
-    }
-    val a11yActions = buildList {
-        if (canMoveUp) {
-            add(
-                CustomAccessibilityAction("Move up in Up Next") {
-                    onMoveUp()
-                    true
-                }
-            )
-            add(
-                CustomAccessibilityAction("Move to top of Up Next") {
-                    onMoveToTop()
-                    true
-                }
-            )
-        }
-        if (canMoveDown) {
-            add(
-                CustomAccessibilityAction("Move down in Up Next") {
-                    onMoveDown()
-                    true
-                }
-            )
-        }
-    }
-    Row(
-        modifier =
-            modifier
-                .heightIn(min = 56.dp)
-                .clip(RocheShapes.Control)
-                .background(if (isDragging) colors.surfaceElevated else Color.Transparent)
-                .clickable(onClick = onPlay)
-                .queueLongPressDrag(enabled = canReorder, entryId = entry.id, dragState = dragState)
-                .semantics {
-                    role = Role.Button
-                    if (a11yActions.isNotEmpty()) customActions = a11yActions
-                }
-                .padding(start = 8.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
-                .testTag("player_up_next_row_${entry.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "$position",
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-        )
-        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Small)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val remainingLabel = remember(displayEntries) { formatQueueRemainingLabel(displayEntries) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (remainingLabel != null) {
             Text(
-                text = entry.title,
-                color = colors.textPrimary,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
+                text = "${displayEntries.size} up next · $remainingLabel",
                 color = colors.textMuted,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                modifier =
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("player_up_next_remaining_label"),
             )
         }
-        if (canReorder) {
-            QueueDragGripHandle(
-                entryId = entry.id,
-                isDragging = isDragging,
-                dragState = dragState,
-            )
-        }
-        Box {
-            RocheIconActionButton(
-                contentDescription = "Episode queue options",
-                outlined = false,
-                onClick = { showMenu = true },
-                modifier = Modifier.testTag("player_up_next_more_${entry.id}"),
-            ) {
-                MoreDotsIcon(tint = colors.textSecondary, size = 16.dp)
-            }
-            RocheDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                DropdownMenuItem(
-                    text = { Text("Play Now") },
-                    onClick = {
-                        showMenu = false
-                        onPlay()
-                    },
-                )
-                if (canMoveUp) {
-                    DropdownMenuItem(
-                        text = { Text("Move to Top") },
-                        onClick = {
-                            showMenu = false
-                            onMoveToTop()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("Remove from Up Next", color = colors.accentIndianRed) },
-                    onClick = {
-                        showMenu = false
-                        onRemove()
-                    },
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = dragState.draggedEntryId == null,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth().testTag("player_up_next_list"),
+        ) {
+            itemsIndexed(items = displayEntries, key = { _, item -> item.id }) { index, item ->
+                val isDragging = dragState.draggedEntryId == item.id
+                AudioUpNextEpisodeRow(
+                    position = index + 1,
+                    entry = item,
+                    isActive = false,
+                    isAudioPlaying = false,
+                    canReorder = canReorder,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < currentIds.lastIndex,
+                    isDragging = isDragging,
+                    dragState = dragState,
+                    rowTestTag = "player_up_next_row_${item.id}",
+                    moreTestTag = "player_up_next_more_${item.id}",
+                    onPlay = { onPlayEntry(item.id) },
+                    onMoveToTop = { onMoveToTop(item.id) },
+                    onMoveToEnd = { onMoveToEnd(item.id) },
+                    onMoveUp = { onReorderQueue(moveItemInList(currentIds, index, index - 1)) },
+                    onMoveDown = { onReorderQueue(moveItemInList(currentIds, index, index + 1)) },
+                    onRemove = { onRemoveFromQueue(item.id) },
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragState.dragOffsetY
+                                    shadowElevation = 8.dp.toPx()
+                                }
+                            }
+                            .animateItem(
+                                placementSpec =
+                                    if (isDragging) {
+                                        null
+                                    } else {
+                                        spring<IntOffset>(stiffness = Spring.StiffnessMediumLow)
+                                    }
+                            ),
                 )
             }
         }

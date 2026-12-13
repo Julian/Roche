@@ -1,20 +1,20 @@
 package com.grayvines.roche.ui.queue
 
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.AudioQueueStore
 import com.grayvines.roche.data.InboxRepository
-import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
-import kotlinx.coroutines.flow.first
 
 @Suppress("LongParameterList")
 internal class QueueFeatureModel(
     private val inbox: InboxRepository,
-    private val settingsRepository: SettingsRepository,
+    private val audioQueue: AudioQueueStore,
     private val playerController: PodcastPlayerController,
     private val playbackOrchestrator: PodcastPlaybackOrchestrator,
     private val latestEntries: suspend () -> List<InboxEntry>,
@@ -24,7 +24,7 @@ internal class QueueFeatureModel(
     private val onRefreshOfflineSizes: () -> Unit,
 ) {
     suspend fun toggleMembership(entryId: String) {
-        val inQueue = entryId in settingsRepository.settings.first().queueItemIds
+        val inQueue = entryId in audioQueue.getQueueEntryIds()
         if (inQueue) {
             removeFromQueue(entryId, showBanner = true)
         } else {
@@ -34,37 +34,28 @@ internal class QueueFeatureModel(
 
     suspend fun addToQueue(entryId: String, playNext: Boolean) {
         val targetEntry = latestEntries().firstOrNull { it.id == entryId }
-        if (targetEntry == null || !targetEntry.isPlayableAudio) {
+        val ineligible =
+            targetEntry == null ||
+                !targetEntry.isPlayableAudio ||
+                targetEntry.isArchived ||
+                targetEntry.isFinished
+        if (ineligible) {
             onCloseContextSheet()
             return
         }
         val activeAudioId = playerController.state.value.currentEntryId
-        settingsRepository.update { current ->
-            val withoutTarget = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            if (playNext) {
-                val insertIndex =
-                    if (activeAudioId != null && withoutTarget.firstOrNull() == activeAudioId) {
-                        1
-                    } else {
-                        0
-                    }
-                withoutTarget.add(insertIndex.coerceAtMost(withoutTarget.size), entryId)
-            } else {
-                withoutTarget.add(entryId)
-            }
-            current.copy(queueItemIds = withoutTarget)
-        }
+        audioQueue.enqueue(
+            entryId = entryId,
+            placement = if (playNext) AudioQueuePlacement.NEXT else AudioQueuePlacement.END,
+            activeEntryId = activeAudioId,
+        )
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
         onCloseContextSheet()
         onShowStatusMessage(if (playNext) "Queued to play next" else "Added to Audio Up Next")
     }
 
     suspend fun removeFromQueue(entryId: String, showBanner: Boolean) {
-        var previousIndex = -1
-        settingsRepository.update { current ->
-            previousIndex = current.queueItemIds.indexOf(entryId)
-            current.copy(queueItemIds = current.queueItemIds.filterNot { it == entryId })
-        }
+        val (previousIndex, _) = audioQueue.remove(entryId)
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
         onCloseContextSheet()
         if (showBanner && previousIndex >= 0) {
@@ -87,50 +78,64 @@ internal class QueueFeatureModel(
     }
 
     suspend fun moveUp(entryId: String) {
-        settingsRepository.update { current ->
-            val list = current.queueItemIds.toMutableList()
-            val idx = list.indexOf(entryId)
-            if (idx > 0) {
-                val prev = list[idx - 1]
-                list[idx - 1] = entryId
-                list[idx] = prev
-            }
-            current.copy(queueItemIds = list)
+        val currentIds = audioQueue.getQueueEntryIds()
+        val idx = currentIds.indexOf(entryId)
+        if (idx > 0) {
+            val reordered = currentIds.toMutableList()
+            val prev = reordered[idx - 1]
+            reordered[idx - 1] = entryId
+            reordered[idx] = prev
+            audioQueue.reorder(reordered)
+            playbackOrchestrator.syncActivePlayerQueueState(playerController)
         }
-        playbackOrchestrator.syncActivePlayerQueueState(playerController)
     }
 
     suspend fun moveToTop(entryId: String) {
-        val activeAudioId = playerController.state.value.currentEntryId
-        settingsRepository.update { current ->
-            val withoutTarget = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            val targetIdx =
-                if (activeAudioId != null && withoutTarget.firstOrNull() == activeAudioId) {
-                    1
-                } else {
-                    0
-                }
-            withoutTarget.add(targetIdx.coerceAtMost(withoutTarget.size), entryId)
-            current.copy(queueItemIds = withoutTarget)
-        }
+        val beforeIds = audioQueue.getQueueEntryIds()
+        val afterIds = audioQueue.enqueue(entryId = entryId, placement = AudioQueuePlacement.TOP)
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
-        onShowStatusMessage("Moved to top of Audio Up Next")
+        if (afterIds != beforeIds) {
+            onShowStatusMessage("Moved to top of Audio Up Next")
+        }
+    }
+
+    suspend fun moveToEnd(entryId: String) {
+        audioQueue.moveToEnd(entryId)
+        playbackOrchestrator.syncActivePlayerQueueState(playerController)
+        onShowStatusMessage("Moved to end of Audio Up Next")
     }
 
     suspend fun reorder(orderedVisibleIds: List<String>) {
-        settingsRepository.update { current ->
-            val next = applyVisibleQueueReorder(current.queueItemIds, orderedVisibleIds)
-            if (next == current.queueItemIds) current else current.copy(queueItemIds = next)
+        val currentIds = audioQueue.getQueueEntryIds()
+        val next = applyVisibleQueueReorder(currentIds, orderedVisibleIds)
+        if (next != currentIds) {
+            audioQueue.reorder(next)
+            playbackOrchestrator.syncActivePlayerQueueState(playerController)
         }
+    }
+
+    suspend fun clearQueue() {
+        val previousIds = audioQueue.clear()
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
+        if (previousIds.isNotEmpty()) {
+            val count = previousIds.size
+            val noun = if (count == 1) "episode" else "episodes"
+            onShowUndoAction(
+                UndoActionEvent(
+                    message = "Cleared $count $noun from Audio Up Next",
+                    kind = UndoActionKind.RestoreAudioQueue(previousIds),
+                )
+            )
+        }
     }
 
     suspend fun restoreQueueItemAtIndex(entryId: String, previousIndex: Int) {
-        settingsRepository.update { current ->
-            val next = current.queueItemIds.filterNot { it == entryId }.toMutableList()
-            next.add(previousIndex.coerceIn(0, next.size), entryId)
-            current.copy(queueItemIds = next)
-        }
+        audioQueue.restoreItemAtIndex(entryId, previousIndex)
+        playbackOrchestrator.syncActivePlayerQueueState(playerController)
+    }
+
+    suspend fun restoreAudioQueue(previousEntryIds: List<String>) {
+        audioQueue.restoreQueue(previousEntryIds)
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
     }
 

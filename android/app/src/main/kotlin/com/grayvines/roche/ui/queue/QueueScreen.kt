@@ -88,6 +88,7 @@ fun QueueTabContent(
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
+    isAudioPlaying: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val queues = state.catalog.wantQueues
@@ -127,6 +128,7 @@ fun QueueTabContent(
         effectiveKind = effectiveKind,
         listState = listState,
         activeAudioEntryId = activeAudioEntryId,
+        isAudioPlaying = isAudioPlaying,
         onSelectSort = { selectedSort = it },
         onToggleFilter = {
             if (isFilterBarOpen) {
@@ -180,9 +182,17 @@ private fun resolvePrioritizeCollectionId(
             isLoadingQueue && activeQueue.entryCount >= MIN_RANKABLE_QUEUE_SIZE
     }
 
-private fun computeQueueCountBadge(state: MainUiState): Int =
-    state.catalog.wantItemCount +
-        state.inProgressItems.count { it.entryId !in state.catalog.wantEntryIds }
+internal fun computeQueueCountBadge(state: MainUiState): Int {
+    val countedIds = HashSet<String>(state.catalog.wantEntryIds)
+    var total = state.catalog.wantItemCount
+    for (item in state.inProgressItems) {
+        if (countedIds.add(item.entryId)) total += 1
+    }
+    for (entry in state.queueEntries) {
+        if (countedIds.add(entry.id)) total += 1
+    }
+    return total
+}
 
 @Composable
 private fun QueueTabScaffold(
@@ -198,6 +208,7 @@ private fun QueueTabScaffold(
     effectiveKind: EntryKind?,
     listState: LazyListState,
     activeAudioEntryId: String?,
+    isAudioPlaying: Boolean,
     onSelectSort: (WantQueueSort) -> Unit,
     onToggleFilter: () -> Unit,
     onFilterQueryChange: (String) -> Unit,
@@ -249,6 +260,7 @@ private fun QueueTabScaffold(
             filterQuery = filterQuery,
             listState = listState,
             activeAudioEntryId = activeAudioEntryId,
+            isAudioPlaying = isAudioPlaying,
             onSelectKind = onSelectKind,
             onClearFilters = onClearFilters,
             onAction = onAction,
@@ -367,13 +379,15 @@ private fun UnifiedQueuePane(
     filterQuery: String,
     listState: LazyListState,
     activeAudioEntryId: String?,
+    isAudioPlaying: Boolean,
     onSelectKind: (EntryKind?) -> Unit,
     onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val inProgress = state.inProgressItems
-    if (inProgress.isEmpty() && queues.all { it.entryCount == 0 }) {
+    val audioUpNext = state.queueEntries
+    if (audioUpNext.isEmpty() && inProgress.isEmpty() && queues.all { it.entryCount == 0 }) {
         UnifiedQueueEmptyState(onAction = onAction)
         return
     }
@@ -395,6 +409,7 @@ private fun UnifiedQueuePane(
         isLoadingQueue = isLoadingQueue,
         inProgressBadges = inProgressBadges,
         activeAudioEntryId = activeAudioEntryId,
+        isAudioPlaying = isAudioPlaying,
         onSelectKind = onSelectKind,
         onClearFilters = onClearFilters,
         onAction = onAction,
@@ -425,7 +440,7 @@ private fun UnifiedQueueEmptyState(onAction: (MainAction) -> Unit) {
             )
             Text(
                 text =
-                    "Save articles, PDFs, movies, books, albums, or games you want to experience next, or start one to track it in progress.",
+                    "Save articles, PDFs, movies, books, albums, or games you want to experience next, queue podcast episodes via Play Next or + Up Next, or start one to track it in progress.",
                 color = colors.textMuted,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
@@ -491,64 +506,133 @@ private fun UnifiedQueueLazyList(
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
     activeAudioEntryId: String?,
+    isAudioPlaying: Boolean,
     onSelectKind: (EntryKind?) -> Unit,
     onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val audioUpNext = state.queueEntries
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    val audioDragState =
+        rememberQueueDragReorderState(
+            listState = listState,
+            entries = audioUpNext,
+            keyForEntry = ::audioUpNextItemKey,
+            onCommitReorder = { onAction(MainAction.ReorderQueue(it)) },
+        )
+    if (showClearDialog && audioUpNext.isNotEmpty()) {
+        AudioUpNextClearConfirmDialog(
+            episodeCount = audioUpNext.size,
+            onDismiss = { showClearDialog = false },
+            onConfirm = {
+                showClearDialog = false
+                onAction(MainAction.ClearAudioQueue)
+            },
+        )
+    }
     LazyColumn(
         state = listState,
-        contentPadding =
-            PaddingValues(
-                start = 14.dp,
-                end = 14.dp,
-                top = 12.dp,
-                bottom = STACKED_FAB_LIST_BOTTOM_PADDING,
-            ),
+        userScrollEnabled = audioDragState.draggedEntryId == null,
+        contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, STACKED_FAB_LIST_BOTTOM_PADDING),
         modifier = Modifier.fillMaxSize().testTag("queue_list"),
     ) {
-        if (inProgress.isNotEmpty()) {
-            inProgressQueueItems(
-                inProgress = inProgress,
-                readableIds = state.readableEntryIds,
-                entryById = state.entryById,
+        if (audioUpNext.isNotEmpty()) {
+            audioUpNextSectionItems(
+                entries = audioUpNext,
                 activeAudioEntryId = activeAudioEntryId,
+                isAudioPlaying = isAudioPlaying,
+                dragState = audioDragState,
                 onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
+                onRequestClear = { showClearDialog = true },
                 colors = colors,
             )
         }
-        if (queues.size > 1) {
-            item(key = "want_queue_picker") {
-                WantQueuePickerRow(
-                    queues = queues,
-                    activeCollectionId = activeQueue?.collectionId,
-                    onSelect = { onAction(MainAction.SelectWantCollection(it)) },
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-        }
-        if (activeQueue != null) {
-            activeWantQueueItems(
-                activeQueue = activeQueue,
-                totalLoadedCount = totalLoadedCount,
-                visibleEntries = visibleEntries,
-                kindCounts = kindCounts,
-                selectedKind = selectedKind,
-                selectedSort = selectedSort,
-                filterQuery = filterQuery,
-                isLoadingQueue = isLoadingQueue,
-                readableIds = state.readableEntryIds,
-                entryById = state.entryById,
-                inProgressBadges = inProgressBadges,
-                onSelectKind = onSelectKind,
-                onClearFilters = onClearFilters,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-                colors = colors,
+        unifiedQueueBodyItems(
+            state,
+            inProgress,
+            queues,
+            activeQueue,
+            totalLoadedCount,
+            visibleEntries,
+            kindCounts,
+            selectedKind,
+            selectedSort,
+            filterQuery,
+            isLoadingQueue,
+            inProgressBadges,
+            activeAudioEntryId,
+            onSelectKind,
+            onClearFilters,
+            onAction,
+            onOpenExternalUrl,
+            colors,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.unifiedQueueBodyItems(
+    state: MainUiState,
+    inProgress: List<InProgressItem>,
+    queues: List<CatalogListSummary>,
+    activeQueue: CatalogListSummary?,
+    totalLoadedCount: Int,
+    visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
+    isLoadingQueue: Boolean,
+    inProgressBadges: Map<String, String>,
+    activeAudioEntryId: String?,
+    onSelectKind: (EntryKind?) -> Unit,
+    onClearFilters: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+) {
+    if (inProgress.isNotEmpty()) {
+        inProgressQueueItems(
+            inProgress = inProgress,
+            readableIds = state.readableEntryIds,
+            entryById = state.entryById,
+            activeAudioEntryId = activeAudioEntryId,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            colors = colors,
+        )
+    }
+    if (queues.size > 1) {
+        item(key = "want_queue_picker") {
+            WantQueuePickerRow(
+                queues = queues,
+                activeCollectionId = activeQueue?.collectionId,
+                onSelect = { onAction(MainAction.SelectWantCollection(it)) },
             )
+            Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+    if (activeQueue != null) {
+        activeWantQueueItems(
+            activeQueue = activeQueue,
+            totalLoadedCount = totalLoadedCount,
+            visibleEntries = visibleEntries,
+            kindCounts = kindCounts,
+            selectedKind = selectedKind,
+            selectedSort = selectedSort,
+            filterQuery = filterQuery,
+            isLoadingQueue = isLoadingQueue,
+            readableIds = state.readableEntryIds,
+            entryById = state.entryById,
+            inProgressBadges = inProgressBadges,
+            onSelectKind = onSelectKind,
+            onClearFilters = onClearFilters,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            colors = colors,
+        )
     }
 }
 

@@ -1,6 +1,8 @@
 import { api, sendProgressBeacon } from '../api/client';
+import type { Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
-import { safeHttpHref } from '../utils/format';
+import { clampExcerpt, safeHttpHref } from '../utils/format';
+import { audioQueue } from './audioQueue.svelte';
 import { toast } from './toast.svelte';
 
 const STORAGE_KEY = 'roche_active_audio_v1';
@@ -59,14 +61,21 @@ class AudioPlayerStore {
       },
       onMediaEnded: () => {
         if (!this.track || !chromecast.isConnected) return;
+        const finishedId = this.track.itemId;
         this.isPlaying = false;
-        this.markFinishedFromAudio(this.track.itemId);
+        this.markFinishedFromAudio(finishedId);
+        this.advanceOnEpisodeEnded(finishedId);
       },
     });
   }
 
   get hasActiveTrack(): boolean {
     return this.track !== null;
+  }
+
+  get hasNextQueued(): boolean {
+    const next = audioQueue.nextAfter(this.track?.itemId ?? null);
+    return next !== null && next.id !== this.track?.itemId;
   }
 
   isItemPlaying(itemId: string): boolean {
@@ -132,6 +141,26 @@ class AudioPlayerStore {
     }
   }
 
+  playItem(
+    item: Item,
+    opts?: {
+      startTimeSeconds?: number | null;
+      triggerEl?: HTMLElement | null;
+    },
+  ): void {
+    this.playOrToggle({
+      itemId: item.id,
+      title: item.title,
+      feed: item.feed_title,
+      audioUrl: item.audio_url,
+      artworkUrl: item.thumbnail_url,
+      progress: item.read_progress,
+      durationSeconds: item.duration,
+      startTimeSeconds: opts?.startTimeSeconds,
+      triggerEl: opts?.triggerEl,
+    });
+  }
+
   playOrToggle(opts: {
     itemId: string;
     title: string;
@@ -152,6 +181,10 @@ class AudioPlayerStore {
       opts.startTimeSeconds >= 0
         ? opts.startTimeSeconds
         : null;
+
+    if (!audioQueue.loaded && typeof fetch === 'function') {
+      void audioQueue.load();
+    }
 
     if (this.track?.itemId === opts.itemId) {
       if (validAudioUrl && !this.track.audioUrl) {
@@ -274,6 +307,23 @@ class AudioPlayerStore {
         this.errorMessage = 'Tap Play on the audio controls to start listening.';
       });
     }
+  }
+
+  skipToNext(): boolean {
+    const currentId = this.track?.itemId ?? null;
+    const nextItem = audioQueue.nextAfter(currentId);
+    if (!nextItem || nextItem.id === currentId) {
+      return false;
+    }
+    if (this.track) {
+      this.flushProgress(true);
+    }
+    if (currentId && audioQueue.has(currentId)) {
+      void audioQueue.moveToEnd(currentId, { silent: true });
+    }
+    this.playItem(nextItem);
+    toast.show(`Up next: ${clampExcerpt(nextItem.title, 56)}`);
+    return true;
   }
 
   pause(): void {
@@ -527,7 +577,9 @@ class AudioPlayerStore {
     if (chromecast.isConnected) return;
     this.isPlaying = false;
     if (this.track) {
-      this.markFinishedFromAudio(this.track.itemId);
+      const finishedId = this.track.itemId;
+      this.markFinishedFromAudio(finishedId);
+      this.advanceOnEpisodeEnded(finishedId);
     }
   }
 
@@ -635,6 +687,17 @@ class AudioPlayerStore {
         sendProgressBeacon(this.track.itemId, frac, 'audio', false);
         this.persist();
       }
+    }
+  }
+
+  private advanceOnEpisodeEnded(finishedId: string): void {
+    const nextItem = audioQueue.nextAfter(finishedId);
+    if (audioQueue.has(finishedId)) {
+      void audioQueue.remove(finishedId, { silent: true });
+    }
+    if (nextItem && nextItem.id !== finishedId) {
+      this.playItem(nextItem);
+      toast.show(`Up next: ${clampExcerpt(nextItem.title, 56)}`);
     }
   }
 

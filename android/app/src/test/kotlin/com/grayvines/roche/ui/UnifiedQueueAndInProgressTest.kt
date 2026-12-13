@@ -99,7 +99,9 @@ class UnifiedQueueAndInProgressTest {
                 val migrated =
                     viewModel.uiState.first { state ->
                         state.settings.migratedNonAudioQueueToWantRead &&
+                            state.settings.migratedAudioQueueToUpNext &&
                             "art-prog" in state.catalog.wantToReadEntryIds &&
+                            "ep-audio" in state.audioQueueEntryIds &&
                             state.inProgressItems.size == 2
                     }
                 assertMigratedUnifiedState(migrated, bookId)
@@ -415,15 +417,19 @@ class UnifiedQueueAndInProgressTest {
             )
             seedAudioBelowThresholdEntry(dao)
             env.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, "ep-audio")
+            env.repository.audioQueue.enqueue("ep-audio")
             env.settings.update {
                 it.copy(
-                    queueItemIds = listOf("ep-audio"),
                     migratedNonAudioQueueToWantRead = true,
+                    migratedAudioQueueToUpNext = true,
                 )
             }
 
             withViewModel { vm ->
-                vm.uiState.first { "ep-audio" in it.catalog.wantToReadEntryIds }
+                vm.uiState.first {
+                    "ep-audio" in it.catalog.wantToReadEntryIds &&
+                        it.isEntryInAudioUpNext("ep-audio")
+                }
                 vm.dispatch(MainAction.CompleteWantEntry("ep-audio", rankImmediately = false))
                 val finishedState =
                     vm.uiState.first { state ->
@@ -431,7 +437,7 @@ class UnifiedQueueAndInProgressTest {
                         ep != null &&
                             ep.isArchived &&
                             ep.isFinished &&
-                            "ep-audio" !in state.settings.queueItemIds &&
+                            "ep-audio" !in state.audioQueueEntryIds &&
                             "ep-audio" !in state.catalog.wantToReadEntryIds
                     }
                 assertFalse(finishedState.isEntryInAudioUpNext("ep-audio"))
@@ -458,9 +464,12 @@ class UnifiedQueueAndInProgressTest {
                 val done =
                     vm.uiState.first {
                         it.settings.migratedNonAudioQueueToWantRead &&
-                            "art-prog" in it.catalog.wantToReadEntryIds
+                            it.settings.migratedAudioQueueToUpNext &&
+                            "art-prog" in it.catalog.wantToReadEntryIds &&
+                            "ep-audio" in it.audioQueueEntryIds
                     }
-                assertEquals(listOf("ep-audio"), done.settings.queueItemIds)
+                assertEquals(emptyList<String>(), done.settings.queueItemIds)
+                assertEquals(listOf("ep-audio"), done.audioQueueEntryIds)
                 assertTrue("art-prog" in done.catalog.wantToReadEntryIds)
                 assertFalse("art-arch" in done.catalog.wantToReadEntryIds)
             }

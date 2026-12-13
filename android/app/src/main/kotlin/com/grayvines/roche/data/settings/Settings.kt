@@ -32,6 +32,7 @@ data class Settings(
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
     val hasUndecryptableToken: Boolean = false,
     val migratedNonAudioQueueToWantRead: Boolean = false,
+    val migratedAudioQueueToUpNext: Boolean = false,
 ) {
     override fun toString(): String {
         val redactedToken = if (bearerToken.isBlank()) "" else "<redacted>"

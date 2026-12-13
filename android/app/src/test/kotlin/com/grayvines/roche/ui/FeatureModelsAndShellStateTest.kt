@@ -195,7 +195,9 @@ class FeatureModelsAndShellStateTest {
     @Test
     fun `UndoActionEvent restores removed queue item at original index`() = runTest {
         seedAudioFeedItems("f-q", listOf("q-1", "q-2", "q-3"))
-        env.settings.update { it.copy(queueItemIds = listOf("q-1", "q-2", "q-3")) }
+        env.repository.audioQueue.enqueue("q-1")
+        env.repository.audioQueue.enqueue("q-2")
+        env.repository.audioQueue.enqueue("q-3")
         val collectJob = collectInBackground(viewModel.uiState)
         viewModel.uiState.first { it.queueEntries.size == 3 }
 

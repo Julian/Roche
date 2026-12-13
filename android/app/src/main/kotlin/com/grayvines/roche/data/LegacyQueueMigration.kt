@@ -45,6 +45,59 @@ internal suspend fun migrateLegacyNonAudioQueue(
     onQueueMigrated()
 }
 
+/**
+ * One-time migration from legacy local DataStore `Settings.queueItemIds` into the synced
+ * `UP_NEXT_COLLECTION_ID` collection. Merges playable, non-archived, non-finished legacy IDs AFTER
+ * any already-synced `UP_NEXT_COLLECTION_ID` entries so synced queue items from other peers are
+ * never overwritten, then clears `Settings.queueItemIds`.
+ */
+internal suspend fun migrateAudioQueueToUpNext(
+    repository: RocheRepository,
+    settingsRepository: SettingsRepository,
+    snapshotFlow: Flow<RepositorySnapshot>,
+    onQueueMigrated: suspend () -> Unit = {},
+) {
+    val currentSettings = settingsRepository.settings.first()
+    if (currentSettings.migratedAudioQueueToUpNext) return
+    if (currentSettings.queueItemIds.isEmpty()) {
+        settingsRepository.update { it.copy(migratedAudioQueueToUpNext = true) }
+        return
+    }
+    val snapshot = snapshotFlow.first { it.entries.isNotEmpty() }
+    val byId = snapshot.entries.associateBy { it.id }
+    val legacyPlayableIds = ArrayList<String>()
+    var hadFailure = false
+    for (rawId in currentSettings.queueItemIds) {
+        when (val lookup = resolveLegacyQueuedEntry(rawId, byId, repository)) {
+            LegacyEntryLookup.Missing -> {}
+            LegacyEntryLookup.Failed -> {
+                hadFailure = true
+            }
+            is LegacyEntryLookup.Found -> {
+                val entry = lookup.entry
+                if (entry.isPlayableAudio && !entry.isArchived && !entry.isFinished) {
+                    legacyPlayableIds.add(entry.id)
+                }
+            }
+        }
+    }
+    val mergeOk =
+        if (legacyPlayableIds.isEmpty()) {
+            true
+        } else {
+            runSuspendCatching {
+                repository.audioQueue.mergeLegacyQueueIds(legacyPlayableIds.distinct())
+            }
+                .isSuccess
+        }
+    if (!hadFailure && mergeOk) {
+        settingsRepository.update {
+            it.copy(queueItemIds = emptyList(), migratedAudioQueueToUpNext = true)
+        }
+        onQueueMigrated()
+    }
+}
+
 private data class LegacyQueueMigrationOutcome(
     val removableIds: Set<String>,
     val rewrites: Map<String, String>,

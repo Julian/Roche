@@ -107,6 +107,7 @@ data class RepositorySnapshot(
     val boardItemStates: Map<Pair<String, String>, BoardItemStateEntity> = emptyMap(),
     val diaryRevisionStamp: String = "",
     val catalogRevisionStamp: String = "",
+    val audioQueueEntryIds: List<String> = emptyList(),
 )
 
 internal class RocheRepositoryComponents(
@@ -116,6 +117,7 @@ internal class RocheRepositoryComponents(
     val inbox: InboxRepository,
     val feeds: FeedRepository,
     val boards: BoardRepository,
+    val audioQueue: AudioQueueStore,
     val albumStreamingResolver: AlbumStreamingResolver?,
 )
 
@@ -128,6 +130,7 @@ internal constructor(
     val inbox: InboxRepository,
     val feeds: FeedRepository,
     val boards: BoardRepository,
+    val audioQueue: AudioQueueStore,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
 ) {
     val isSyncActive: StateFlow<Boolean>
@@ -162,6 +165,7 @@ internal constructor(
         inbox = components.inbox,
         feeds = components.feeds,
         boards = components.boards,
+        audioQueue = components.audioQueue,
         albumStreamingResolver = components.albumStreamingResolver,
     )
 
@@ -743,6 +747,13 @@ private fun buildDomainRepositories(
             syncManager = syncManager,
             feedRepository = feeds,
         )
+    val audioQueue =
+        AudioQueueStore(
+            database = database,
+            catalog = resolvedCatalog,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+            mutationNotifier = syncManager,
+        )
     return RocheRepositoryComponents(
         sync = syncManager,
         catalog = resolvedCatalog,
@@ -750,6 +761,7 @@ private fun buildDomainRepositories(
         inbox = inbox,
         feeds = feeds,
         boards = boards,
+        audioQueue = audioQueue,
         albumStreamingResolver = albumStreamingResolver,
     )
 }

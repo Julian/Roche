@@ -175,6 +175,8 @@ sealed interface UndoActionKind {
         val previousIndex: Int,
     ) : UndoActionKind
 
+    data class RestoreAudioQueue(val previousEntryIds: List<String>) : UndoActionKind
+
     data class RestoreOfflineCache(val entryId: String) : UndoActionKind
 
     data class RestoreBoardDismiss(
@@ -202,6 +204,7 @@ data class UndoActionEvent(
                 is UndoActionKind.RestoreCollectionEntry -> kind.entryId
                 is UndoActionKind.UndoMoveCollectionEntry -> kind.entryId
                 is UndoActionKind.RestoreQueueItem -> kind.entryId
+                is UndoActionKind.RestoreAudioQueue -> kind.previousEntryIds.firstOrNull()
                 is UndoActionKind.RestoreOfflineCache -> kind.entryId
                 is UndoActionKind.RestoreBoardDismiss -> kind.externalId
                 is UndoActionKind.RestoreEntryStar -> kind.entryId
@@ -272,7 +275,8 @@ data class MainUiState(
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val settings: Settings = Settings(),
     val hasBearerToken: Boolean = settings.bearerToken.isNotBlank(),
-    val queueEntries: List<InboxEntry> = computeQueueEntries(allEntries, settings.queueItemIds),
+    val audioQueueEntryIds: List<String> = emptyList(),
+    val queueEntries: List<InboxEntry> = computeQueueEntries(allEntries, audioQueueEntryIds),
     val activeFeeds: List<FeedItem> = computeActiveFeeds(feeds),
     val archivedFeeds: List<FeedItem> = computeArchivedFeeds(feeds),
     val starredEntries: List<InboxEntry> = computeStarredEntries(allEntries),
@@ -442,13 +446,13 @@ fun MainUiState.resolveActivePlayerFeed(activeAudioEntryId: String?): FeedItem? 
 fun MainUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
     findNextQueuedAudioEntry(
         entries = allEntries,
-        queueItemIds = settings.queueItemIds,
+        queueItemIds = audioQueueEntryIds,
         excludeEntryId = activeAudioEntryId,
     )
 
 fun MainUiState.isEntryInQueue(entryId: String): Boolean = entryId in catalog.wantEntryIds
 
-fun MainUiState.isEntryInAudioUpNext(entryId: String): Boolean = entryId in settings.queueItemIds
+fun MainUiState.isEntryInAudioUpNext(entryId: String): Boolean = entryId in audioQueueEntryIds
 
 enum class ConfigSaveFeedback {
     SHOW_BANNER,
@@ -620,7 +624,11 @@ sealed interface MainAction {
 
     data class MoveQueueItemToTop(val entryId: String) : QueueFeedAudioMutation
 
+    data class MoveQueueItemToEnd(val entryId: String) : QueueFeedAudioMutation
+
     data class ReorderQueue(val orderedEntryIds: List<String>) : QueueFeedAudioMutation
+
+    data object ClearAudioQueue : QueueFeedAudioMutation
 
     data class ToggleArchive(
         val entry: InboxEntry,
@@ -1429,6 +1437,7 @@ internal fun assembleMainUiState(
         localNetworkTier = local.localNetworkTier,
         settings = settings.redactedForUi(),
         hasBearerToken = settings.bearerToken.isNotBlank(),
+        audioQueueEntryIds = snapshot.audioQueueEntryIds,
         queueEntries = inboxDerived.queueEntries,
         activeFeeds = inboxDerived.feedProjections.activeFeeds,
         archivedFeeds = inboxDerived.feedProjections.archivedFeeds,
@@ -1512,7 +1521,7 @@ internal fun buildMainUiState(
             InboxFeedsDerivedState(
                 entryProjections = entryProjections,
                 scopeBuckets = scopeBuckets,
-                queueEntries = computeQueueEntries(effectiveEntries, settings.queueItemIds),
+                queueEntries = computeQueueEntries(effectiveEntries, snapshot.audioQueueEntryIds),
                 feedProjections = feedProjections,
                 syncStatus = syncStatus,
             ),

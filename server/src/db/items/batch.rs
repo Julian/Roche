@@ -145,6 +145,21 @@ impl ItemRepo<'_> {
         })
         .await?;
 
+        let queued_archived_ids: Vec<String> =
+            fetch_chunked_scalar_with_builder(tx.conn(), &archived_ids, |chunk| {
+                let mut qb = QueryBuilder::new(
+                    "SELECT entry_id FROM collection_entries WHERE collection_id = ",
+                );
+                qb.push_bind(crate::db::UP_NEXT_COLLECTION_ID).push(" AND entry_id IN (");
+                push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        for qid in queued_archived_ids {
+            let _ = crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, &qid, now).await?;
+        }
+
         tx.commit().await?;
         Ok(u64::try_from(archived_ids.len()).unwrap_or(u64::MAX))
     }

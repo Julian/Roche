@@ -415,7 +415,7 @@ private fun resolveIncomingMembershipDto(
         CollectionEntryEntity(
             collectionId = colId,
             entryId = entryId,
-            position = ce.position,
+            position = ce.position?.takeIf { it.isFinite() } ?: existing?.position,
             addedAt = ce.addedAt.ifBlank { ctx.txCtx.nowIso },
             hlc = maxHlc(memHlc, existing?.hlc),
             isLocalDirty = false,

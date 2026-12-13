@@ -371,25 +371,7 @@ private fun buildEntryPrimaryActions(
         )
     )
     if (isPlayableAudio) {
-        add(
-            RocheSheetActionSpec(
-                label = "Play Next",
-                onClick = { onAction(MainAction.AddToQueue(entry.id, playNext = true)) },
-                modifier = Modifier.testTag("context_audio_play_next_btn"),
-            )
-        )
-        add(
-            RocheSheetActionSpec(
-                label =
-                    if (isInAudioUpNext) {
-                        "Remove from Audio Up Next"
-                    } else {
-                        "Add to Audio Up Next"
-                    },
-                onClick = { onAction(MainAction.ToggleQueueMembership(entry.id)) },
-                modifier = Modifier.testTag("context_audio_up_next_btn"),
-            )
-        )
+        addAudioUpNextSheetActions(entry, isInAudioUpNext, onAction)
     }
     if (!isVideo) {
         add(
@@ -399,6 +381,33 @@ private fun buildEntryPrimaryActions(
                 isDownloadingOffline = isDownloadingOffline,
                 accentBlue = accentBlue,
                 onAction = onAction,
+            )
+        )
+    }
+}
+
+private fun MutableList<RocheSheetActionSpec>.addAudioUpNextSheetActions(
+    entry: InboxEntry,
+    isInAudioUpNext: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    val canQueueAudio = !entry.isArchived && !entry.isFinished
+    if (canQueueAudio) {
+        add(
+            RocheSheetActionSpec(
+                label = "Play Next",
+                onClick = { onAction(MainAction.AddToQueue(entry.id, playNext = true)) },
+                modifier = Modifier.testTag("context_audio_play_next_btn"),
+            )
+        )
+    }
+    if (canQueueAudio || isInAudioUpNext) {
+        add(
+            RocheSheetActionSpec(
+                label =
+                    if (isInAudioUpNext) "Remove from Audio Up Next" else "Add to Audio Up Next",
+                onClick = { onAction(MainAction.ToggleQueueMembership(entry.id)) },
+                modifier = Modifier.testTag("context_audio_up_next_btn"),
             )
         )
     }

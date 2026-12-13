@@ -408,7 +408,9 @@ impl SyncRepo<'_> {
                          ELSE collection_entries.hlc
                      END
                  WHERE excluded.hlc > collection_entries.hlc
-                    OR (excluded.position IS NOT NULL AND excluded.position IS NOT collection_entries.position)",
+                    OR (excluded.hlc = collection_entries.hlc
+                        AND excluded.position IS NOT NULL
+                        AND excluded.position IS NOT collection_entries.position)",
             )
             .bind(&col_id)
             .bind(&entry_id)
@@ -532,6 +534,7 @@ impl SyncRepo<'_> {
                         entry_id,
                         safe_log_ts,
                         now,
+                        log_hlc,
                     )
                     .await?;
                 }

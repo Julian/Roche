@@ -34,7 +34,7 @@ pub enum ItemContentProjection {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn push_item_select_projection(
+pub fn push_item_select_projection(
     qb: &mut QueryBuilder<Sqlite>,
     proj: ItemContentProjection,
     from_clause: &str,
@@ -263,6 +263,15 @@ impl Item {
     #[must_use]
     pub const fn is_podcast_episode(&self) -> bool {
         matches!(self.entry_kind, EntryKind::PodcastEpisode)
+    }
+
+    /// Whether this item is playable in the synced audio queue: has a non-blank `audio_url`, or is
+    /// a podcast episode with a non-blank `video_url`.
+    #[must_use]
+    pub fn is_audio_queue_playable(&self) -> bool {
+        self.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+            || (self.is_podcast_episode()
+                && self.video_url.as_deref().is_some_and(|u| !u.trim().is_empty()))
     }
 
     /// Canonical 3-state triage classification (`New`, `Finished`, or `Dismissed`).

@@ -128,7 +128,7 @@ interface CollectionDao {
 
     @Query(
         "SELECT * FROM collection_entries WHERE collectionId = :collectionId " +
-            "ORDER BY COALESCE(position, 1e12) ASC, addedAt ASC"
+            "ORDER BY COALESCE(position, 1e12) ASC, addedAt ASC, entryId ASC"
     )
     suspend fun getCollectionMemberships(collectionId: String): List<CollectionEntryEntity>
 

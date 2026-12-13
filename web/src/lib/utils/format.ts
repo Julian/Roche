@@ -24,6 +24,50 @@ export function formatDuration(totalSeconds: number | null | undefined): string 
   return `${Math.max(1, m)}m`;
 }
 
+/** Computes remaining playback seconds for an item given total duration and progress fraction. */
+export function computeRemainingSeconds(
+  durationSeconds: number | null | undefined,
+  readProgress: number | null | undefined,
+  isFinished = false,
+): number {
+  if (
+    isFinished ||
+    durationSeconds === null ||
+    durationSeconds === undefined ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0
+  ) {
+    return 0;
+  }
+  const frac =
+    readProgress !== null && readProgress !== undefined && Number.isFinite(readProgress)
+      ? Math.max(0, Math.min(1, readProgress))
+      : 0;
+  if (frac >= 0.98) {
+    return 0;
+  }
+  return Math.max(0, Math.round(durationSeconds * (1 - frac)));
+}
+
+/** Formats remaining listening time (e.g. `1h 24m left`, `42m left`, `< 1m left`). */
+export function formatRemainingListeningTime(
+  totalSeconds: number | null | undefined,
+): string | null {
+  if (
+    totalSeconds === null ||
+    totalSeconds === undefined ||
+    !Number.isFinite(totalSeconds) ||
+    totalSeconds <= 0
+  ) {
+    return null;
+  }
+  if (totalSeconds < 60) {
+    return '< 1m left';
+  }
+  const formatted = formatDuration(totalSeconds);
+  return formatted ? `${formatted} left` : null;
+}
+
 export function formatClockDuration(totalSeconds: number | null | undefined): string | null {
   if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
     return null;

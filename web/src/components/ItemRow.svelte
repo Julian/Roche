@@ -2,14 +2,18 @@
   import { api, ApiError } from '../lib/api/client';
   import type { Item } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
     clampExcerpt,
+    computeRemainingSeconds,
     contentTypeBadge,
     formatClockDuration,
     formatDuration,
+    formatRemainingListeningTime,
     formatShortDate,
     safeHttpHref,
   } from '../lib/utils/format';
@@ -70,9 +74,11 @@
 
   let busyStar = $state(false);
   let busyQueue = $state(false);
+  let busyAudioQueue = $state(false);
   let busyTriage = $state(false);
   let isFavorite = $derived(item.is_favorite);
   let inQueue = $derived(item.in_want_to_read);
+  let inAudioQueue = $derived(audioQueue.has(item.id));
 
   let readerHref = $derived(
     returnTo
@@ -85,11 +91,7 @@
   let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
   let opensExternally = $derived(Boolean(externalVideoHref));
   let primaryHref = $derived(externalVideoHref ?? readerHref);
-  let hasAudio = $derived(
-    Boolean(item.audio_url) ||
-      item.content_type === 'audio' ||
-      item.entry_kind === 'podcast_episode',
-  );
+  let hasAudio = $derived(isPlayableAudioItem(item));
   let kindBadge = $derived(contentTypeBadge(item.content_type, hasAudio, item.entry_kind));
   let durationText = $derived(
     isVideo ? formatClockDuration(item.duration) : formatDuration(item.duration),
@@ -104,9 +106,8 @@
     ) {
       return null;
     }
-    const rem = Math.round(item.duration * (1 - item.read_progress));
-    const fmt = formatDuration(rem);
-    return fmt ? `${fmt} left` : null;
+    const rem = computeRemainingSeconds(item.duration, item.read_progress, item.is_finished);
+    return formatRemainingListeningTime(rem);
   });
   let fallbackProgressLabel = $derived.by(() => {
     if (
@@ -222,10 +223,12 @@
     try {
       const shortTitle = clampExcerpt(item.title, 48);
       await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/dismiss`);
+      audioQueue.pruneLocal(item.id);
       onTriageRemoved?.(item.id, 'dismiss');
       toast.show(`Dismissed '${shortTitle}'`, {
         onUndo: async () => {
           await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
+          void audioQueue.load(true);
           onTriageRestored?.();
         },
       });
@@ -263,6 +266,7 @@
         `/api/v1/items/${encodeURIComponent(item.id)}/finish`,
         {},
       );
+      audioQueue.pruneLocal(item.id);
       onFinished?.(item.id);
       if (queueMode && res.rank_slug) {
         onFinishedRankTarget?.(item.id, { rankSlug: res.rank_slug, focusId: item.id });
@@ -276,6 +280,7 @@
         {
           onUndo: async () => {
             await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
+            void audioQueue.load(true);
             onFinishedRankTarget?.(item.id, null);
             onTriageRestored?.();
           },
@@ -301,6 +306,30 @@
       durationSeconds: item.duration,
       triggerEl: e.currentTarget as HTMLElement,
     });
+  }
+
+  async function handlePlayNext(): Promise<void> {
+    if (busyAudioQueue) return;
+    busyAudioQueue = true;
+    try {
+      await audioQueue.add(item.id, 'next', player.track?.itemId ?? null);
+    } finally {
+      busyAudioQueue = false;
+    }
+  }
+
+  async function handleToggleAudioQueue(): Promise<void> {
+    if (busyAudioQueue) return;
+    busyAudioQueue = true;
+    try {
+      if (inAudioQueue) {
+        await audioQueue.remove(item.id);
+      } else {
+        await audioQueue.add(item.id, 'end', player.track?.itemId ?? null);
+      }
+    } finally {
+      busyAudioQueue = false;
+    }
   }
 
   function handleVideoPrimaryClick(e: MouseEvent): void {
@@ -483,8 +512,39 @@
         aria-pressed={isPlayingThis}
         onclick={handlePlay}
       >
-        {isPlayingThis ? '❚❚ Pause' : '▶ Play'}
+        <span aria-hidden="true">{isPlayingThis ? '❚❚' : '▶'}</span>
+        {isPlayingThis ? 'Pause' : 'Play'}
       </button>
+      {#if !compact && !finishedRankTarget}
+        {#if !isFinished && !isDismissed}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            title="Play next in Up Next"
+            aria-label={`Play ${item.title} next`}
+            disabled={busyAudioQueue}
+            onclick={() => void handlePlayNext()}
+          >
+            Play Next
+          </button>
+        {/if}
+        {#if (!isFinished && !isDismissed) || inAudioQueue}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            class:is-in-queue={inAudioQueue}
+            title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
+            aria-label={inAudioQueue
+              ? `Remove ${item.title} from Up Next`
+              : `Add ${item.title} to Up Next`}
+            aria-pressed={inAudioQueue}
+            disabled={busyAudioQueue}
+            onclick={() => void handleToggleAudioQueue()}
+          >
+            {inAudioQueue ? '✓ Up Next' : '+ Up Next'}
+          </button>
+        {/if}
+      {/if}
     {/if}
 
     {#if !compact && canCastYouTube && youtubeVideoId && !finishedRankTarget}
@@ -787,6 +847,12 @@
     gap: 0.32rem;
     flex-shrink: 0;
     margin-left: auto;
+  }
+
+  @media (pointer: coarse) {
+    .inbox-controls .btn {
+      min-height: 44px;
+    }
   }
 
   @media (max-width: 600px) {

@@ -13,6 +13,7 @@ import com.grayvines.roche.data.local.ItemTagRow
 import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TagRow
+import com.grayvines.roche.data.local.getAudioQueueEntryIds
 import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.data.remote.PeerNodeDto
 import kotlinx.coroutines.sync.Mutex
@@ -128,6 +129,7 @@ internal class UnifiedSnapshotLoader(
                             itemTags = inbox.tables.itemTags,
                             activePeers = emptyList(),
                             entryCache = entryCache,
+                            audioQueueEntryIds = inbox.tables.audioQueueEntryIds,
                         )
                     CachedInboxBase(stamp = inbox.stamp, base = base)
                 }
@@ -180,6 +182,7 @@ internal class UnifiedSnapshotLoader(
                 feeds = dao.getAllFeeds(),
                 tags = dao.getAllTags(),
                 itemTags = dao.getAllItemTags(),
+                audioQueueEntryIds = dao.getAudioQueueEntryIds(),
             )
         return InboxTxRead.Fresh(stamp = inboxStamp, tables = tables)
     }
@@ -277,6 +280,7 @@ internal data class ProjectedInboxTables(
     val feeds: List<FeedRow>,
     val tags: List<TagRow>,
     val itemTags: List<ItemTagRow>,
+    val audioQueueEntryIds: List<String> = emptyList(),
 )
 
 internal fun RepositoryStampRow.toInboxInputStamp(): InboxInputStamp =

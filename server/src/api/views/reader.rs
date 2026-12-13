@@ -17,7 +17,7 @@ use crate::{
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
     db::{Feed, Item, LiveBoardDiscussion, canonicalize_sync_url},
-    domain::{EntryTriageState, MediaType},
+    domain::{EntryKind, EntryTriageState, MediaType},
     feeds::{PodcastChapter, extract_podcast_metadata_from_value},
     service::{ItemDetail, RocheService},
     web::links::sanitize_non_local_href,
@@ -266,6 +266,15 @@ pub(in crate::api) async fn item_fetch_full_content_post(
     Ok(Json(build_item_reader_payload(&service, &id, None).await?))
 }
 
+fn see_other_no_referrer(url: &str) -> Option<Response> {
+    let val = header::HeaderValue::from_str(url).ok()?;
+    let mut resp = StatusCode::SEE_OTHER.into_response();
+    resp.headers_mut().insert(header::LOCATION, val);
+    resp.headers_mut()
+        .insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    Some(resp)
+}
+
 pub(in crate::api) async fn item_audio_get(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
@@ -277,12 +286,24 @@ pub(in crate::api) async fn item_audio_get(
     {
         return Ok(resp);
     }
-    if let Some(ext_audio) = detail.item.audio_url.as_deref().and_then(sanitize_non_local_href) {
-        let mut resp = StatusCode::SEE_OTHER.into_response();
-        if let Ok(val) = header::HeaderValue::from_str(ext_audio) {
-            resp.headers_mut().insert(header::LOCATION, val);
-            resp.headers_mut()
-                .insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    if let Some(ext_audio) = detail.item.audio_url.as_deref().and_then(sanitize_non_local_href)
+        && let Some(resp) = see_other_no_referrer(ext_audio)
+    {
+        return Ok(resp);
+    }
+    if detail.item.entry_kind == EntryKind::PodcastEpisode {
+        if let Some(local_video) = detail
+            .media
+            .iter()
+            .find(|m| m.media_type == MediaType::Video && m.id.starts_with("enclosure:"))
+            && let Ok(resp) =
+                http_media::serve_media_stream(&service, &local_video.id, &headers).await
+        {
+            return Ok(resp);
+        }
+        if let Some(ext_video) = detail.item.video_url.as_deref().and_then(sanitize_non_local_href)
+            && let Some(resp) = see_other_no_referrer(ext_video)
+        {
             return Ok(resp);
         }
     }

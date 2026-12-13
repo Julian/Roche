@@ -365,7 +365,7 @@ impl SyncRepo<'_> {
     }
 
     #[cfg(test)]
-    pub(super) async fn merge_peer_state(
+    pub(crate) async fn merge_peer_state(
         &self,
         req: &PeerSyncRequest,
     ) -> Result<(PeerSyncResponse, Vec<InsertedItemCandidate>)> {

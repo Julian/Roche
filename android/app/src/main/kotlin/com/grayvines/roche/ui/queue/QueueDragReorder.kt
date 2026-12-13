@@ -99,6 +99,7 @@ internal class QueueDragReorderState(
     private val onCommitReorder: (List<String>) -> Unit,
     private val onHapticGrab: () -> Unit,
     private val onHapticMove: () -> Unit,
+    private val keyForEntry: (String) -> Any = { it },
 ) {
     var draggedEntryId by mutableStateOf<String?>(null)
         private set
@@ -148,13 +149,14 @@ internal class QueueDragReorderState(
         val currentIndex = order.indexOf(activeId)
         if (currentIndex < 0) return
         val visibleItems = listState.layoutInfo.visibleItemsInfo
-        val draggedInfo = visibleItems.firstOrNull { it.key == activeId } ?: return
-        if (draggedInfo.index != currentIndex) return
+        val draggedKey = keyForEntry(activeId)
+        val draggedInfo = visibleItems.firstOrNull { it.key == draggedKey } ?: return
+        val keyToOrderIndex = order.mapIndexed { idx, id -> keyForEntry(id) to idx }.toMap()
         val slots = visibleItems.mapNotNull { info ->
-            (info.key as? String)?.let { key ->
+            keyToOrderIndex[info.key]?.let { orderIdx ->
                 QueueItemSlot(
-                    index = info.index,
-                    key = key,
+                    index = orderIdx,
+                    key = order[orderIdx],
                     offset = info.offset,
                     size = info.size,
                 )
@@ -172,9 +174,11 @@ internal class QueueDragReorderState(
         if (targetIndex == currentIndex) return
         val pinnedIndex = listState.firstVisibleItemIndex
         val pinnedOffset = listState.firstVisibleItemScrollOffset
+        val targetLayoutIndex =
+            visibleItems.firstOrNull { it.key == keyForEntry(order[targetIndex]) }?.index
         workingOrderIds = moveItemInList(order, currentIndex, targetIndex)
         dragOffsetY -= match.layoutOffsetDelta
-        if (currentIndex == pinnedIndex || targetIndex == pinnedIndex) {
+        if (draggedInfo.index == pinnedIndex || targetLayoutIndex == pinnedIndex) {
             listState.requestScrollToItem(pinnedIndex, pinnedOffset)
         }
         onHapticMove()
@@ -183,8 +187,9 @@ internal class QueueDragReorderState(
     fun computeEdgeAutoScrollPx(edgeZonePx: Float, maxStepPx: Float): Float {
         val activeId = draggedEntryId ?: return 0f
         val layoutInfo = listState.layoutInfo
+        val draggedKey = keyForEntry(activeId)
         val draggedInfo =
-            layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId } ?: return 0f
+            layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey } ?: return 0f
         val top = draggedInfo.offset + dragOffsetY
         val bottom = top + draggedInfo.size
         val viewportTop = layoutInfo.viewportStartOffset.toFloat()
@@ -246,10 +251,12 @@ internal fun rememberQueueDragReorderState(
     listState: LazyListState,
     entries: List<InboxEntry>,
     onCommitReorder: (List<String>) -> Unit,
+    keyForEntry: (String) -> Any = { it },
 ): QueueDragReorderState {
     val haptic = LocalHapticFeedback.current
     val currentEntries by rememberUpdatedState(entries)
     val currentOnCommit by rememberUpdatedState(onCommitReorder)
+    val currentKeyForEntry by rememberUpdatedState(keyForEntry)
     val dragState =
         remember(listState, haptic) {
             QueueDragReorderState(
@@ -258,6 +265,7 @@ internal fun rememberQueueDragReorderState(
                 onCommitReorder = { orderedIds -> currentOnCommit(orderedIds) },
                 onHapticGrab = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                 onHapticMove = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                keyForEntry = { entryId -> currentKeyForEntry(entryId) },
             )
         }
     LaunchedEffect(entries) { dragState.syncWithExternalEntries(entries) }

@@ -391,66 +391,134 @@ internal fun ReaderAudioPlayerCard(
     entry: InboxEntry,
     playerState: PodcastPlayerState?,
     isDownloadingOffline: Boolean,
+    isInAudioUpNext: Boolean,
     onTogglePlay: () -> Unit,
     onOpenPlayer: () -> Unit,
     onToggleOffline: () -> Unit,
+    onPlayNext: () -> Unit,
+    onToggleAudioUpNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
     val isCurrent = playerState != null && playerState.currentEntryId == entry.id
     val isPlaying = isCurrent && playerState.isPlaying
     val heading = if (entry.isPodcastEpisode) "Podcast episode" else "Audio version"
     val subtitle = resolveReaderAudioSubtitle(entry, playerState, isCurrent)
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_audio_card")) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ReaderAudioPlayButton(isPlaying = isPlaying, onClick = onTogglePlay)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = heading,
-                    color = colors.textPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ReaderAudioPrimaryRow(
+                heading = heading,
+                subtitle = subtitle,
+                isPlaying = isPlaying,
+                isDownloadingOffline = isDownloadingOffline,
+                isCachedOffline = entry.isCachedOffline,
+                onTogglePlay = onTogglePlay,
+                onToggleOffline = onToggleOffline,
+                onOpenPlayer = onOpenPlayer,
+            )
+            val canQueueAudio = !entry.isArchived && !entry.isFinished
+            if (canQueueAudio || isInAudioUpNext) {
+                ReaderAudioQueueActionStrip(
+                    canQueueAudio = canQueueAudio,
+                    isInAudioUpNext = isInAudioUpNext,
+                    onPlayNext = onPlayNext,
+                    onToggleAudioUpNext = onToggleAudioUpNext,
                 )
             }
-            if (isDownloadingOffline) {
-                Text(
-                    text = "Saving…",
-                    color = colors.textMuted,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.testTag("reader_audio_saving_indicator"),
-                )
-            } else if (!entry.isCachedOffline) {
-                HeaderActionButton(
-                    label = "Save",
-                    style = RocheButtonStyle.SECONDARY,
-                    onClick = onToggleOffline,
-                    modifier = Modifier.testTag("reader_audio_offline_btn"),
-                )
-            }
-            HeaderActionButton(
-                label = "Player",
-                style = RocheButtonStyle.SECONDARY,
-                onClick = onOpenPlayer,
-                modifier = Modifier.testTag("reader_open_player_btn"),
+        }
+    }
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun ReaderAudioPrimaryRow(
+    heading: String,
+    subtitle: String,
+    isPlaying: Boolean,
+    isDownloadingOffline: Boolean,
+    isCachedOffline: Boolean,
+    onTogglePlay: () -> Unit,
+    onToggleOffline: () -> Unit,
+    onOpenPlayer: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ReaderAudioPlayButton(isPlaying = isPlaying, onClick = onTogglePlay)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = heading,
+                color = colors.textPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        if (isDownloadingOffline) {
+            Text(
+                text = "Saving…",
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.testTag("reader_audio_saving_indicator"),
+            )
+        } else if (!isCachedOffline) {
+            HeaderActionButton(
+                label = "Save",
+                style = RocheButtonStyle.SECONDARY,
+                onClick = onToggleOffline,
+                modifier = Modifier.testTag("reader_audio_offline_btn"),
+            )
+        }
+        HeaderActionButton(
+            label = "Player",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onOpenPlayer,
+            modifier = Modifier.testTag("reader_open_player_btn"),
+        )
+    }
+}
+
+@Composable
+private fun ReaderAudioQueueActionStrip(
+    canQueueAudio: Boolean,
+    isInAudioUpNext: Boolean,
+    onPlayNext: () -> Unit,
+    onToggleAudioUpNext: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (canQueueAudio) {
+            HeaderActionButton(
+                label = "Play Next",
+                style = RocheButtonStyle.SECONDARY,
+                horizontalPadding = 12.dp,
+                onClick = onPlayNext,
+                modifier = Modifier.testTag("reader_audio_play_next_btn"),
+            )
+        }
+        HeaderActionButton(
+            label = if (isInAudioUpNext) "In Up Next ✓" else "+ Up Next",
+            contentDescription =
+                if (isInAudioUpNext) "Remove from Audio Up Next" else "Add to Audio Up Next",
+            style = if (isInAudioUpNext) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
+            horizontalPadding = 12.dp,
+            onClick = onToggleAudioUpNext,
+            modifier = Modifier.testTag("reader_audio_up_next_btn"),
+        )
     }
 }
 

@@ -160,6 +160,7 @@ internal constructor(
             prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
             prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
             prefs[KEY_MIGRATED_NON_AUDIO_QUEUE] = updated.migratedNonAudioQueueToWantRead
+            prefs[KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT] = updated.migratedAudioQueueToUpNext
             persistedEditCount.incrementAndGet()
             latestSettings = updated
         }
@@ -263,6 +264,7 @@ internal constructor(
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
                 hasUndecryptableToken = rawStoredToken.isNotEmpty() && decodedToken.isEmpty(),
                 migratedNonAudioQueueToWantRead = this[KEY_MIGRATED_NON_AUDIO_QUEUE] ?: false,
+                migratedAudioQueueToUpNext = this[KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT] ?: false,
             )
             .clamped()
     }
@@ -289,6 +291,8 @@ internal constructor(
         internal val KEY_RANK_CLUSTER_SIZE = intPreferencesKey("rank_cluster_size")
         internal val KEY_MIGRATED_NON_AUDIO_QUEUE =
             booleanPreferencesKey("migrated_non_audio_queue_to_want_read")
+        internal val KEY_MIGRATED_AUDIO_QUEUE_TO_UP_NEXT =
+            booleanPreferencesKey("migrated_audio_queue_to_up_next")
 
         fun create(context: Context): SettingsRepository {
             val appContext = context.applicationContext

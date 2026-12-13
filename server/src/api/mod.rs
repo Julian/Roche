@@ -1,3 +1,4 @@
+mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
@@ -21,7 +22,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use axum_extra::{TypedHeader, typed_header::TypedHeaderRejection};
 use headers::{Authorization, authorization::Bearer};
@@ -276,6 +277,17 @@ impl ApiRoutes {
             .route("/api/v1/items/{id}/tags", post(items::items_add_tag))
             .route("/api/v1/items/{id}/tags/{tag_id}", delete(items::items_remove_tag))
             .route("/api/v1/items/{id}/media", get(items::items_media_list))
+            // Synced Audio Queue (Up Next)
+            .route(
+                "/api/v1/audio-queue",
+                get(audio_queue::audio_queue_get).delete(audio_queue::audio_queue_clear),
+            )
+            .route("/api/v1/audio-queue/items", post(audio_queue::audio_queue_add_item))
+            .route("/api/v1/audio-queue/order", put(audio_queue::audio_queue_reorder))
+            .route(
+                "/api/v1/audio-queue/items/{entry_id}",
+                delete(audio_queue::audio_queue_remove_item),
+            )
             // Tags
             .route("/api/v1/tags", get(tags::tags_list).post(tags::tags_create))
             .route("/api/v1/tags/{id}", patch(tags::tags_update).delete(tags::tags_delete))

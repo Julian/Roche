@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import com.grayvines.roche.data.AudioQueueStore
 import com.grayvines.roche.data.BoardRepository
 import com.grayvines.roche.data.FeedRepository
 import com.grayvines.roche.data.InboxRepository
@@ -186,6 +187,15 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
+    val audioQueueStore: AudioQueueStore by lazy {
+        AudioQueueStore(
+            database = database,
+            catalog = catalogStore,
+            localPeerIdProvider = syncManager::currentLocalPeerId,
+            mutationNotifier = syncManager,
+        )
+    }
+
     val repository: RocheRepository by lazy {
         RocheRepository(
             sync = syncManager,
@@ -194,6 +204,7 @@ class AppGraph(context: Context) : AutoCloseable {
             inbox = inboxRepository,
             feeds = feedRepository,
             boards = boardRepository,
+            audioQueue = audioQueueStore,
             albumStreamingResolver = AlbumStreamingResolver(transport = publicWebFetcher.transport),
         )
     }

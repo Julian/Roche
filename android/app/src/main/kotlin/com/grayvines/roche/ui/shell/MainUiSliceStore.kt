@@ -122,15 +122,14 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
                 deps.transientState
                     .map { Triple(it.optimisticFavorites, it.activeFilter, it.activeFormatFilter) }
                     .distinctUntilChanged(),
-                deps.settingsFeature.settingsForUi.map { it.queueItemIds }.distinctUntilChanged(),
-            ) { snapshot, _, queueItemIds ->
+            ) { snapshot, _ ->
                 val local = deps.transientState.value
                 CoreEntriesInput(
                     snapshot = snapshot,
                     optimisticFavorites = local.optimisticFavorites,
                     activeFilter = local.activeFilter,
                     activeFormatFilter = local.activeFormatFilter,
-                    queueItemIds = queueItemIds,
+                    queueItemIds = snapshot.audioQueueEntryIds,
                 )
             }
             .scan<CoreEntriesInput, CoreEntriesDerived?>(null, ::reduceCoreEntries)
@@ -396,7 +395,7 @@ internal fun reduceDerivedUiStateSlice(
                     optimisticFavorites = input.local.optimisticFavorites,
                     activeFilter = input.local.activeFilter,
                     activeFormatFilter = input.local.activeFormatFilter,
-                    queueItemIds = input.settings.queueItemIds,
+                    queueItemIds = input.snapshot.audioQueueEntryIds,
                 ),
         )
     val entriesChanged = prev == null || core.entryProjections !== prev.core.entryProjections

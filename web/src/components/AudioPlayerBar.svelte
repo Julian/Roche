@@ -1,11 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { chromecast } from '../lib/cast/chromecast.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { formatClockDuration } from '../lib/utils/format';
+  import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
 
   let audioEl = $state<HTMLAudioElement | null>(null);
+  let playerBarEl = $state<HTMLElement | null>(null);
+  let drawerEl = $state<HTMLElement | null>(null);
+  let drawerTriggerEl = $state<HTMLButtonElement | null>(null);
+  let drawerOpen = $state(false);
   let draggingTime = $state<number | null>(null);
 
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
@@ -31,7 +37,53 @@
     void player.track?.itemId;
     void chromecast.isConnected;
     draggingTime = null;
+    if (!player.track) {
+      drawerOpen = false;
+    }
   });
+
+  $effect(() => {
+    if (!drawerOpen || typeof document === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDrawer(true);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (!playerBarEl) return;
+      const target = e.target as Node | null;
+      if (target && !playerBarEl.contains(target)) {
+        drawerOpen = false;
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  });
+
+  function toggleDrawer(): void {
+    const next = !drawerOpen;
+    drawerOpen = next;
+    if (next) {
+      if (!audioQueue.loaded) {
+        void audioQueue.load();
+      }
+      void tick().then(() => {
+        drawerEl?.focus();
+      });
+    }
+  }
+
+  function closeDrawer(restoreFocus = false): void {
+    drawerOpen = false;
+    if (restoreFocus) {
+      drawerTriggerEl?.focus();
+    }
+  }
 
   $effect(() => {
     player.bindAudioElement(audioEl);
@@ -69,6 +121,7 @@
 </script>
 
 <aside
+  bind:this={playerBarEl}
   id="roche-player-bar"
   class="player-bar"
   aria-label="Audio player"
@@ -165,6 +218,32 @@
       <button
         type="button"
         class="btn btn-small btn-ghost"
+        title={player.hasNextQueued ? 'Play next queued episode' : 'No next episode in Up Next'}
+        aria-label="Play next queued episode"
+        disabled={!player.hasNextQueued}
+        onclick={() => player.skipToNext()}
+      >
+        Next <span aria-hidden="true">⏭</span>
+      </button>
+
+      <button
+        bind:this={drawerTriggerEl}
+        type="button"
+        class="btn btn-small btn-ghost up-next-toggle"
+        class:is-open={drawerOpen}
+        aria-expanded={drawerOpen}
+        aria-controls="roche-up-next-drawer"
+        onclick={toggleDrawer}
+      >
+        <span>Up Next</span>
+        {#if audioQueue.count > 0}
+          <span class="up-next-badge">{audioQueue.count}</span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
         title="Cycle playback speed"
         onclick={() => player.cycleSpeed()}
       >
@@ -210,15 +289,116 @@
       </button>
     </div>
   </div>
+
+  {#if drawerOpen && player.track}
+    <section
+      bind:this={drawerEl}
+      id="roche-up-next-drawer"
+      class="up-next-drawer"
+      tabindex="-1"
+      aria-label="Up Next audio queue"
+    >
+      <AudioQueueList
+        compact
+        showHeader
+        heading="Up Next"
+        onClose={() => closeDrawer(true)}
+      />
+      <div class="up-next-drawer-footer">
+        <a
+          class="up-next-full-link"
+          href="/queue"
+          onclick={() => {
+            drawerOpen = false;
+          }}
+        >
+          Open full Queue page →
+        </a>
+      </div>
+    </section>
+  {/if}
 </aside>
 
 <style>
   .player-bar {
+    position: relative;
     pointer-events: auto;
     background: var(--paper-deep);
     border-top: 2px solid var(--rule);
     padding: 0.6rem var(--page-gutter);
     box-shadow: 0 -6px 24px var(--shadow-art);
+  }
+
+  .up-next-drawer {
+    position: absolute;
+    bottom: calc(100% + 0.5rem);
+    right: var(--page-gutter);
+    width: min(29rem, calc(100vw - 1.5rem));
+    max-height: min(65vh, 29rem);
+    overflow-y: auto;
+    background: var(--paper);
+    border: 1px solid var(--control-border);
+    border-radius: 3px;
+    padding: 0.85rem 0.95rem;
+    box-shadow: 0 -8px 28px var(--shadow-art);
+    z-index: 85;
+  }
+
+  .up-next-drawer:focus {
+    outline: none;
+  }
+
+  .up-next-drawer:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .up-next-drawer-footer {
+    margin-top: 0.6rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--rule-soft);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .up-next-full-link {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.78rem;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .up-next-full-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+
+  .up-next-toggle.is-open {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+
+  .up-next-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    padding: 0.02rem 0.32rem;
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    font-variant-numeric: tabular-nums;
+    background: var(--badge-bg);
+    color: var(--ink-soft);
+    border: 1px solid var(--rule);
+  }
+
+  .up-next-toggle.is-open .up-next-badge {
+    background: var(--paper);
+    color: var(--ink);
+    border-color: var(--paper);
   }
 
   .player-bar[hidden] {
@@ -298,6 +478,10 @@
     .cast-scrubber {
       min-height: 44px;
     }
+    .player-controls .btn,
+    .up-next-full-link {
+      min-height: 44px;
+    }
   }
 
   .cast-time {
@@ -331,6 +515,11 @@
   @media (max-width: 600px) {
     .player-bar {
       padding: 0.55rem 1rem;
+    }
+    .up-next-drawer {
+      right: 0.75rem;
+      left: 0.75rem;
+      width: auto;
     }
     .player-controls {
       width: 100%;

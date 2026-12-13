@@ -27,6 +27,7 @@ export type CollectionRole = 'list' | 'want' | 'system' | 'feed' | 'tag';
 export type BoardType = 'hacker_news';
 export type BoardOrderMode = 'ranked' | 'chronological';
 export type NewEpisodesAction = 'inbox' | 'queue_top' | 'queue_bottom';
+export type AudioQueuePlacement = 'top' | 'next' | 'end';
 
 export interface PodcastChapter {
   title: string;
@@ -221,6 +222,13 @@ export interface ItemPage {
 
 export interface InboxPagePayload extends ItemPage {
   title_html: Record<string, string>;
+}
+
+export interface AudioQueueResponse {
+  items: Item[];
+  total_count: number;
+  total_duration_secs: number;
+  remaining_duration_secs: number;
 }
 
 export interface CatalogEntry {
