@@ -119,51 +119,6 @@ internal fun buildScopedInboxBackStack(
     return tabBaseBackStack(origin) + RocheNavKey.ScopedInbox(feedId = feedId, tag = tag)
 }
 
-@Suppress("LongParameterList")
-internal fun buildBackStackFromLegacyFields(
-    activeTab: AppTab,
-    selectedFeedId: String?,
-    selectedTag: String?,
-    scopeOriginTab: AppTab?,
-    isSearchOpen: Boolean,
-    selectedReaderEntryId: String?,
-    selectedBoardReaderBoardId: String?,
-    selectedBoardReaderExternalId: String?,
-    fullscreenPlayerEntryId: String? = null,
-    settingsSubpage: SettingsNavKey? = null,
-): List<RocheNavKey> = buildList {
-    val isScoped = activeTab == AppTab.INBOX && (selectedFeedId != null || selectedTag != null)
-    val baseTab = if (isScoped) scopeOriginTab ?: AppTab.HOME else activeTab
-    addAll(tabBaseBackStack(baseTab))
-    when {
-        isScoped -> add(RocheNavKey.ScopedInbox(feedId = selectedFeedId, tag = selectedTag))
-        activeTab == AppTab.SETTINGS && settingsSubpage != null ->
-            add(RocheNavKey.SettingsPage(settingsSubpage))
-    }
-    appendLegacyOverlayKeys(
-        isSearchOpen = isSearchOpen,
-        selectedReaderEntryId = selectedReaderEntryId,
-        selectedBoardReaderBoardId = selectedBoardReaderBoardId,
-        selectedBoardReaderExternalId = selectedBoardReaderExternalId,
-        fullscreenPlayerEntryId = fullscreenPlayerEntryId,
-    )
-}
-
-private fun MutableList<RocheNavKey>.appendLegacyOverlayKeys(
-    isSearchOpen: Boolean,
-    selectedReaderEntryId: String?,
-    selectedBoardReaderBoardId: String?,
-    selectedBoardReaderExternalId: String?,
-    fullscreenPlayerEntryId: String?,
-) {
-    if (isSearchOpen) add(RocheNavKey.Search)
-    if (selectedReaderEntryId != null) add(RocheNavKey.Reader(selectedReaderEntryId))
-    if (selectedBoardReaderBoardId != null && selectedBoardReaderExternalId != null) {
-        add(RocheNavKey.BoardReader(selectedBoardReaderBoardId, selectedBoardReaderExternalId))
-    }
-    if (fullscreenPlayerEntryId != null) add(RocheNavKey.FullscreenPlayer(fullscreenPlayerEntryId))
-}
-
 internal fun popActionForTopKey(topKey: RocheNavKey): MainAction? =
     when (topKey) {
         is RocheNavKey.FullscreenPlayer -> MainAction.CloseFullscreenPlayer

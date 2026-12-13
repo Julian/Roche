@@ -670,15 +670,13 @@ internal suspend fun assertExpectedGraphInDao(
         assertEquals(expCol.entryIds, actual, "$name: members for ${expCol.collectionId}")
     }
     if (expected.consumptionLogCounts.isNotEmpty() || expected.consumptionLogs.isNotEmpty()) {
-        val allLogs = dao.getAllConsumptionLogs()
         for (expLog in expected.consumptionLogCounts) {
-            val count = allLogs.count { it.entryId == expLog.entryId }
+            val count = dao.getConsumptionLogsForEntry(expLog.entryId).size
             assertEquals(expLog.count, count, "$name: log count for ${expLog.entryId}")
         }
-        val logsById = allLogs.associateBy { it.id }
         for (expLog in expected.consumptionLogs) {
             val actual =
-                checkNotNull(logsById[expLog.id]) {
+                checkNotNull(dao.getConsumptionLogById(expLog.id)) {
                     "$name: missing consumption log ${expLog.id}"
                 }
             assertEquals(expLog.entryId, actual.entryId, "$name: log entryId for ${expLog.id}")
@@ -688,14 +686,14 @@ internal suspend fun assertExpectedGraphInDao(
     }
     if (expected.comparisonOrderings.isNotEmpty()) {
         val actualOrderings =
-            dao.getAllComparisons()
+            dao.getAllComparisonsForTest()
                 .mapNotNull { decodeComparisonOrdering(it.orderingJson) }
                 .sortedBy { canonicalOrderingJson(it) }
         val expectedSorted = expected.comparisonOrderings.sortedBy { canonicalOrderingJson(it) }
         assertEquals(expectedSorted, actualOrderings, "$name: comparisons")
     }
     expected.comparisonIds?.let { expIds ->
-        val actualIds = dao.getAllComparisons().map { it.id }.sorted()
+        val actualIds = dao.getAllComparisonsForTest().map { it.id }.sorted()
         assertEquals(expIds.sorted(), actualIds, "$name: comparison_ids")
     }
     for (expGen in expected.generators) {

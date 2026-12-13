@@ -41,9 +41,6 @@ interface SyncDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTombstone(tombstone: TombstoneEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertTombstones(tombstones: List<TombstoneEntity>)
-
     @Query(
         "DELETE FROM sync_tombstones WHERE entityType = :entityType AND naturalKey = :naturalKey"
     )

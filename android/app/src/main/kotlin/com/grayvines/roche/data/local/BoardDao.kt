@@ -173,9 +173,6 @@ interface BoardDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBoardItemStates(states: List<BoardItemStateEntity>)
 
-    @Query("DELETE FROM board_item_states WHERE boardId = :boardId AND externalId = :externalId")
-    suspend fun deleteBoardItemState(boardId: String, externalId: String)
-
     @Suppress("FunctionNameMaxLength")
     @Query(
         "UPDATE board_item_states SET isLocalDirty = 0 " +

@@ -59,7 +59,7 @@ class PeerIndependenceEdgeCasesTest {
                         serverCallCount = serverCalls,
                         serverBehavior = serverMode::get,
                     )
-                assertTrue(initialRepo.syncWithLocalFallback().isFailure)
+                assertTrue(initialRepo.sync.syncWithLocalFallback().isFailure)
                 assertTrue(initialRepo.syncStatus.value.isAuthError)
                 assertEquals(1, serverCalls.get())
 
@@ -72,7 +72,9 @@ class PeerIndependenceEdgeCasesTest {
                 assertEquals(1, coldRepo.runBackgroundPeerSyncAndPoll().getOrThrow())
                 assertEquals(1, serverCalls.get())
                 assertTrue(coldRepo.syncStatus.value.isAuthError)
-                assertTrue(env.database.dao().getAllItems().any { it.url == ARTICLE_ONE_URL })
+                assertTrue(
+                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                )
 
                 serverMode.set(ServerBehavior.HealthyWithRemotePeers)
                 val vm = MainViewModel(repository = coldRepo, settingsRepository = env.settings)
@@ -122,6 +124,7 @@ class PeerIndependenceEdgeCasesTest {
 
                 val reloaded =
                     createPeerTestRepository(env = env, serverBehavior = serverMode::get)
+                        .sync
                         .loadPersistedSyncStatus()
                 assertNull(reloaded.lastSyncedAtIso)
                 assertNull(reloaded.lastError)
@@ -129,7 +132,7 @@ class PeerIndependenceEdgeCasesTest {
 
                 seedPairedSettings(env.settings)
                 serverMode.set(ServerBehavior.HttpError(HTTP_UNAUTHORIZED, TOKEN_INVALID_BODY))
-                assertTrue(repo.syncWithLocalFallback().isFailure)
+                assertTrue(repo.sync.syncWithLocalFallback().isFailure)
                 assertTrue(repo.syncStatus.value.isAuthError)
                 assertNotNull(repo.syncStatus.value.lastError)
 
@@ -177,7 +180,7 @@ class PeerIndependenceEdgeCasesTest {
                 assertNotNull(priorError)
 
                 tier.set(NetworkTier.OFFLINE)
-                val offlineResult = repo.syncWithLocalFallback(forceServerAttempt = true)
+                val offlineResult = repo.sync.syncWithLocalFallback(forceServerAttempt = true)
                 assertTrue(offlineResult.isFailure)
                 assertEquals(
                     "Device is currently offline",
@@ -214,12 +217,15 @@ class PeerIndependenceEdgeCasesTest {
                 assertTrue(repo.sync.isServerInBackoff())
 
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
-                val outcome = repo.syncWithLocalFallback(forceServerAttempt = false).getOrThrow()
+                val outcome =
+                    repo.sync.syncWithLocalFallback(forceServerAttempt = false).getOrThrow()
                 assertEquals(1, serverCalls.get())
                 assertTrue(outcome is SyncFallbackOutcome.ServerUnreachablePolledLocally)
                 val local = outcome as SyncFallbackOutcome.ServerUnreachablePolledLocally
                 assertEquals(1, local.polledSourceCount)
-                assertTrue(env.database.dao().getAllItems().any { it.url == ARTICLE_ONE_URL })
+                assertTrue(
+                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                )
             } finally {
                 env.close()
             }
@@ -243,14 +249,16 @@ class PeerIndependenceEdgeCasesTest {
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
 
                 val outcome =
-                    repo
+                    repo.sync
                         .syncWithLocalFallback(requirePairedWhenServerConfigured = false)
                         .getOrThrow()
                 assertEquals(0, serverCalls.get())
                 assertTrue(outcome is SyncFallbackOutcome.UnpairedPolledLocally)
                 val unpaired = outcome as SyncFallbackOutcome.UnpairedPolledLocally
                 assertEquals(1, unpaired.polledSourceCount)
-                assertTrue(env.database.dao().getAllItems().any { it.url == ARTICLE_ONE_URL })
+                assertTrue(
+                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                )
                 assertEquals(
                     "Not paired · Refreshed 1 feed",
                     formatSyncFallbackBanner(
@@ -267,7 +275,8 @@ class PeerIndependenceEdgeCasesTest {
                     )
                 )
 
-                val required = repo.syncWithLocalFallback(requirePairedWhenServerConfigured = true)
+                val required =
+                    repo.sync.syncWithLocalFallback(requirePairedWhenServerConfigured = true)
                 assertTrue(required.isFailure)
                 assertEquals(
                     "Pair device in Settings before syncing",
@@ -306,7 +315,9 @@ class PeerIndependenceEdgeCasesTest {
 
                 val polled = repo.pollDueFeedsOnDeviceNow().getOrThrow()
                 assertEquals(1, polled)
-                assertTrue(env.database.dao().getAllItems().any { it.url == ARTICLE_ONE_URL })
+                assertTrue(
+                    env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
+                )
                 assertFalse(allowSyncFinish.isCompleted)
 
                 kotlinx.coroutines.withContext(Dispatchers.Default) {

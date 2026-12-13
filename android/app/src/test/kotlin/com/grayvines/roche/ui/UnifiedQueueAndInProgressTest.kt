@@ -2,13 +2,13 @@
 
 package com.grayvines.roche.ui
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
@@ -16,7 +16,6 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
-import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
@@ -31,7 +30,6 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.UndoActionKind
 import com.grayvines.roche.ui.shell.isEntryInAudioUpNext
 import com.grayvines.roche.ui.shell.isEntryInQueue
-import com.grayvines.roche.ui.shell.restoreSavedNavigationState
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,22 +87,20 @@ class UnifiedQueueAndInProgressTest {
     }
 
     @Test
-    fun `unified inProgress merges reader progress with active started and migrates legacy local queue once`() =
+    fun `unified inProgress merges reader progress with active started and want or audio queues`() =
         runTest {
-            val bookId = seedMixedLegacyQueueFixture()
+            val bookId = seedMixedQueueFixture()
             val viewModel =
                 MainViewModel(repository = env.repository, settingsRepository = env.settings)
             try {
                 val collectJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-                val migrated =
+                val unified =
                     viewModel.uiState.first { state ->
-                        state.settings.migratedNonAudioQueueToWantRead &&
-                            state.settings.migratedAudioQueueToUpNext &&
-                            "art-prog" in state.catalog.wantToReadEntryIds &&
+                        "art-prog" in state.catalog.wantToReadEntryIds &&
                             "ep-audio" in state.audioQueueEntryIds &&
                             state.inProgressItems.size == 2
                     }
-                assertMigratedUnifiedState(migrated, bookId)
+                assertUnifiedQueueState(unified, bookId)
                 assertQueueToggleAndSkipMutations(viewModel, bookId)
                 collectJob.cancel()
             } finally {
@@ -113,7 +109,7 @@ class UnifiedQueueAndInProgressTest {
             }
         }
 
-    private fun assertMigratedUnifiedState(migrated: MainUiState, bookId: String) {
+    private fun assertUnifiedQueueState(migrated: MainUiState, bookId: String) {
         assertTrue(migrated.isEntryInQueue("art-prog"))
         assertFalse(migrated.isEntryInAudioUpNext("art-prog"))
         assertEquals(listOf("ep-audio"), migrated.queueEntries.map { it.id })
@@ -199,7 +195,7 @@ class UnifiedQueueAndInProgressTest {
         )
     }
 
-    private suspend fun seedMixedLegacyQueueFixture(): String {
+    private suspend fun seedMixedQueueFixture(): String {
         val dao = env.database.dao()
         env.repository.catalog.ensureSystemSeeded()
         dao.upsertFeed(
@@ -223,12 +219,8 @@ class UnifiedQueueAndInProgressTest {
                 ConsumptionStatus.STARTED,
                 notes = "Part 2",
             )
-        env.settings.update {
-            it.copy(
-                queueItemIds = listOf("art-prog", "ep-audio"),
-                migratedNonAudioQueueToWantRead = false,
-            )
-        }
+        env.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, "art-prog")
+        env.repository.audioQueue.enqueue("ep-audio")
         return bookId
     }
 
@@ -379,7 +371,6 @@ class UnifiedQueueAndInProgressTest {
             seedReaderProgressEntry(env.database.dao())
             env.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, "art-prog")
             env.repository.catalog.addCollectionEntry(watchQueueId, "art-prog")
-            env.settings.update { it.copy(migratedNonAudioQueueToWantRead = true) }
 
             withViewModel { vm ->
                 vm.uiState.first { "art-prog" in it.catalog.wantEntryIds }
@@ -418,12 +409,6 @@ class UnifiedQueueAndInProgressTest {
             seedAudioBelowThresholdEntry(dao)
             env.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, "ep-audio")
             env.repository.audioQueue.enqueue("ep-audio")
-            env.settings.update {
-                it.copy(
-                    migratedNonAudioQueueToWantRead = true,
-                    migratedAudioQueueToUpNext = true,
-                )
-            }
 
             withViewModel { vm ->
                 vm.uiState.first {
@@ -443,50 +428,6 @@ class UnifiedQueueAndInProgressTest {
                 assertFalse(finishedState.isEntryInAudioUpNext("ep-audio"))
             }
         }
-
-    @Test
-    fun `migrateLegacyNonAudioQueue waits in-session on empty DB and resolves archived and merged ids`() =
-        runTest {
-            env.repository.catalog.ensureSystemSeeded()
-            val initialQueue = listOf("art-dup", "art-arch", "ep-dup")
-            env.settings.update {
-                it.copy(queueItemIds = initialQueue, migratedNonAudioQueueToWantRead = false)
-            }
-            // Single ViewModel session: stays unmigrated while Room is empty, then migrates
-            // in-session once entries arrive, rewriting merged audio aliases to canonical IDs.
-            withViewModel { vm ->
-                vm.uiState.first { !it.isInitialLoading }
-                val afterEmpty = env.settings.settings.first()
-                assertFalse(afterEmpty.migratedNonAudioQueueToWantRead)
-                assertEquals(initialQueue, afterEmpty.queueItemIds)
-
-                seedLegacyMigrationEdgesFixture()
-                val done =
-                    vm.uiState.first {
-                        it.settings.migratedNonAudioQueueToWantRead &&
-                            it.settings.migratedAudioQueueToUpNext &&
-                            "art-prog" in it.catalog.wantToReadEntryIds &&
-                            "ep-audio" in it.audioQueueEntryIds
-                    }
-                assertEquals(emptyList<String>(), done.settings.queueItemIds)
-                assertEquals(listOf("ep-audio"), done.audioQueueEntryIds)
-                assertTrue("art-prog" in done.catalog.wantToReadEntryIds)
-                assertFalse("art-arch" in done.catalog.wantToReadEntryIds)
-            }
-        }
-
-    @Test
-    fun `restoreSavedNavigationState tolerates legacy JSON containing removed queueSubTab field`() {
-        val handle =
-            SavedStateHandle(
-                mapOf(
-                    MainViewModel.SAVED_NAV_JSON_KEY to
-                        """{"activeTab":"QUEUE","queueSubTab":"UP_NEXT"}"""
-                )
-            )
-        val restored = restoreSavedNavigationState(handle)
-        assertEquals(AppTab.QUEUE, restored?.activeTab)
-    }
 
     private suspend fun CoroutineScope.withViewModel(block: suspend (MainViewModel) -> Unit) {
         val viewModel =
@@ -609,59 +550,6 @@ class UnifiedQueueAndInProgressTest {
                 log("del-1", "art-deleted", "2026-05-08T10:00:00Z", "started"),
             )
         )
-    }
-
-    private suspend fun seedLegacyMigrationEdgesFixture() {
-        val dao = env.database.dao()
-        dao.executeInTransaction {
-            dao.upsertFeed(
-                FeedRow("f-mig", "https://example.com/mig.xml", "Mig", "https://example.com")
-            )
-            seedReaderProgressEntry(dao)
-            seedAudioBelowThresholdEntry(dao)
-            dao.upsertEntries(
-                listOf(
-                    EntryEntity(
-                        id = "art-dup",
-                        kind = "article",
-                        title = "Dup",
-                        mergedIntoId = "art-prog",
-                        createdAt = "2026-05-01T00:00:00Z",
-                        updatedAt = "2026-05-01T00:00:00Z",
-                    ),
-                    EntryEntity(
-                        id = "ep-dup",
-                        kind = "podcast_episode",
-                        title = "Ep Dup",
-                        mergedIntoId = "ep-audio",
-                        createdAt = "2026-05-01T00:00:00Z",
-                        updatedAt = "2026-05-01T00:00:00Z",
-                    ),
-                )
-            )
-            dao.upsertItem(
-                InboxItemRow(
-                    id = "art-arch",
-                    feedId = "f-mig",
-                    feedTitle = "Mig",
-                    title = "Archived Article",
-                    url = "https://example.com/arch",
-                    author = null,
-                    summary = null,
-                    contentText = null,
-                    contentHtml = "<p>Old</p>",
-                    contentType = "article",
-                    status = "archived",
-                    isFavorite = false,
-                    isCachedOffline = false,
-                    publishedAt = "2026-05-01T07:00:00Z",
-                    createdAt = "2026-05-01T07:00:00Z",
-                    readProgress = 0.0,
-                    thumbnailMediaId = null,
-                    duration = null,
-                )
-            )
-        }
     }
 
     private fun sampleEntry(id: String, progress: Double, ts: String): InboxEntry =

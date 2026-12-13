@@ -73,7 +73,7 @@ class BoardFeedSyncEdgeCasesTest {
             )
 
             val variantUrl = "https://www.alpha.example.com/live-story/?utm_source=hn"
-            assertTrue(repo.dismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
+            assertTrue(repo.boards.dismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
             assertEquals("dismissed", dao.getEntryStateById(entryId)?.inboxState)
 
             assertTrue(repo.undismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
@@ -210,7 +210,7 @@ class BoardFeedSyncEdgeCasesTest {
                         )
                     )
                 )
-                assertTrue(repo.dismissBoardItem(BOARD_HN_ID, "88002"))
+                assertTrue(repo.boards.dismissBoardItem(BOARD_HN_ID, "88002"))
                 assertEquals(0, pollOne(dao, feedA, "Dismissed Story", dismissedUrl))
 
                 val manualUrl = "https://alpha.example.com/manual-stale-read"
@@ -348,7 +348,7 @@ class BoardFeedSyncEdgeCasesTest {
                     ),
                     markDirty = false,
                 )
-                assertTrue(repo.dismissBoardItem(BOARD_HN_ID, "88015", itemUrl = sharedUrl))
+                assertTrue(repo.boards.dismissBoardItem(BOARD_HN_ID, "88015", itemUrl = sharedUrl))
                 assertEquals("dismissed", dao.getEntryStateById("dup-unread")?.inboxState)
                 assertTrue(
                     !dao.getBoardItemState(BOARD_HN_ID, "88015")?.dismissedAt.isNullOrBlank()

@@ -19,14 +19,8 @@ interface FeedDao {
     @Query("SELECT * FROM feed_sources WHERE collectionId = :id LIMIT 1")
     suspend fun getFeedSourceById(id: String): FeedSourceEntity?
 
-    @Query("SELECT * FROM feed_sources WHERE LOWER(feedUrl) = LOWER(:url) LIMIT 1")
-    suspend fun getFeedSourceByUrl(url: String): FeedSourceEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFeedSource(source: FeedSourceEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertFeedSources(sources: List<FeedSourceEntity>)
 
     @Query("DELETE FROM feed_sources WHERE collectionId = :id")
     suspend fun deleteFeedSourceById(id: String)
@@ -40,15 +34,6 @@ interface FeedDao {
 
     @Query("$FEED_ROW_SELECT AND fs.collectionId = :id LIMIT 1")
     suspend fun getFeedById(id: String): FeedRow?
-
-    @Query("$FEED_ROW_SELECT AND LOWER(fs.feedUrl) = LOWER(:url) LIMIT 1")
-    suspend fun getFeedByUrl(url: String): FeedRow?
-
-    @Query("UPDATE feed_sources SET autoDownloadEpisodes = :enabled WHERE collectionId = :feedId")
-    suspend fun updateFeedAutoDownload(feedId: String, enabled: Boolean)
-
-    @Query("UPDATE feed_sources SET customPlaybackSpeed = :speed WHERE collectionId = :feedId")
-    suspend fun updateFeedPlaybackSpeed(feedId: String, speed: Float?)
 
     @Query(
         "UPDATE feed_sources SET includeShorts = :includeShorts, hlc = :hlc, " +

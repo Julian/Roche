@@ -16,6 +16,7 @@ import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.ListStatusDao
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.model.ConsumptionStatus
@@ -61,7 +62,7 @@ class FocusedDaoSplitTest {
             assertEquals(1, database.feedDao().getAllFeeds().size)
             assertNotNull(database.inboxDao().getItemById("art-1"))
             assertEquals(1, database.collectionDao().countCollectionEntries("col-1"))
-            assertEquals(1, database.diaryDao().countDiaryLogs())
+            assertEquals(1, database.diaryDao().getDiaryYearCounts().sumOf { it.count })
             assertEquals("ok", database.syncDao().getLocalSyncFlag("split_dao_flag"))
             assertEquals("HN Top", database.boardDao().getBoardById("board-1")?.title)
 
@@ -95,90 +96,125 @@ class FocusedDaoSplitTest {
 
     @Test
     fun `json_each dynamic queries support null and over 1000 excluded ids`() = runTest {
-        val entries = database.catalogEntryDao()
+        val listStatus = database.listStatusDao()
         database.inWriteTx {
-            seedParameterizedDaoFixture(entries, database.collectionDao(), database.diaryDao())
+            seedParameterizedDaoFixture(
+                database.catalogEntryDao(),
+                database.collectionDao(),
+                database.diaryDao(),
+            )
         }
         val largeExclJson =
             encodeSqlStringJsonArray((1..LARGE_EXCL_COUNT).map { "fake-$it" } + "m-2")
 
         assertEquals(
             listOf("m-1", "m-2", "m-3"),
-            entries.getConsumedKindEntriesPage("movie", null, 10, 0).map { it.id },
+            listStatus.getKindEntriesPageByStatus("movie", "consumed", null, null, 10, 0).map {
+                it.id
+            },
         )
-        assertEquals(2, entries.countConsumedKindBefore("movie", "Movie C", "m-3", null))
-        assertEquals("m-2", entries.getConsumedKindPrev("movie", "Movie C", "m-3", null)?.id)
-        assertEquals("m-2", entries.getConsumedKindNext("movie", "Movie A", "m-1", null)?.id)
+        assertEquals(
+            2,
+            listStatus.countKindBeforeByStatus("movie", "Movie C", "m-3", "consumed", null, null),
+        )
+        assertEquals(
+            "m-2",
+            listStatus.getKindPrevByStatus("movie", "Movie C", "m-3", "consumed", null, null)?.id,
+        )
+        assertEquals(
+            "m-2",
+            listStatus.getKindNextByStatus("movie", "Movie A", "m-1", "consumed", null, null)?.id,
+        )
 
         assertEquals(
             listOf("m-1", "m-3"),
-            entries.getConsumedKindEntriesPage("movie", largeExclJson, 10, 0).map { it.id },
+            listStatus
+                .getKindEntriesPageByStatus("movie", "consumed", null, largeExclJson, 10, 0)
+                .map { it.id },
         )
-        assertEquals(1, entries.countConsumedKindBefore("movie", "Movie C", "m-3", largeExclJson))
+        assertEquals(
+            1,
+            listStatus.countKindBeforeByStatus(
+                "movie",
+                "Movie C",
+                "m-3",
+                "consumed",
+                null,
+                largeExclJson,
+            ),
+        )
         assertEquals(
             "m-1",
-            entries.getConsumedKindPrev("movie", "Movie C", "m-3", largeExclJson)?.id,
+            listStatus
+                .getKindPrevByStatus("movie", "Movie C", "m-3", "consumed", null, largeExclJson)
+                ?.id,
         )
         assertEquals(
             "m-3",
-            entries.getConsumedKindNext("movie", "Movie A", "m-1", largeExclJson)?.id,
+            listStatus
+                .getKindNextByStatus("movie", "Movie A", "m-1", "consumed", null, largeExclJson)
+                ?.id,
         )
     }
 
     @Test
-    fun `parameterized collection queries honor consumedOnly kindsJson and excludedJson`() =
-        runTest {
-            val collections = database.collectionDao()
-            database.inWriteTx {
-                seedParameterizedDaoFixture(
-                    database.catalogEntryDao(),
-                    collections,
-                    database.diaryDao(),
-                )
-            }
-            val largeExclJson =
-                encodeSqlStringJsonArray((1..LARGE_EXCL_COUNT).map { "fake-$it" } + "m-2")
-            val moviesJson = encodeSqlStringJsonArray(listOf(EntryKind.MOVIE.wireValue))
-
-            assertEquals(
-                listOf("b-1", "m-1", "m-2", "m-3"),
-                collections.getActiveEntriesForCollection("mix-col", consumedOnly = false).map {
-                    it.id
-                },
+    fun `parameterized collection queries honor statusMode kindsJson and excludedJson`() = runTest {
+        val collections = database.collectionDao()
+        val listStatus = database.listStatusDao()
+        database.inWriteTx {
+            seedParameterizedDaoFixture(
+                database.catalogEntryDao(),
+                collections,
+                database.diaryDao(),
             )
-            assertEquals(
-                listOf("m-1", "m-2", "m-3"),
-                collections.getActiveEntriesForCollection("mix-col", consumedOnly = true).map {
-                    it.id
-                },
-            )
-            assertEquals(
-                mapOf("movie" to 3, "book" to 1),
-                collections.getCollectionKindCounts("mix-col", consumedOnly = false).associate {
-                    it.kind to it.count
-                },
-            )
-            assertEquals(
-                mapOf("movie" to 3),
-                collections.getCollectionKindCounts("mix-col", consumedOnly = true).associate {
-                    it.kind to it.count
-                },
-            )
-            assertEquals(
-                setOf("b-1", "m-1"),
-                collections
-                    .getCollectionMembersIn("mix-col", listOf("b-1", "m-1"), false)
-                    .map { it.id }
-                    .toSet(),
-            )
-            assertEquals(
-                listOf("m-1"),
-                collections.getCollectionMembersIn("mix-col", listOf("b-1", "m-1"), true).map {
-                    it.id
-                },
-            )
-            assertCollectionPaginationAndNeighbors(collections, moviesJson, largeExclJson)
         }
+        val largeExclJson =
+            encodeSqlStringJsonArray((1..LARGE_EXCL_COUNT).map { "fake-$it" } + "m-2")
+        val moviesJson = encodeSqlStringJsonArray(listOf(EntryKind.MOVIE.wireValue))
+
+        assertEquals(
+            listOf("b-1", "m-1", "m-2", "m-3"),
+            listStatus.getColEntriesWithAdded("mix-col", "all", null).map { it.entry.id }.sorted(),
+        )
+        assertEquals(
+            listOf("m-1", "m-2", "m-3"),
+            listStatus
+                .getColEntriesWithAdded("mix-col", "consumed", null)
+                .map { it.entry.id }
+                .sorted(),
+        )
+        assertEquals(
+            mapOf("movie" to 3, "book" to 1),
+            listStatus.getColKindCountsByStatus("mix-col", "all", null).associate {
+                it.kind to it.count
+            },
+        )
+        assertEquals(
+            mapOf("movie" to 3),
+            listStatus.getColKindCountsByStatus("mix-col", "consumed", null).associate {
+                it.kind to it.count
+            },
+        )
+        assertEquals(
+            setOf("b-1", "m-1"),
+            listStatus
+                .getColMembersByStatus("mix-col", listOf("b-1", "m-1"), "all", null)
+                .map { it.id }
+                .toSet(),
+        )
+        assertEquals(
+            listOf("m-1"),
+            listStatus
+                .getColMembersByStatus("mix-col", listOf("b-1", "m-1"), "consumed", null)
+                .map { it.id },
+        )
+        assertCollectionPaginationAndNeighbors(
+            collections,
+            listStatus,
+            moviesJson,
+            largeExclJson,
+        )
+    }
 
     @Test
     fun `parameterized diary queries distinguish null consumed and abandoned statuses`() = runTest {
@@ -257,43 +293,54 @@ class FocusedDaoSplitTest {
 
 private suspend fun assertCollectionPaginationAndNeighbors(
     collections: CollectionDao,
+    listStatus: ListStatusDao,
     moviesJson: String,
     largeExclJson: String,
 ) {
     assertEquals(
         listOf("b-1", "m-1", "m-2", "m-3"),
-        collections.getCollectionEntriesPage("mix-col", false, null, null, 10, 0).map { it.id },
+        listStatus.getColPageByStatus("mix-col", "all", null, null, null, 10, 0).map { it.id },
     )
     assertEquals(
         listOf("m-1", "m-3"),
-        collections
-            .getCollectionEntriesPage("mix-col", true, moviesJson, largeExclJson, 10, 0)
+        listStatus
+            .getColPageByStatus("mix-col", "consumed", null, moviesJson, largeExclJson, 10, 0)
             .map { it.id },
     )
     assertEquals(
         2,
-        collections.countCollectionEntriesByKinds("mix-col", true, moviesJson, largeExclJson),
+        listStatus.countColByKindsStatus("mix-col", "consumed", null, moviesJson, largeExclJson),
     )
-    assertEquals(3, collections.countCollectionEntriesBefore("mix-col", "Movie C", "m-3", false))
-    assertEquals(2, collections.countCollectionEntriesBefore("mix-col", "Movie C", "m-3", true))
+    assertEquals(
+        3,
+        listStatus.countColBeforeByStatus("mix-col", "Movie C", "m-3", "all", null, null),
+    )
+    assertEquals(
+        2,
+        listStatus.countColBeforeByStatus("mix-col", "Movie C", "m-3", "consumed", null, null),
+    )
     assertEquals(
         "m-2",
-        collections.getCollectionEntryPrev("mix-col", "Movie C", "m-3", true, null)?.id,
+        listStatus.getColPrevByStatus("mix-col", "Movie C", "m-3", "consumed", null, null)?.id,
     )
     assertEquals(
         "m-1",
-        collections.getCollectionEntryPrev("mix-col", "Movie C", "m-3", true, largeExclJson)?.id,
+        listStatus
+            .getColPrevByStatus("mix-col", "Movie C", "m-3", "consumed", null, largeExclJson)
+            ?.id,
     )
     assertEquals(
         "m-1",
-        collections.getCollectionEntryNext("mix-col", "Book Unconsumed", "b-1", false, null)?.id,
+        listStatus.getColNextByStatus("mix-col", "Book Unconsumed", "b-1", "all", null, null)?.id,
     )
     assertEquals(
         "m-3",
-        collections.getCollectionEntryNext("mix-col", "Movie A", "m-1", true, largeExclJson)?.id,
+        listStatus
+            .getColNextByStatus("mix-col", "Movie A", "m-1", "consumed", null, largeExclJson)
+            ?.id,
     )
-    assertEquals(4, collections.getRandomCollectionEntries("mix-col", 10, false).size)
-    assertEquals(3, collections.getRandomCollectionEntries("mix-col", 10, true).size)
+    assertEquals(4, listStatus.getRandomColByStatus("mix-col", "all", null, 10).size)
+    assertEquals(3, listStatus.getRandomColByStatus("mix-col", "consumed", null, 10).size)
     assertEquals(
         listOf("b-1", "m-1", "m-2", "m-3"),
         collections.getCollectionThumbPreviews("mix-col", 10, false).map { it.id },

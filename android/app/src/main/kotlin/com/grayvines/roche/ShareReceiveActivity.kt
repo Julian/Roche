@@ -347,7 +347,7 @@ internal suspend fun enqueueSyncIfConfigured(
     val currentSettings =
         runSuspendCatching { graph.settings.settings.first() }.getOrNull() ?: return
     if (currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()) {
-        PeerSyncScheduler.scheduleImmediateSync(appContext, currentSettings.serverUrl)
+        PeerSyncScheduler.scheduleImmediateSync(appContext)
     }
 }
 

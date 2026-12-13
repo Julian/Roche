@@ -339,8 +339,7 @@ private fun InboxEntryListItemBlock(
 }
 
 private const val YT_AUTO_BACKFILL_LOOKAHEAD = 3
-private val YOUTUBE_BACKFILL_FILTERS =
-    setOf(InboxFilter.UNREAD, InboxFilter.ALL, InboxFilter.VIDEOS)
+private val YOUTUBE_BACKFILL_FILTERS = setOf(InboxFilter.UNREAD, InboxFilter.ALL)
 
 internal fun canBackfillYoutubeScope(
     selectedFeed: FeedItem?,
@@ -942,25 +941,6 @@ private fun InboxEmptyState(
     }
 }
 
-internal fun resolveInboxStripFilters(
-    state: MainUiState,
-    selectedFeedId: String? = state.selectedFeedId,
-): List<InboxFilter> {
-    val feedId = selectedFeedId ?: return InboxFilter.inboxStripFilters
-    val distinctShapes =
-        state.allEntries
-            .asSequence()
-            .filter { it.feedId == feedId }
-            .map { it.contentType to it.isPlayableAudio }
-            .distinct()
-            .take(2)
-            .count()
-    if (distinctShapes > 1) return InboxFilter.inboxStripFilters
-    val base =
-        listOf(InboxFilter.UNREAD, InboxFilter.FINISHED, InboxFilter.ARCHIVED, InboxFilter.ALL)
-    return if (state.activeFilter in base) base else base + state.activeFilter
-}
-
 internal fun resolveInboxFormatFilters(
     state: MainUiState,
     selectedFeedId: String? = state.selectedFeedId,
@@ -974,12 +954,7 @@ internal fun resolveInboxFormatFilters(
             .distinct()
             .take(2)
             .count()
-    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(state.activeFilter)
-    return if (
-        distinctShapes > 1 ||
-            state.activeFormatFilter != InboxFormatFilter.ALL ||
-            legacyFormat != null
-    ) {
+    return if (distinctShapes > 1 || state.activeFormatFilter != InboxFormatFilter.ALL) {
         InboxFormatFilter.chipFilters
     } else {
         emptyList()
@@ -993,16 +968,8 @@ private fun InboxFilterStrip(
     onAction: (MainAction) -> Unit,
 ) {
     val formatFilters =
-        remember(selectedFeedId, state.activeFilter, state.activeFormatFilter, state.allEntries) {
+        remember(selectedFeedId, state.activeFormatFilter, state.allEntries) {
             resolveInboxFormatFilters(state, selectedFeedId)
-        }
-    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(state.activeFilter)
-    val effectiveStatus = if (legacyFormat != null) InboxFilter.UNREAD else state.activeFilter
-    val effectiveFormat =
-        if (state.activeFormatFilter != InboxFormatFilter.ALL) {
-            state.activeFormatFilter
-        } else {
-            legacyFormat ?: InboxFormatFilter.ALL
         }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1016,7 +983,7 @@ private fun InboxFilterStrip(
             InboxFilter.statusStripFilters.forEach { filter ->
                 RocheStripTab(
                     label = filter.label,
-                    selected = effectiveStatus == filter,
+                    selected = state.activeFilter == filter,
                     onClick = { onAction(MainAction.SelectFilter(filter)) },
                     modifier = Modifier.testTag("inbox_status_${filter.name.lowercase()}"),
                 )
@@ -1025,11 +992,8 @@ private fun InboxFilterStrip(
         if (formatFilters.isNotEmpty()) {
             InboxFormatFilterRow(
                 formatFilters = formatFilters,
-                selectedFormat = effectiveFormat,
+                selectedFormat = state.activeFormatFilter,
                 onSelectFormat = { next ->
-                    if (legacyFormat != null) {
-                        onAction(MainAction.SelectFilter(InboxFilter.UNREAD))
-                    }
                     onAction(MainAction.SelectInboxFormatFilter(next))
                 },
             )

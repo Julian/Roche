@@ -7,6 +7,7 @@ import com.grayvines.roche.data.catalog.DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
 import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.data.catalog.RECENT_DIARY_PREVIEW_LIMIT
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
@@ -264,16 +265,16 @@ class DiaryScaleAndPaginationTest {
             )
 
             // Works even before repository.snapshot has emitted (tier fallback)
-            val byTitle = env.repository.searchWorkspace("Weird Fishes")
+            val byTitle = env.repository.inbox.searchWorkspace("Weird Fishes")
             assertEquals(50, byTitle.matchedDiaryLogs.size)
             assertTrue(byTitle.matchedDiaryLogs.all { it.entryId == REPEAT_SONG_ID })
 
             // URL-only tokens must not flood diary matches
-            val byUrlOnly = env.repository.searchWorkspace("unique-domain-should-not-match")
+            val byUrlOnly = env.repository.inbox.searchWorkspace("unique-domain-should-not-match")
             assertTrue(byUrlOnly.matchedDiaryLogs.isEmpty())
 
             // Literal wildcard chars in notes must match only the target log
-            val byEscapedNote = env.repository.searchWorkspace("50% off_line \\note")
+            val byEscapedNote = env.repository.inbox.searchWorkspace("50% off_line \\note")
             assertEquals(listOf("special-log"), byEscapedNote.matchedDiaryLogs.map { it.id })
 
             val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
@@ -337,7 +338,7 @@ class DiaryScaleAndPaginationTest {
                 catalogStore = env.repository.catalog,
             )
 
-            assertEquals(500, dao.countDiaryLogs())
+            assertEquals(500, dao.getDiaryYearCounts().sumOf { it.count })
             val tzRow = dao.getDiaryLogsForEntry("sync-song-1", limit = 5, offset = 0).single()
             assertEquals("2026-01-01T04:30:00Z", tzRow.ts)
             val years = dao.getDiaryYearCounts().associate { it.year to it.count }

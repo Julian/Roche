@@ -6,6 +6,7 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
+import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity

@@ -63,7 +63,7 @@ class BoardFeedSyncTest {
         try {
             val (deepId, doneId) = seedFeedWithTwoPosts(env.database.dao(), repo)
             val board =
-                repo
+                repo.boards
                     .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                     .getOrThrow()
             val snap = repo.snapshot.first()
@@ -111,11 +111,11 @@ class BoardFeedSyncTest {
                 val dao = env.database.dao()
                 val (deepId, doneId) = seedFeedWithTwoPosts(dao, repo)
                 val board =
-                    repo
+                    repo.boards
                         .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                         .getOrThrow()
 
-                repo.setArchiveState(deepId, archived = true)
+                repo.setArchiveStateWithSnapshot(deepId, archived = true)
                 val dismissed1 =
                     repo.snapshot.first().boardItems[board.id].orEmpty().first {
                         it.externalId == "7001"
@@ -129,13 +129,13 @@ class BoardFeedSyncTest {
                     repo.snapshot.first().entries.first { it.id == deepId }.status,
                 )
 
-                assertTrue(repo.dismissBoardItem(board.id, "7001"))
+                assertTrue(repo.boards.dismissBoardItem(board.id, "7001"))
                 assertEquals(
                     ItemStatus.ARCHIVED,
                     repo.snapshot.first().entries.first { it.id == deepId }.status,
                 )
 
-                repo.setArchiveState(deepId, archived = false)
+                repo.setArchiveStateWithSnapshot(deepId, archived = false)
                 assertNull(dao.getBoardItemState(board.id, "7001")?.dismissedAt)
                 assertFalse(
                     repo.snapshot
@@ -146,7 +146,7 @@ class BoardFeedSyncTest {
                         .isDismissed
                 )
 
-                assertTrue(repo.dismissBoardItem(board.id, "7002"))
+                assertTrue(repo.boards.dismissBoardItem(board.id, "7002"))
                 assertTrue(repo.snapshot.first().entries.first { it.id == doneId }.isFinished)
             } finally {
                 env.close()
@@ -161,13 +161,15 @@ class BoardFeedSyncTest {
                 mockRepository(env.database, env.settings, transport = fakeBoardAndFeedTransport)
             try {
                 val board =
-                    repo
+                    repo.boards
                         .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                         .getOrThrow()
 
                 val promoted =
-                    repo.promoteBoardItem(board.id, "7002", BoardPromoteAction.FINISH).getOrThrow()
-                assertTrue(repo.dismissBoardItem(board.id, "7001"))
+                    repo.boards
+                        .promoteBoardItem(board.id, "7002", BoardPromoteAction.FINISH)
+                        .getOrThrow()
+                assertTrue(repo.boards.dismissBoardItem(board.id, "7001"))
 
                 repo
                     .discoverAndSubscribeFeed(TEST_FEED_URL, titleOverride = "Example Blog")

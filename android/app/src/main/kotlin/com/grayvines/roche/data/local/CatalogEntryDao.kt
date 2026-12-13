@@ -18,8 +18,6 @@ interface CatalogEntryDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM entries)") suspend fun hasAnyEntries(): Boolean
 
-    @Query("SELECT id FROM entries") suspend fun getAllEntryIds(): List<String>
-
     @Query("SELECT id FROM entries WHERE id IN (:ids)")
     suspend fun getExistingEntryIdsIn(ids: List<String>): List<String>
 
@@ -76,72 +74,6 @@ interface CatalogEntryDao {
             "AND $CONSUMED_LOG_EXISTS_EXPR"
     )
     suspend fun countConsumedEntriesForKind(kind: String): Int
-
-    @Query(
-        "SELECT e.* FROM entries e " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT :limit OFFSET :offset"
-    )
-    suspend fun getConsumedKindEntriesPage(
-        kind: String,
-        excludedJson: String?,
-        limit: Int,
-        offset: Int,
-    ): List<EntryEntity>
-
-    @Query(
-        "SELECT COUNT(*) FROM entries e " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $TITLE_ID_BEFORE_PREDICATE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR"
-    )
-    suspend fun countConsumedKindBefore(
-        kind: String,
-        title: String,
-        id: String,
-        excludedJson: String? = null,
-    ): Int
-
-    @Query(
-        "SELECT e.* FROM entries e " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $TITLE_ID_BEFORE_PREDICATE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR " +
-            "ORDER BY LOWER(e.title) DESC, e.id DESC LIMIT 1"
-    )
-    suspend fun getConsumedKindPrev(
-        kind: String,
-        title: String,
-        id: String,
-        excludedJson: String? = null,
-    ): EntryEntity?
-
-    @Query(
-        "SELECT e.* FROM entries e " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND $EXCLUDED_ENTRY_IDS_PREDICATE " +
-            "AND $TITLE_ID_AFTER_PREDICATE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR " +
-            "ORDER BY LOWER(e.title) ASC, e.id ASC LIMIT 1"
-    )
-    suspend fun getConsumedKindNext(
-        kind: String,
-        title: String,
-        id: String,
-        excludedJson: String? = null,
-    ): EntryEntity?
-
-    @Query(
-        "SELECT e.* FROM entries e " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR " +
-            "ORDER BY RANDOM() LIMIT :limit"
-    )
-    suspend fun getRandomConsumedKindEntries(kind: String, limit: Int): List<EntryEntity>
 
     @Query(
         "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl FROM entries e " +
@@ -274,14 +206,8 @@ interface CatalogEntryDao {
     @Query("SELECT * FROM entries WHERE id IN (:ids)")
     suspend fun getEntriesByIds(ids: List<String>): List<EntryEntity>
 
-    @Query("SELECT * FROM entries WHERE mergedIntoId > ''")
-    suspend fun getMergedEntries(): List<EntryEntity>
-
     @Query("SELECT * FROM entries WHERE id = :id LIMIT 1")
     suspend fun getEntryById(id: String): EntryEntity?
-
-    @Query("SELECT * FROM entries WHERE isLocalDirty = 1")
-    suspend fun getDirtyEntries(): List<EntryEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntryIgnore(entry: EntryEntity): Long
@@ -334,9 +260,6 @@ interface CatalogEntryDao {
     suspend fun markEntriesDirty(ids: List<String>)
 
     // --- Entry Identifiers ---
-
-    @Query("SELECT * FROM entry_identifiers")
-    suspend fun getAllEntryIdentifiers(): List<EntryIdentifierEntity>
 
     @Query("SELECT * FROM entry_identifiers WHERE entryId IN (:entryIds)")
     suspend fun getEntryIdentsByEntryIds(entryIds: List<String>): List<EntryIdentifierEntity>

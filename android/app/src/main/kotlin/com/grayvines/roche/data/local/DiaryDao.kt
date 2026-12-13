@@ -12,9 +12,6 @@ import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 interface DiaryDao {
     // --- Consumption Log Queries & Aggregations ---
 
-    @Query("SELECT * FROM consumption_log ORDER BY ts DESC")
-    suspend fun getAllConsumptionLogs(): List<ConsumptionLogEntity>
-
     @Query("SELECT * FROM consumption_log WHERE isLocalDirty = 1 ORDER BY hlc ASC LIMIT :limit")
     suspend fun getDirtyLogsPage(limit: Int): List<ConsumptionLogEntity>
 
@@ -26,20 +23,6 @@ interface DiaryDao {
         entryIds: List<String>,
         limit: Int,
     ): List<ConsumptionLogEntity>
-
-    @Query("SELECT DISTINCT entryId, status FROM consumption_log")
-    suspend fun getDistinctEntryLogStatuses(): List<EntryStatusRow>
-
-    @Query(
-        "SELECT cl.entryId AS entryId, cl.status AS status, cl.notes AS notes " +
-            "FROM (SELECT DISTINCT entryId FROM consumption_log) d " +
-            "INNER JOIN consumption_log cl ON cl.rowid = (" +
-            "SELECT cl2.rowid FROM consumption_log cl2 " +
-            "WHERE cl2.entryId = d.entryId " +
-            "ORDER BY cl2.ts DESC, cl2.id DESC LIMIT 1" +
-            ")"
-    )
-    suspend fun getLatestLogsPerEntry(): List<LatestEntryLogRow>
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM consumption_log " +
@@ -84,13 +67,6 @@ interface DiaryDao {
         kind: String,
         ids: List<String>,
     ): List<ComparedMemberStubRow>
-
-    @Query(
-        "SELECT COUNT(*) FROM consumption_log cl " +
-            "INNER JOIN entries e ON e.id = cl.entryId " +
-            "WHERE $DIARY_VISIBLE_ENTRY_WHERE"
-    )
-    suspend fun countDiaryLogs(): Int
 
     @Query(
         "SELECT COUNT(*) FROM entries e " +
@@ -465,9 +441,6 @@ interface DiaryDao {
     @Query("SELECT * FROM consumption_log WHERE entryId IN (:entryIds) AND status = 'consumed'")
     suspend fun getConsumedLogsForEntries(entryIds: List<String>): List<ConsumptionLogEntity>
 
-    @Query("SELECT * FROM consumption_log WHERE isLocalDirty = 1")
-    suspend fun getDirtyConsumptionLogs(): List<ConsumptionLogEntity>
-
     @Query("SELECT * FROM consumption_log WHERE id = :id LIMIT 1")
     suspend fun getConsumptionLogById(id: String): ConsumptionLogEntity?
 
@@ -486,9 +459,6 @@ interface DiaryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConsumptionLog(log: ConsumptionLogEntity)
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertConsumptionLogsIgnore(logs: List<ConsumptionLogEntity>)
-
     @Query("UPDATE consumption_log SET isLocalDirty = 0 WHERE id = :id AND hlc = :expectedHlc")
     suspend fun clearLogDirtyIfSameHlc(id: String, expectedHlc: String)
 
@@ -499,9 +469,6 @@ interface DiaryDao {
     suspend fun repointConsumptionLogsToEntry(dupId: String, canonicalId: String)
 
     // --- Comparisons ---
-
-    @Query("SELECT * FROM comparisons ORDER BY ts ASC, id ASC")
-    suspend fun getAllComparisons(): List<ComparisonEntity>
 
     @Query(
         "SELECT * FROM comparisons " +
@@ -537,9 +504,6 @@ interface DiaryDao {
     suspend fun pruneOldestEpCacheEntries(excess: Int)
 
     @Query("SELECT COUNT(*) FROM comparisons") suspend fun countComparisons(): Int
-
-    @Query("SELECT * FROM comparisons WHERE isLocalDirty = 1")
-    suspend fun getDirtyComparisons(): List<ComparisonEntity>
 
     @Query("SELECT * FROM comparisons WHERE isLocalDirty = 1 ORDER BY hlc ASC LIMIT :limit")
     suspend fun getDirtyComparisonsPage(limit: Int): List<ComparisonEntity>

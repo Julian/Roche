@@ -24,15 +24,12 @@ data class Settings(
     val readerFontScale: Float = DEFAULT_READER_FONT_SCALE,
     val bottomNavTabs: List<AppTab> = AppTab.defaultSideTabs,
     val lastPeerSyncCursor: String = "",
-    val queueItemIds: List<String> = emptyList(),
     val defaultPlaybackSpeed: Float = DEFAULT_PLAYBACK_SPEED,
     val skipSilenceEnabled: Boolean = false,
     val smartRewindEnabled: Boolean = true,
     val showCollectionDrawsOnHome: Boolean = true,
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
     val hasUndecryptableToken: Boolean = false,
-    val migratedNonAudioQueueToWantRead: Boolean = false,
-    val migratedAudioQueueToUpNext: Boolean = false,
 ) {
     override fun toString(): String {
         val redactedToken = if (bearerToken.isBlank()) "" else "<redacted>"
@@ -40,7 +37,7 @@ data class Settings(
             "deviceName=$deviceName, swipeToArchive=$swipeToArchive, themeMode=$themeMode, " +
             "headlineFont=$headlineFont, ultraDenseRows=$ultraDenseRows, " +
             "readerFontScale=$readerFontScale, bottomNavTabs=$bottomNavTabs, " +
-            "lastPeerSyncCursor=$lastPeerSyncCursor, queueItemIds=${queueItemIds.size}, " +
+            "lastPeerSyncCursor=$lastPeerSyncCursor, " +
             "defaultPlaybackSpeed=$defaultPlaybackSpeed, skipSilenceEnabled=$skipSilenceEnabled, " +
             "smartRewindEnabled=$smartRewindEnabled, " +
             "showCollectionDrawsOnHome=$showCollectionDrawsOnHome, " +
@@ -90,7 +87,6 @@ fun Settings.clamped(): Settings =
         readerFontScale = clampReaderFontScale(readerFontScale),
         bottomNavTabs = AppTab.normalizeSideTabs(bottomNavTabs),
         lastPeerSyncCursor = lastPeerSyncCursor.trim(),
-        queueItemIds = queueItemIds.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
         defaultPlaybackSpeed = clampPlaybackSpeed(defaultPlaybackSpeed),
         rankClusterSize =
             rankClusterSize.coerceIn(

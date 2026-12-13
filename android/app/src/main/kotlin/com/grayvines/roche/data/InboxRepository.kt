@@ -93,9 +93,6 @@ internal constructor(
         return rows.map { row -> toInboxEntry(row, tagNamesByItemId[row.id].orEmpty()) }
     }
 
-    internal suspend fun searchDeepEntries(rawQuery: String): List<InboxEntry> =
-        searchWorkspace(rawQuery).entries
-
     internal suspend fun searchWorkspace(
         rawQuery: String,
         catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
@@ -155,9 +152,6 @@ internal constructor(
                 )
             }
         }
-
-    suspend fun setArchiveState(itemId: String, archived: Boolean): ItemStatus? =
-        setArchiveStateWithSnapshot(itemId = itemId, archived = archived)?.previousStatus
 
     internal suspend fun setArchiveStateWithSnapshot(
         itemId: String,
@@ -237,26 +231,6 @@ internal constructor(
         }
     }
 
-    suspend fun toggleReadState(itemId: String): Boolean {
-        val nodeId = localPeerIdProvider()
-        val (nextIsRead, updated) =
-            database.inWriteTx {
-                val current = dao.getItemStateById(itemId)
-                if (current == null) {
-                    false to false
-                } else {
-                    val targetRead = current.readAt.isNullOrBlank()
-                    val nextReadAt = if (targetRead) nowUtcIso() else null
-                    dao.setItemReadAt(itemId, nextReadAt, nodeId)
-                    targetRead to true
-                }
-            }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return nextIsRead
-    }
-
     suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean {
         val nodeId = localPeerIdProvider()
         val (updated, changed) =
@@ -293,9 +267,6 @@ internal constructor(
 
     internal suspend fun cachedItemBytesByEntryId(): Map<String, Long> =
         offlineCacheManager.cachedBytesByEntryId()
-
-    internal suspend fun totalOfflineCacheBytes(): Long =
-        offlineCacheManager.totalOfflineCacheBytes()
 
     internal suspend fun hydrateItemContentIfNeeded(
         itemId: String,
@@ -340,18 +311,6 @@ internal constructor(
             contentText = updated.contentText,
         ) to didUndoAutoFinish
     }
-
-    internal suspend fun archiveEntriesBatch(
-        entryIds: List<String>,
-        feedId: String? = null,
-        allUnread: Boolean = false,
-    ): Int =
-        archiveBatchWithSnapshots(
-                entryIds = entryIds,
-                feedId = feedId,
-                allUnread = allUnread,
-            )
-            .size
 
     internal suspend fun archiveBatchWithSnapshots(
         entryIds: List<String>,

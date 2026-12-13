@@ -2,7 +2,6 @@ package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.isPublicInetAddress
 import com.grayvines.roche.core.isSyncablePublicUrl
-import com.grayvines.roche.data.sync.PeerSyncScheduler
 import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -16,7 +15,7 @@ import org.junit.jupiter.api.Test
 
 class PublicUrlValidatorTest {
     @Test
-    fun `VPN gate covers https ts_net and scheduler requires VPN for Tailnet hosts`() = runTest {
+    fun `VPN gate covers https ts_net and rejects plaintext tailnet hosts`() = runTest {
         val vpnOffClient =
             RocheServerApi(
                 vpnCheck = VpnTransportCheck { false },
@@ -44,11 +43,6 @@ class PublicUrlValidatorTest {
         assertThrows(IOException::class.java) {
             runBlocking { vpnOnClient.exportOpml("http://100.64.0.9:8080", "tok") }
         }
-
-        assertTrue(PeerSyncScheduler.requiresVpnForServerUrl("https://roche.tail9876.ts.net"))
-        assertTrue(PeerSyncScheduler.requiresVpnForServerUrl("https://100.64.0.9:8443"))
-        assertFalse(PeerSyncScheduler.requiresVpnForServerUrl("http://localhost:8080"))
-        assertFalse(PeerSyncScheduler.requiresVpnForServerUrl(""))
     }
 
     @Test

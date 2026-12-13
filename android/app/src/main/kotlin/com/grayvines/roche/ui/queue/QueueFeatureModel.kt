@@ -77,19 +77,6 @@ internal class QueueFeatureModel(
         }
     }
 
-    suspend fun moveUp(entryId: String) {
-        val currentIds = audioQueue.getQueueEntryIds()
-        val idx = currentIds.indexOf(entryId)
-        if (idx > 0) {
-            val reordered = currentIds.toMutableList()
-            val prev = reordered[idx - 1]
-            reordered[idx - 1] = entryId
-            reordered[idx] = prev
-            audioQueue.reorder(reordered)
-            playbackOrchestrator.syncActivePlayerQueueState(playerController)
-        }
-    }
-
     suspend fun moveToTop(entryId: String) {
         val beforeIds = audioQueue.getQueueEntryIds()
         val afterIds = audioQueue.enqueue(entryId = entryId, placement = AudioQueuePlacement.TOP)

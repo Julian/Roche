@@ -620,8 +620,6 @@ sealed interface MainAction {
 
     data class RemoveFromQueue(val entryId: String) : QueueFeedAudioMutation
 
-    data class MoveQueueItemUp(val entryId: String) : QueueFeedAudioMutation
-
     data class MoveQueueItemToTop(val entryId: String) : QueueFeedAudioMutation
 
     data class MoveQueueItemToEnd(val entryId: String) : QueueFeedAudioMutation
@@ -642,8 +640,6 @@ sealed interface MainAction {
     data class ImportOpml(val opmlXml: String) : FeedManagementAction
 
     data class ToggleStar(val entryId: String) : EntryMutation
-
-    data class ToggleReadState(val entryId: String) : EntryMutation
 
     data class ToggleOfflineCache(val entryId: String) : EntryMutation
 
@@ -1168,7 +1164,7 @@ internal data class MissingRestoredSelection(
 
 @Serializable
 internal data class SavedNavigationUiState(
-    val backStack: List<RocheNavKey> = emptyList(),
+    val backStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
     val activeFilter: InboxFilter = InboxFilter.UNREAD,
     val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val searchQuery: String = "",
@@ -1176,32 +1172,10 @@ internal data class SavedNavigationUiState(
     val selectedWantCollectionId: String? = null,
     val selectedBoardId: String? = null,
     val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
-    // Legacy fields preserved for backward-compatible deserialization of pre-Nav3 saved state.
-    val activeTab: AppTab = AppTab.HOME,
-    val isSearchOpen: Boolean = false,
-    val selectedTag: String? = null,
-    val selectedFeedId: String? = null,
-    val scopeOriginTab: AppTab? = null,
-    val selectedReaderEntryId: String? = null,
-    val selectedBoardReaderBoardId: String? = null,
-    val selectedBoardReaderExternalId: String? = null,
 )
 
 internal fun SavedNavigationUiState.resolveInitialBackStack(): List<RocheNavKey> =
-    if (backStack.isNotEmpty()) {
-        normalizeRocheBackStack(backStack.filterNot { it is RocheNavKey.FullscreenPlayer })
-    } else {
-        buildBackStackFromLegacyFields(
-            activeTab = activeTab,
-            selectedFeedId = selectedFeedId,
-            selectedTag = selectedTag,
-            scopeOriginTab = scopeOriginTab,
-            isSearchOpen = isSearchOpen,
-            selectedReaderEntryId = selectedReaderEntryId,
-            selectedBoardReaderBoardId = selectedBoardReaderBoardId,
-            selectedBoardReaderExternalId = selectedBoardReaderExternalId,
-        )
-    }
+    normalizeRocheBackStack(backStack.filterNot { it is RocheNavKey.FullscreenPlayer })
 
 internal fun toSavedNavigationUiState(
     navBackStack: List<RocheNavKey>,
@@ -1223,23 +1197,14 @@ internal fun toSavedNavigationUiState(
 
 internal fun SavedNavigationUiState.toInitialTransientUiState(
     localNetworkTier: NetworkTier
-): TransientUiState {
-    val legacyFormat = InboxFormatFilter.fromLegacyInboxFilter(activeFilter)
-    val normalizedFilter = if (legacyFormat != null) InboxFilter.UNREAD else activeFilter
-    val normalizedFormat =
-        if (activeFormatFilter != InboxFormatFilter.ALL) {
-            activeFormatFilter
-        } else {
-            legacyFormat ?: InboxFormatFilter.ALL
-        }
-    return TransientUiState(
-        activeFilter = normalizedFilter,
-        activeFormatFilter = normalizedFormat,
+): TransientUiState =
+    TransientUiState(
+        activeFilter = activeFilter,
+        activeFormatFilter = activeFormatFilter,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         selectedWantCollectionId = selectedWantCollectionId,
         localNetworkTier = localNetworkTier,
     )
-}
 
 internal fun SavedNavigationUiState.toInitialSearchState(
     stack: List<RocheNavKey> = resolveInitialBackStack()

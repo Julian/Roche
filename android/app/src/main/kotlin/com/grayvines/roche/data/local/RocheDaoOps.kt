@@ -3,8 +3,13 @@
 package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.core.ENTRY_KIND_ARTICLE
+import com.grayvines.roche.core.ENTRY_KIND_CHANNEL
 import com.grayvines.roche.core.ENTRY_KIND_COLLECTION
+import com.grayvines.roche.core.ENTRY_KIND_PAPER
+import com.grayvines.roche.core.ENTRY_KIND_PODCAST
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
+import com.grayvines.roche.core.ENTRY_KIND_PUBLICATION
 import com.grayvines.roche.core.ENTRY_KIND_VIDEO
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.SCHEME_ARXIV
@@ -2238,6 +2243,33 @@ private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
 private const val FEED_TYPE_RSS = "rss"
 private const val FEED_TYPE_PODCAST = "podcast"
+
+internal fun entryKindForFeedTypeWire(feedType: String): String =
+    when {
+        feedType.equals("arxiv", ignoreCase = true) -> ENTRY_KIND_COLLECTION
+        feedType.equals("youtube", ignoreCase = true) -> ENTRY_KIND_CHANNEL
+        feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) -> ENTRY_KIND_PODCAST
+        else -> ENTRY_KIND_PUBLICATION
+    }
+
+internal fun entryKindForItemWire(
+    contentType: String,
+    audioUrl: String?,
+    isPodcastFeed: Boolean = false,
+    videoUrl: String? = null,
+): String =
+    when {
+        contentType.equals(FEED_TYPE_PODCAST, ignoreCase = true) ||
+            isPodcastFeed &&
+                (!audioUrl.isNullOrBlank() ||
+                    !videoUrl.isNullOrBlank() ||
+                    contentType.equals(CONTENT_TYPE_AUDIO, ignoreCase = true)) ->
+            ENTRY_KIND_PODCAST_EPISODE
+        contentType.equals("pdf", ignoreCase = true) ||
+            contentType.equals("paper", ignoreCase = true) -> ENTRY_KIND_PAPER
+        contentType.equals(CONTENT_TYPE_VIDEO, ignoreCase = true) -> ENTRY_KIND_VIDEO
+        else -> ENTRY_KIND_ARTICLE
+    }
 
 internal suspend fun attachTagsLocally(
     dao: RocheDao,

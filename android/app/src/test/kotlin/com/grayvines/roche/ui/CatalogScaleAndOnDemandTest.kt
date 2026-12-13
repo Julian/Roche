@@ -14,6 +14,7 @@ import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.computeQuantilesWithUncompared
 import com.grayvines.roche.data.catalog.splitComparedBands
+import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -479,7 +480,7 @@ class CatalogScaleAndOnDemandTest {
                     .editingCatalogEntry!!
             assertTrue(editing.identifiers.any { it.scheme == "isbn" })
 
-            val searchRes = env.repository.searchWorkspace("Radiohead")
+            val searchRes = env.repository.inbox.searchWorkspace("Radiohead")
             assertTrue(searchRes.matchedCatalogEntries.any { it.entry.id == albumId })
             assertTrue(searchRes.catalogTotalCount >= 2)
             assertEquals(txBeforeOnDemand, env.repository.unifiedSnapshotLoader.unifiedTxCount)

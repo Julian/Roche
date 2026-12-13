@@ -44,6 +44,8 @@ import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.RocheNavKey
+import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -64,6 +66,7 @@ class MainScreenTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.INBOX,
+                            navBackStack = tabBaseBackStack(AppTab.INBOX),
                             visibleEntries = listOf(sample),
                             allEntries = listOf(sample),
                             tags = listOf(tag),
@@ -130,6 +133,7 @@ class MainScreenTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.FEEDS,
+                            navBackStack = tabBaseBackStack(AppTab.FEEDS),
                             feeds = listOf(feed, archivedFeed),
                             tags = listOf(tag),
                         ),
@@ -165,11 +169,24 @@ class MainScreenTest {
     @Test
     fun settingsTabNavigatesBetweenHubAndVisualDockAndServerSubpages() {
         val dispatched = mutableListOf<MainAction>()
+        var backStack by mutableStateOf(tabBaseBackStack(AppTab.SETTINGS))
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state = MainUiState(activeTab = AppTab.SETTINGS),
-                    onAction = { dispatched.add(it) },
+                    state = MainUiState(activeTab = AppTab.SETTINGS, navBackStack = backStack),
+                    onAction = { action ->
+                        dispatched.add(action)
+                        when (action) {
+                            is MainAction.OpenSettingsSubpage ->
+                                backStack =
+                                    tabBaseBackStack(AppTab.SETTINGS) +
+                                        RocheNavKey.SettingsPage(action.page)
+                            MainAction.CloseSettingsSubpage,
+                            MainAction.ResetSettingsToHub ->
+                                backStack = tabBaseBackStack(AppTab.SETTINGS)
+                            else -> Unit
+                        }
+                    },
                     onShareEntry = {},
                     onOpenExternalUrl = {},
                 )
@@ -235,6 +252,12 @@ class MainScreenTest {
                             searchResults = listOf(entry),
                             allEntries = listOf(entry),
                             selectedReaderEntryId = entry.id,
+                            navBackStack =
+                                listOf(
+                                    RocheNavKey.Tab(AppTab.HOME),
+                                    RocheNavKey.Search,
+                                    RocheNavKey.Reader(entry.id),
+                                ),
                         ),
                     onAction = { dispatched.add(it) },
                     onShareEntry = {},
@@ -268,6 +291,7 @@ class MainScreenTest {
                             isSearchOpen = true,
                             searchQuery = "Wait-free",
                             searchResults = listOf(entry),
+                            navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Search),
                         ),
                     onAction = { dispatched.add(it) },
                     onShareEntry = {},
@@ -303,8 +327,22 @@ class MainScreenTest {
                     state = uiState,
                     onAction = { action ->
                         when (action) {
-                            MainAction.OpenSearch -> uiState = uiState.copy(isSearchOpen = true)
-                            MainAction.CloseSearch -> uiState = uiState.copy(isSearchOpen = false)
+                            MainAction.OpenSearch ->
+                                uiState =
+                                    uiState.copy(
+                                        isSearchOpen = true,
+                                        navBackStack =
+                                            listOf(
+                                                RocheNavKey.Tab(AppTab.HOME),
+                                                RocheNavKey.Search,
+                                            ),
+                                    )
+                            MainAction.CloseSearch ->
+                                uiState =
+                                    uiState.copy(
+                                        isSearchOpen = false,
+                                        navBackStack = listOf(RocheNavKey.Tab(AppTab.HOME)),
+                                    )
                             else -> Unit
                         }
                     },
@@ -549,6 +587,7 @@ class MainScreenTest {
             mutableStateOf(
                 MainUiState(
                     activeTab = AppTab.INBOX,
+                    navBackStack = tabBaseBackStack(AppTab.INBOX),
                     visibleEntries = entries,
                     allEntries = entries,
                 )
@@ -561,9 +600,19 @@ class MainScreenTest {
                     onAction = { action ->
                         when (action) {
                             is MainAction.OpenReader ->
-                                uiState = uiState.copy(selectedReaderEntryId = action.entryId)
+                                uiState =
+                                    uiState.copy(
+                                        selectedReaderEntryId = action.entryId,
+                                        navBackStack =
+                                            tabBaseBackStack(AppTab.INBOX) +
+                                                RocheNavKey.Reader(action.entryId),
+                                    )
                             MainAction.CloseReader ->
-                                uiState = uiState.copy(selectedReaderEntryId = null)
+                                uiState =
+                                    uiState.copy(
+                                        selectedReaderEntryId = null,
+                                        navBackStack = tabBaseBackStack(AppTab.INBOX),
+                                    )
                             else -> Unit
                         }
                     },
@@ -604,6 +653,7 @@ class MainScreenTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.FEEDS,
+                            navBackStack = tabBaseBackStack(AppTab.FEEDS),
                             feeds = listOf(archivedFeed),
                         ),
                     onAction = {},
@@ -625,7 +675,12 @@ class MainScreenTest {
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    state = MainUiState(activeTab = AppTab.INBOX, isInitialLoading = true),
+                    state =
+                        MainUiState(
+                            activeTab = AppTab.INBOX,
+                            navBackStack = tabBaseBackStack(AppTab.INBOX),
+                            isInitialLoading = true,
+                        ),
                     onAction = {},
                     onShareEntry = {},
                     onOpenExternalUrl = {},
@@ -668,6 +723,9 @@ class MainScreenTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.QUEUE,
+                            navBackStack =
+                                tabBaseBackStack(AppTab.QUEUE) +
+                                    RocheNavKey.FullscreenPlayer(audioEntry.id),
                             allEntries = listOf(audioEntry, articleEntry),
                             visibleEntries = listOf(audioEntry, articleEntry),
                             audioQueueEntryIds = listOf(audioEntry.id, articleEntry.id),
@@ -776,6 +834,7 @@ class MainScreenTest {
                     state =
                         MainUiState(
                             activeTab = AppTab.QUEUE,
+                            navBackStack = tabBaseBackStack(AppTab.QUEUE),
                             allEntries = listOf(inProgressArticle),
                             visibleEntries = listOf(inProgressArticle),
                             selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID,

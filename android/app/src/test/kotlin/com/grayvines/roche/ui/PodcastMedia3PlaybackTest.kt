@@ -315,7 +315,7 @@ class PodcastMedia3PlaybackTest {
             controller.advanceSingleTick(tickCount = 15)
             drainJobs()
 
-            val logsAfter98 = database.dao().getAllConsumptionLogs().filter { it.entryId == "ep-1" }
+            val logsAfter98 = database.dao().getConsumptionLogsForEntry("ep-1")
             assertEquals(1, logsAfter98.size)
             val entryAfterFirst = database.dao().getEntryById("ep-1")
             assertNotNull(entryAfterFirst)
@@ -326,7 +326,7 @@ class PodcastMedia3PlaybackTest {
             backend.simulatedPositionMs = 595_000L
             controller.advanceSingleTick(tickCount = 30)
             drainJobs()
-            assertEquals(1, database.dao().getAllConsumptionLogs().count { it.entryId == "ep-1" })
+            assertEquals(1, database.dao().getConsumptionLogsForEntry("ep-1").size)
             assertEquals(
                 sentinelUpdatedAt,
                 database.dao().getEntryById("ep-1")?.updatedAt,

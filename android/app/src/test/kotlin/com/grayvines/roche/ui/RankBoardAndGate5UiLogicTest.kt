@@ -627,16 +627,16 @@ class RankBoardAndGate5UiLogicTest {
             viewModel.uiState.first {
                 it.activeReaderEntry?.contentText?.contains("RestoredFullBodyToken55") == true
             }
-            val savedJson = viewModel.exportSavedNavigationJson()
+            val savedState = viewModel.currentSavedNavigationState()
             collectJob1.cancel()
 
-            verifyRestoredViewModel(savedJson)
+            verifyRestoredViewModel(savedState)
             verifyDeletedReaderPruned()
             verifyNavControllerAndScrollSnapshot()
         }
 
     private suspend fun kotlinx.coroutines.test.TestScope.verifyRestoredViewModel(
-        savedJson: String
+        savedState: SavedNavigationUiState
     ) {
         val coldRepo =
             mockRepository(
@@ -644,15 +644,11 @@ class RankBoardAndGate5UiLogicTest {
                 settings = settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
             )
-        val restoredHandle =
-            androidx.lifecycle.SavedStateHandle(
-                mapOf(MainViewModel.SAVED_NAV_JSON_KEY to savedJson)
-            )
         val recreatedVm =
             MainViewModel(
                 repository = coldRepo,
                 settingsRepository = settings,
-                savedStateHandle = restoredHandle,
+                initialSavedNavigationState = savedState,
             )
         try {
             val initialFrame = recreatedVm.uiState.value
@@ -686,15 +682,15 @@ class RankBoardAndGate5UiLogicTest {
     }
 
     private suspend fun kotlinx.coroutines.test.TestScope.verifyDeletedReaderPruned() {
-        val staleJson =
-            kotlinx.serialization.json.Json.encodeToString(
-                SavedNavigationUiState.serializer(),
-                SavedNavigationUiState(
-                    activeTab = AppTab.INBOX,
-                    selectedReaderEntryId = "missing-entry-id",
-                    selectedFeedId = "missing-feed-id",
-                    scopeOriginTab = AppTab.FEEDS,
-                ),
+        val staleSaved =
+            SavedNavigationUiState(
+                backStack =
+                    listOf(
+                        RocheNavKey.Tab(AppTab.HOME),
+                        RocheNavKey.Tab(AppTab.FEEDS),
+                        RocheNavKey.ScopedInbox(feedId = "missing-feed-id", tag = null),
+                        RocheNavKey.Reader("missing-entry-id"),
+                    )
             )
         val coldRepo =
             mockRepository(
@@ -706,10 +702,7 @@ class RankBoardAndGate5UiLogicTest {
             MainViewModel(
                 repository = coldRepo,
                 settingsRepository = settings,
-                savedStateHandle =
-                    androidx.lifecycle.SavedStateHandle(
-                        mapOf(MainViewModel.SAVED_NAV_JSON_KEY to staleJson)
-                    ),
+                initialSavedNavigationState = staleSaved,
             )
         try {
             val collectJob = collectInBackground(staleVm.uiState)

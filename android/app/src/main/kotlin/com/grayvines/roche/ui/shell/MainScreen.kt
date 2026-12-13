@@ -136,7 +136,7 @@ fun MainScreen(
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
-    navBackStack: List<RocheNavKey>? = null,
+    navBackStack: List<RocheNavKey> = state.navBackStack,
     playerStateFlow: StateFlow<PodcastPlayerState> = IdlePlayerStateFlow,
     castStateFlow: StateFlow<ChromecastUiState> = IdleCastStateFlow,
     smartTubeStateFlow: StateFlow<SmartTubeUiState> = IdleSmartTubeStateFlow,
@@ -161,28 +161,13 @@ fun MainScreen(
     val smartTubeState by smartTubeStateFlow.collectAsStateWithLifecycle()
     val activePlayerEntry = state.resolveActivePlayerEntry(activeAudioEntryId)
     val activeReaderEntry = state.activeReaderEntry
-    var localSettingsSubpage by remember(state.activeTab) { mutableStateOf<SettingsNavKey?>(null) }
-    val effectiveOnAction: (MainAction) -> Unit =
-        if (navBackStack == null) {
-            { action ->
-                when (action) {
-                    is MainAction.OpenSettingsSubpage -> localSettingsSubpage = action.page
-                    MainAction.CloseSettingsSubpage,
-                    MainAction.ResetSettingsToHub -> localSettingsSubpage = null
-                    else -> Unit
-                }
-                onAction(action)
-            }
-        } else {
-            onAction
-        }
     val currentState by rememberUpdatedState(state)
     val currentActiveAudioEntryId by rememberUpdatedState(activeAudioEntryId)
     val currentIsAudioPlaying by rememberUpdatedState(isAudioActuallyPlaying)
     val currentPlayerEntry by rememberUpdatedState(activePlayerEntry)
     val currentPlayerStateFlow by rememberUpdatedState(playerStateFlow)
     val currentReaderEntry by rememberUpdatedState(activeReaderEntry)
-    val currentOnAction by rememberUpdatedState(effectiveOnAction)
+    val currentOnAction by rememberUpdatedState(onAction)
     val currentOnShareEntry by rememberUpdatedState(onShareEntry)
     val currentOnShareLink by rememberUpdatedState(onShareLink)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
@@ -228,31 +213,8 @@ fun MainScreen(
     val currentOnExportOpml by rememberUpdatedState(onExportOpml)
     val currentOnOpenCollectionDraw by rememberUpdatedState(onOpenCollectionDraw)
     val currentOnRevealSavedBearerToken by rememberUpdatedState(onRevealSavedBearerToken)
-    val activeFullscreenPlayerEntryId =
-        activePlayerEntry?.id?.takeIf { state.isPlayerFullscreenOpen }
     val activeBackStack =
-        navBackStack?.takeIf { it.isNotEmpty() }
-            ?: remember(
-                state,
-                activeReaderEntry?.id,
-                activeFullscreenPlayerEntryId,
-                localSettingsSubpage,
-            ) {
-                buildBackStackFromLegacyFields(
-                    activeTab = state.activeTab,
-                    selectedFeedId = state.selectedFeedId,
-                    selectedTag = state.selectedTag,
-                    scopeOriginTab = state.scopeOriginTab,
-                    isSearchOpen = state.isSearchOpen,
-                    selectedReaderEntryId =
-                        activeReaderEntry?.id
-                            ?: state.selectedReaderEntryId?.takeIf { state.isInitialLoading },
-                    selectedBoardReaderBoardId = state.selectedBoardReaderBoardId,
-                    selectedBoardReaderExternalId = state.selectedBoardReaderExternalId,
-                    fullscreenPlayerEntryId = activeFullscreenPlayerEntryId,
-                    settingsSubpage = localSettingsSubpage,
-                )
-            }
+        navBackStack.takeIf { it.isNotEmpty() } ?: listOf(RocheNavKey.Tab(AppTab.HOME))
     val topKey = activeBackStack.last()
     val chromeFlags = computeChromeFlags(topKey)
     val activeTabForBar = resolveBarTab(topKey, state)
@@ -297,7 +259,7 @@ fun MainScreen(
                         launchScroll = { block -> coroutineScope.launch { block() } },
                     )
                 },
-                onAction = effectiveOnAction,
+                onAction = onAction,
             ) {
                 NavDisplay(
                     backStack = activeBackStack,

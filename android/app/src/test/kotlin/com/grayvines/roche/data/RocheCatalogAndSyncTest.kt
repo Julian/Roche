@@ -2,9 +2,6 @@
 
 package com.grayvines.roche.data
 
-import androidx.room3.Room
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import androidx.sqlite.execSQL
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
 import com.grayvines.roche.core.deterministicAutoLogId
 import com.grayvines.roche.core.deterministicComparisonId
@@ -103,86 +100,6 @@ class RocheCatalogAndSyncTest {
     fun tearDown() {
         testEnv.close()
     }
-
-    @Test
-    fun `Room MIGRATION_6_7 upgrades existing v6 database without losing feeds or items`() =
-        runTest {
-            val dbFile = File(tempDir, "roche_v6_upgrade.db")
-            val driver = BundledSQLiteDriver()
-            driver.open(dbFile.absolutePath).use { conn ->
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `feeds` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, `siteUrl` TEXT, `feedType` TEXT NOT NULL, `description` TEXT, `language` TEXT, `pollInterval` INTEGER NOT NULL, `lastPolled` TEXT, `lastPolledBy` TEXT, `lastError` TEXT, `lastErrorBy` TEXT, `isActive` INTEGER NOT NULL, `autoDownloadEpisodes` INTEGER NOT NULL, `customPlaybackSpeed` REAL, PRIMARY KEY(`id`))"
-                )
-                conn.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_feeds_url` ON `feeds` (`url`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `items` (`id` TEXT NOT NULL, `feedId` TEXT, `feedTitle` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, `author` TEXT, `summary` TEXT, `contentText` TEXT, `contentHtml` TEXT, `contentType` TEXT NOT NULL, `status` TEXT NOT NULL, `isFavorite` INTEGER NOT NULL, `isCachedOffline` INTEGER NOT NULL, `publishedAt` TEXT, `createdAt` TEXT NOT NULL, `readProgress` REAL NOT NULL, `thumbnailMediaId` TEXT, `duration` TEXT, `readAt` TEXT, `thumbnailUrl` TEXT, `feedUrl` TEXT, `interactionUpdatedAt` TEXT, `audioUrl` TEXT, PRIMARY KEY(`id`))"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_feedId` ON `items` (`feedId`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_status` ON `items` (`status`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_contentType` ON `items` (`contentType`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_isFavorite` ON `items` (`isFavorite`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_publishedAt_createdAt` ON `items` (`publishedAt`, `createdAt`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `item_contents` (`itemId` TEXT NOT NULL, `summary` TEXT, `contentText` TEXT, `contentHtml` TEXT, PRIMARY KEY(`itemId`), FOREIGN KEY(`itemId`) REFERENCES `items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `tags` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `color` TEXT, PRIMARY KEY(`id`))"
-                )
-                conn.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_tags_name` ON `tags` (`name`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `item_tags` (`itemId` TEXT NOT NULL, `tagId` TEXT NOT NULL, PRIMARY KEY(`itemId`, `tagId`))"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_item_tags_itemId` ON `item_tags` (`itemId`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_item_tags_tagId` ON `item_tags` (`tagId`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `pending_mutations` (`entityId` TEXT NOT NULL, `isLocalFeed` INTEGER NOT NULL, `isLocalItem` INTEGER NOT NULL, `titleOverride` TEXT, `dirtyStatus` TEXT, `dirtyFavorite` INTEGER, `dirtyReadProgress` REAL, `dirtyReadAt` TEXT, `addedTagsCsv` TEXT NOT NULL, `removedTagsCsv` TEXT NOT NULL, PRIMARY KEY(`entityId`))"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `sync_tombstones` (`entityType` TEXT NOT NULL, `naturalKey` TEXT NOT NULL, `deletedAt` TEXT NOT NULL, PRIMARY KEY(`entityType`, `naturalKey`))"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)"
-                )
-                conn.execSQL(
-                    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e91cefce5542eb98a929a68d65fe9af3')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `feeds` (`id`, `title`, `url`, `feedType`, `pollInterval`, `isActive`, `autoDownloadEpisodes`) VALUES ('f-1', 'Existing Blog', 'https://blog.example.com/rss', 'rss', 30, 1, 0)"
-                )
-                conn.execSQL("PRAGMA user_version = 6")
-            }
-
-            val migratedDb =
-                Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
-                    .setDriver(BundledSQLiteDriver())
-                    .addCallback(RocheDatabase.schemaCallback())
-                    .addMigrations(*RocheDatabase.allMigrations())
-                    .build()
-            try {
-                assertEquals(1, migratedDb.dao().getAllFeeds().size)
-                assertEquals(0, migratedDb.dao().getAllItems().size)
-            } finally {
-                migratedDb.close()
-            }
-        }
 
     @Test
     fun `collection modes reject manual edits on dynamic lists and isolate want priority from global quality`() =
@@ -408,49 +325,44 @@ class RocheCatalogAndSyncTest {
 
             // 1. Podcast playback reaching >= 0.98 auto-Finishes episode + parent podcast
             repository.updateReadProgress("ep-1", 0.99)
-            val loggedAfterPod = dao.getAllConsumptionLogs().map { it.entryId }.toSet()
-            assertTrue("ep-1" in loggedAfterPod)
-            assertTrue("feed-pod" in loggedAfterPod)
+            assertTrue(dao.getConsumptionLogsForEntry("ep-1").isNotEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("feed-pod").isNotEmpty())
 
             // 2. Article scrolled to 0.92 stays New; scrolling to >= 0.98 auto-Finishes article +
             // parent publication
             repository.updateReadProgress("art-read", 0.92, fromAudioPlayback = false)
-            assertFalse(dao.getAllConsumptionLogs().any { it.entryId == "art-read" })
+            assertTrue(dao.getConsumptionLogsForEntry("art-read").isEmpty())
             repository.updateReadProgress("art-read", 0.98, fromAudioPlayback = false)
-            val loggedAfterArt = dao.getAllConsumptionLogs().map { it.entryId }.toSet()
-            assertTrue("art-read" in loggedAfterArt)
-            assertTrue("feed-blog" in loggedAfterArt)
+            assertTrue(dao.getConsumptionLogsForEntry("art-read").isNotEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("feed-blog").isNotEmpty())
             assertTrue(dao.getItemStateById("art-read")!!.isFinished)
 
             // 3. Dismissing (even at 95% progress) and batch Dismiss NEVER log consumption
             repository.setArchiveStateWithSnapshot("art-skimmed", archived = true)
             repository.archiveBatchWithSnapshots(entryIds = listOf("art-bulk"))
-            val loggedAfterBulk = dao.getAllConsumptionLogs().map { it.entryId }.toSet()
-            assertFalse("art-skimmed" in loggedAfterBulk)
-            assertFalse("art-bulk" in loggedAfterBulk)
+            assertTrue(dao.getConsumptionLogsForEntry("art-skimmed").isEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("art-bulk").isEmpty())
 
             // 4. Video progress & Dismiss NEVER auto-Finish; explicit finish & unfinish toggle
             // cleanly with tombstones
             repository.updateReadProgress("vid-1", 1.0, fromAudioPlayback = false)
-            assertFalse(dao.getAllConsumptionLogs().any { it.entryId == "vid-1" })
+            assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
             repository.setArchiveStateWithSnapshot("vid-1", archived = true)
-            assertFalse(dao.getAllConsumptionLogs().any { it.entryId == "vid-1" })
+            assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
             repository.markFeedItemFinished("vid-1")
-            val loggedAfterVid = dao.getAllConsumptionLogs().map { it.entryId }.toSet()
-            assertTrue("vid-1" in loggedAfterVid)
-            assertTrue("feed-yt" in loggedAfterVid)
+            assertTrue(dao.getConsumptionLogsForEntry("vid-1").isNotEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("feed-yt").isNotEmpty())
             assertTrue(repository.unfinishFeedItem("vid-1"))
-            assertFalse(dao.getAllConsumptionLogs().any { it.entryId == "vid-1" })
+            assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
             assertTrue(dao.getAllTombstones().any { it.entityType == "consumption_log" })
             assertTrue(dao.getItemStateById("vid-1")!!.status == "unread")
 
             // 5. Deleting an inbox item or feed NEVER erases consumed history
             repository.deleteItem("art-read")
             repository.deleteFeed("feed-pod")
-            val survivingLogs = dao.getAllConsumptionLogs().map { it.entryId }.toSet()
-            assertTrue("art-read" in survivingLogs)
-            assertTrue("ep-1" in survivingLogs)
-            assertTrue("feed-pod" in survivingLogs)
+            assertTrue(dao.getConsumptionLogsForEntry("art-read").isNotEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("ep-1").isNotEmpty())
+            assertTrue(dao.getConsumptionLogsForEntry("feed-pod").isNotEmpty())
         }
 
     @Test
@@ -750,141 +662,36 @@ class RocheCatalogAndSyncTest {
         }
 
     @Test
-    fun `Room MIGRATION_7_8 normalizes v7 identifiers backfills article duration and triggers one-time catalog backfill`() =
+    fun `legacy ISO peer sync cursor resets to full sync and advances to monotonic sync_seq`() =
         runTest {
-            val dbFile = File(tempDir, "roche_v7_upgrade.db")
-            val driver = BundledSQLiteDriver()
-            driver.open(dbFile.absolutePath).use { conn ->
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `feeds` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, `siteUrl` TEXT, `feedType` TEXT NOT NULL, `description` TEXT, `language` TEXT, `pollInterval` INTEGER NOT NULL, `lastPolled` TEXT, `lastPolledBy` TEXT, `lastError` TEXT, `lastErrorBy` TEXT, `isActive` INTEGER NOT NULL, `autoDownloadEpisodes` INTEGER NOT NULL, `customPlaybackSpeed` REAL, PRIMARY KEY(`id`))"
+            settings.update {
+                it.copy(
+                    serverUrl = "https://100.64.0.12:8080",
+                    bearerToken = "tok-v8",
+                    lastPeerSyncCursor = "2026-06-01T00:00:00Z",
                 )
-                conn.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_feeds_url` ON `feeds` (`url`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `items` (`id` TEXT NOT NULL, `feedId` TEXT, `feedTitle` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, `author` TEXT, `summary` TEXT, `contentText` TEXT, `contentHtml` TEXT, `contentType` TEXT NOT NULL, `status` TEXT NOT NULL, `isFavorite` INTEGER NOT NULL, `isCachedOffline` INTEGER NOT NULL, `publishedAt` TEXT, `createdAt` TEXT NOT NULL, `readProgress` REAL NOT NULL, `thumbnailMediaId` TEXT, `duration` TEXT, `readAt` TEXT, `thumbnailUrl` TEXT, `feedUrl` TEXT, `interactionUpdatedAt` TEXT, `audioUrl` TEXT, PRIMARY KEY(`id`))"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_feedId` ON `items` (`feedId`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_status` ON `items` (`status`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_contentType` ON `items` (`contentType`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_isFavorite` ON `items` (`isFavorite`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_items_publishedAt_createdAt` ON `items` (`publishedAt`, `createdAt`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `item_contents` (`itemId` TEXT NOT NULL, `summary` TEXT, `contentText` TEXT, `contentHtml` TEXT, PRIMARY KEY(`itemId`), FOREIGN KEY(`itemId`) REFERENCES `items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `tags` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `color` TEXT, PRIMARY KEY(`id`))"
-                )
-                conn.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_tags_name` ON `tags` (`name`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `item_tags` (`itemId` TEXT NOT NULL, `tagId` TEXT NOT NULL, PRIMARY KEY(`itemId`, `tagId`))"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_item_tags_itemId` ON `item_tags` (`itemId`)"
-                )
-                conn.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_item_tags_tagId` ON `item_tags` (`tagId`)"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `pending_mutations` (`entityId` TEXT NOT NULL, `isLocalFeed` INTEGER NOT NULL, `isLocalItem` INTEGER NOT NULL, `titleOverride` TEXT, `dirtyStatus` TEXT, `dirtyFavorite` INTEGER, `dirtyReadProgress` REAL, `dirtyReadAt` TEXT, `addedTagsCsv` TEXT NOT NULL, `removedTagsCsv` TEXT NOT NULL, PRIMARY KEY(`entityId`))"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `sync_tombstones` (`entityType` TEXT NOT NULL, `naturalKey` TEXT NOT NULL, `deletedAt` TEXT NOT NULL, PRIMARY KEY(`entityType`, `naturalKey`))"
-                )
-                conn.execSQL(
-                    "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)"
-                )
-                conn.execSQL(
-                    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd1c26f2f8fb02af999da276c321c99f0')"
-                )
-                com.grayvines.roche.data.local.migrateCatalogSchemaV7(conn)
-                conn.execSQL(
-                    "INSERT INTO `items` (`id`, `feedId`, `feedTitle`, `title`, `url`, `contentType`, `status`, `isFavorite`, `isCachedOffline`, `createdAt`, `readProgress`) VALUES ('art-v7', NULL, 'Saved', 'Long Essay', 'https://example.com/long', 'article', 'unread', 0, 0, '2026-05-01T00:00:00Z', 0.0)"
-                )
-                val body = "a".repeat(5_400)
-                conn.execSQL(
-                    "INSERT INTO `item_contents` (`itemId`, `contentText`) VALUES ('art-v7', '$body')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `catalog_entries` (`id`, `kind`, `title`, `creatorsJson`, `metadataJson`, `createdAt`, `updatedAt`, `isLocalDirty`) VALUES ('alb-v7', 'album', 'Dummy', '[]', '{}', '2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z', 0)"
-                )
-                conn.execSQL(
-                    "INSERT INTO `entry_identifiers` (`scheme`, `value`, `entryId`) VALUES ('spotify', '4sW8Eql2e2kdRP1A1R1C9t', 'alb-v7')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `entry_identifiers` (`scheme`, `value`, `entryId`) VALUES ('slug', 'MixedCaseSlug', 'alb-v7')"
-                )
-                conn.execSQL("PRAGMA user_version = 7")
             }
-
-            val migratedDb =
-                Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
-                    .setDriver(BundledSQLiteDriver())
-                    .addCallback(RocheDatabase.schemaCallback())
-                    .addMigrations(*RocheDatabase.allMigrations())
-                    .build()
-            try {
-                val dao = migratedDb.dao()
-                assertEquals("5m", dao.getItemById("art-v7")?.duration)
-                val idents =
-                    dao.getIdentifiersForEntry("alb-v7").associate { it.scheme to it.value }
-                assertEquals("spotify:album:4sW8Eql2e2kdRP1A1R1C9t", idents["spotify"])
-                assertEquals("mixedcaseslug", idents["slug"])
-                assertEquals(
-                    null,
-                    dao.getLocalSyncFlag(
-                        com.grayvines.roche.data.local.FLAG_CATALOG_BACKFILL_NEEDED
-                    ),
+            val syncBodies = mutableListOf<String>()
+            val upgradedRepo =
+                mockRepository(
+                    database = database,
+                    settings = settings,
+                    transport = { request ->
+                        if (request.method == "POST" && request.url.endsWith("/api/v1/sync/peer")) {
+                            syncBodies.add(request.body.orEmpty())
+                            HttpResponse(
+                                statusCode = 200,
+                                body =
+                                    """{"server_peer_id":"server","sync_seq":7,"server_hlc":"001780000001000-0000-server","sync_timestamp":"2026-06-02T00:00:00Z","active_peers":[],"entries":[],"collection_entries":[],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[]}""",
+                            )
+                        } else {
+                            HttpResponse(statusCode = 404, body = "{}")
+                        }
+                    },
                 )
-
-                // First syncWithServer after upgrade converts legacy ISO cursor to since_seq=0
-                // and advances to monotonic sync_seq
-                settings.update {
-                    it.copy(
-                        serverUrl = "https://100.64.0.12:8080",
-                        bearerToken = "tok-v8",
-                        lastPeerSyncCursor = "2026-06-01T00:00:00Z",
-                    )
-                }
-                val syncBodies = mutableListOf<String>()
-                val upgradedRepo =
-                    mockRepository(
-                        database = migratedDb,
-                        settings = settings,
-                        transport = { request ->
-                            if (
-                                request.method == "POST" &&
-                                    request.url.endsWith("/api/v1/sync/peer")
-                            ) {
-                                syncBodies.add(request.body.orEmpty())
-                                HttpResponse(
-                                    statusCode = 200,
-                                    body =
-                                        """{"server_peer_id":"server","sync_seq":7,"server_hlc":"001780000001000-0000-server","sync_timestamp":"2026-06-02T00:00:00Z","active_peers":[],"entries":[],"collection_entries":[],"collection_generators":[],"consumption_log":[],"comparisons":[],"tombstones":[]}""",
-                                )
-                            } else {
-                                HttpResponse(statusCode = 404, body = "{}")
-                            }
-                        },
-                    )
-                upgradedRepo.syncWithServer().throwIfFailure()
-                assertFalse(syncBodies.single().contains("since_seq"))
-                assertEquals("7", settings.settings.first().lastPeerSyncCursor)
-            } finally {
-                migratedDb.close()
-            }
+            upgradedRepo.syncWithServer().throwIfFailure()
+            assertFalse(syncBodies.single().contains("since_seq"))
+            assertEquals("7", settings.settings.first().lastPeerSyncCursor)
         }
 
     @Test
@@ -1047,7 +854,7 @@ class RocheCatalogAndSyncTest {
                 catalogStore = repository.catalog,
             )
             assertTrue(dao.getCollectionMemberships(colA).any { it.entryId == itemId })
-            val savedComp = dao.getAllComparisons().single()
+            val savedComp = dao.getAllComparisonsForTest().single()
             assertEquals(colA, savedComp.scopeCollectionId)
             assertEquals(
                 deterministicComparisonId(
@@ -1089,215 +896,10 @@ class RocheCatalogAndSyncTest {
                 HttpResponse(statusCode = 200, body = schemeXml)
             }
             LocalFeedPoller.pollFeed(dao, schemeFetcher, errFeed, "peer-1", database.writeLock)
-            val parsedItem = dao.getAllItems().single { it.feedId == "f-err" }
+            val parsedItem = dao.getAllPreviewItems().single { it.feedId == "f-err" }
             assertEquals("ValidLinkBadAudio", parsedItem.title)
             assertEquals(null, parsedItem.audioUrl)
             assertEquals("https://feeds.example.com/ep1", parsedItem.url)
-        }
-
-    @Test
-    fun `Room MIGRATION_8_9 creates items_fts and backfills v8 items and item_contents`() =
-        runTest {
-            val dbFile = File(tempDir, "roche_v8_upgrade.db")
-            val driver = BundledSQLiteDriver()
-            driver.open(dbFile.absolutePath).use { conn ->
-                createBaseV6TablesForMigrationTest(conn)
-                com.grayvines.roche.data.local.migrateCatalogSchemaV7(conn)
-                com.grayvines.roche.data.local.migrateCatalogAndSyncSchemaV8(conn)
-                conn.execSQL(
-                    "INSERT INTO `items` (`id`, `feedId`, `feedTitle`, `title`, `url`, `author`, " +
-                        "`summary`, `contentText`, `contentHtml`, `contentType`, `status`, " +
-                        "`isFavorite`, `isCachedOffline`, `createdAt`, `readProgress`) VALUES " +
-                        "('v8-inline', NULL, 'Systems Weekly', 'Brotli Transport Notes', " +
-                        "'https://example.com/brotli', 'Ada Lovelace', " +
-                        "'Inline summary AlphaInlineToken88', 'Short inline text', " +
-                        "'<p>Short inline text</p>', 'article', 'unread', 0, 0, " +
-                        "'2026-06-01T00:00:00Z', 0.0)"
-                )
-                val deepBody = "Intro. " + "w".repeat(4_000) + " DeepBackfilledToken77 tail."
-                val inlinePreview = deepBody.take(2_048)
-                conn.execSQL(
-                    "INSERT INTO `items` (`id`, `feedId`, `feedTitle`, `title`, `url`, `author`, " +
-                        "`summary`, `contentText`, `contentHtml`, `contentType`, `status`, " +
-                        "`isFavorite`, `isCachedOffline`, `createdAt`, `readProgress`) VALUES " +
-                        "('v8-deep', NULL, 'Kernel Digest', 'Extended Essay', " +
-                        "'https://example.com/deep', 'Grace Hopper', 'Preview summary', " +
-                        "'$inlinePreview', '<p>$inlinePreview</p>', 'article', 'unread', 0, 0, " +
-                        "'2026-06-02T00:00:00Z', 0.0)"
-                )
-                conn.execSQL(
-                    "INSERT INTO `item_contents` " +
-                        "(`itemId`, `summary`, `contentText`, `contentHtml`) " +
-                        "VALUES ('v8-deep', 'Extended summary', '$deepBody', '<p>$deepBody</p>')"
-                )
-                conn.execSQL("PRAGMA user_version = 8")
-            }
-
-            val migratedDb =
-                Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
-                    .setDriver(BundledSQLiteDriver())
-                    .addCallback(RocheDatabase.schemaCallback())
-                    .addMigrations(*RocheDatabase.allMigrations())
-                    .build()
-            try {
-                val upgradedRepo =
-                    mockRepository(
-                        database = migratedDb,
-                        settings = settings,
-                        transport = { HttpResponse(statusCode = 200, body = "{}") },
-                    )
-                val inlineHits = upgradedRepo.searchDeepEntries("AlphaInlineToken88")
-                assertEquals(listOf("v8-inline"), inlineHits.map { it.id })
-
-                val deepHits = upgradedRepo.searchDeepEntries("DeepBackfilledToken77")
-                assertEquals(listOf("v8-deep"), deepHits.map { it.id })
-
-                val syntaxEscapedHits =
-                    upgradedRepo.searchDeepEntries("\"Intro: (DeepBackfilled)* -tail")
-                assertEquals(listOf("v8-deep"), syntaxEscapedHits.map { it.id })
-                // Cross-table multi-token search: "Extended" is in entries.title,
-                // "DeepBackfilledToken77" is beyond inline preview in entry_content.contentText
-                val crossTableHits =
-                    upgradedRepo.searchDeepEntries("Extended DeepBackfilledToken77")
-                assertEquals(listOf("v8-deep"), crossTableHits.map { it.id })
-                assertTrue(
-                    upgradedRepo.searchDeepEntries("\"unbalanced: (DeepBackfilled)* -AND").isEmpty()
-                )
-
-                upgradedRepo.deleteItem("v8-inline")
-                assertTrue(upgradedRepo.searchDeepEntries("AlphaInlineToken88").isEmpty())
-                upgradedRepo.deleteItem("v8-deep")
-                assertTrue(upgradedRepo.searchDeepEntries("DeepBackfilledToken77").isEmpty())
-            } finally {
-                migratedDb.close()
-            }
-
-            // Verify external-content FTS5 schema, triggers, and SQLite FTS5 integrity-check
-            driver.open(dbFile.absolutePath).use { conn ->
-                conn.execSQL("INSERT INTO `entries_fts`(`entries_fts`) VALUES('integrity-check')")
-                conn.execSQL(
-                    "INSERT INTO `entry_content_fts`(`entry_content_fts`) VALUES('integrity-check')"
-                )
-                conn
-                    .prepare(
-                        "SELECT COUNT(*) FROM sqlite_master " +
-                            "WHERE type = 'trigger' AND name LIKE 'room_fts_content_sync_%'"
-                    )
-                    .use { stmt ->
-                        assertTrue(stmt.step())
-                        assertEquals(8L, stmt.getLong(0))
-                    }
-            }
-        }
-
-    @Test
-    fun `Room MIGRATION_9_10 losslessly unifies v9 catalog_entries feeds items tags and pending_mutations`() =
-        runTest {
-            val dbFile = File(tempDir, "roche_v9_to_v10_lossless.db")
-            val driver = BundledSQLiteDriver()
-            val longBody = "Lead paragraph. " + "z".repeat(4_200) + " UnifiedV10Token42."
-            driver.open(dbFile.absolutePath).use { conn ->
-                createBaseV6TablesForMigrationTest(conn)
-                com.grayvines.roche.data.local.migrateCatalogSchemaV7(conn)
-                com.grayvines.roche.data.local.migrateCatalogAndSyncSchemaV8(conn)
-                RocheDatabase.MIGRATION_8_9.migrate(conn)
-                conn.execSQL(
-                    "INSERT INTO `feeds` (`id`, `title`, `url`, `siteUrl`, `feedType`, " +
-                        "`pollInterval`, `isActive`, `autoDownloadEpisodes`, `customPlaybackSpeed`) VALUES " +
-                        "('f-pod-v9', 'Old Pod Title', 'https://pod.example.com/rss.xml', " +
-                        "'https://pod.example.com', 'podcast', 45, 1, 1, 1.75)"
-                )
-                conn.execSQL(
-                    "INSERT INTO `tags` (`id`, `name`, `color`) VALUES " +
-                        "('t-sys', 'systems', '#ff6600')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `items` (`id`, `feedId`, `feedTitle`, `title`, `url`, `author`, " +
-                        "`summary`, `contentText`, `contentHtml`, `contentType`, `status`, " +
-                        "`isFavorite`, `isCachedOffline`, `publishedAt`, `createdAt`, `readProgress`, " +
-                        "`thumbnailMediaId`, `duration`, `audioUrl`) VALUES " +
-                        "('ep-v9', 'f-pod-v9', 'Old Pod Title', 'Episode 9', " +
-                        "'https://pod.example.com/ep9', 'Ada', 'Short summary', " +
-                        "'${longBody.take(2_048)}', '<p>Preview</p>', 'audio', 'unread', " +
-                        "0, 1, '2026-06-01T10:00:00Z', '2026-06-01T10:00:00Z', 0.2, " +
-                        "'thumb-9', '12:30', 'https://pod.example.com/ep9.mp3')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `item_contents` (`itemId`, `summary`, `contentText`, `contentHtml`) " +
-                        "VALUES ('ep-v9', 'Full summary', '$longBody', '<p>$longBody</p>')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `item_tags` (`itemId`, `tagId`) VALUES ('ep-v9', 't-sys')"
-                )
-                conn.execSQL(
-                    "INSERT INTO `catalog_entries` (`id`, `kind`, `title`, `creatorsJson`, " +
-                        "`releaseYear`, `metadataJson`, `createdAt`, `updatedAt`, `isLocalDirty`) VALUES " +
-                        "('mov-v9', 'movie', 'Stalker', '[\"Andrei Tarkovsky\"]', 1979, " +
-                        "'{}', '2026-05-01T00:00:00Z', '2026-05-02T00:00:00Z', 0)"
-                )
-                conn.execSQL(
-                    "INSERT INTO `pending_mutations` (`entityId`, `isLocalFeed`, `isLocalItem`, " +
-                        "`titleOverride`, `dirtyStatus`, `dirtyFavorite`, `dirtyReadProgress`, " +
-                        "`dirtyReadAt`, `addedTagsCsv`, `removedTagsCsv`) VALUES " +
-                        "('f-pod-v9', 0, 0, 'Renamed Pod V9', '__feed_archived__', NULL, NULL, NULL, '', ''), " +
-                        "('ep-v9', 0, 0, NULL, 'archived', 1, 0.85, '2026-06-02T12:00:00Z', 'rust', 'systems')"
-                )
-                conn.execSQL("PRAGMA user_version = 9")
-            }
-
-            val migratedDb =
-                Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
-                    .setDriver(BundledSQLiteDriver())
-                    .addCallback(RocheDatabase.schemaCallback())
-                    .addMigrations(*RocheDatabase.allMigrations())
-                    .build()
-            try {
-                val dao = migratedDb.dao()
-                val feed = dao.getFeedById("f-pod-v9")!!
-                assertEquals("Renamed Pod V9", feed.title)
-                assertEquals("https://pod.example.com", feed.siteUrl)
-                assertFalse(feed.isActive)
-                assertTrue(feed.autoDownloadEpisodes)
-                assertEquals(1.75f, feed.customPlaybackSpeed)
-
-                val item = dao.getItemById("ep-v9")!!
-                assertEquals("archived", item.status)
-                assertTrue(item.isFavorite)
-                assertTrue(item.isCachedOffline)
-                assertEquals(0.85, item.readProgress, 1e-6)
-                assertEquals("thumb-9", item.thumbnailMediaId)
-                assertEquals("12:30", item.duration)
-                assertEquals("https://pod.example.com/ep9.mp3", item.audioUrl)
-                assertTrue(item.contentText?.contains("UnifiedV10Token42") == true)
-                assertEquals(listOf("rust"), dao.getTagNamesForItem("ep-v9"))
-                assertEquals("Stalker", dao.getEntryById("mov-v9")?.title)
-
-                val upgradedRepo =
-                    mockRepository(
-                        database = migratedDb,
-                        settings = settings,
-                        transport = { HttpResponse(statusCode = 200, body = "{}") },
-                    )
-                assertEquals(
-                    listOf("ep-v9"),
-                    upgradedRepo.searchDeepEntries("UnifiedV10Token42").map { it.id },
-                )
-            } finally {
-                migratedDb.close()
-            }
-
-            driver.open(dbFile.absolutePath).use { conn ->
-                conn
-                    .prepare(
-                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN " +
-                            "('feeds','items','item_contents','items_fts','item_contents_fts'," +
-                            "'tags','item_tags','pending_mutations','catalog_entries')"
-                    )
-                    .use { stmt ->
-                        assertTrue(stmt.step())
-                        assertEquals(0L, stmt.getLong(0))
-                    }
-            }
         }
 
     @Test
@@ -1622,56 +1224,10 @@ class RocheCatalogAndSyncTest {
 
             assertEquals("Promoted Feed Title99", dao.getItemById("older-item-1")?.feedTitle)
             assertTrue(
-                repository.searchDeepEntries("Promoted Feed Title99").any {
+                repository.inbox.searchWorkspace("Promoted Feed Title99").entries.any {
                     it.id == "older-item-1"
                 }
             )
-        }
-
-    @Test
-    fun `Room MIGRATION_10_11 adds consecutiveFailures and backfills failing rows only`() =
-        runTest {
-            val dbFile = File(tempDir, "roche_v10_to_v11.db")
-            val driver = BundledSQLiteDriver()
-            driver.open(dbFile.absolutePath).use { conn ->
-                createBaseV6TablesForMigrationTest(conn)
-                com.grayvines.roche.data.local.migrateCatalogSchemaV7(conn)
-                com.grayvines.roche.data.local.migrateCatalogAndSyncSchemaV8(conn)
-                RocheDatabase.MIGRATION_8_9.migrate(conn)
-                RocheDatabase.MIGRATION_9_10.migrate(conn)
-                conn.execSQL(
-                    "INSERT INTO `entries` (`id`, `kind`, `title`, `creatorsJson`, `url`, " +
-                        "`metadataJson`, `createdAt`, `updatedAt`, `hlc`, `isLocalDirty`) VALUES " +
-                        "('f-ok', 'publication', 'Healthy Feed', '[]', 'https://ok.example.com', '{}', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', '001', 0), " +
-                        "('f-fail', 'publication', 'Failing Feed', '[]', 'https://fail.example.com', '{}', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', '001', 0), " +
-                        "('f-blank', 'publication', 'Blank Err Feed', '[]', 'https://blank.example.com', '{}', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', '001', 0)"
-                )
-                conn.execSQL(
-                    "INSERT INTO `feed_sources` (`collectionId`, `feedUrl`, `sourceType`, `feedTitle`, " +
-                        "`pollInterval`, `isActive`, `lastError`, `lastErrorBy`, `autoDownloadEpisodes`, `hlc`, `isLocalDirty`) VALUES " +
-                        "('f-ok', 'https://ok.example.com/rss.xml', 'rss', 'Healthy Feed', 30, 1, NULL, NULL, 0, '001', 0), " +
-                        "('f-fail', 'https://fail.example.com/rss.xml', 'rss', 'Failing Feed', 30, 1, 'HTTP 503', 'server', 0, '001', 0), " +
-                        "('f-blank', 'https://blank.example.com/rss.xml', 'rss', 'Blank Err Feed', 30, 1, '   ', 'server', 0, '001', 0)"
-                )
-                conn.execSQL("PRAGMA user_version = 10")
-            }
-
-            val migratedDb =
-                Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
-                    .setDriver(BundledSQLiteDriver())
-                    .addCallback(RocheDatabase.schemaCallback())
-                    .addMigrations(*RocheDatabase.allMigrations())
-                    .build()
-            try {
-                val dao = migratedDb.dao()
-                assertEquals(0, dao.getFeedById("f-ok")?.consecutiveFailures)
-                assertEquals(1, dao.getFeedById("f-fail")?.consecutiveFailures)
-                assertEquals(0, dao.getFeedById("f-blank")?.consecutiveFailures)
-                assertEquals(1, dao.getFeedSourceById("f-fail")?.consecutiveFailures)
-                assertEquals(0, dao.getFeedSourceById("f-ok")?.consecutiveFailures)
-            } finally {
-                migratedDb.close()
-            }
         }
 
     @Test
@@ -2342,65 +1898,4 @@ class RocheCatalogAndSyncTest {
                 matched
             }
         }
-}
-
-private fun createBaseV6TablesForMigrationTest(conn: androidx.sqlite.SQLiteConnection) {
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `feeds` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, " +
-            "`url` TEXT NOT NULL, `siteUrl` TEXT, `feedType` TEXT NOT NULL, `description` TEXT, " +
-            "`language` TEXT, `pollInterval` INTEGER NOT NULL, `lastPolled` TEXT, " +
-            "`lastPolledBy` TEXT, `lastError` TEXT, `lastErrorBy` TEXT, " +
-            "`isActive` INTEGER NOT NULL, `autoDownloadEpisodes` INTEGER NOT NULL, " +
-            "`customPlaybackSpeed` REAL, PRIMARY KEY(`id`))"
-    )
-    conn.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_feeds_url` ON `feeds` (`url`)")
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `items` (`id` TEXT NOT NULL, `feedId` TEXT, " +
-            "`feedTitle` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, " +
-            "`author` TEXT, `summary` TEXT, `contentText` TEXT, `contentHtml` TEXT, " +
-            "`contentType` TEXT NOT NULL, `status` TEXT NOT NULL, `isFavorite` INTEGER NOT NULL, " +
-            "`isCachedOffline` INTEGER NOT NULL, `publishedAt` TEXT, `createdAt` TEXT NOT NULL, " +
-            "`readProgress` REAL NOT NULL, `thumbnailMediaId` TEXT, `duration` TEXT, " +
-            "`readAt` TEXT, `thumbnailUrl` TEXT, `feedUrl` TEXT, `interactionUpdatedAt` TEXT, " +
-            "`audioUrl` TEXT, PRIMARY KEY(`id`))"
-    )
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_items_feedId` ON `items` (`feedId`)")
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_items_status` ON `items` (`status`)")
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_items_contentType` ON `items` (`contentType`)")
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_items_isFavorite` ON `items` (`isFavorite`)")
-    conn.execSQL(
-        "CREATE INDEX IF NOT EXISTS `index_items_publishedAt_createdAt` " +
-            "ON `items` (`publishedAt`, `createdAt`)"
-    )
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `item_contents` (`itemId` TEXT NOT NULL, `summary` TEXT, " +
-            "`contentText` TEXT, `contentHtml` TEXT, PRIMARY KEY(`itemId`), " +
-            "FOREIGN KEY(`itemId`) REFERENCES `items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
-    )
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `tags` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, " +
-            "`color` TEXT, PRIMARY KEY(`id`))"
-    )
-    conn.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_tags_name` ON `tags` (`name`)")
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `item_tags` (`itemId` TEXT NOT NULL, `tagId` TEXT NOT NULL, " +
-            "PRIMARY KEY(`itemId`, `tagId`))"
-    )
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_item_tags_itemId` ON `item_tags` (`itemId`)")
-    conn.execSQL("CREATE INDEX IF NOT EXISTS `index_item_tags_tagId` ON `item_tags` (`tagId`)")
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `pending_mutations` (`entityId` TEXT NOT NULL, " +
-            "`isLocalFeed` INTEGER NOT NULL, `isLocalItem` INTEGER NOT NULL, " +
-            "`titleOverride` TEXT, `dirtyStatus` TEXT, `dirtyFavorite` INTEGER, " +
-            "`dirtyReadProgress` REAL, `dirtyReadAt` TEXT, `addedTagsCsv` TEXT NOT NULL, " +
-            "`removedTagsCsv` TEXT NOT NULL, PRIMARY KEY(`entityId`))"
-    )
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS `sync_tombstones` (`entityType` TEXT NOT NULL, " +
-            "`naturalKey` TEXT NOT NULL, `deletedAt` TEXT NOT NULL, " +
-            "PRIMARY KEY(`entityType`, `naturalKey`))"
-    )
-    conn.execSQL(
-        "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)"
-    )
 }

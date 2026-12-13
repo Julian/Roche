@@ -31,28 +31,12 @@ interface InboxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntryContentIgnore(content: EntryContentEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertEntryContentsIgnore(contents: List<EntryContentEntity>): List<Long>
-
     @Update suspend fun updateEntryContent(content: EntryContentEntity)
-
-    @Update suspend fun updateEntryContents(contents: List<EntryContentEntity>)
 
     @Transaction
     suspend fun upsertEntryContent(content: EntryContentEntity) {
         if (insertEntryContentIgnore(content) == -1L) {
             updateEntryContent(content)
-        }
-    }
-
-    @Transaction
-    suspend fun upsertEntryContents(contents: List<EntryContentEntity>) {
-        if (contents.isEmpty()) return
-        val deduped = contents.associateBy { it.entryId }.values.toList()
-        val rowIds = insertEntryContentsIgnore(deduped)
-        val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
-        if (existing.isNotEmpty()) {
-            updateEntryContents(existing)
         }
     }
 
@@ -84,9 +68,6 @@ interface InboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEntryState(state: EntryStateEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertEntryStates(states: List<EntryStateEntity>)
-
     @Query("DELETE FROM entry_state WHERE entryId = :entryId")
     suspend fun deleteEntryStateById(entryId: String)
 
@@ -103,8 +84,6 @@ interface InboxDao {
 
     @Query("$INBOX_SELECT_FULL_PREFIX AND e.id = :id LIMIT 1")
     suspend fun getItemById(id: String): InboxItemRow?
-
-    @Query(INBOX_SELECT_FULL_CTE) suspend fun getAllItems(): List<InboxItemRow>
 
     @Query("$INBOX_SELECT_LIST_CTE ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC")
     suspend fun getAllPreviewItems(): List<InboxItemRow>
@@ -165,9 +144,6 @@ interface InboxDao {
             "AND es.inboxState = 'unread' AND NOT $IS_FINISHED_EXPR"
     )
     suspend fun getUnarchivedItemIdsForFeed(feedId: String): List<String>
-
-    @Query("SELECT entryId FROM collection_entries WHERE collectionId = :feedId")
-    suspend fun getItemIdsForFeed(feedId: String): List<String>
 
     @Query(
         "SELECT sub.id FROM (" +

@@ -1,14 +1,8 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.BoardItemView
-import com.grayvines.roche.data.boards.BoardPageResult
-import com.grayvines.roche.data.boards.BoardPromoteAction
-import com.grayvines.roche.data.boards.BoardPromoteResult
-import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
-import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
@@ -33,8 +27,6 @@ import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.ThumbnailDiskCache
-import com.grayvines.roche.model.BoardAdapterType
-import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
@@ -205,8 +197,6 @@ internal constructor(
 
     suspend fun prewarm(): RepositorySnapshot = snapshotStream.prewarm()
 
-    internal suspend fun loadPersistedSyncStatus(): SyncStatusState = sync.loadPersistedSyncStatus()
-
     suspend fun resolveCollectionDrawStreaming(
         draw: CollectionDrawSnapshot,
         includeWikipedia: Boolean = false,
@@ -237,18 +227,7 @@ internal constructor(
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         feeds.loadFeedPlaybackTarget(feedId)
 
-    internal suspend fun searchDeepEntries(rawQuery: String): List<InboxEntry> =
-        inbox.searchDeepEntries(rawQuery)
-
-    internal suspend fun searchWorkspace(
-        rawQuery: String,
-        catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
-    ): WorkspaceSearchResult = inbox.searchWorkspace(rawQuery, catalogLimit)
-
     fun currentNetworkTier(): NetworkTier = sync.currentNetworkTier()
-
-    suspend fun setArchiveState(itemId: String, archived: Boolean): ItemStatus? =
-        inbox.setArchiveState(itemId = itemId, archived = archived)
 
     internal suspend fun setArchiveStateWithSnapshot(
         itemId: String,
@@ -277,16 +256,12 @@ internal constructor(
     suspend fun setReadState(itemId: String, isRead: Boolean) =
         inbox.setReadState(itemId = itemId, isRead = isRead)
 
-    suspend fun toggleReadState(itemId: String): Boolean = inbox.toggleReadState(itemId)
-
     suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean =
         inbox.toggleStar(itemId = itemId, targetFavorite = targetFavorite)
 
     suspend fun toggleOfflineCache(itemId: String): Boolean = inbox.toggleOfflineCache(itemId)
 
     suspend fun cacheEntryOffline(itemId: String): Boolean = inbox.cacheEntryOffline(itemId)
-
-    suspend fun removeOfflineCache(itemId: String): Boolean = inbox.removeOfflineCache(itemId)
 
     internal suspend fun hydrateItemContentIfNeeded(
         itemId: String,
@@ -302,12 +277,6 @@ internal constructor(
             itemId = itemId,
             shouldUndoAutoFinish = shouldUndoAutoFinish,
         )
-
-    internal suspend fun archiveEntriesBatch(
-        entryIds: List<String>,
-        feedId: String? = null,
-        allUnread: Boolean = false,
-    ): Int = inbox.archiveEntriesBatch(entryIds = entryIds, feedId = feedId, allUnread = allUnread)
 
     internal suspend fun archiveBatchWithSnapshots(
         entryIds: List<String>,
@@ -401,28 +370,10 @@ internal constructor(
 
     suspend fun deleteFeed(feedId: String): Result<String> = feeds.deleteFeed(feedId)
 
-    internal suspend fun cachedItemBytesByEntryId(): Map<String, Long> =
-        inbox.cachedItemBytesByEntryId()
-
-    internal suspend fun totalOfflineCacheBytes(): Long = inbox.totalOfflineCacheBytes()
-
     internal suspend fun enrichCatalogEntryOnline(entryId: String): Result<Boolean> =
         feeds.enrichCatalogEntryOnline(entryId)
 
     suspend fun deleteItem(itemId: String): Result<String> = inbox.deleteItem(itemId)
-
-    suspend fun saveUrlOrFeed(
-        inputUrl: String,
-        titleOverride: String?,
-        tagCsv: String,
-        feedType: FeedType? = null,
-    ): SaveUrlResult =
-        feeds.saveUrlOrFeed(
-            inputUrl = inputUrl,
-            titleOverride = titleOverride,
-            tagCsv = tagCsv,
-            feedType = feedType,
-        )
 
     suspend fun addUrlToWantToRead(
         inputUrl: String,
@@ -484,17 +435,6 @@ internal constructor(
 
     suspend fun syncWithServer(): Result<Int> = sync.syncWithServer()
 
-    suspend fun syncWithLocalFallback(
-        requirePairedWhenServerConfigured: Boolean = false,
-        forceServerAttempt: Boolean = true,
-    ): Result<SyncFallbackOutcome> =
-        sync.syncWithLocalFallback(
-            requirePairedWhenServerConfigured = requirePairedWhenServerConfigured,
-            forceServerAttempt = forceServerAttempt,
-        )
-
-    fun resetServerBackoff() = sync.resetServerBackoff()
-
     suspend fun pollDueFeedsOnDeviceNow(): Result<Int> = sync.pollDueFeedsOnDeviceNow()
 
     suspend fun runBackgroundPeerSyncAndPoll(): Result<Int> = sync.runBackgroundPeerSyncAndPoll()
@@ -507,104 +447,12 @@ internal constructor(
     internal suspend fun prepareFeedItemForRank(itemId: String): Pair<String, EntryKind>? =
         inbox.prepareFeedItemForRank(itemId)
 
-    suspend fun createBoard(
-        adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS,
-        sectionOrUrl: String,
-        title: String? = null,
-        pollInterval: Int = DEFAULT_BOARD_POLL_INTERVAL_MINUTES,
-    ): Result<BoardSummary> =
-        boards.createBoard(
-            adapterType = adapterType,
-            sectionOrUrl = sectionOrUrl,
-            title = title,
-            pollInterval = pollInterval,
-        )
-
-    suspend fun updateBoard(
-        boardId: String,
-        title: String? = null,
-        pollInterval: Int? = null,
-        isActive: Boolean? = null,
-        orderMode: BoardOrderMode? = null,
-    ): Result<BoardSummary> =
-        boards.updateBoard(
-            boardId = boardId,
-            title = title,
-            pollInterval = pollInterval,
-            isActive = isActive,
-            orderMode = orderMode,
-        )
-
-    suspend fun deleteBoard(boardId: String): Result<String> = boards.deleteBoard(boardId)
-
-    suspend fun refreshBoard(boardId: String): Result<Int> = boards.refreshBoard(boardId)
-
-    suspend fun refreshAllBoards(): Result<Int> = boards.refreshAllBoards()
-
-    suspend fun fetchLiveBoardPage(
-        boardId: String,
-        offset: Int,
-        limit: Int = BOARD_DEFAULT_PAGE_SIZE,
-    ): Result<BoardPageResult> =
-        boards.fetchLiveBoardPage(boardId = boardId, offset = offset, limit = limit)
-
-    suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean =
-        boards.markBoardItemSeen(boardId = boardId, externalId = externalId)
-
-    suspend fun dismissBoardItem(
-        boardId: String,
-        externalId: String,
-        itemUrl: String? = null,
-    ): Boolean =
-        boards.dismissBoardItem(boardId = boardId, externalId = externalId, itemUrl = itemUrl)
-
     suspend fun undismissBoardItem(
         boardId: String,
         externalId: String,
         itemUrl: String? = null,
     ): Boolean =
         boards.undismissBoardItem(boardId = boardId, externalId = externalId, itemUrl = itemUrl)
-
-    suspend fun loadBoardItemReader(
-        boardId: String,
-        externalId: String,
-        fallbackItem: BoardItemView? = null,
-        forceRefresh: Boolean = false,
-    ): Result<BoardReaderContent> =
-        boards.loadBoardItemReader(
-            boardId = boardId,
-            externalId = externalId,
-            fallbackItem = fallbackItem,
-            forceRefresh = forceRefresh,
-        )
-
-    suspend fun unfinishBoardItem(
-        boardId: String,
-        externalId: String,
-        entryId: String,
-    ): Result<Unit> =
-        boards.unfinishBoardItem(boardId = boardId, externalId = externalId, entryId = entryId)
-
-    suspend fun promoteBoardItem(
-        boardId: String,
-        externalId: String,
-        action: BoardPromoteAction,
-        fallbackItem: BoardItemView? = null,
-        extractedHtml: String? = null,
-        notes: String? = null,
-        tagName: String? = null,
-        listId: String? = null,
-    ): Result<BoardPromoteResult> =
-        boards.promoteBoardItem(
-            boardId = boardId,
-            externalId = externalId,
-            action = action,
-            fallbackItem = fallbackItem,
-            extractedHtml = extractedHtml,
-            notes = notes,
-            tagName = tagName,
-            listId = listId,
-        )
 
     companion object {
         @Suppress("LongParameterList")

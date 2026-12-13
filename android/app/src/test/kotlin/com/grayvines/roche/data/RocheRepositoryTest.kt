@@ -54,6 +54,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxFilter
+import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.inferContentType
 import java.io.File
@@ -132,14 +133,29 @@ class RocheRepositoryTest {
         seedTestDatabase()
         val entries = repository.snapshot.first().entries
 
-        val articles = RocheRepository.filterEntries(entries, InboxFilter.ARTICLES)
+        val articles =
+            RocheRepository.filterEntries(
+                entries,
+                InboxFilter.UNREAD,
+                formatFilter = InboxFormatFilter.ARTICLES,
+            )
         assertTrue(articles.all { it.contentType == ContentType.ARTICLE && !it.isArchived })
         assertTrue(articles.none { it.showsThumbnailPreview })
 
-        val papers = RocheRepository.filterEntries(entries, InboxFilter.PAPERS)
+        val papers =
+            RocheRepository.filterEntries(
+                entries,
+                InboxFilter.UNREAD,
+                formatFilter = InboxFormatFilter.PAPERS,
+            )
         assertTrue(papers.all { it.contentType == ContentType.PDF && it.showsThumbnailPreview })
 
-        val videos = RocheRepository.filterEntries(entries, InboxFilter.VIDEOS)
+        val videos =
+            RocheRepository.filterEntries(
+                entries,
+                InboxFilter.UNREAD,
+                formatFilter = InboxFormatFilter.VIDEOS,
+            )
         assertTrue(videos.all { it.contentType == ContentType.VIDEO && it.showsThumbnailPreview })
 
         val archived = RocheRepository.filterEntries(entries, InboxFilter.ARCHIVED)
@@ -148,10 +164,13 @@ class RocheRepositoryTest {
     }
 
     @Test
-    fun `setArchiveState and restoreStatus support filing cabinet undo`() = runTest {
+    fun `setArchiveStateWithSnapshot and restoreStatus support archive undo`() = runTest {
         seedTestDatabase()
 
-        val previousStatus = repository.setArchiveState(itemId = "item-1", archived = true)
+        val previousStatus =
+            repository
+                .setArchiveStateWithSnapshot(itemId = "item-1", archived = true)
+                ?.previousStatus
         assertEquals(ItemStatus.UNREAD, previousStatus)
 
         val afterArchive = repository.snapshot.first().entries.first { it.id == "item-1" }
@@ -392,7 +411,7 @@ class RocheRepositoryTest {
         }
 
     @Test
-    fun `saveUrlOrFeed subscribes feed without saving raw xml item and toggleTag records tombstone`() =
+    fun `discoverAndSubscribeFeed subscribes feed without saving raw xml item and toggleTag records tombstone`() =
         runTest {
             seedTestDatabase()
             settings.update {
@@ -418,11 +437,12 @@ class RocheRepositoryTest {
                 )
 
             val savedFeed =
-                liveRepo.saveUrlOrFeed(
-                    inputUrl = "https://blog.rust-lang.org/feed.xml",
-                    titleOverride = "Rust Blog",
-                    tagCsv = "",
-                )
+                liveRepo
+                    .discoverAndSubscribeFeed(
+                        inputUrl = "https://blog.rust-lang.org/feed.xml",
+                        titleOverride = "Rust Blog",
+                    )
+                    .getOrThrow()
             assertTrue(savedFeed.isFeed)
             assertEquals("Rust Blog", savedFeed.title)
             assertFalse(requests.any { it.endsWith("/api/v1/items/save") })
@@ -492,12 +512,12 @@ class RocheRepositoryTest {
         runTest {
             seedTestDatabase()
             // Perform mutations while offline (bearerToken is blank)
-            repository.setArchiveState(itemId = "item-1", archived = true)
+            repository.setArchiveStateWithSnapshot(itemId = "item-1", archived = true)
             repository.toggleStar(itemId = "item-1")
             repository.updateReadProgress(itemId = "item-1", progress = 0.9)
             repository.toggleTagOnItem(itemId = "item-1", tagName = "rust")
             repository.toggleTagOnItem(itemId = "item-1", tagName = "systems")
-            repository.saveUrlOrFeed(
+            repository.addUrlToWantToRead(
                 inputUrl = "https://example.com/offline-note",
                 titleOverride = "Offline Note",
                 tagCsv = "crdt",
@@ -549,15 +569,28 @@ class RocheRepositoryTest {
                 inferContentType("https://example.com/paper.pdf?download=1#page=2"),
             )
 
-            val savedChannel =
-                repository.saveUrlOrFeed(
-                    inputUrl = "UC_x5XG1OV2P6uZZ5FSM9Ttw",
-                    titleOverride = "Google Developers",
-                    tagCsv = "",
+            val ytRepo =
+                mockRepository(
+                    database = database,
+                    settings = settings,
+                    transport = {
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                """<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Google Developers</title></feed>""",
+                        )
+                    },
                 )
+            val savedChannel =
+                ytRepo
+                    .discoverAndSubscribeFeed(
+                        inputUrl = "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+                        titleOverride = "Google Developers",
+                    )
+                    .getOrThrow()
             assertTrue(savedChannel.isFeed)
             assertEquals("Google Developers", savedChannel.title)
-            val feed = repository.snapshot.first().feeds.first()
+            val feed = ytRepo.snapshot.first().feeds.first()
             assertEquals("youtube", feed.feedType.wireValue)
         }
 
@@ -658,7 +691,7 @@ class RocheRepositoryTest {
                 )
             assertTrue(database.dao().getTombstone("item", item1NatKey)?.isLocalDirty == true)
             // Mutating a deleted item is a safe no-op and does not overwrite tombstone
-            assertEquals(null, managedRepo.setArchiveState("item-1", archived = true))
+            assertEquals(null, managedRepo.setArchiveStateWithSnapshot("item-1", archived = true))
             managedRepo.restoreStatus("item-1", ItemStatus.UNREAD)
             managedRepo.updateReadProgress("item-1", 0.5)
             managedRepo.toggleTagOnItem("item-1", "tag-1")
@@ -1019,7 +1052,7 @@ class RocheRepositoryTest {
         }
 
     @Test
-    internal fun `item_contents split stores compact list rows and searchDeepEntries finds deep body text`() =
+    internal fun `item_contents split stores compact list rows and searchWorkspace finds deep body text`() =
         runTest {
             val deepBody =
                 "Intro paragraph. " +
@@ -1050,7 +1083,7 @@ class RocheRepositoryTest {
             assertEquals(deepBody.length, fullEntity?.contentText?.length)
             assertEquals(deepHtml.length, fullEntity?.contentHtml?.length)
 
-            val deepMatches = repository.searchDeepEntries("NeedleInHaystackToken99")
+            val deepMatches = repository.inbox.searchWorkspace("NeedleInHaystackToken99").entries
             assertEquals(1, deepMatches.size)
             assertEquals("item-deep", deepMatches.single().id)
             val snippet = extractSearchMatchSnippet(deepMatches.single(), "NeedleInHaystackToken99")
@@ -1061,12 +1094,12 @@ class RocheRepositoryTest {
                 extractFtsTokenQueries("  \"hello\" -world: (v2)* "),
             )
             assertTrue(extractFtsTokenQueries("--- () *** \"\"").isEmpty())
-            assertTrue(repository.searchDeepEntries("--- () ***").isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("--- () ***").entries.isEmpty())
 
             repository.renameFeed("feed-arxiv-cs-lg", "RenamedCustomFeed77")
             assertEquals(
                 listOf("item-deep"),
-                repository.searchDeepEntries("RenamedCustomFeed77").map { it.id },
+                repository.inbox.searchWorkspace("RenamedCustomFeed77").entries.map { it.id },
             )
         }
 
@@ -1105,10 +1138,10 @@ class RocheRepositoryTest {
             val storedShort = dao.getItemById("item-shrink")!!
             assertEquals("Short body", storedShort.contentText)
             assertNull(storedShort.duration)
-            assertTrue(repository.searchDeepEntries("word1450").isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("word1450").entries.isEmpty())
             assertEquals(
                 listOf("item-shrink"),
-                repository.searchDeepEntries("Short body").map { it.id },
+                repository.inbox.searchWorkspace("Short body").entries.map { it.id },
             )
             val entry = repository.prewarm().entries.single { it.id == "item-shrink" }
             assertEquals("1m", entry.readEstimateLabel)
@@ -1194,7 +1227,7 @@ class RocheRepositoryTest {
         }
 
     @Test
-    internal fun `searchDeepEntries strips NUL bytes caps FTS tokens excludes itemId UUIDs and deduplicates upsertItems`() =
+    internal fun `searchWorkspace strips NUL bytes caps FTS tokens excludes itemId UUIDs and deduplicates upsertItems`() =
         runTest {
             val dao = database.dao()
             val uuidId = "550e8400-e29b-41d4-a716-446655440000"
@@ -1216,10 +1249,10 @@ class RocheRepositoryTest {
             assertTrue(extractFtsTokenQueries("\u0000").isEmpty())
             assertTrue(extractFtsTokenQueries("  \u0000  ").isEmpty())
             assertEquals("%%", buildSqlContainsPattern("\u0000"))
-            assertTrue(repository.searchDeepEntries("\u0000").isEmpty())
-            assertTrue(repository.searchDeepEntries("#\u0000").isEmpty())
-            assertTrue(repository.searchDeepEntries("550e8400").isEmpty())
-            assertTrue(repository.searchDeepEntries("Morning 550e8400").isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("\u0000").entries.isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("#\u0000").entries.isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("550e8400").entries.isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("Morning 550e8400").entries.isEmpty())
 
             val twentyTokens = (1..TEST_OVERFLOW_TOKEN_COUNT).joinToString(" ") { "tok$it" }
             val cappedTokens = extractFtsTokenQueries(twentyTokens)
@@ -1229,10 +1262,10 @@ class RocheRepositoryTest {
             val dupFirst = baseItem.copy(id = "dup-1", title = "StaleBatchToken71")
             val dupSecond = baseItem.copy(id = "dup-1", title = "LatestBatchToken72")
             dao.upsertItems(listOf(dupFirst, dupSecond))
-            assertTrue(repository.searchDeepEntries("StaleBatchToken71").isEmpty())
+            assertTrue(repository.inbox.searchWorkspace("StaleBatchToken71").entries.isEmpty())
             assertEquals(
                 listOf("dup-1"),
-                repository.searchDeepEntries("LatestBatchToken72").map { it.id },
+                repository.inbox.searchWorkspace("LatestBatchToken72").entries.map { it.id },
             )
         }
 
@@ -1263,17 +1296,30 @@ class RocheRepositoryTest {
                     )
             )
 
-            repository.saveUrlOrFeed(
-                inputUrl = feedUrl,
-                titleOverride = "RestoredFeedTitle44",
-                tagCsv = "",
-            )
+            val restoreRepo =
+                mockRepository(
+                    database = database,
+                    settings = settings,
+                    transport = {
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>RestoredFeedTitle44</title></channel></rss>""",
+                        )
+                    },
+                )
+            restoreRepo
+                .discoverAndSubscribeFeed(
+                    inputUrl = feedUrl,
+                    titleOverride = "RestoredFeedTitle44",
+                )
+                .throwIfFailure()
 
             assertEquals("RestoredFeedTitle44", dao.getItemById("item-archived-feed")?.feedTitle)
-            assertTrue(repository.searchDeepEntries("OldArchivedTitle33").isEmpty())
+            assertTrue(restoreRepo.inbox.searchWorkspace("OldArchivedTitle33").entries.isEmpty())
             assertEquals(
                 listOf("item-archived-feed"),
-                repository.searchDeepEntries("RestoredFeedTitle44").map { it.id },
+                restoreRepo.inbox.searchWorkspace("RestoredFeedTitle44").entries.map { it.id },
             )
         }
 
@@ -1529,7 +1575,7 @@ class RocheRepositoryTest {
                 val jobs =
                     listOf(
                         async(Dispatchers.Default) { repository.toggleStar("item-1") },
-                        async(Dispatchers.Default) { repository.toggleReadState("item-1") },
+                        async(Dispatchers.Default) { repository.setReadState("item-1", false) },
                         async(Dispatchers.Default) { repository.setReadState("item-1", true) },
                         async(Dispatchers.Default) {
                             repository.updateReadProgress("item-1", 0.95)
@@ -1543,7 +1589,7 @@ class RocheRepositoryTest {
                             }
                         },
                         async(Dispatchers.Default) {
-                            repository.saveUrlOrFeed(
+                            repository.addUrlToWantToRead(
                                 inputUrl = "https://example.com/concurrent-want",
                                 titleOverride = "Concurrent Want",
                                 tagCsv = "reading",
@@ -1764,7 +1810,7 @@ internal suspend fun assertReadTimestampSync(
     liveRepo.syncWithServer().throwIfFailure()
     assertTrue(syncBodies.last().contains(""""read_at":"${readItem.readAt}""""))
 
-    assertFalse(liveRepo.toggleReadState(itemId = "item-1"))
+    liveRepo.setReadState(itemId = "item-1", isRead = false)
     val unreadItem = liveRepo.snapshot.first().entries.first { it.id == "item-1" }
     assertFalse(unreadItem.isRead)
     assertEquals(null, unreadItem.readAt)

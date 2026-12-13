@@ -185,7 +185,7 @@ class YoutubeBackfillReviewFixesTest {
                 assertEquals("YouTube Playlist — Saved Entry", result.title)
                 assertEquals("YouTube Playlist", extractHostTitle(playlistUrl))
 
-                val saved = env.database.dao().getAllItems().single()
+                val saved = env.database.dao().getAllPreviewItems().single()
                 assertEquals(playlistUrl, saved.url)
             } finally {
                 env.close()

@@ -592,12 +592,6 @@ data class EntryStatusRow(
     val status: String,
 )
 
-data class LatestEntryLogRow(
-    val entryId: String,
-    val status: String,
-    val notes: String?,
-)
-
 data class DiaryYearCountRow(
     val year: String,
     val count: Int,

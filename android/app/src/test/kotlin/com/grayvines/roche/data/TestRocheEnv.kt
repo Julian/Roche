@@ -2,8 +2,12 @@ package com.grayvines.roche.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
+import com.grayvines.roche.data.local.ComparisonEntity
+import com.grayvines.roche.data.local.ConsumptionLogEntity
+import com.grayvines.roche.data.local.DiaryDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.SeedData
+import com.grayvines.roche.data.local.SyncDao
 import com.grayvines.roche.data.local.insertItemTags
 import com.grayvines.roche.data.local.upsertFeeds
 import com.grayvines.roche.data.local.upsertItems
@@ -120,3 +124,19 @@ class TestRocheEnv(tempDir: File, prefsFileName: String = "test_settings.prefere
         managedDb.close()
     }
 }
+
+internal suspend fun DiaryDao.insertConsumptionLogsIgnore(logs: List<ConsumptionLogEntity>) {
+    if (logs.isEmpty()) return
+    if (this is SyncDao) {
+        executeInTransaction { logs.forEach { insertConsumptionLogIgnore(it) } }
+    } else {
+        logs.forEach { insertConsumptionLogIgnore(it) }
+    }
+}
+
+internal suspend fun DiaryDao.getAllComparisonsForTest(
+    limit: Int = 10_000
+): List<ComparisonEntity> =
+    (getDirtyComparisonsPage(limit) + getCleanComparisonsByTsPage(limit))
+        .distinctBy { it.id }
+        .sortedWith(compareBy(ComparisonEntity::ts, ComparisonEntity::id))

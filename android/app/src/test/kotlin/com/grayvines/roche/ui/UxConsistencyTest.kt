@@ -89,9 +89,8 @@ class UxConsistencyTest {
             filterInboxEntries(all, InboxFilter.ALL, formatFilter = InboxFormatFilter.AUDIO)
                 .map(InboxEntry::id),
         )
-        // Legacy format-only InboxFilter values stay backward compatible.
-        assertTrue(matchesInboxFilter(newVideo, InboxFilter.VIDEOS))
-        assertFalse(matchesInboxFilter(finishedPaper, InboxFilter.PAPERS))
+        assertTrue(matchesInboxFilter(newVideo, InboxFilter.UNREAD, InboxFormatFilter.VIDEOS))
+        assertFalse(matchesInboxFilter(finishedPaper, InboxFilter.UNREAD, InboxFormatFilter.PAPERS))
     }
 
     @Test
@@ -264,30 +263,27 @@ class UxConsistencyTest {
     }
 
     @Test
-    fun `legacy InboxFilter format variants normalize into composable status and format state`() {
+    fun `InboxFilter and InboxFormatFilter compose independently across reducers and saved state`() {
         val reduced =
-            reduceUiAction(TransientUiState(), MainAction.SelectFilter(InboxFilter.VIDEOS))
+            reduceUiAction(
+                TransientUiState(),
+                MainAction.SelectInboxFormatFilter(InboxFormatFilter.VIDEOS),
+            )
         assertEquals(InboxFilter.UNREAD, reduced.activeFilter)
         assertEquals(InboxFormatFilter.VIDEOS, reduced.activeFormatFilter)
 
-        val restoredLegacy =
-            SavedNavigationUiState(activeFilter = InboxFilter.PAPERS)
-                .toInitialTransientUiState(NetworkTier.WIFI)
-        assertEquals(InboxFilter.UNREAD, restoredLegacy.activeFilter)
-        assertEquals(InboxFormatFilter.PAPERS, restoredLegacy.activeFormatFilter)
-
-        val restoredExplicitFormat =
+        val restored =
             SavedNavigationUiState(
-                    activeFilter = InboxFilter.PAPERS,
+                    activeFilter = InboxFilter.FINISHED,
                     activeFormatFilter = InboxFormatFilter.VIDEOS,
                 )
                 .toInitialTransientUiState(NetworkTier.WIFI)
-        assertEquals(InboxFilter.UNREAD, restoredExplicitFormat.activeFilter)
-        assertEquals(InboxFormatFilter.VIDEOS, restoredExplicitFormat.activeFormatFilter)
+        assertEquals(InboxFilter.FINISHED, restored.activeFilter)
+        assertEquals(InboxFormatFilter.VIDEOS, restored.activeFormatFilter)
 
-        val singleShapeState =
+        val singleShapeWithExplicitFormat =
             MainUiState(
-                activeFilter = InboxFilter.VIDEOS,
+                activeFormatFilter = InboxFormatFilter.VIDEOS,
                 allEntries =
                     listOf(
                         sampleEntry(
@@ -299,7 +295,7 @@ class UxConsistencyTest {
             )
         assertEquals(
             InboxFormatFilter.chipFilters,
-            resolveInboxFormatFilters(singleShapeState, selectedFeedId = "f-1"),
+            resolveInboxFormatFilters(singleShapeWithExplicitFormat, selectedFeedId = "f-1"),
         )
     }
 

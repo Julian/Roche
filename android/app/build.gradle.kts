@@ -219,7 +219,6 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.compose.ui.test.junit4.accessibility)
     androidTestImplementation(libs.kotlinx.coroutines.test)
-    androidTestImplementation(libs.room3.testing)
 
     constraints {
         implementation(libs.kotlinx.serialization.core)

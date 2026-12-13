@@ -9,8 +9,6 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
-import com.grayvines.roche.data.migrateAudioQueueToUpNext
-import com.grayvines.roche.data.migrateLegacyNonAudioQueue
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
@@ -52,10 +50,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 
 @Suppress("TooManyFunctions", "LongParameterList")
-class MainViewModel(
+class MainViewModel
+internal constructor(
     internal val repository: RocheRepository,
     internal val settingsRepository: SettingsRepository,
     playerBackend: AudioPlayerBackend = NoOpAudioPlayerBackend(),
@@ -65,11 +63,12 @@ class MainViewModel(
     private val sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
     sharedCastSessionManager: CastSessionManager? = null,
     sharedSmartTubeController: SmartTubeController? = null,
+    initialSavedNavigationState: SavedNavigationUiState? = null,
 ) : ViewModel() {
 
     private val ownsPlayerController: Boolean = sharedPlayerController == null
     private val restoredNavState: SavedNavigationUiState? =
-        savedStateHandle?.let(::restoreSavedNavigationState)
+        initialSavedNavigationState ?: savedStateHandle?.let(::restoreSavedNavigationState)
     private val restoredBackStack: List<RocheNavKey> =
         restoredNavState?.resolveInitialBackStack() ?: listOf(RocheNavKey.Tab(AppTab.HOME))
 
@@ -300,24 +299,6 @@ class MainViewModel(
             editingEntryIdFlow = transientState.map { it.editingCatalogEntryId },
             contextEntryIdFlow = transientState.map { it.catalogEntryContextEntryId },
         )
-        viewModelScope.launch {
-            migrateLegacyNonAudioQueue(
-                repository = repository,
-                settingsRepository = settingsRepository,
-                snapshotFlow = sharedSnapshotFlow,
-                onQueueMigrated = {
-                    playbackOrchestrator.syncActivePlayerQueueState(playerController)
-                },
-            )
-            migrateAudioQueueToUpNext(
-                repository = repository,
-                settingsRepository = settingsRepository,
-                snapshotFlow = sharedSnapshotFlow,
-                onQueueMigrated = {
-                    playbackOrchestrator.syncActivePlayerQueueState(playerController)
-                },
-            )
-        }
         restoredNavState?.let(::restoreNavigationSideEffects)
     }
 
@@ -344,7 +325,7 @@ class MainViewModel(
         }
     }
 
-    private fun currentSavedNavigationState(): SavedNavigationUiState =
+    internal fun currentSavedNavigationState(): SavedNavigationUiState =
         toSavedNavigationUiState(
             navBackStack = navController.current(),
             local = transientState.value,
@@ -540,12 +521,6 @@ class MainViewModel(
         }
     }
 
-    internal fun exportSavedNavigationJson(): String =
-        Json.encodeToString(
-            SavedNavigationUiState.serializer(),
-            currentSavedNavigationState(),
-        )
-
     internal fun isManualRefreshing(): Boolean = inboxFeedsFeature.isManualRefreshing.value
 
     internal fun setManualRefreshing(refreshing: Boolean) {
@@ -707,7 +682,6 @@ class MainViewModel(
 
     internal companion object {
         internal const val SAVED_NAV_STATE_KEY = "roche_saved_navigation_state"
-        internal const val SAVED_NAV_JSON_KEY = "roche_saved_navigation_json"
     }
 }
 

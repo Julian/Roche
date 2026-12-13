@@ -300,8 +300,9 @@ class LocalOpmlImportAndHydrationTest {
         assertEquals(1, countIo)
         assertEquals(2, serverAttempts.size)
         val dao = env.database.dao()
-        assertTrue(checkNotNull(dao.getFeedByUrl(firstUrl)).isLocalDirty)
-        assertTrue(checkNotNull(dao.getFeedByUrl(secondUrl)).isLocalDirty)
+        val feedsByUrl = dao.getAllFeeds().associateBy { it.url.lowercase() }
+        assertTrue(checkNotNull(feedsByUrl[firstUrl.lowercase()]).isLocalDirty)
+        assertTrue(checkNotNull(feedsByUrl[secondUrl.lowercase()]).isLocalDirty)
     }
 
     @Test
@@ -322,7 +323,12 @@ class LocalOpmlImportAndHydrationTest {
             assertEquals(1, imported)
             assertTrue(requestedUrls.isEmpty())
             assertNoTailnetRequests(requestedUrls)
-            val inserted = checkNotNull(env.database.dao().getFeedByUrl(SAMPLE_FEED_URL))
+            val inserted =
+                checkNotNull(
+                    env.database.dao().getAllFeeds().firstOrNull {
+                        it.url.equals(SAMPLE_FEED_URL, ignoreCase = true)
+                    }
+                )
             assertTrue(inserted.isLocalDirty)
         }
 
