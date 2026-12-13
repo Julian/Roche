@@ -4,10 +4,7 @@ import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.savedstate.serialization.decodeFromSavedState
 import com.grayvines.roche.data.RepositorySnapshot
-import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.settings.Settings
-import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -211,65 +208,5 @@ internal fun findMissingRestoredSelection(
             boardReader?.boardId?.takeIf { targetBoardId ->
                 snapshot.boards.none { it.id == targetBoardId }
             },
-    )
-}
-
-@Suppress("LongParameterList")
-internal fun buildInitialMainUiState(
-    local: TransientUiState,
-    navBackStack: List<RocheNavKey>,
-    features: FeatureUiSlices,
-    cachedSettings: Settings?,
-    cachedSnapshot: RepositorySnapshot?,
-    syncStatus: SyncStatusState,
-): MainUiState {
-    val boardReader = navBackStack.selectedBoardReader
-    val activeBoardReaderState =
-        features.boards.readerState?.takeIf {
-            boardReader != null &&
-                it.boardId == boardReader.boardId &&
-                it.externalId == boardReader.externalId
-        }
-    if (cachedSnapshot == null) {
-        return MainUiState(
-            activeTab = navBackStack.activeTab,
-            activeFilter = local.activeFilter,
-            activeFormatFilter = local.activeFormatFilter,
-            isSearchOpen = navBackStack.isSearchOpen,
-            searchQuery = features.search.searchQuery,
-            selectedTag = navBackStack.selectedTag,
-            selectedFeedId = navBackStack.selectedFeedId,
-            scopeOriginTab = navBackStack.scopeOriginTab,
-            selectedReaderEntryId = navBackStack.selectedReaderEntryId,
-            hydratingEntryIds = features.reader.activeHydratingIds,
-            readerContentResetSeq = features.reader.contentResetSeq,
-            syncStatus = syncStatus,
-            selectedCatalogCollectionId = local.selectedCatalogCollectionId,
-            selectedWantCollectionId = local.selectedWantCollectionId,
-            selectedBoardId = features.boards.selectedBoardId,
-            boardStreamFilter = features.boards.streamFilter,
-            boardFilterQuery = features.boards.filterQuery,
-            selectedBoardReaderBoardId = boardReader?.boardId,
-            selectedBoardReaderExternalId = boardReader?.externalId,
-            boardReaderState = activeBoardReaderState,
-            retainedBoardReader = features.boards.retainedBoardReader,
-            activeModal = local.activeModal,
-            rankSession = features.rankSession,
-            isPlayerFullscreenOpen = navBackStack.isPlayerFullscreenOpen,
-            navBackStack = navBackStack,
-            localNetworkTier = local.localNetworkTier,
-            settings = (cachedSettings ?: Settings()).redactedForUi(),
-            hasBearerToken = cachedSettings?.bearerToken?.isNotBlank() == true,
-            isInitialLoading = true,
-        )
-    }
-    return buildMainUiState(
-        snapshot = cachedSnapshot,
-        settings = cachedSettings ?: Settings(),
-        local = local,
-        navBackStack = navBackStack,
-        features = features,
-        localNetworkTier = local.localNetworkTier,
-        syncStatus = syncStatus,
     )
 }

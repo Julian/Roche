@@ -61,8 +61,8 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.shell.DiaryScreenUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -71,7 +71,7 @@ import java.time.LocalDate
 
 @Composable
 fun DiaryScreen(
-    state: MainUiState,
+    state: DiaryScreenUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     onOpenExternalUrl: (String) -> Unit = {},
@@ -91,7 +91,7 @@ fun DiaryScreen(
         header = {
             DiaryHeaderSection(
                 diary = diary,
-                showBackToHome = state.isUnpinnedDestination(AppTab.DIARY),
+                showBackToHome = state.settings.isUnpinnedDestination(AppTab.DIARY),
                 onAction = onAction,
             )
         },
@@ -409,7 +409,7 @@ private fun DiaryEmptyBody(
 @Suppress("LongParameterList")
 @Composable
 private fun DiaryDaysList(
-    state: MainUiState,
+    state: DiaryScreenUiState,
     diaryEntries: List<DiaryEntryItem>,
     hasMore: Boolean,
     isLoadingMore: Boolean,

@@ -246,13 +246,15 @@ class RankBoardAndGate5UiLogicTest {
                         sampleItem("i-other", "Gardening Notes"),
                     )
                 )
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 2 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val searchJob = collectInBackground(viewModel.searchState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            viewModel.inboxState.first { it.allEntries.size == 2 }
 
             viewModel.dispatch(MainAction.OpenSearch)
             viewModel.dispatch(MainAction.UpdateSearchQuery("Rust"))
             val searched =
-                viewModel.uiState.first {
+                viewModel.searchState.first {
                     it.isSearchOpen &&
                         it.searchQuery == "Rust" &&
                         it.searchResults.map(InboxEntry::id) == listOf("i-match")
@@ -261,17 +263,21 @@ class RankBoardAndGate5UiLogicTest {
 
             viewModel.dispatch(MainAction.ArchiveVisibleEntries)
             val afterArchive =
-                viewModel.uiState.first { state ->
+                viewModel.inboxState.first { state ->
                     state.allEntries.first { it.id == "i-match" }.isArchived
                 }
             assertFalse(afterArchive.allEntries.first { it.id == "i-other" }.isArchived)
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.STARRED))
-            val switched = viewModel.uiState.first { it.activeTab == AppTab.STARRED }
-            assertFalse(switched.isSearchOpen)
-            assertEquals("", switched.searchQuery)
+            viewModel.shellState.first { it.activeTab == AppTab.STARRED }
+            val switchedSearch =
+                viewModel.searchState.first { !it.isSearchOpen && it.searchQuery.isEmpty() }
+            assertFalse(switchedSearch.isSearchOpen)
+            assertEquals("", switchedSearch.searchQuery)
 
-            collectJob.cancel()
+            inboxJob.cancel()
+            searchJob.cancel()
+            shellJob.cancel()
         }
 
     @Test
@@ -329,26 +335,27 @@ class RankBoardAndGate5UiLogicTest {
     @Test
     fun `ToggleArchive dismisses entry without flushing progress or logging Finished`() = runTest {
         database.dao().upsertItem(sampleItem("i-flush", "Reader Article"))
-        val collectJob = collectInBackground(viewModel.uiState)
-        val loaded = viewModel.uiState.first { it.allEntries.any { e -> e.id == "i-flush" } }
+        val inboxJob = collectInBackground(viewModel.inboxState)
+        val loaded = viewModel.inboxState.first { it.allEntries.any { e -> e.id == "i-flush" } }
         val target = loaded.allEntries.first { it.id == "i-flush" }
 
         viewModel.dispatch(MainAction.ToggleArchive(entry = target, liveReadProgress = 0.99))
         val dismissed =
-            viewModel.uiState.first { state ->
+            viewModel.inboxState.first { state ->
                 state.allEntries.first { it.id == "i-flush" }.isDismissed
             }
         val entry = dismissed.allEntries.first { it.id == "i-flush" }
         assertTrue(entry.isDismissed)
         assertFalse(entry.isFinished)
         assertEquals(0.0, entry.readProgress, 1e-6)
-        collectJob.cancel()
+        inboxJob.cancel()
     }
 
     @Test
     fun `logging item number 1 with rankAfterLog shows status banner instead of zero-comparison sheet`() =
         runTest {
-            val collectJob = collectInBackground(viewModel.uiState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val modalJob = collectInBackground(viewModel.modalState)
             viewModel.dispatch(
                 MainAction.SubmitQuickLog(
                     kind = EntryKind.BOOK,
@@ -362,12 +369,13 @@ class RankBoardAndGate5UiLogicTest {
                 )
             )
             val state =
-                viewModel.uiState.first {
+                viewModel.shellState.first {
                     it.statusBanner?.contains("rank #1") == true
                 }
-            assertNull(state.rankSession)
+            assertNull(viewModel.modalState.value.rankSession)
             assertTrue(state.statusBanner!!.contains("log at least 2 items to compare"))
-            collectJob.cancel()
+            shellJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
@@ -425,20 +433,21 @@ class RankBoardAndGate5UiLogicTest {
     fun `popActionForTopKey pops Reader back to Search and preserves searchQuery before Home`() =
         runTest {
             database.dao().upsertItem(sampleItem("entry-search-1", "Navigation 3 Deep Dive"))
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 1 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val readerJob = collectInBackground(viewModel.readerState)
+            val searchJob = collectInBackground(viewModel.searchState)
+            viewModel.inboxState.first { it.allEntries.size == 1 }
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.INBOX))
             viewModel.dispatch(MainAction.OpenSearch)
             viewModel.dispatch(MainAction.UpdateSearchQuery("Navigation"))
             viewModel.dispatch(MainAction.OpenReader("entry-search-1"))
 
-            val readerOverSearchState =
-                viewModel.uiState.first {
-                    it.activeTab == AppTab.INBOX &&
-                        it.isSearchOpen &&
-                        it.activeReaderEntry?.id == "entry-search-1"
-                }
+            viewModel.readerState.first {
+                it.activeTab == AppTab.INBOX &&
+                    it.isSearchOpen &&
+                    it.activeReaderEntry?.id == "entry-search-1"
+            }
             val stackInReader = viewModel.navBackStack.value
             assertEquals(
                 listOf(
@@ -454,8 +463,8 @@ class RankBoardAndGate5UiLogicTest {
             assertEquals(MainAction.CloseReader, popReader)
             viewModel.dispatch(popReader!!)
 
-            val backInSearchState =
-                viewModel.uiState.first { it.activeReaderEntry == null && it.isSearchOpen }
+            viewModel.readerState.first { it.activeReaderEntry == null && it.isSearchOpen }
+            val backInSearchState = viewModel.searchState.first { it.isSearchOpen }
             val stackInSearch = viewModel.navBackStack.value
             assertEquals(
                 listOf(
@@ -471,7 +480,7 @@ class RankBoardAndGate5UiLogicTest {
             assertEquals(MainAction.CloseSearch, popSearch)
             viewModel.dispatch(popSearch!!)
 
-            viewModel.uiState.first { !it.isSearchOpen }
+            viewModel.searchState.first { !it.isSearchOpen }
             val stackInInbox = viewModel.navBackStack.value
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.INBOX)),
@@ -479,7 +488,9 @@ class RankBoardAndGate5UiLogicTest {
             )
             assertEquals(MainAction.SelectTab(AppTab.HOME), popActionForTopKey(stackInInbox.last()))
 
-            collectJob.cancel()
+            inboxJob.cancel()
+            readerJob.cancel()
+            searchJob.cancel()
         }
 
     @Test
@@ -500,13 +511,15 @@ class RankBoardAndGate5UiLogicTest {
     fun `OpenCatalogCollection and OpenWantQueue clear scoped inbox state and preserve back lists`() =
         runTest {
             seedTwoScopedFeeds()
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 2 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val listsJob = collectInBackground(viewModel.listsState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            viewModel.inboxState.first { it.allEntries.size == 2 }
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.FEEDS))
             viewModel.dispatch(MainAction.FilterByFeed("f-1"))
             val scopedState =
-                viewModel.uiState.first {
+                viewModel.inboxState.first {
                     it.selectedFeedId == "f-1" &&
                         it.visibleEntries.map(InboxEntry::id) == listOf("i-f1")
                 }
@@ -517,15 +530,23 @@ class RankBoardAndGate5UiLogicTest {
                 scopedState.unscopedInboxEntries.map(InboxEntry::id).toSet(),
             )
 
-            val realListId = scopedState.catalog.lists.first().collectionId
+            val realListId =
+                viewModel.listsState
+                    .first { it.catalog.lists.isNotEmpty() }
+                    .catalog
+                    .lists
+                    .first()
+                    .collectionId
             viewModel.dispatch(MainAction.OpenCatalogCollection(realListId))
-            val customListState =
-                viewModel.uiState.first {
+            val customListShell =
+                viewModel.shellState.first {
                     it.activeTab == AppTab.LISTS && it.selectedCatalogCollectionId == realListId
                 }
-            assertNull(customListState.selectedFeedId)
-            assertNull(customListState.selectedTag)
-            assertNull(customListState.scopeOriginTab)
+            val customListState =
+                viewModel.listsState.first { it.selectedCatalogCollectionId == realListId }
+            assertNull(customListShell.selectedFeedId)
+            assertNull(customListShell.selectedTag)
+            assertNull(customListShell.scopeOriginTab)
             assertEquals(realListId, customListState.selectedCatalogCollectionId)
             assertEquals("lists:$realListId", listsDetailScrollKey(customListState))
             assertEquals(
@@ -534,39 +555,48 @@ class RankBoardAndGate5UiLogicTest {
             )
 
             viewModel.dispatch(MainAction.FilterByTag("systems"))
-            viewModel.uiState.first { it.selectedTag == "systems" }
+            viewModel.shellState.first { it.selectedTag == "systems" }
             viewModel.dispatch(MainAction.OpenWantQueue("want-films"))
-            val wantQueueState =
-                viewModel.uiState.first {
-                    it.activeTab == AppTab.QUEUE && it.selectedWantCollectionId == "want-films"
-                }
-            assertNull(wantQueueState.selectedFeedId)
-            assertNull(wantQueueState.selectedTag)
-            assertNull(wantQueueState.scopeOriginTab)
-            assertEquals("want-films", wantQueueState.selectedWantCollectionId)
-
-            val scopedKey = RocheNavKey.ScopedInbox(feedId = "f-1", tag = null)
-            val precomputedScoped = wantQueueState.entriesForScope(scopedKey.feedId, scopedKey.tag)
-            assertEquals(listOf("i-f1"), precomputedScoped.map(InboxEntry::id))
-            assertEquals(
-                setOf("i-f1", "i-f2"),
-                wantQueueState.entriesForScope(null, null).map(InboxEntry::id).toSet(),
-            )
-            collectJob.cancel()
+            assertWantQueueClearedScopeAndPreservedBuckets()
+            inboxJob.cancel()
+            listsJob.cancel()
+            shellJob.cancel()
         }
+
+    private suspend fun assertWantQueueClearedScopeAndPreservedBuckets() {
+        val wantQueueShell =
+            viewModel.shellState.first {
+                it.activeTab == AppTab.QUEUE && it.selectedWantCollectionId == "want-films"
+            }
+        assertNull(wantQueueShell.selectedFeedId)
+        assertNull(wantQueueShell.selectedTag)
+        assertNull(wantQueueShell.scopeOriginTab)
+        assertEquals("want-films", wantQueueShell.selectedWantCollectionId)
+
+        val scopedKey = RocheNavKey.ScopedInbox(feedId = "f-1", tag = null)
+        val inboxAfter = viewModel.inboxState.first { it.selectedTag == null }
+        val precomputedScoped = inboxAfter.entriesForScope(scopedKey.feedId, scopedKey.tag)
+        assertEquals(listOf("i-f1"), precomputedScoped.map(InboxEntry::id))
+        assertEquals(
+            setOf("i-f1", "i-f2"),
+            inboxAfter.entriesForScope(null, null).map(InboxEntry::id).toSet(),
+        )
+    }
 
     @Test
     fun `OpenReader forceArticleView and PlayAudioEntry transition cleanly between Player and Reader`() =
         runTest {
             seedAudioEpisode("ep-nav-1")
-            val collectJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 1 }
+            val inboxJob = collectInBackground(viewModel.inboxState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            val readerJob = collectInBackground(viewModel.readerState)
+            viewModel.inboxState.first { it.allEntries.size == 1 }
 
             viewModel.dispatch(MainAction.OpenReader("ep-nav-1"))
             viewModel.playerState.first { it.currentEntryId == "ep-nav-1" && !it.isBuffering }
-            val inPlayer = viewModel.uiState.first { it.isPlayerFullscreenOpen }
+            viewModel.shellState.first { it.isPlayerFullscreenOpen }
             viewModel.playerController.cancelAutoTickerForTest()
-            assertNull(inPlayer.selectedReaderEntryId)
+            assertNull(viewModel.readerState.value.selectedReaderEntryId)
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.FullscreenPlayer("ep-nav-1")),
                 viewModel.navBackStack.value,
@@ -576,9 +606,8 @@ class RankBoardAndGate5UiLogicTest {
             viewModel.playerState.first { it.positionMs == 45_000L }
 
             viewModel.dispatch(MainAction.OpenReader("ep-nav-1", forceArticleView = true))
-            viewModel.uiState.first {
-                !it.isPlayerFullscreenOpen && it.selectedReaderEntryId == "ep-nav-1"
-            }
+            viewModel.shellState.first { !it.isPlayerFullscreenOpen }
+            viewModel.readerState.first { it.selectedReaderEntryId == "ep-nav-1" }
             assertTrue(viewModel.playerState.value.isPlaying)
             assertEquals(45_000L, viewModel.playerState.value.positionMs)
             assertEquals(
@@ -587,9 +616,8 @@ class RankBoardAndGate5UiLogicTest {
             )
 
             viewModel.dispatch(MainAction.PlayAudioEntry("ep-nav-1", openFullscreen = true))
-            viewModel.uiState.first {
-                it.isPlayerFullscreenOpen && it.selectedReaderEntryId == null
-            }
+            viewModel.shellState.first { it.isPlayerFullscreenOpen }
+            viewModel.readerState.first { it.selectedReaderEntryId == null }
             val playerStack = viewModel.navBackStack.value
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.FullscreenPlayer("ep-nav-1")),
@@ -597,12 +625,14 @@ class RankBoardAndGate5UiLogicTest {
             )
 
             viewModel.dispatch(popActionForTopKey(playerStack.last())!!)
-            viewModel.uiState.first { !it.isPlayerFullscreenOpen }
+            viewModel.shellState.first { !it.isPlayerFullscreenOpen }
             assertEquals(
                 listOf(RocheNavKey.Tab(AppTab.HOME)),
                 viewModel.navBackStack.value,
             )
-            collectJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
+            readerJob.cancel()
         }
 
     @Test
@@ -616,19 +646,21 @@ class RankBoardAndGate5UiLogicTest {
                     sampleItem("i-f1", "Systems Article", feedId = "f-1")
                         .copy(contentText = deepBody, contentHtml = "<p>$deepBody</p>")
                 )
-            val collectJob1 = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.allEntries.size == 2 }
+            val inboxJob1 = collectInBackground(viewModel.inboxState)
+            val readerJob1 = collectInBackground(viewModel.readerState)
+            viewModel.inboxState.first { it.allEntries.size == 2 }
 
             viewModel.dispatch(MainAction.SelectTab(AppTab.FEEDS))
             viewModel.dispatch(MainAction.FilterByFeed("f-1"))
             viewModel.dispatch(MainAction.OpenSearch)
             viewModel.dispatch(MainAction.UpdateSearchQuery("RestoredFullBodyToken55"))
             viewModel.dispatch(MainAction.OpenReader("i-f1"))
-            viewModel.uiState.first {
+            viewModel.readerState.first {
                 it.activeReaderEntry?.contentText?.contains("RestoredFullBodyToken55") == true
             }
             val savedState = viewModel.currentSavedNavigationState()
-            collectJob1.cancel()
+            inboxJob1.cancel()
+            readerJob1.cancel()
 
             verifyRestoredViewModel(savedState)
             verifyDeletedReaderPruned()
@@ -651,8 +683,7 @@ class RankBoardAndGate5UiLogicTest {
                 initialSavedNavigationState = savedState,
             )
         try {
-            val initialFrame = recreatedVm.uiState.value
-            assertTrue(initialFrame.isInitialLoading)
+            assertTrue(recreatedVm.shellState.value.isInitialLoading)
             assertEquals(
                 listOf(
                     RocheNavKey.Tab(AppTab.HOME),
@@ -664,17 +695,19 @@ class RankBoardAndGate5UiLogicTest {
                 recreatedVm.navBackStack.value,
             )
 
-            val collectJob = collectInBackground(recreatedVm.uiState)
-            val hydrated =
-                recreatedVm.uiState.first {
-                    !it.isInitialLoading &&
-                        it.activeReaderEntry?.contentText?.contains("RestoredFullBodyToken55") ==
-                            true &&
-                        it.searchResults.any { hit -> hit.id == "i-f1" }
-                }
-            assertEquals(AppTab.FEEDS, hydrated.scopeOriginTab)
-            assertEquals("f-1", hydrated.selectedFeedId)
-            collectJob.cancel()
+            val shellJob = collectInBackground(recreatedVm.shellState)
+            val readerJob = collectInBackground(recreatedVm.readerState)
+            val searchJob = collectInBackground(recreatedVm.searchState)
+            val hydratedShell = recreatedVm.shellState.first { !it.isInitialLoading }
+            recreatedVm.readerState.first {
+                it.activeReaderEntry?.contentText?.contains("RestoredFullBodyToken55") == true
+            }
+            recreatedVm.searchState.first { it.searchResults.any { hit -> hit.id == "i-f1" } }
+            assertEquals(AppTab.FEEDS, hydratedShell.scopeOriginTab)
+            assertEquals("f-1", hydratedShell.selectedFeedId)
+            shellJob.cancel()
+            readerJob.cancel()
+            searchJob.cancel()
         } finally {
             recreatedVm.playerController.releaseController()
             recreatedVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
@@ -705,15 +738,14 @@ class RankBoardAndGate5UiLogicTest {
                 initialSavedNavigationState = staleSaved,
             )
         try {
-            val collectJob = collectInBackground(staleVm.uiState)
-            val reconciled =
-                staleVm.uiState.first {
-                    !it.isInitialLoading &&
-                        it.selectedReaderEntryId == null &&
-                        it.selectedFeedId == null
-                }
-            assertNull(reconciled.scopeOriginTab)
-            collectJob.cancel()
+            val shellJob = collectInBackground(staleVm.shellState)
+            val readerJob = collectInBackground(staleVm.readerState)
+            val reconciledShell =
+                staleVm.shellState.first { !it.isInitialLoading && it.selectedFeedId == null }
+            staleVm.readerState.first { it.selectedReaderEntryId == null }
+            assertNull(reconciledShell.scopeOriginTab)
+            shellJob.cancel()
+            readerJob.cancel()
         } finally {
             staleVm.playerController.releaseController()
             staleVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()

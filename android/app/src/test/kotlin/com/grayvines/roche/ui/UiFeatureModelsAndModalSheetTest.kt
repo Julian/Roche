@@ -34,21 +34,34 @@ import com.grayvines.roche.ui.search.buildSearchOverlayComputed
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.DrawNoteDialogState
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
+import com.grayvines.roche.ui.shell.ModalUiState
+import com.grayvines.roche.ui.shell.addUrlOrFeed
+import com.grayvines.roche.ui.shell.boardContextTarget
 import com.grayvines.roche.ui.shell.catalogDetailEntryId
 import com.grayvines.roche.ui.shell.catalogDetailStack
+import com.grayvines.roche.ui.shell.catalogEntryContextTarget
 import com.grayvines.roche.ui.shell.clearFeedContextIfMatching
 import com.grayvines.roche.ui.shell.clearForDeletedBoard
 import com.grayvines.roche.ui.shell.clearForRemovedEntries
 import com.grayvines.roche.ui.shell.clearIfPlayerSheet
 import com.grayvines.roche.ui.shell.closeEditEntry
+import com.grayvines.roche.ui.shell.drawNoteDialog
+import com.grayvines.roche.ui.shell.editBoardId
 import com.grayvines.roche.ui.shell.editingCatalogEntryId
+import com.grayvines.roche.ui.shell.entryContextId
+import com.grayvines.roche.ui.shell.feedContextId
+import com.grayvines.roche.ui.shell.isAddBoardOpen
+import com.grayvines.roche.ui.shell.isCastPickerOpen
 import com.grayvines.roche.ui.shell.isPlayerFullscreenOpen
+import com.grayvines.roche.ui.shell.isPlayerSpeedOpen
+import com.grayvines.roche.ui.shell.isSmartTubeRemoteOpen
 import com.grayvines.roche.ui.shell.keepOnlyPlayerSheet
 import com.grayvines.roche.ui.shell.openCatalogDetail
 import com.grayvines.roche.ui.shell.openEditEntry
+import com.grayvines.roche.ui.shell.playerDrawerTab
 import com.grayvines.roche.ui.shell.popCatalogDetail
+import com.grayvines.roche.ui.shell.quickLog
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -179,7 +192,7 @@ class UiFeatureModelsAndModalSheetTest {
         assertEquals("https://en.wikipedia.org/wiki/OK_Computer", parsed.wikiUrl)
 
         val state =
-            MainUiState(
+            ModalUiState(
                 catalogDetail = CatalogEntryDetailResult(entry = album),
                 catalogDetailParsedMetadata = parsed,
             )
@@ -198,61 +211,94 @@ class UiFeatureModelsAndModalSheetTest {
     }
 
     @Test
-    fun `MainUiState constructor defaults flat modal fields from all 13 ActiveModalSheet variants`() {
+    fun `ModalUiState and ActiveModalSheet accessors project all modal variants accurately`() {
+        assertPrimaryModalAccessors()
+        assertCatalogAndPlayerModalAccessors()
+    }
+
+    private fun assertPrimaryModalAccessors() {
         val boardTarget = sampleBoardStoryTarget()
         val catalogTarget = sampleCatalogContextTarget()
         assertEquals(
             "e-1",
-            MainUiState(activeModal = ActiveModalSheet.EntryContext("e-1")).contextSheetEntryId,
+            ModalUiState(activeModal = ActiveModalSheet.EntryContext("e-1"))
+                .activeModal
+                .entryContextId,
         )
         assertEquals(
             "f-1",
-            MainUiState(activeModal = ActiveModalSheet.FeedContext("f-1")).feedContextSheetId,
+            ModalUiState(activeModal = ActiveModalSheet.FeedContext("f-1"))
+                .activeModal
+                .feedContextId,
         )
-        val addState =
-            MainUiState(activeModal = ActiveModalSheet.AddUrlOrFeed("https://a.com", "A", true))
-        assertTrue(addState.isAddSheetOpen && addState.prefilledShareIsFeed)
-        assertEquals("https://a.com", addState.prefilledShareUrl)
-        assertEquals("A", addState.prefilledShareTitle)
-        assertTrue(MainUiState(activeModal = ActiveModalSheet.AddBoard).isAddBoardSheetOpen)
+        val addModal =
+            ModalUiState(activeModal = ActiveModalSheet.AddUrlOrFeed("https://a.com", "A", true))
+                .activeModal
+                .addUrlOrFeed
+        assertNotNull(addModal)
+        assertTrue(addModal!!.preferSubscribeFeed)
+        assertEquals("https://a.com", addModal.prefilledUrl)
+        assertEquals("A", addModal.prefilledTitle)
+        assertTrue(ModalUiState(activeModal = ActiveModalSheet.AddBoard).activeModal.isAddBoardOpen)
         assertEquals(
             "b-1",
-            MainUiState(activeModal = ActiveModalSheet.EditBoard("b-1")).editBoardSheetId,
+            ModalUiState(activeModal = ActiveModalSheet.EditBoard("b-1")).activeModal.editBoardId,
         )
         assertEquals(
             boardTarget,
-            MainUiState(activeModal = ActiveModalSheet.BoardStoryContext(boardTarget))
-                .boardContextSheetTarget,
+            ModalUiState(activeModal = ActiveModalSheet.BoardStoryContext(boardTarget))
+                .activeModal
+                .boardContextTarget,
         )
         assertEquals(
             catalogTarget,
-            MainUiState(activeModal = ActiveModalSheet.CatalogEntryContext(catalogTarget))
+            ModalUiState(activeModal = ActiveModalSheet.CatalogEntryContext(catalogTarget))
+                .activeModal
                 .catalogEntryContextTarget,
         )
+    }
+
+    private fun assertCatalogAndPlayerModalAccessors() {
         val note = DrawNoteDialogState("col-1", DrawNoteDialogMode.ABANDON)
         assertEquals(
             note,
-            MainUiState(activeModal = ActiveModalSheet.DrawNote(note)).drawNoteDialog,
+            ModalUiState(activeModal = ActiveModalSheet.DrawNote(note)).activeModal.drawNoteDialog,
         )
         val detail =
-            MainUiState(activeModal = ActiveModalSheet.CatalogDetail(listOf("a", "b"), "b"))
+            ModalUiState(activeModal = ActiveModalSheet.CatalogDetail(listOf("a", "b"), "b"))
         assertEquals(listOf("a", "b"), detail.catalogDetailStack)
         assertEquals("b", detail.editingCatalogEntryId)
         assertEquals(
             "c",
-            MainUiState(activeModal = ActiveModalSheet.EditCatalogEntry("c")).editingCatalogEntryId,
+            ModalUiState(activeModal = ActiveModalSheet.EditCatalogEntry("c"))
+                .editingCatalogEntryId,
         )
         val ql =
-            MainUiState(
-                activeModal = ActiveModalSheet.QuickLog(defaultWant = true, prefillTitle = "Dune")
-            )
-        assertTrue(ql.isQuickLogSheetOpen && ql.quickLogDefaultWant)
-        assertEquals("Dune", ql.quickLogPrefillTitle)
-        assertTrue(MainUiState(activeModal = ActiveModalSheet.PlayerSpeed).isPlayerSpeedSheetOpen)
+            ModalUiState(
+                    activeModal =
+                        ActiveModalSheet.QuickLog(defaultWant = true, prefillTitle = "Dune")
+                )
+                .activeModal
+                .quickLog
+        assertNotNull(ql)
+        assertTrue(ql!!.defaultWant)
+        assertEquals("Dune", ql.prefillTitle)
+        assertTrue(
+            ModalUiState(activeModal = ActiveModalSheet.PlayerSpeed).activeModal.isPlayerSpeedOpen
+        )
         assertEquals(
             PlayerDrawerTab.SHOW_NOTES,
-            MainUiState(activeModal = ActiveModalSheet.PlayerDrawer(PlayerDrawerTab.SHOW_NOTES))
-                .activePlayerDrawerTab,
+            ModalUiState(activeModal = ActiveModalSheet.PlayerDrawer(PlayerDrawerTab.SHOW_NOTES))
+                .activeModal
+                .playerDrawerTab,
+        )
+        assertTrue(
+            ModalUiState(activeModal = ActiveModalSheet.CastPicker).activeModal.isCastPickerOpen
+        )
+        assertTrue(
+            ModalUiState(activeModal = ActiveModalSheet.SmartTubeRemote)
+                .activeModal
+                .isSmartTubeRemoteOpen
         )
     }
 
@@ -319,8 +365,9 @@ class UiFeatureModelsAndModalSheetTest {
             vm.transientState.value = vm.transientState.value.copy(activeModal = addModal)
             vm.readerFeature.refreshActiveEpisodeNotes(null)
             assertEquals(addModal, vm.transientState.value.activeModal)
-            val ui = vm.uiState.first { !it.isInitialLoading }
-            assertEquals("https://example.com", ui.prefilledShareUrl)
+            vm.shellState.first { !it.isInitialLoading }
+            val modal = vm.modalState.first { it.activeModal.addUrlOrFeed != null }
+            assertEquals("https://example.com", modal.activeModal.addUrlOrFeed?.prefilledUrl)
         } finally {
             vm.playerController.releaseController()
             vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()

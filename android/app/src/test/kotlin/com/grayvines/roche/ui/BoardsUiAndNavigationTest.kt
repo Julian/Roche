@@ -46,12 +46,14 @@ import com.grayvines.roche.ui.boards.resolveBoardFallbackModel
 import com.grayvines.roche.ui.boards.resolveBoardStoryKindBadge
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.settings.formatBoardsUnpinnedSubtitle
+import com.grayvines.roche.ui.shell.BoardsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
+import com.grayvines.roche.ui.shell.ReaderUiState
 import com.grayvines.roche.ui.shell.RocheNavController
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
+import com.grayvines.roche.ui.shell.SettingsUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
 import com.grayvines.roche.ui.shell.activeTab
@@ -104,23 +106,20 @@ class BoardsUiAndNavigationTest {
             AppTab.defaultBottomTabs,
         )
 
-        val defaultState = MainUiState()
-        assertFalse(defaultState.isUnpinnedDestination(AppTab.BOARDS))
-        assertTrue(defaultState.isUnpinnedDestination(AppTab.STARRED))
+        val defaultSettings = Settings()
+        assertFalse(defaultSettings.isUnpinnedDestination(AppTab.BOARDS))
+        assertTrue(defaultSettings.isUnpinnedDestination(AppTab.STARRED))
 
         val pinnedTabs = updateBottomNavSlot(AppTab.defaultBottomTabs, 3, AppTab.STARRED)
         assertEquals(AppTab.STARRED, pinnedTabs[3])
         assertTrue(AppTab.hasSettingsAccessTab(pinnedTabs))
-        assertFalse(
-            MainUiState(settings = Settings(bottomNavTabs = pinnedTabs))
-                .isUnpinnedDestination(AppTab.STARRED)
-        )
+        assertFalse(Settings(bottomNavTabs = pinnedTabs).isUnpinnedDestination(AppTab.STARRED))
 
         assertEquals(
             MainAction.OpenAddBoardSheet,
-            resolveAddFabAction(MainUiState(activeTab = AppTab.BOARDS)),
+            resolveAddFabAction(AppTab.BOARDS),
         )
-        assertEquals("← Boards", readerBackLabel(MainUiState(activeTab = AppTab.BOARDS)))
+        assertEquals("← Boards", readerBackLabel(ReaderUiState(activeTab = AppTab.BOARDS)))
     }
 
     @Test
@@ -551,15 +550,18 @@ class BoardsUiAndNavigationTest {
         assertEquals(1, visibleExternalDiscussions(extEntry).size)
 
         val paused = sampleBoardSummary(id = "b-1", isActive = false)
-        assertEquals("Live front pages & Hacker News", formatBoardsUnpinnedSubtitle(MainUiState()))
+        assertEquals(
+            "Live front pages & Hacker News",
+            formatBoardsUnpinnedSubtitle(SettingsUiState()),
+        )
         assertEquals(
             "1 paused board",
-            formatBoardsUnpinnedSubtitle(MainUiState(boards = listOf(paused))),
+            formatBoardsUnpinnedSubtitle(SettingsUiState(boards = listOf(paused))),
         )
         assertEquals(
             "2 paused boards",
             formatBoardsUnpinnedSubtitle(
-                MainUiState(boards = listOf(paused, paused.copy(id = "b-2")))
+                SettingsUiState(boards = listOf(paused, paused.copy(id = "b-2")))
             ),
         )
         assertEquals(
@@ -666,24 +668,24 @@ class BoardsViewModelIntegrationTest {
     @Test
     fun `MainViewModel board dismiss undo backfill and local loadMore work end to end`() = runTest {
         val vm = createSeededBoardViewModel("boards_dismiss_vm.preferences_pb", storyCount = 35)
-        val uiJob = collectInBackground(vm.uiState)
-        val loaded = vm.uiState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
+        val boardsJob = collectInBackground(vm.boardsState)
+        val shellJob = collectInBackground(vm.shellState)
+        val loaded = vm.boardsState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
         assertEquals("board-hn", loaded.activeBoardId)
         val story1 = loaded.boardItemsByBoardId["board-hn"]!!.first()
 
         vm.dispatch(MainAction.DismissBoardItem("board-hn", story1.externalId, story1.title))
+        vm.shellState.first { it.undoEvent?.kind is UndoActionKind.RestoreBoardDismiss }
         val afterDismiss =
-            vm.uiState.first { state ->
+            vm.boardsState.first { state ->
                 state.boardItemsByBoardId["board-hn"]
                     ?.firstOrNull { it.externalId == story1.externalId }
-                    ?.isDismissed == true &&
-                    state.undoEvent?.kind is UndoActionKind.RestoreBoardDismiss
+                    ?.isDismissed == true
             }
         val stream =
             computeVisibleBoardStream(
                 bufferedItems = afterDismiss.boardItemsByBoardId["board-hn"].orEmpty(),
-                pagination =
-                    afterDismiss.boardPaginationByBoardId["board-hn"] ?: BoardPaginationState(),
+                pagination = afterDismiss.paginationByBoardId["board-hn"] ?: BoardPaginationState(),
                 filter = BoardStreamFilter.ACTIVE,
                 filterQuery = "",
             )
@@ -691,30 +693,32 @@ class BoardsViewModelIntegrationTest {
         assertEquals(31, stream.items.last().rank)
 
         vm.dispatch(MainAction.UndoLastArchive)
-        val afterUndo =
-            vm.uiState.first { state ->
-                state.boardItemsByBoardId["board-hn"]
-                    ?.firstOrNull { it.externalId == story1.externalId }
-                    ?.isDismissed == false
-            }
-        assertNull(afterUndo.undoEvent)
+        vm.boardsState.first { state ->
+            state.boardItemsByBoardId["board-hn"]
+                ?.firstOrNull { it.externalId == story1.externalId }
+                ?.isDismissed == false
+        }
+        assertNull(vm.shellState.first { it.undoEvent == null }.undoEvent)
 
         vm.dispatch(MainAction.LoadMoreBoardItems("board-hn"))
         val afterLoadMore =
-            vm.uiState.first { state ->
-                val limit = state.boardPaginationByBoardId["board-hn"]?.displayLimit ?: 0
+            vm.boardsState.first { state ->
+                val limit = state.paginationByBoardId["board-hn"]?.displayLimit ?: 0
                 limit == 60
             }
-        assertEquals(60, afterLoadMore.boardPaginationByBoardId["board-hn"]?.displayLimit)
-        uiJob.cancel()
+        assertEquals(60, afterLoadMore.paginationByBoardId["board-hn"]?.displayLimit)
+        boardsJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
     fun `MainViewModel board star queue finish and on-demand reader flows work end to end`() =
         runTest {
             val vm = createSeededBoardViewModel("boards_promote_vm.preferences_pb", storyCount = 5)
-            val uiJob = collectInBackground(vm.uiState)
-            val loaded = vm.uiState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
+            val boardsJob = collectInBackground(vm.boardsState)
+            val inboxJob = collectInBackground(vm.inboxState)
+            val shellJob = collectInBackground(vm.shellState)
+            val loaded = vm.boardsState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
             val story1 = loaded.boardItemsByBoardId["board-hn"]!!.first()
 
             vm.dispatch(MainAction.ToggleBoardItemStar("board-hn", story1.externalId, story1))
@@ -723,7 +727,8 @@ class BoardsViewModelIntegrationTest {
                 afterStar.boardItemsByBoardId["board-hn"]!!.first {
                     it.externalId == story1.externalId
                 }
-            val promotedEntry = afterStar.entryById[starredItem.linkedEntryId]
+            val inboxAfterStar = vm.inboxState.first { starredItem.linkedEntryId in it.entryById }
+            val promotedEntry = inboxAfterStar.entryById[starredItem.linkedEntryId]
             assertNotNull(promotedEntry)
             assertFalse(promotedEntry!!.inFeedInbox)
             assertTrue(promotedEntry.discussions.isNotEmpty())
@@ -742,12 +747,12 @@ class BoardsViewModelIntegrationTest {
 
             vm.dispatch(MainAction.OpenBoardReader("board-hn", story1.externalId, story1))
             val readerLoaded =
-                vm.uiState.first { state ->
-                    val reader = state.boardReaderState
+                vm.boardsState.first { state ->
+                    val reader = state.readerState
                     reader?.externalId == story1.externalId && !reader.isLoading
                 }
             assertTrue(
-                readerLoaded.boardReaderState?.content?.contentHtml.orEmpty().contains("Readable")
+                readerLoaded.readerState?.content?.contentHtml.orEmpty().contains("Readable")
             )
 
             vm.dispatch(MainAction.FinishBoardItem("board-hn", story1.externalId, story1))
@@ -756,20 +761,21 @@ class BoardsViewModelIntegrationTest {
             vm.dispatch(
                 MainAction.DismissBoardItem("board-hn", story1.externalId, story1.title, true)
             )
+            vm.shellState.first { it.undoEvent?.kind is UndoActionKind.RestoreBoardDismiss }
             val afterDismiss =
-                vm.uiState.first { state ->
-                    state.selectedBoardReaderExternalId == null &&
-                        state.undoEvent?.kind is UndoActionKind.RestoreBoardDismiss
-                }
-            assertNull(afterDismiss.boardReaderState)
-            uiJob.cancel()
+                vm.boardsState.first { state -> state.selectedReaderExternalId == null }
+            assertNull(afterDismiss.readerState)
+            boardsJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
         }
 
     @Test
     fun `MainViewModel UnfinishBoardItem clears finished without re-adding to Queue`() = runTest {
         val (vm, _) = createSeededBoardHarness("boards_unfinish_vm.preferences_pb", storyCount = 5)
-        val uiJob = collectInBackground(vm.uiState)
-        val loaded = vm.uiState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
+        val boardsJob = collectInBackground(vm.boardsState)
+        val shellJob = collectInBackground(vm.shellState)
+        val loaded = vm.boardsState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
         val story1 = loaded.boardItemsByBoardId["board-hn"]!!.first()
 
         vm.dispatch(MainAction.ToggleBoardItemQueue("board-hn", story1.externalId, story1))
@@ -780,7 +786,7 @@ class BoardsViewModelIntegrationTest {
             MainAction.FinishBoardItem("board-hn", story1.externalId, story1, silent = true)
         )
         val afterFinish = waitForStoryFlag(vm, story1.externalId) { it.isFinished && !it.isInQueue }
-        assertNull(afterFinish.statusBanner)
+        assertNull(vm.shellState.value.statusBanner)
         val linkedId =
             requireNotNull(
                 afterFinish.boardItemsByBoardId["board-hn"]!!
@@ -795,7 +801,8 @@ class BoardsViewModelIntegrationTest {
                 it.externalId == story1.externalId
             }
         assertFalse(unfinishedItem.isInQueue)
-        uiJob.cancel()
+        boardsJob.cancel()
+        shellJob.cancel()
     }
 
     @Test
@@ -803,8 +810,9 @@ class BoardsViewModelIntegrationTest {
         runTest {
             val (vm, repo) =
                 createSeededBoardHarness("boards_update_list_vm.preferences_pb", storyCount = 5)
-            val uiJob = collectInBackground(vm.uiState)
-            val loaded = vm.uiState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
+            val boardsJob = collectInBackground(vm.boardsState)
+            val listsJob = collectInBackground(vm.listsState)
+            val loaded = vm.boardsState.first { !it.isInitialLoading && it.boards.isNotEmpty() }
             val story1 = loaded.boardItemsByBoardId["board-hn"]!!.first()
 
             vm.dispatch(
@@ -815,7 +823,7 @@ class BoardsViewModelIntegrationTest {
                 )
             )
             val afterUpdate =
-                vm.uiState.first { state ->
+                vm.boardsState.first { state ->
                     val b = state.boards.firstOrNull { it.id == "board-hn" }
                     b?.orderMode == BoardOrderMode.CHRONOLOGICAL && b.title == "HN Chronological"
                 }
@@ -832,19 +840,20 @@ class BoardsViewModelIntegrationTest {
                 )
             )
             val afterList =
-                vm.uiState.first { state ->
+                vm.listsState.first { state ->
                     state.catalog.lists.firstOrNull { it.collectionId == listId }?.entryCount == 1
                 }
             assertEquals(1, afterList.catalog.lists.first { it.collectionId == listId }.entryCount)
-            uiJob.cancel()
+            boardsJob.cancel()
+            listsJob.cancel()
         }
 
     private suspend fun waitForStoryFlag(
         vm: MainViewModel,
         externalId: String,
         predicate: (BoardItemView) -> Boolean,
-    ): MainUiState =
-        vm.uiState.first { state ->
+    ): BoardsUiState =
+        vm.boardsState.first { state ->
             val item =
                 state.boardItemsByBoardId["board-hn"]?.firstOrNull { it.externalId == externalId }
             item != null && predicate(item)

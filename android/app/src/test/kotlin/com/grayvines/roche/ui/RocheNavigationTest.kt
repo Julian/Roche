@@ -18,12 +18,12 @@ import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.applyOpenBoardReaderSelection
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainChromeFlags
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.RocheNavController
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
 import com.grayvines.roche.ui.shell.SettingsNavKey
+import com.grayvines.roche.ui.shell.ShellUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.activeSettingsSubpage
 import com.grayvines.roche.ui.shell.activeTab
@@ -87,7 +87,7 @@ class RocheNavigationTest {
         assertFalse(chrome.showSearchFab)
         assertFalse(chrome.showAddFab)
         assertFalse(chrome.hasFab)
-        assertEquals(AppTab.SETTINGS, resolveBarTab(controller.current().last(), MainUiState()))
+        assertEquals(AppTab.SETTINGS, resolveBarTab(controller.current().last(), ShellUiState()))
 
         controller.closeSettingsSubpage()
         assertEquals(
@@ -258,10 +258,10 @@ class RocheNavigationTest {
     ) = runTest {
         withNavViewModel(tempDir) { env, vm ->
             env.database.dao().upsertItem(sampleNavItem("entry-1"))
-            val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+            val inboxJob = backgroundScope.launch { vm.inboxState.collect {} }
             val shellJob = backgroundScope.launch { vm.shellState.collect {} }
             val settingsJob = backgroundScope.launch { vm.settingsState.collect {} }
-            vm.uiState.first { it.allEntries.size == 1 }
+            vm.inboxState.first { it.allEntries.size == 1 }
 
             vm.dispatch(MainAction.OpenSearch)
             vm.dispatch(MainAction.OpenReader("entry-1"))
@@ -291,7 +291,7 @@ class RocheNavigationTest {
             vm.dispatch(MainAction.ResetSettingsToHub)
             assertNull(vm.settingsState.first { it.activeSubpage == null }.activeSubpage)
 
-            uiJob.cancel()
+            inboxJob.cancel()
             shellJob.cancel()
             settingsJob.cancel()
         }
@@ -304,12 +304,15 @@ class RocheNavigationTest {
         withNavViewModel(tempDir) { env, vm ->
             seedNavBoardAndItem(env, "board-1", "story-1")
             env.database.dao().upsertItem(sampleNavItem("entry-bg-del"))
-            val uiJob = backgroundScope.launch { vm.uiState.collect {} }
-            vm.uiState.first { it.boards.size == 1 && it.allEntries.size == 1 }
+            val boardsJob = backgroundScope.launch { vm.boardsState.collect {} }
+            val inboxJob = backgroundScope.launch { vm.inboxState.collect {} }
+            val readerJob = backgroundScope.launch { vm.readerState.collect {} }
+            vm.boardsState.first { it.boards.size == 1 }
+            vm.inboxState.first { it.allEntries.size == 1 }
 
-            val liveItem = vm.uiState.value.boardItemsByBoardId["board-1"]!!.first()
+            val liveItem = vm.boardsState.value.boardItemsByBoardId["board-1"]!!.first()
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
-            vm.uiState.first { it.selectedBoardReaderBoardId == "board-1" }
+            vm.boardsState.first { it.selectedReaderBoardId == "board-1" }
             vm.dispatch(
                 MainAction.DismissBoardItem(
                     "board-1",
@@ -319,8 +322,8 @@ class RocheNavigationTest {
                 )
             )
             val afterDismiss =
-                vm.uiState.first {
-                    it.selectedBoardReaderBoardId == null && it.retainedBoardReader != null
+                vm.boardsState.first {
+                    it.selectedReaderBoardId == null && it.retainedBoardReader != null
                 }
             assertEquals(
                 RocheNavKey.BoardReader("board-1", "story-1"),
@@ -328,21 +331,23 @@ class RocheNavigationTest {
             )
 
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
-            vm.uiState.first { it.selectedBoardReaderBoardId == "board-1" }
+            vm.boardsState.first { it.selectedReaderBoardId == "board-1" }
             vm.dispatch(MainAction.DeleteBoard("board-1"))
-            val afterDelete = vm.uiState.first { it.boards.isEmpty() }
-            assertNull(afterDelete.selectedBoardReaderBoardId)
+            val afterDelete = vm.boardsState.first { it.boards.isEmpty() }
+            assertNull(afterDelete.selectedReaderBoardId)
             assertEquals(
                 RocheNavKey.BoardReader("board-1", "story-1"),
                 afterDelete.retainedBoardReader?.key,
             )
 
             vm.dispatch(MainAction.OpenReader("entry-bg-del"))
-            vm.uiState.first { it.selectedReaderEntryId == "entry-bg-del" }
+            vm.readerState.first { it.selectedReaderEntryId == "entry-bg-del" }
             env.database.catalogEntryDao().deleteRawEntryById("entry-bg-del")
-            vm.uiState.first { it.selectedReaderEntryId == null }
+            vm.readerState.first { it.selectedReaderEntryId == null }
             assertNull(vm.navBackStack.value.selectedReaderEntryId)
-            uiJob.cancel()
+            boardsJob.cancel()
+            inboxJob.cancel()
+            readerJob.cancel()
         }
     }
 

@@ -79,9 +79,9 @@ class PeerIndependenceEdgeCasesTest {
                 serverMode.set(ServerBehavior.HealthyWithRemotePeers)
                 val vm = MainViewModel(repository = coldRepo, settingsRepository = env.settings)
                 viewModel = vm
-                val collectJob = collectInBackground(vm.uiState)
+                val collectJob = collectInBackground(vm.shellState)
                 vm.dispatch(MainAction.UpdateServerConfig(SERVER_URL, REPAIRED_TOKEN))
-                vm.uiState.first { it.statusBanner == SAVED_SETTINGS_BANNER }
+                vm.shellState.first { it.statusBanner == SAVED_SETTINGS_BANNER }
                 assertFalse(coldRepo.syncStatus.value.isAuthError)
                 assertNull(coldRepo.syncStatus.value.lastError)
                 assertFalse(coldRepo.sync.isServerInBackoff())
@@ -113,10 +113,10 @@ class PeerIndependenceEdgeCasesTest {
 
                 val vm = MainViewModel(repository = repo, settingsRepository = env.settings)
                 viewModel = vm
-                val collectJob = collectInBackground(vm.uiState)
+                val collectJob = collectInBackground(vm.shellState)
 
                 vm.dispatch(MainAction.DisconnectServer)
-                vm.uiState.first { it.statusBanner == DISCONNECTED_BANNER }
+                vm.shellState.first { it.statusBanner == DISCONNECTED_BANNER }
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertNull(repo.syncStatus.value.lastSyncedAtIso)
                 assertNull(repo.syncStatus.value.lastError)
@@ -137,9 +137,9 @@ class PeerIndependenceEdgeCasesTest {
                 assertNotNull(repo.syncStatus.value.lastError)
 
                 vm.dispatch(MainAction.DismissMessages)
-                vm.uiState.first { it.statusBanner == null }
+                vm.shellState.first { it.statusBanner == null }
                 vm.dispatch(MainAction.DisconnectServer)
-                vm.uiState.first { it.statusBanner == DISCONNECTED_BANNER }
+                vm.shellState.first { it.statusBanner == DISCONNECTED_BANNER }
                 assertFalse(repo.syncStatus.value.isAuthError)
                 assertNull(repo.syncStatus.value.lastError)
                 assertFalse(repo.sync.isServerInBackoff())

@@ -25,8 +25,8 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.home.computeInProgressItems
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
+import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
 import com.grayvines.roche.ui.shell.isEntryInAudioUpNext
 import com.grayvines.roche.ui.shell.isEntryInQueue
@@ -93,23 +93,35 @@ class UnifiedQueueAndInProgressTest {
             val viewModel =
                 MainViewModel(repository = env.repository, settingsRepository = env.settings)
             try {
-                val collectJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+                val queueJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.queueState.collect {} }
+                val diaryJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.diaryState.collect {} }
+                val shellJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
                 val unified =
-                    viewModel.uiState.first { state ->
+                    viewModel.queueState.first { state ->
                         "art-prog" in state.catalog.wantToReadEntryIds &&
                             "ep-audio" in state.audioQueueEntryIds &&
                             state.inProgressItems.size == 2
                     }
-                assertUnifiedQueueState(unified, bookId)
+                val diary = viewModel.diaryState.first()
+                assertUnifiedQueueState(unified, diary.diary.statusFilter, bookId)
                 assertQueueToggleAndSkipMutations(viewModel, bookId)
-                collectJob.cancel()
+                queueJob.cancel()
+                diaryJob.cancel()
+                shellJob.cancel()
             } finally {
                 viewModel.playerController.releaseController()
                 runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
             }
         }
 
-    private fun assertUnifiedQueueState(migrated: MainUiState, bookId: String) {
+    private fun assertUnifiedQueueState(
+        migrated: QueueUiState,
+        diaryStatusFilter: ConsumptionStatus?,
+        bookId: String,
+    ) {
         assertTrue(migrated.isEntryInQueue("art-prog"))
         assertFalse(migrated.isEntryInAudioUpNext("art-prog"))
         assertEquals(listOf("ep-audio"), migrated.queueEntries.map { it.id })
@@ -125,7 +137,7 @@ class UnifiedQueueAndInProgressTest {
                 it is InProgressItem.StartedCatalogItem && it.entryId == bookId
             }
         )
-        assertEquals(ConsumptionStatus.CONSUMED, migrated.diary.statusFilter)
+        assertEquals(ConsumptionStatus.CONSUMED, diaryStatusFilter)
     }
 
     private suspend fun assertQueueToggleAndSkipMutations(
@@ -133,23 +145,23 @@ class UnifiedQueueAndInProgressTest {
         bookId: String,
     ) {
         viewModel.dispatch(MainAction.ToggleWantToRead("art-prog"))
+        viewModel.shellState.first { state ->
+            state.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
+        }
         val afterToggleOff =
-            viewModel.uiState.first { state ->
-                !state.isEntryInQueue("art-prog") &&
-                    state.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
-            }
+            viewModel.queueState.first { state -> !state.isEntryInQueue("art-prog") }
         assertFalse("art-prog" in afterToggleOff.catalog.wantToReadEntryIds)
 
         viewModel.dispatch(MainAction.SkipStartedEntry(bookId))
         val afterSkip =
-            viewModel.uiState.first { state ->
+            viewModel.queueState.first { state ->
                 state.inProgressItems.none { it.entryId == bookId }
             }
         assertEquals(listOf("art-prog"), afterSkip.inProgressItems.map { it.entryId })
 
         viewModel.dispatch(MainAction.ToggleWantToRead("art-prog"))
         val afterToggleOn =
-            viewModel.uiState.first { state -> "art-prog" in state.catalog.wantToReadEntryIds }
+            viewModel.queueState.first { state -> "art-prog" in state.catalog.wantToReadEntryIds }
         assertTrue(
             WANT_TO_READ_COLLECTION_ID in
                 env.repository.catalog.findWantCollectionsForEntry("art-prog")
@@ -373,12 +385,12 @@ class UnifiedQueueAndInProgressTest {
             env.repository.catalog.addCollectionEntry(watchQueueId, "art-prog")
 
             withViewModel { vm ->
-                vm.uiState.first { "art-prog" in it.catalog.wantEntryIds }
+                vm.queueState.first { "art-prog" in it.catalog.wantEntryIds }
                 vm.dispatch(MainAction.ToggleWantToRead("art-prog"))
+                vm.queueState.first { "art-prog" !in it.catalog.wantEntryIds }
                 val afterRemove =
-                    vm.uiState.first {
-                        "art-prog" !in it.catalog.wantEntryIds &&
-                            it.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
+                    vm.shellState.first {
+                        it.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
                     }
                 val undoKind = afterRemove.undoEvent?.kind as UndoActionKind.RestoreCollectionEntry
                 assertEquals(
@@ -388,9 +400,8 @@ class UnifiedQueueAndInProgressTest {
                 assertTrue(env.repository.catalog.findWantCollectionsForEntry("art-prog").isEmpty())
 
                 vm.dispatch(MainAction.UndoLastArchive)
-                vm.uiState.first {
-                    "art-prog" in it.catalog.wantEntryIds && it.statusBanner == "Restored to Queue"
-                }
+                vm.shellState.first { it.statusBanner == "Restored to Queue" }
+                vm.queueState.first { "art-prog" in it.catalog.wantEntryIds }
                 assertEquals(
                     setOf(WANT_TO_READ_COLLECTION_ID, watchQueueId),
                     env.repository.catalog.findWantCollectionsForEntry("art-prog").toSet(),
@@ -411,14 +422,14 @@ class UnifiedQueueAndInProgressTest {
             env.repository.audioQueue.enqueue("ep-audio")
 
             withViewModel { vm ->
-                vm.uiState.first {
+                vm.queueState.first {
                     "ep-audio" in it.catalog.wantToReadEntryIds &&
                         it.isEntryInAudioUpNext("ep-audio")
                 }
                 vm.dispatch(MainAction.CompleteWantEntry("ep-audio", rankImmediately = false))
                 val finishedState =
-                    vm.uiState.first { state ->
-                        val ep = state.allEntries.firstOrNull { it.id == "ep-audio" }
+                    vm.queueState.first { state ->
+                        val ep = state.entryById["ep-audio"]
                         ep != null &&
                             ep.isArchived &&
                             ep.isFinished &&
@@ -433,9 +444,11 @@ class UnifiedQueueAndInProgressTest {
         val viewModel =
             MainViewModel(repository = env.repository, settingsRepository = env.settings)
         try {
-            val collectJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val queueJob = launch(UnconfinedTestDispatcher()) { viewModel.queueState.collect {} }
+            val shellJob = launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
             block(viewModel)
-            collectJob.cancel()
+            queueJob.cancel()
+            shellJob.cancel()
         } finally {
             viewModel.playerController.releaseController()
             runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }

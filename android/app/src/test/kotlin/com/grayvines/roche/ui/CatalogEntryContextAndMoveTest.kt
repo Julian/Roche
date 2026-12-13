@@ -19,6 +19,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
+import com.grayvines.roche.ui.shell.catalogEntryContextTarget
 import com.grayvines.roche.ui.shell.clearCatalogContextIfMatching
 import com.grayvines.roche.ui.shell.clearCatalogEntryContext
 import com.grayvines.roche.ui.shell.clearForRemovedEntries
@@ -304,23 +305,23 @@ class CatalogEntryContextAndMoveTest {
         val target = sampleContextTarget(bookId, "The Left Hand of Darkness", listA, "Shelf A")
         viewModel.dispatch(MainAction.OpenCatalogEntryContextSheet(target))
         val openedState =
-            viewModel.uiState.first {
-                it.catalogEntryContextTarget?.entry?.id == bookId &&
+            viewModel.modalState.first {
+                it.activeModal.catalogEntryContextTarget?.entry?.id == bookId &&
                     it.catalogEntryContextMembership?.entryId == bookId
             }
         assertTrue(listA in openedState.catalogEntryContextMembership!!.collectionIds)
 
         viewModel.dispatch(MainAction.MoveCatalogEntryToList(listA, listB, bookId))
+        viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
         val movedState =
-            viewModel.uiState.first {
-                it.catalogEntryContextTarget == null &&
-                    it.undoEvent?.kind is UndoActionKind.UndoMoveCollectionEntry
+            viewModel.shellState.first {
+                it.undoEvent?.kind is UndoActionKind.UndoMoveCollectionEntry
             }
         assertEquals("Moved to Shelf B", movedState.undoEvent?.message)
         assertEquals(setOf(listB), catalog.findMemberCollectionIds(bookId))
 
         viewModel.dispatch(MainAction.UndoLastArchive)
-        val undoneState = viewModel.uiState.first { it.statusBanner == "Moved back to Shelf A" }
+        val undoneState = viewModel.shellState.first { it.statusBanner == "Moved back to Shelf A" }
         assertNull(undoneState.undoEvent)
         assertEquals(setOf(listA), catalog.findMemberCollectionIds(bookId))
     }
@@ -344,15 +345,13 @@ class CatalogEntryContextAndMoveTest {
                     moveFromCollectionId = listA,
                 )
             )
+            viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
             val createdMoveState =
-                viewModel.uiState.first {
-                    it.catalogEntryContextTarget == null &&
-                        it.undoEvent?.message == "Moved to Shelf C"
-                }
+                viewModel.shellState.first { it.undoEvent?.message == "Moved to Shelf C" }
             assertEquals(listA, createdMoveState.selectedCatalogCollectionId)
             val shelfCId = catalog.findMemberCollectionIds(bookId).single()
             viewModel.dispatch(MainAction.UndoLastArchive)
-            viewModel.uiState.first { it.statusBanner == "Moved back to Shelf Origin" }
+            viewModel.shellState.first { it.statusBanner == "Moved back to Shelf Origin" }
             assertEquals(setOf(listA), catalog.findMemberCollectionIds(bookId))
 
             // Add mode adds without removing from source.
@@ -360,9 +359,8 @@ class CatalogEntryContextAndMoveTest {
             viewModel.dispatch(
                 MainAction.CreateCustomListWithEntry("Shelf D", bookId, moveFromCollectionId = null)
             )
-            viewModel.uiState.first {
-                it.catalogEntryContextTarget == null && it.statusBanner == "Added to Shelf D"
-            }
+            viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
+            viewModel.shellState.first { it.statusBanner == "Added to Shelf D" }
             val memberships = catalog.findMemberCollectionIds(bookId)
             assertTrue(listA in memberships && memberships.size == 2 && shelfCId !in memberships)
 
@@ -375,10 +373,10 @@ class CatalogEntryContextAndMoveTest {
                     moveFromCollectionId = listA,
                 )
             )
+            viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
             val errState =
-                viewModel.uiState.first {
-                    it.catalogEntryContextTarget == null &&
-                        it.statusBanner?.contains("Could not create list") == true
+                viewModel.shellState.first {
+                    it.statusBanner?.contains("Could not create list") == true
                 }
             assertNotNull(errState.statusBanner)
         }
@@ -410,18 +408,20 @@ class CatalogEntryContextAndMoveTest {
                     duration = null,
                 )
             )
-            viewModel.uiState.first { pdfId in it.entryById }
+            viewModel.inboxState.first { pdfId in it.entryById }
 
             viewModel.dispatch(
                 MainAction.OpenCatalogEntryContextSheet(sampleContextTarget(pdfId, "Local Paper"))
             )
-            viewModel.uiState.first { it.catalogEntryContextTarget?.entry?.id == pdfId }
+            viewModel.modalState.first {
+                it.activeModal.catalogEntryContextTarget?.entry?.id == pdfId
+            }
 
             viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
+            viewModel.modalState.first { it.activeModal.catalogEntryContextTarget == null }
+            viewModel.inboxState.first { it.entryById[pdfId]?.isFavorite == false }
             val unstarred =
-                viewModel.uiState.first {
-                    it.catalogEntryContextTarget == null && it.entryById[pdfId]?.isFavorite == false
-                }
+                viewModel.shellState.first { it.undoEvent?.message == "Removed from Starred" }
             assertEquals("Removed from Starred", unstarred.undoEvent?.message)
             assertNull(
                 dao.getTombstone(
@@ -432,7 +432,8 @@ class CatalogEntryContextAndMoveTest {
 
             // Re-starring clears any stale optimisticFavorites entry cleanly.
             viewModel.dispatch(MainAction.ToggleCatalogStar(pdfId))
-            val restarred = viewModel.uiState.first { it.entryById[pdfId]?.isFavorite == true }
+            viewModel.inboxState.first { it.entryById[pdfId]?.isFavorite == true }
+            val restarred = viewModel.shellState.first { it.statusBanner == "Added to Starred" }
             assertEquals("Added to Starred", restarred.statusBanner)
         }
 
@@ -450,12 +451,12 @@ class CatalogEntryContextAndMoveTest {
                 sampleContextTarget(id1, "A", listId, "Favorites")
             )
         )
-        viewModel.uiState.first { it.catalogEntryContextTarget?.entry?.id == id1 }
+        viewModel.modalState.first { it.activeModal.catalogEntryContextTarget?.entry?.id == id1 }
 
         viewModel.dispatch(MainAction.StartRankingSession(listId, id1))
         val rankedState =
-            viewModel.uiState.first {
-                it.rankSession != null && it.catalogEntryContextTarget == null
+            viewModel.modalState.first {
+                it.rankSession != null && it.activeModal.catalogEntryContextTarget == null
             }
         assertEquals(id1, rankedState.rankSession?.focusEntryId)
     }

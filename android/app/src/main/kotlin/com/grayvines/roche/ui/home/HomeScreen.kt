@@ -64,16 +64,16 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
+import com.grayvines.roche.ui.shell.HomeUiState
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
 
 @Composable
 fun HomeTabContent(
-    state: MainUiState,
+    state: HomeUiState,
     onAction: (MainAction) -> Unit,
     scrollState: ScrollState = rememberScrollState(),
     activeAudioEntryId: String? = null,
@@ -130,7 +130,7 @@ private fun HomeTopHeaderBar(onAction: (MainAction) -> Unit) {
 @Composable
 @Suppress("LongParameterList")
 internal fun HomeScrollableGrid(
-    state: MainUiState,
+    state: HomeUiState,
     scrollState: ScrollState,
     viewportWidth: Dp,
     inboxMaxItems: Int,
@@ -198,7 +198,7 @@ internal fun HomeScrollableGrid(
 @Composable
 @Suppress("LongParameterList")
 private fun HomeBottomWidgetsSection(
-    state: MainUiState,
+    state: HomeUiState,
     activeDraws: List<CollectionGeneratorState>,
     bottomLayout: HomeBottomLayout,
     shownContinueIds: Set<String>,
@@ -296,7 +296,7 @@ internal fun HomeContinueWidget(
 @Composable
 @Suppress("LongParameterList")
 internal fun HomeInboxWidget(
-    state: MainUiState,
+    state: HomeUiState,
     maxItems: Int,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -548,7 +548,7 @@ private fun HomeInboxPreviewRow(
 @Composable
 @Suppress("LongParameterList")
 internal fun HomeWantQueueWidget(
-    state: MainUiState,
+    state: HomeUiState,
     maxItems: Int,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -569,7 +569,7 @@ internal fun HomeWantQueueWidget(
                 .filter { it.collectionId != WANT_TO_READ_COLLECTION_ID }
                 .sumOf { it.entryCount }
         }
-    val offlineCount = state.offlineEntries.size
+    val offlineCount = state.offlineEntryCount
     val offlineLabel = if (offlineCount > 0) "Offline ($offlineCount)" else "Offline"
 
     Column(
@@ -614,7 +614,7 @@ private fun HomeWantQueueCardBody(
     otherWantCount: Int,
     offlineLabel: String,
     isCompactColumn: Boolean,
-    state: MainUiState,
+    state: HomeUiState,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -710,7 +710,7 @@ private fun HomeQueueFooterRow(
 private fun HomeWantQueuePreviewList(
     items: List<RankedCatalogEntry>,
     isCompactColumn: Boolean,
-    state: MainUiState,
+    state: HomeUiState,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -743,7 +743,7 @@ private fun HomeWantQueuePreviewList(
 
 private fun resolveHomeWantItemClick(
     want: RankedCatalogEntry,
-    state: MainUiState,
+    state: HomeUiState,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,

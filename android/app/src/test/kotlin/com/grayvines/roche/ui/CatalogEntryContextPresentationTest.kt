@@ -15,7 +15,7 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.buildEntryContextState
 import com.grayvines.roche.ui.catalog.validateNewListTargetTitle
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.ModalUiState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -44,7 +44,7 @@ class CatalogEntryContextPresentationTest {
                 tier = 'B',
             )
         val state =
-            MainUiState(
+            ModalUiState(
                 catalog =
                     CatalogSnapshot(
                         lists = listOf(listA, listB, drawList, dynamicList, starredList),
@@ -111,8 +111,8 @@ class CatalogEntryContextPresentationTest {
             )
         val target = CatalogEntryContextTarget(entry = entry)
         val state =
-            MainUiState(
-                allEntries = listOf(readerItem),
+            ModalUiState(
+                entryById = mapOf(readerItem.id to readerItem),
                 catalog = CatalogSnapshot(starredEntryIds = setOf("art-1")),
                 catalogEntryContextMembership =
                     CatalogEntryContextMembership("art-1", setOf(STARRED_COLLECTION_ID)),

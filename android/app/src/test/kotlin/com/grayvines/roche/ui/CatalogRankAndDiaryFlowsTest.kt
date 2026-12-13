@@ -99,13 +99,14 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(6)
             val focusId = albumIds.first()
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first {
+            val modalJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 6 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", focusId))
-            val initial = viewModel.uiState.first { it.rankSession?.cluster?.isNotEmpty() == true }
+            val initial =
+                viewModel.modalState.first { it.rankSession?.cluster?.isNotEmpty() == true }
             val session0 = requireNotNull(initial.rankSession)
             assertEquals(0, session0.roundIndex)
             assertEquals(MAX_FOCUSED_RANK_ROUNDS, session0.roundCap)
@@ -114,7 +115,7 @@ class CatalogRankAndDiaryFlowsTest {
 
             viewModel.dispatch(MainAction.SkipRankCluster())
             val afterSkip =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     val s = it.rankSession
                     s != null && s.cluster.map { c -> c.entryId }.toSet() != initialClusterIds
                 }
@@ -126,7 +127,7 @@ class CatalogRankAndDiaryFlowsTest {
 
             viewModel.dispatch(MainAction.SkipRankCluster())
             val afterSkip2 =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     val s = it.rankSession
                     s != null && s.cluster.map { c -> c.entryId }.toSet() != skipped1Ids
                 }
@@ -137,12 +138,12 @@ class CatalogRankAndDiaryFlowsTest {
 
             val ordering = skippedSession2.cluster.map { listOf(it.entryId) }
             viewModel.dispatch(MainAction.SubmitRankCluster(ordering))
-            val afterRound1 = viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+            val afterRound1 = viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
             val compId = afterRound1.rankSession!!.history.last().comparisonId
             assertNotNull(env.database.dao().getComparisonById(compId))
 
             viewModel.dispatch(MainAction.UndoLastRankRound)
-            val afterUndo = viewModel.uiState.first { it.rankSession?.roundIndex == 0 }
+            val afterUndo = viewModel.modalState.first { it.rankSession?.roundIndex == 0 }
             assertTrue(afterUndo.rankSession!!.history.isEmpty())
             assertNull(env.database.dao().getComparisonById(compId))
             assertTrue(
@@ -150,7 +151,7 @@ class CatalogRankAndDiaryFlowsTest {
                     it.entityType == TOMBSTONE_ENTITY_COMPARISON && it.naturalKey == compId
                 }
             )
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
@@ -158,24 +159,25 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(8)
             val focusId = albumIds.first()
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first {
+            val modalJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 8 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", focusId))
-            val started = viewModel.uiState.first { it.rankSession?.cluster?.isNotEmpty() == true }
+            val started =
+                viewModel.modalState.first { it.rankSession?.cluster?.isNotEmpty() == true }
             val ordering = listOf(started.rankSession!!.cluster.map { it.entryId })
             viewModel.dispatch(MainAction.SubmitRankCluster(ordering))
-            viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+            viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
 
             viewModel.dispatch(MainAction.FinishRankEarly)
-            val settled = viewModel.uiState.first { it.rankSession?.settlement != null }
+            val settled = viewModel.modalState.first { it.rankSession?.settlement != null }
             assertEquals(focusId, settled.rankSession!!.settlement!!.entryId)
 
             viewModel.dispatch(MainAction.KeepRefiningRank)
             val refined =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     it.rankSession?.settlement == null &&
                         it.rankSession?.cluster?.isNotEmpty() == true
                 }
@@ -185,9 +187,9 @@ class CatalogRankAndDiaryFlowsTest {
             assertTrue(refinedSession.judgedClusters.isEmpty())
             val followUpOrdering = listOf(refinedSession.cluster.map { it.entryId })
             viewModel.dispatch(MainAction.SubmitRankCluster(followUpOrdering))
-            val afterRefineSubmit = viewModel.uiState.first { it.rankSession?.roundIndex == 2 }
+            val afterRefineSubmit = viewModel.modalState.first { it.rankSession?.roundIndex == 2 }
             assertNull(afterRefineSubmit.rankSession?.settlement)
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
@@ -195,17 +197,17 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(8)
             val focusId = albumIds.first()
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first {
+            val modalJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 8 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", focusId))
-            viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+            viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
 
             viewModel.dispatch(MainAction.SetRankClusterSize(2, reloadCluster = true))
             val resized =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     val s = it.rankSession
                     s != null &&
                         s.targetClusterSize == 2 &&
@@ -218,7 +220,7 @@ class CatalogRankAndDiaryFlowsTest {
             viewModel.dispatch(
                 MainAction.SubmitRankCluster(ordering = listOf(listOf(focusId, firstOpponent)))
             )
-            val round1 = viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+            val round1 = viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
             val round1Session = requireNotNull(round1.rankSession)
             assertNull(round1Session.settlement)
             assertEquals(2, round1Session.cluster.size)
@@ -226,29 +228,30 @@ class CatalogRankAndDiaryFlowsTest {
             assertTrue(round1Session.cluster.none { it.entryId == firstOpponent })
 
             viewModel.dispatch(MainAction.SetRankClusterSize(3, reloadCluster = false))
-            viewModel.uiState.first { it.settings.rankClusterSize == 3 }
+            viewModel.modalState.first { it.settings.rankClusterSize == 3 }
             viewModel.dispatch(MainAction.CloseRankSession)
-            viewModel.uiState.first { it.rankSession == null }
+            viewModel.modalState.first { it.rankSession == null }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", null))
-            val reopened = viewModel.uiState.first { it.rankSession?.cluster?.isNotEmpty() == true }
+            val reopened =
+                viewModel.modalState.first { it.rankSession?.cluster?.isNotEmpty() == true }
             val reopenedSession = requireNotNull(reopened.rankSession)
             assertEquals(3, reopenedSession.targetClusterSize)
             assertEquals(3, reopenedSession.cluster.size)
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
     fun `partial subset exclusion cools down excluded items and undo restores them`() = runTest {
         val albumIds = seedAlbums(8)
         val focusId = albumIds.first()
-        val uiJob = collectInBackground(viewModel.uiState)
-        viewModel.uiState.first {
+        val modalJob = collectInBackground(viewModel.modalState)
+        viewModel.modalState.first {
             it.catalog.lists.any { list -> list.entryCount >= 8 }
         }
 
         viewModel.dispatch(MainAction.StartRankingSession("albums", focusId))
-        val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+        val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
         val nonFocus = requireNotNull(started.rankSession).cluster.filter { it.entryId != focusId }
         val keptIds = listOf(focusId, nonFocus[0].entryId, nonFocus[1].entryId)
         val excludedIds = setOf(nonFocus[2].entryId, nonFocus[3].entryId)
@@ -259,29 +262,29 @@ class CatalogRankAndDiaryFlowsTest {
                 excludedEntryIds = excludedIds,
             )
         )
-        val round1 = viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+        val round1 = viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
         val round1Session = requireNotNull(round1.rankSession)
         assertEquals(keptIds.toSet(), round1Session.judgedClusters.last())
         assertTrue(excludedIds.all { it in round1Session.excludedOpponents })
         assertTrue(round1Session.cluster.none { it.entryId in excludedIds })
 
         viewModel.dispatch(MainAction.UndoLastRankRound)
-        val afterUndo = viewModel.uiState.first { it.rankSession?.roundIndex == 0 }
+        val afterUndo = viewModel.modalState.first { it.rankSession?.roundIndex == 0 }
         assertTrue(requireNotNull(afterUndo.rankSession).excludedOpponents.isEmpty())
-        uiJob.cancel()
+        modalJob.cancel()
     }
 
     @Test
     fun `non-focused exclusion cooldown falls back instead of settling on covered pair`() =
         runTest {
             seedAlbums(5)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first {
+            val modalJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 5 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", null))
-            val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+            val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
             val allFive = requireNotNull(started.rankSession).cluster.map { it.entryId }
             val keptPair = allFive.take(2)
             val excludedThree = allFive.drop(2).toSet()
@@ -292,33 +295,33 @@ class CatalogRankAndDiaryFlowsTest {
                     excludedEntryIds = excludedThree,
                 )
             )
-            val round1 = viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+            val round1 = viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
             val round1Session = requireNotNull(round1.rankSession)
             assertNull(round1Session.settlement)
             assertTrue(round1Session.cluster.size >= 2)
             assertTrue(round1Session.cluster.any { it.entryId in excludedThree })
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
     fun `skip after in-place shrink draws a different pair and undo restores target size`() =
         runTest {
             seedAlbums(5)
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first {
+            val modalJob = collectInBackground(viewModel.modalState)
+            viewModel.modalState.first {
                 it.catalog.lists.any { list -> list.entryCount >= 5 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", null))
-            val started = viewModel.uiState.first { it.rankSession?.cluster?.size == 5 }
+            val started = viewModel.modalState.first { it.rankSession?.cluster?.size == 5 }
             val activeTwo = requireNotNull(started.rankSession).cluster.take(2).map { it.entryId }
 
             viewModel.dispatch(MainAction.SetRankClusterSize(2, reloadCluster = false))
-            viewModel.uiState.first { it.rankSession?.targetClusterSize == 2 }
+            viewModel.modalState.first { it.rankSession?.targetClusterSize == 2 }
 
             viewModel.dispatch(MainAction.SkipRankCluster(activeEntryIds = activeTwo))
             val skipped =
-                viewModel.uiState.first {
+                viewModel.modalState.first {
                     val s = it.rankSession
                     s != null &&
                         s.cluster.size == 2 &&
@@ -330,16 +333,16 @@ class CatalogRankAndDiaryFlowsTest {
             viewModel.dispatch(
                 MainAction.SubmitRankCluster(ordering = skippedCluster.map { listOf(it.entryId) })
             )
-            viewModel.uiState.first { it.rankSession?.roundIndex == 1 }
+            viewModel.modalState.first { it.rankSession?.roundIndex == 1 }
             viewModel.dispatch(MainAction.SetRankClusterSize(4, reloadCluster = false))
-            viewModel.uiState.first { it.rankSession?.targetClusterSize == 4 }
+            viewModel.modalState.first { it.rankSession?.targetClusterSize == 4 }
 
             viewModel.dispatch(MainAction.UndoLastRankRound)
-            val afterUndo = viewModel.uiState.first { it.rankSession?.roundIndex == 0 }
+            val afterUndo = viewModel.modalState.first { it.rankSession?.roundIndex == 0 }
             val undone = requireNotNull(afterUndo.rankSession)
             assertEquals(2, undone.targetClusterSize)
             assertEquals(2, undone.loadedMaxK)
-            uiJob.cancel()
+            modalJob.cancel()
         }
 
     @Test
@@ -350,9 +353,9 @@ class CatalogRankAndDiaryFlowsTest {
                 status = ConsumptionStatus.CONSUMED,
                 notes = "First read",
             )
-        val uiJob = collectInBackground(viewModel.uiState)
+        val diaryJob = collectInBackground(viewModel.diaryState)
         val loaded =
-            viewModel.uiState.first { st -> st.diary.entries.any { it.entryId == entryId } }
+            viewModel.diaryState.first { st -> st.diary.entries.any { it.entryId == entryId } }
         val logId = loaded.diary.entries.first { it.entryId == entryId }.id
 
         viewModel.dispatch(
@@ -367,7 +370,7 @@ class CatalogRankAndDiaryFlowsTest {
         // Updating status to ABANDONED hides it from the default Finished filter; switch to All.
         viewModel.dispatch(MainAction.SetDiaryStatusFilter(null))
         val updated =
-            viewModel.uiState.first { st ->
+            viewModel.diaryState.first { st ->
                 st.diary.statusFilter == null &&
                     st.diary.entries.any {
                         it.id == logId &&
@@ -378,9 +381,9 @@ class CatalogRankAndDiaryFlowsTest {
         assertTrue(updated.diary.entries.first { it.id == logId }.ts.startsWith("2025-06-15"))
 
         viewModel.dispatch(MainAction.DeleteConsumptionLog(logId))
-        val deleted = viewModel.uiState.first { st -> st.diary.entries.none { it.id == logId } }
+        val deleted = viewModel.diaryState.first { st -> st.diary.entries.none { it.id == logId } }
         assertTrue(deleted.diary.entries.none { it.id == logId })
-        uiJob.cancel()
+        diaryJob.cancel()
     }
 
     @Test
@@ -395,21 +398,22 @@ class CatalogRankAndDiaryFlowsTest {
                         releaseYear = 2000,
                     )
                 )
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { it.catalog.lists.isNotEmpty() }
+            val listsJob = collectInBackground(viewModel.listsState)
+            val shellJob = collectInBackground(viewModel.shellState)
+            viewModel.listsState.first { it.catalog.lists.isNotEmpty() }
 
             viewModel.dispatch(MainAction.ToggleCatalogStar(albumId))
-            viewModel.uiState.first { st -> albumId in st.catalog.starredEntryIds }
+            viewModel.listsState.first { st -> albumId in st.catalog.starredEntryIds }
             viewModel.dispatch(MainAction.ToggleCatalogStar(albumId))
+            viewModel.listsState.first { st -> albumId !in st.catalog.starredEntryIds }
             val unstarred =
-                viewModel.uiState.first { st ->
-                    albumId !in st.catalog.starredEntryIds &&
-                        st.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
+                viewModel.shellState.first { st ->
+                    st.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
                 }
             assertNotNull(unstarred.undoEvent)
 
             viewModel.dispatch(MainAction.ToggleCatalogWant(albumId))
-            viewModel.uiState.first { st -> albumId in st.catalog.wantEntryIds }
+            viewModel.listsState.first { st -> albumId in st.catalog.wantEntryIds }
 
             val quickLogState =
                 reduceUiAction(
@@ -421,7 +425,8 @@ class CatalogRankAndDiaryFlowsTest {
                     ),
                 )
             assertEquals(albumId, quickLogState.activeModal.quickLog?.existingEntryId)
-            uiJob.cancel()
+            listsJob.cancel()
+            shellJob.cancel()
         }
 
     @Test
@@ -476,11 +481,11 @@ class CatalogRankAndDiaryFlowsTest {
                     duration = "20:00",
                 )
             )
-            val uiJob = collectInBackground(viewModel.uiState)
-            viewModel.uiState.first { st -> st.offlineEntries.any { it.id == "off-1" } }
+            val offlineJob = collectInBackground(viewModel.offlineState)
+            viewModel.offlineState.first { st -> st.offlineEntries.any { it.id == "off-1" } }
             viewModel.dispatch(MainAction.EvictPlayedOfflineEntries)
-            viewModel.uiState.first { st -> st.offlineEntries.none { it.id == "off-1" } }
-            uiJob.cancel()
+            viewModel.offlineState.first { st -> st.offlineEntries.none { it.id == "off-1" } }
+            offlineJob.cancel()
         }
 
     private suspend fun seedAlbums(count: Int): List<String> =

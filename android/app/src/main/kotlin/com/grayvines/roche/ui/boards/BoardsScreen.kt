@@ -90,8 +90,8 @@ import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.shell.BoardsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -103,7 +103,7 @@ private const val BOARD_FRESHNESS_TICK_MS = 60_000L
 
 @Composable
 fun BoardsTabContent(
-    state: MainUiState,
+    state: BoardsUiState,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     listState: LazyListState = rememberLazyListState(),
@@ -112,7 +112,7 @@ fun BoardsTabContent(
     val stream = rememberActiveBoardStream(state, activeBoard)
     val freshnessTick = rememberBoardFreshnessTick(activeBoard?.id)
     var showBoardSearchBar by rememberSaveable(activeBoard?.id) { mutableStateOf(false) }
-    val isSearchBarOpen = showBoardSearchBar || state.boardFilterQuery.isNotBlank()
+    val isSearchBarOpen = showBoardSearchBar || state.filterQuery.isNotBlank()
     val isRefreshing =
         state.isManualRefreshing ||
             activeBoard != null && activeBoard.id in state.refreshingBoardIds
@@ -125,7 +125,7 @@ fun BoardsTabContent(
             BoardsTopHeaderBar(
                 activeBoard = activeBoard,
                 activeStoryCount = stream.activeCount,
-                showBackToHome = state.isUnpinnedDestination(AppTab.BOARDS),
+                showBackToHome = state.settings.isUnpinnedDestination(AppTab.BOARDS),
                 onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
                 onOpenBoardSettings =
@@ -141,13 +141,13 @@ fun BoardsTabContent(
                         boards = state.boards,
                         activeBoard = board,
                         stream = stream,
-                        streamFilter = state.boardStreamFilter,
-                        filterQuery = state.boardFilterQuery,
+                        streamFilter = state.streamFilter,
+                        filterQuery = state.filterQuery,
                         freshnessTick = freshnessTick,
                         isSearchBarOpen = isSearchBarOpen,
                         onToggleSearchBar = {
                             showBoardSearchBar = !isSearchBarOpen
-                            if (isSearchBarOpen && state.boardFilterQuery.isNotBlank()) {
+                            if (isSearchBarOpen && state.filterQuery.isNotBlank()) {
                                 onAction(MainAction.UpdateBoardFilterQuery(""))
                             }
                         },
@@ -183,7 +183,7 @@ private fun rememberBoardFreshnessTick(boardId: String?): Int {
 
 @Composable
 private fun rememberActiveBoardStream(
-    state: MainUiState,
+    state: BoardsUiState,
     activeBoard: BoardSummary?,
 ): VisibleBoardStream {
     val boardId = activeBoard?.id
@@ -191,13 +191,13 @@ private fun rememberActiveBoardStream(
         remember(state.boardItemsByBoardId, boardId) {
             boardId?.let { state.boardItemsByBoardId[it] }.orEmpty()
         }
-    val pagination = boardId?.let { state.boardPaginationByBoardId[it] } ?: BoardPaginationState()
-    return remember(bufferedItems, pagination, state.boardStreamFilter, state.boardFilterQuery) {
+    val pagination = boardId?.let { state.paginationByBoardId[it] } ?: BoardPaginationState()
+    return remember(bufferedItems, pagination, state.streamFilter, state.filterQuery) {
         computeVisibleBoardStream(
             bufferedItems = bufferedItems,
             pagination = pagination,
-            filter = state.boardStreamFilter,
-            filterQuery = state.boardFilterQuery,
+            filter = state.streamFilter,
+            filterQuery = state.filterQuery,
         )
     }
 }
@@ -437,7 +437,7 @@ private fun BoardInlineFilterBar(
 
 @Composable
 private fun BoardsScreenBody(
-    state: MainUiState,
+    state: BoardsUiState,
     activeBoard: BoardSummary?,
     stream: VisibleBoardStream,
     listState: LazyListState,
@@ -473,7 +473,7 @@ private fun BoardsScreenBody(
 
 @Composable
 private fun BoardsStoryLazyColumn(
-    state: MainUiState,
+    state: BoardsUiState,
     activeBoard: BoardSummary,
     stream: VisibleBoardStream,
     listState: LazyListState,
@@ -482,11 +482,11 @@ private fun BoardsStoryLazyColumn(
 ) {
     val colors = LocalRocheColors.current
     val isUnfilteredActive =
-        state.boardFilterQuery.isBlank() && state.boardStreamFilter == BoardStreamFilter.ACTIVE
+        state.filterQuery.isBlank() && state.streamFilter == BoardStreamFilter.ACTIVE
     val isInitialBoardLoad =
         stream.items.isEmpty() && isUnfilteredActive && activeBoard.id in state.refreshingBoardIds
     val swipeEnabled =
-        state.settings.swipeToArchive && state.boardStreamFilter == BoardStreamFilter.ACTIVE
+        state.settings.swipeToArchive && state.streamFilter == BoardStreamFilter.ACTIVE
     val canAutoLoadMore =
         isUnfilteredActive &&
             !isInitialBoardLoad &&
@@ -514,8 +514,8 @@ private fun BoardsStoryLazyColumn(
                 item(key = "board_stream_empty") {
                     BoardStreamEmptyCard(
                         board = activeBoard,
-                        streamFilter = state.boardStreamFilter,
-                        filterQuery = state.boardFilterQuery,
+                        streamFilter = state.streamFilter,
+                        filterQuery = state.filterQuery,
                         dismissedCount = stream.dismissedCount,
                         onAction = onAction,
                     )

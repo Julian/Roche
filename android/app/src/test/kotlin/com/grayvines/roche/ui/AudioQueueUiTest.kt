@@ -20,7 +20,7 @@ import com.grayvines.roche.ui.queue.computeQueueCountBadge
 import com.grayvines.roche.ui.queue.computeQueueRemainingSeconds
 import com.grayvines.roche.ui.queue.formatEpisodeQueueSubtitle
 import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
 import java.io.File
@@ -110,8 +110,8 @@ class AudioQueueUiTest {
 
         // Standalone Audio Up Next counts in Queue tab badge even when Want & In-Progress are empty
         val state =
-            MainUiState(
-                allEntries = listOf(epFull, epHalf),
+            QueueUiState(
+                entryById = listOf(epFull, epHalf).associateBy { it.id },
                 audioQueueEntryIds = listOf("ep-1", "ep-2"),
             )
         assertEquals(2, computeQueueCountBadge(state))

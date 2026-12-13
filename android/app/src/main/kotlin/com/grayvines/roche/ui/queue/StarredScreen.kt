@@ -51,7 +51,7 @@ import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -64,7 +64,7 @@ private data class StarredTabPresentation(
 )
 
 @Composable
-private fun rememberStarredTabPresentation(state: MainUiState): StarredTabPresentation {
+private fun rememberStarredTabPresentation(state: StarredUiState): StarredTabPresentation {
     val orderedRows =
         remember(
             state.starredEntries,
@@ -105,7 +105,7 @@ private fun rememberStarredTabPresentation(state: MainUiState): StarredTabPresen
 
 @Composable
 fun StarredTabContent(
-    state: MainUiState,
+    state: StarredUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     activeAudioEntryId: String? = null,
@@ -119,7 +119,7 @@ fun StarredTabContent(
         header = {
             StarredListHeaderBar(
                 totalCount = presentation.totalCount,
-                showBackToHome = state.isUnpinnedDestination(AppTab.STARRED),
+                showBackToHome = state.settings.isUnpinnedDestination(AppTab.STARRED),
                 onAction = onAction,
             )
             StarredTypeFilterStrip(
@@ -158,7 +158,7 @@ private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
     canRankInStars: Boolean,
-    state: MainUiState,
+    state: StarredUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -272,7 +272,7 @@ private fun StarredTypeFilterStrip(
 private fun StarredEntriesList(
     rows: List<StarredDisplayRow>,
     canRankInStars: Boolean,
-    state: MainUiState,
+    state: StarredUiState,
     activeAudioEntryId: String?,
     hasMore: Boolean,
     isLoadingMore: Boolean,

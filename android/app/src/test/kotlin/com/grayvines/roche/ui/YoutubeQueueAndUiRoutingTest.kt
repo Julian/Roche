@@ -164,19 +164,23 @@ class YoutubeQueueAndUiRoutingTest {
             dao.upsertItem(buildVideoInboxRow())
             val viewModel = MainViewModel(env.repository, env.settings)
             try {
-                val collectJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-                viewModel.uiState.first { state -> "yt-inbox-1" in state.entryById }
+                val inboxJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+                val shellJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
+                viewModel.inboxState.first { state -> "yt-inbox-1" in state.entryById }
 
                 viewModel.dispatch(MainAction.ToggleWantToRead("yt-inbox-1"))
                 val updated =
-                    viewModel.uiState.first { state ->
+                    viewModel.shellState.first { state ->
                         state.statusBanner == "Added to Want: Videos"
                     }
 
                 val wantVideos = dao.getCollectionSpecBySlug("want:videos")!!
                 assertTrue(dao.hasCollectionMembership(wantVideos.collectionId, "yt-inbox-1") > 0)
                 assertEquals("Added to Want: Videos", updated.statusBanner)
-                collectJob.cancel()
+                inboxJob.cancel()
+                shellJob.cancel()
             } finally {
                 viewModel.playerController.releaseController()
                 runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }

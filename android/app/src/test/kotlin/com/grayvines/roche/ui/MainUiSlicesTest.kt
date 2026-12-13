@@ -5,7 +5,10 @@ import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
+import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryKindFilter
+import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.FeedRow
@@ -13,6 +16,7 @@ import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ThemeMode
@@ -23,11 +27,13 @@ import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.markBoardReaderLoading
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
+import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
 import com.grayvines.roche.ui.inbox.InboxFeedsFeatureModel
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
+import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import com.grayvines.roche.ui.shell.ActiveModalSheet
@@ -209,30 +215,33 @@ class MainUiSlicesTest {
     }
 
     @Test
-    fun `shellState reports initial load unread count and theme or server updates`() = runTest {
-        seedFeedAndEntries(
-            feedId = "feed-shell",
-            items = listOf("item-1" to "unread", "item-2" to "unread", "item-3" to "archived"),
-        )
-        val vm = createViewModel()
-        val shellJob =
-            backgroundScope.launch(UnconfinedTestDispatcher()) { vm.shellState.collect {} }
+    fun `shellState reports initial load unread count and theme updates while settingsState reports serverUrl`() =
+        runTest {
+            seedFeedAndEntries(
+                feedId = "feed-shell",
+                items = listOf("item-1" to "unread", "item-2" to "unread", "item-3" to "archived"),
+            )
+            val vm = createViewModel()
+            val shellJob =
+                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.shellState.collect {} }
+            val settingsJob =
+                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.settingsState.collect {} }
 
-        val loaded = vm.shellState.first { !it.isInitialLoading && it.inboxUnreadCount == 2 }
-        assertFalse(loaded.isInitialLoading)
-        assertEquals(2, loaded.inboxUnreadCount)
+            val loaded = vm.shellState.first { !it.isInitialLoading && it.inboxUnreadCount == 2 }
+            assertFalse(loaded.isInitialLoading)
+            assertEquals(2, loaded.inboxUnreadCount)
 
-        env.settings.update {
-            it.copy(themeMode = ThemeMode.LIGHT, serverUrl = "https://roche.example.ts.net")
-        }
-        val updated =
-            vm.shellState.first {
-                it.themeMode == ThemeMode.LIGHT && it.serverUrl == "https://roche.example.ts.net"
+            env.settings.update {
+                it.copy(themeMode = ThemeMode.LIGHT, serverUrl = "https://roche.example.ts.net")
             }
-        assertEquals(ThemeMode.LIGHT, updated.themeMode)
-        assertEquals("https://roche.example.ts.net", updated.serverUrl)
-        shellJob.cancel()
-    }
+            val updatedShell = vm.shellState.first { it.themeMode == ThemeMode.LIGHT }
+            val updatedSettings =
+                vm.settingsState.first { it.settings.serverUrl == "https://roche.example.ts.net" }
+            assertEquals(ThemeMode.LIGHT, updatedShell.themeMode)
+            assertEquals("https://roche.example.ts.net", updatedSettings.settings.serverUrl)
+            shellJob.cancel()
+            settingsJob.cancel()
+        }
 
     @Test
     fun `WhileSubscribed resubscription never regresses isInitialLoading or flashes startup state`() =
@@ -294,8 +303,12 @@ class MainUiSlicesTest {
         }
 
     @Test
-    fun `prewarmed snapshot populates initial BoardsUiState and keeps InboxUiState loading`() =
+    fun `prewarmed snapshot populates initial BoardsUiState and InboxUiState while cold start stays loading`() =
         runTest {
+            val coldStore = buildCustomSliceStore(MutableSharedFlow(replay = 1)) { null }
+            assertTrue(coldStore.boardsState.value.isInitialLoading)
+            assertTrue(coldStore.inboxState.value.isInitialLoading)
+
             seedFeedAndEntries("feed-prewarm", listOf("pre-1" to "unread"))
             seedBoard("board-prewarm", "HN Front")
             env.database
@@ -322,7 +335,8 @@ class MainUiSlicesTest {
             assertFalse(store.boardsState.value.isInitialLoading)
             assertEquals(listOf("board-prewarm"), store.boardsState.value.boards.map { it.id })
             assertEquals(1, store.boardsState.value.boardItemsByBoardId["board-prewarm"]?.size)
-            assertTrue(store.inboxState.value.isInitialLoading)
+            assertFalse(store.inboxState.value.isInitialLoading)
+            assertEquals(listOf("pre-1"), store.inboxState.value.visibleEntries.map { it.id })
         }
 
     @Test
@@ -352,34 +366,47 @@ class MainUiSlicesTest {
         }
 
     @Test
-    fun `readerState matches MainUiState hydration and restores isReaderHydrating from SavedState`() =
+    fun `readerState hydrates active entry and restores isReaderHydrating from SavedState`() =
         runTest {
             seedFeedAndEntries("feed-rdr", listOf("rdr-1" to "unread"))
             val saved =
                 SavedNavigationUiState(
                     backStack = listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Reader("rdr-1"))
                 )
-            val vm = createViewModel(initialSavedNavigationState = saved)
+            val hydratingStore =
+                buildCustomSliceStore(
+                    sharedSnap = MutableSharedFlow(replay = 1),
+                    navBackStack = saved.backStack,
+                    initialReaderState =
+                        ReaderFeatureState(
+                            selectedReaderEntryId = "rdr-1",
+                            hydratingEntryIds = setOf("rdr-1"),
+                        ),
+                ) {
+                    null
+                }
+            assertEquals("rdr-1", hydratingStore.readerState.value.selectedReaderEntryId)
+            assertTrue(hydratingStore.readerState.value.isReaderHydrating)
 
-            assertEquals("rdr-1", vm.readerState.value.selectedReaderEntryId)
-            assertTrue(vm.readerState.value.isReaderHydrating)
+            val vm = createViewModel(initialSavedNavigationState = saved)
+            val initialReader = vm.readerState.value
+            assertEquals("rdr-1", initialReader.selectedReaderEntryId)
+            assertTrue(
+                initialReader.isReaderHydrating || initialReader.readerContent?.itemId == "rdr-1"
+            )
 
             val readerJob =
                 backgroundScope.launch(UnconfinedTestDispatcher()) { vm.readerState.collect {} }
-            val uiJob = backgroundScope.launch(UnconfinedTestDispatcher()) { vm.uiState.collect {} }
             val settledReader =
                 vm.readerState.first {
                     it.activeReaderEntry?.id == "rdr-1" && !it.isReaderHydrating
                 }
-            val settledUi =
-                vm.uiState.first { it.activeReaderEntry?.id == "rdr-1" && !it.isReaderHydrating }
 
-            assertEquals(settledUi.activeReaderEntry, settledReader.activeReaderEntry)
+            assertEquals("rdr-1", settledReader.activeReaderEntry?.id)
             assertNotNull(settledReader.entryById["rdr-1"])
-            assertEquals(settledUi.isReaderHydrating, settledReader.isReaderHydrating)
+            assertFalse(settledReader.isReaderHydrating)
 
             readerJob.cancel()
-            uiJob.cancel()
         }
 
     @Test
@@ -511,6 +538,8 @@ class MainUiSlicesTest {
 
     private fun TestScope.buildCustomSliceStore(
         sharedSnap: MutableSharedFlow<RepositorySnapshot>,
+        navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
+        initialReaderState: ReaderFeatureState = ReaderFeatureState(),
         latestSnapshot: () -> RepositorySnapshot?,
     ): MainUiSliceStore =
         MainUiSliceStore(
@@ -520,7 +549,7 @@ class MainUiSlicesTest {
                 latestSnapshot = latestSnapshot,
                 latestSettings = { env.settings.latestSettings },
                 settingsFeature = SettingsFeatureModel(env.settings),
-                navBackStack = MutableStateFlow(listOf(RocheNavKey.Tab(AppTab.HOME))),
+                navBackStack = MutableStateFlow(navBackStack),
                 transientState = MutableStateFlow(TransientUiState()),
                 inboxFeedsFeature =
                     InboxFeedsFeatureModel(
@@ -534,6 +563,7 @@ class MainUiSlicesTest {
                         inbox = env.repository.inbox,
                         activePlayerIdProvider = { null },
                         onActivePlayerNotesUpdated = { _, _ -> },
+                        initialState = initialReaderState,
                     ),
                 searchFeature =
                     SearchFeatureModel(
@@ -628,5 +658,304 @@ class MainUiSlicesTest {
                 flow.collect { counter.incrementAndGet() }
             }
         return EmissionCounter(counter, job)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainUiSlicesLifecycleTest {
+    @TempDir lateinit var tempDir: File
+
+    private var envOrNull: TestRocheEnv? = null
+    private val createdViewModels = mutableListOf<MainViewModel>()
+
+    private val env: TestRocheEnv
+        get() =
+            envOrNull
+                ?: TestRocheEnv(tempDir, "main_ui_slices_lifecycle_test.preferences_pb").also {
+                    envOrNull = it
+                }
+
+    @BeforeEach
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @AfterEach
+    fun tearDown() {
+        createdViewModels.forEach { vm ->
+            vm.playerController.releaseController()
+            runBlocking { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        }
+        createdViewModels.clear()
+        envOrNull?.close()
+        envOrNull = null
+        Dispatchers.resetMain()
+    }
+
+    private fun createViewModel(
+        sliceStopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS
+    ): MainViewModel =
+        MainViewModel(
+                repository = env.repository,
+                settingsRepository = env.settings,
+                sliceStopTimeoutMillis = sliceStopTimeoutMillis,
+            )
+            .also(createdViewModels::add)
+
+    @Test
+    fun `unsubscribed slices expose fresh Frame-1 values and post-timeout resubscription avoids stale flashes`() =
+        runTest {
+            seedLifecycleFeedAndEntries("feed-fresh", listOf("e-1" to "unread"))
+            val vm = createViewModel(sliceStopTimeoutMillis = 0L)
+            val homeJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.homeState.collect {}
+                }
+            vm.homeState.first { it.allEntries.any { e -> e.id == "e-1" } }
+            env.settings.update {
+                it.copy(serverUrl = "https://roche.example.ts.net", bearerToken = "tok-paired")
+            }
+
+            // Frame-1 reads on never-subscribed slices reflect live core & settings immediately.
+            vm.dispatch(MainAction.OpenReader("e-1"))
+            assertEquals("e-1", vm.readerState.value.activeReaderEntry?.id)
+            assertFalse(vm.inboxState.value.isInitialLoading)
+            assertEquals(listOf("e-1"), vm.inboxState.value.visibleEntries.map { it.id })
+            assertTrue(vm.settingsState.value.hasBearerToken)
+            assertEquals("https://roche.example.ts.net", vm.settingsState.value.settings.serverUrl)
+
+            // Subscribe inboxState, stop after timeout (0ms), mutate DB, then verify first frame
+            // on resubscription has zero stale flash.
+            val firstInboxJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.inboxState.collect {}
+                }
+            vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("e-1") }
+            firstInboxJob.cancelAndJoin()
+
+            seedLifecycleFeedAndEntries(
+                "feed-fresh",
+                listOf("e-1" to "archived", "e-2" to "unread"),
+            )
+            vm.homeState.first { snap -> snap.allEntries.any { it.id == "e-2" } }
+
+            val observed = CopyOnWriteArrayList<List<String>>()
+            val secondInboxJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.inboxState.collect { st -> observed.add(st.visibleEntries.map { it.id }) }
+                }
+            vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("e-2") }
+            assertEquals(listOf("e-2"), observed.first())
+            assertTrue(observed.none { ids -> "e-1" in ids })
+
+            secondInboxJob.cancel()
+            homeJob.cancel()
+        }
+
+    @Test
+    fun `modalState FeedContext gating delivers existing and live backfill updates only while open`() =
+        runTest {
+            seedLifecycleFeedAndEntries("feed-yt", listOf("yt-1" to "unread"))
+            val vm = createViewModel()
+            val emissions = AtomicInteger(0)
+            val modalJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.modalState.collect { emissions.incrementAndGet() }
+                }
+            vm.modalState.first { it.feeds.any { f -> f.id == "feed-yt" } }
+            advanceUntilIdle()
+
+            val cursor1 = YoutubeBackfillCursor("tok-1", null, null, hasMore = true)
+            val closedCountBefore = emissions.get()
+            vm.transientState.value =
+                vm.transientState.value.copy(
+                    backfillingFeedId = "feed-yt",
+                    feedBackfillCursors = mapOf("feed-yt" to cursor1),
+                )
+            advanceUntilIdle()
+            assertEquals(closedCountBefore, emissions.get())
+            assertNull(vm.modalState.value.backfillingFeedId)
+            assertTrue(vm.modalState.value.feedBackfillCursors.isEmpty())
+
+            vm.dispatch(MainAction.OpenFeedContextSheet("feed-yt"))
+            val opened = vm.modalState.first { it.activeModal is ActiveModalSheet.FeedContext }
+            assertEquals("feed-yt", opened.backfillingFeedId)
+            assertEquals(cursor1, opened.feedBackfillCursors["feed-yt"])
+
+            val cursor2 = YoutubeBackfillCursor("tok-2", null, null, hasMore = false)
+            vm.transientState.value =
+                vm.transientState.value.copy(
+                    backfillingFeedId = null,
+                    feedBackfillCursors = mapOf("feed-yt" to cursor2),
+                )
+            val updated = vm.modalState.first { it.feedBackfillCursors["feed-yt"] == cursor2 }
+            assertNull(updated.backfillingFeedId)
+
+            vm.dispatch(MainAction.CloseFeedContextSheet)
+            vm.modalState.first { it.activeModal == null }
+            advanceUntilIdle()
+            val afterClose = emissions.get()
+            vm.transientState.value =
+                vm.transientState.value.copy(
+                    backfillingFeedId = "feed-yt",
+                    feedBackfillCursors = mapOf("feed-yt" to cursor1),
+                )
+            advanceUntilIdle()
+            assertEquals(afterClose, emissions.get())
+            modalJob.cancel()
+        }
+
+    @Test
+    fun `modalState catalog overlay gating delivers existing and live fallback updates only while open`() =
+        runTest {
+            val (listId, bookId) = seedCatalogOverlayFixture()
+            val vm = createViewModel()
+            val emissions = AtomicInteger(0)
+            val modalJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.modalState.collect { emissions.incrementAndGet() }
+                }
+            val listsJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.listsState.collect {}
+                }
+            val diaryJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.diaryState.collect {}
+                }
+            vm.dispatch(MainAction.OpenCatalogCollection(listId))
+            vm.listsState.first {
+                it.activeCollection.isLoaded && it.activeCollection.entries.isNotEmpty()
+            }
+            vm.diaryState.first { it.diary.entries.isNotEmpty() }
+            vm.dispatch(MainAction.UpdateSearchQuery("Dune"))
+            vm.awaitBackgroundUiWorkForTest()
+            vm.searchState.first { it.workspaceSearch.matchedCatalogEntries.isNotEmpty() }
+            advanceUntilIdle()
+
+            assertTrue(vm.modalState.value.activeCollection.entries.isEmpty())
+            assertTrue(vm.modalState.value.diaryEntries.isEmpty())
+            assertTrue(vm.modalState.value.searchCatalogMatches.isEmpty())
+
+            assertCatalogOverlayLifecycle(vm, listId, bookId, emissions)
+
+            modalJob.cancel()
+            listsJob.cancel()
+            diaryJob.cancel()
+        }
+
+    private suspend fun TestScope.assertCatalogOverlayLifecycle(
+        vm: MainViewModel,
+        listId: String,
+        bookId: String,
+        emissions: AtomicInteger,
+    ) {
+        vm.dispatch(MainAction.OpenCatalogDetailSheet(bookId))
+        val detailOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogDetail }
+        assertTrue(detailOpen.activeCollection.entries.any { it.entry.id == bookId })
+        assertTrue(detailOpen.diaryEntries.any { it.entryId == bookId })
+        assertTrue(detailOpen.searchCatalogMatches.any { it.entry.id == bookId })
+
+        val book2Id =
+            env.repository.catalog.logEntry(
+                UpsertCatalogEntryInput(kind = EntryKind.BOOK, title = "Dune Messiah"),
+                ConsumptionStatus.CONSUMED,
+            )
+        val liveUpdated = vm.modalState.first { it.diaryEntries.any { d -> d.entryId == book2Id } }
+        assertTrue(liveUpdated.diaryEntries.any { it.entryId == book2Id })
+
+        val ctxTarget =
+            CatalogEntryContextTarget(
+                entry =
+                    CatalogEntryItem(
+                        id = bookId,
+                        kind = EntryKind.BOOK,
+                        title = "Dune",
+                        creators = listOf("Frank Herbert"),
+                        url = null,
+                        publishedAt = null,
+                        releaseYear = 1965,
+                        summary = null,
+                        thumbnailUrl = null,
+                        identifiers = emptyList(),
+                    ),
+                sourceCollectionId = listId,
+                sourceCollectionTitle = "Sci-Fi",
+            )
+        vm.dispatch(MainAction.OpenCatalogEntryContextSheet(ctxTarget))
+        val ctxOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogEntryContext }
+        assertTrue(ctxOpen.activeCollection.entries.any { it.entry.id == bookId })
+
+        vm.dispatch(MainAction.OpenEditEntrySheet(bookId))
+        val editOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.EditCatalogEntry }
+        assertTrue(editOpen.diaryEntries.any { it.entryId == bookId })
+
+        vm.dispatch(MainAction.CloseEditEntrySheet)
+        vm.modalState.first { it.activeModal == null }
+        advanceUntilIdle()
+        val countAfterClose = emissions.get()
+        vm.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.Only(EntryKind.BOOK)))
+        vm.dispatch(MainAction.UpdateSearchQuery("Messiah"))
+        vm.awaitBackgroundUiWorkForTest()
+        advanceUntilIdle()
+        assertEquals(countAfterClose, emissions.get())
+    }
+
+    private suspend fun seedCatalogOverlayFixture(): Pair<String, String> {
+        val catalog = env.repository.catalog
+        catalog.ensureSystemSeeded()
+        val listId = catalog.createCustomList("Sci-Fi")
+        val bookId =
+            catalog.logEntry(
+                UpsertCatalogEntryInput(
+                    kind = EntryKind.BOOK,
+                    title = "Dune",
+                    creators = listOf("Frank Herbert"),
+                    releaseYear = 1965,
+                ),
+                ConsumptionStatus.CONSUMED,
+            )
+        catalog.addCollectionEntry(listId, bookId)
+        return listId to bookId
+    }
+
+    private suspend fun seedLifecycleFeedAndEntries(
+        feedId: String,
+        items: List<Pair<String, String>>,
+    ) {
+        val dao = env.database.dao()
+        dao.upsertFeed(
+            FeedRow(
+                id = feedId,
+                title = "Feed $feedId",
+                url = "https://example.com/$feedId.xml",
+                siteUrl = "https://example.com",
+                feedType = "rss",
+            )
+        )
+        items.forEachIndexed { idx, (id, status) ->
+            dao.upsertItem(
+                InboxItemRow(
+                    id = id,
+                    feedId = feedId,
+                    feedTitle = "Feed $feedId",
+                    title = "Entry $id",
+                    url = "https://example.com/$id",
+                    author = null,
+                    summary = null,
+                    contentText = null,
+                    contentHtml = "<p>Body</p>",
+                    contentType = "article",
+                    status = status,
+                    isFavorite = false,
+                    isCachedOffline = false,
+                    publishedAt = "2026-11-20T0${idx}:00:00Z",
+                    createdAt = "2026-11-20T0${idx}:00:00Z",
+                    readProgress = 0.0,
+                    thumbnailMediaId = null,
+                    duration = null,
+                )
+            )
+        }
     }
 }

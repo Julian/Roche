@@ -246,19 +246,25 @@ class YoutubeBrowseBackfillTest {
         env.database.dao().upsertFeed(FeedRow(feedId, "Main Channel", feedUrl, null, "youtube"))
         val viewModel = MainViewModel(repo, env.settings)
         try {
-            val job = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-            viewModel.uiState.first { state -> state.feeds.any { it.id == feedId } }
+            val inboxJob = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+            val shellJob = launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
+            viewModel.inboxState.first { state -> state.feeds.any { it.id == feedId } }
 
             viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId))
-            val loaded = viewModel.uiState.first { it.statusBanner == "Loaded 2 older videos" }
+            viewModel.shellState.first { it.statusBanner == "Loaded 2 older videos" }
+            val loaded =
+                viewModel.inboxState.first {
+                    it.backfillingFeedId == null && it.feedBackfillCursors[feedId]?.hasMore == false
+                }
             assertNull(loaded.backfillingFeedId)
             assertEquals(false, loaded.feedBackfillCursors[feedId]?.hasMore)
 
             viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId))
             val exhausted =
-                viewModel.uiState.first { it.statusBanner == "All available videos loaded" }
+                viewModel.shellState.first { it.statusBanner == "All available videos loaded" }
             assertEquals("All available videos loaded", exhausted.statusBanner)
-            job.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
         } finally {
             viewModel.playerController.releaseController()
             runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
@@ -366,24 +372,37 @@ class YoutubeBrowseBackfillTest {
             env.database.dao().upsertFeed(FeedRow(feedId, "Main Channel", feedUrl, null, "youtube"))
             val viewModel = MainViewModel(repo, env.settings)
             try {
-                val job = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-                viewModel.uiState.first { state -> state.feeds.any { it.id == feedId } }
+                val inboxJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+                val shellJob =
+                    launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
+                viewModel.inboxState.first { state -> state.feeds.any { it.id == feedId } }
 
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = true))
-                val failed =
-                    viewModel.uiState.first { it.feedBackfillCursors[feedId]?.lastFailed == true }
-                assertTrue(failed.statusBanner.orEmpty().startsWith("Could not load older videos"))
+                viewModel.inboxState.first { it.feedBackfillCursors[feedId]?.lastFailed == true }
+                val failedShell =
+                    viewModel.shellState.first {
+                        it.statusBanner.orEmpty().startsWith("Could not load older videos")
+                    }
+                assertTrue(
+                    failedShell.statusBanner.orEmpty().startsWith("Could not load older videos")
+                )
 
                 failFirst = false
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = true))
-                assertTrue(viewModel.uiState.value.feedBackfillCursors[feedId]?.lastFailed == true)
+                assertTrue(
+                    viewModel.inboxState.value.feedBackfillCursors[feedId]?.lastFailed == true
+                )
 
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = false))
                 val retried =
-                    viewModel.uiState.first { it.feedBackfillCursors[feedId]?.hasMore == false }
+                    viewModel.inboxState.first { it.feedBackfillCursors[feedId]?.hasMore == false }
                 assertFalse(retried.feedBackfillCursors[feedId]?.lastFailed == true)
-                assertEquals("Loaded 2 older videos", retried.statusBanner)
-                job.cancel()
+                val retriedShell =
+                    viewModel.shellState.first { it.statusBanner == "Loaded 2 older videos" }
+                assertEquals("Loaded 2 older videos", retriedShell.statusBanner)
+                inboxJob.cancel()
+                shellJob.cancel()
             } finally {
                 viewModel.playerController.releaseController()
                 runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
@@ -403,15 +422,16 @@ class YoutubeBrowseBackfillTest {
         env.database.dao().upsertFeed(FeedRow(feedId, "Main Channel", feedUrl, null, "youtube"))
         val viewModel = MainViewModel(repo, env.settings)
         try {
-            val job = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-            viewModel.uiState.first { state -> state.feeds.any { it.id == feedId } }
+            val inboxJob = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+            val shellJob = launch(UnconfinedTestDispatcher()) { viewModel.shellState.collect {} }
+            viewModel.inboxState.first { state -> state.feeds.any { it.id == feedId } }
 
             viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = true))
-            val loaded =
-                viewModel.uiState.first { it.feedBackfillCursors[feedId]?.hasMore == false }
-            assertNull(loaded.statusBanner)
+            viewModel.inboxState.first { it.feedBackfillCursors[feedId]?.hasMore == false }
+            assertNull(viewModel.shellState.value.statusBanner)
             assertEquals(2, env.database.dao().getItemsForFeed(feedId, feedUrl).size)
-            job.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
         } finally {
             viewModel.playerController.releaseController()
             runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }

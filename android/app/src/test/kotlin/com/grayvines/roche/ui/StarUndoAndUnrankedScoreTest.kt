@@ -76,67 +76,79 @@ class StarUndoAndUnrankedScoreTest {
     @Test
     fun `unstar followed immediately by undo restores starred state in UI and database`() =
         runTest {
+            seedStarredEssayItem()
             val dao = env.database.dao()
-            dao.upsertFeeds(
-                listOf(
-                    FeedRow(
-                        id = "f-star",
-                        title = "Star Feed",
-                        url = "https://star.example.com/rss",
-                        siteUrl = "https://star.example.com",
-                        feedType = "rss",
-                    )
-                )
-            )
-            dao.upsertItem(
-                InboxItemRow(
-                    id = "item-star-1",
-                    feedId = "f-star",
-                    feedTitle = "Star Feed",
-                    title = "Starred Essay",
-                    url = "https://star.example.com/post-1",
-                    author = "Author",
-                    summary = "Summary",
-                    contentText = null,
-                    contentHtml = "<p>Body</p>",
-                    contentType = "article",
-                    status = "unread",
-                    isFavorite = true,
-                    isCachedOffline = false,
-                    publishedAt = "2026-11-20T00:00:00Z",
-                    createdAt = "2026-11-20T00:00:00Z",
-                    readProgress = 0.0,
-                    thumbnailMediaId = null,
-                    duration = null,
-                )
-            )
-            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            val inboxJob = backgroundScope.launch { viewModel.inboxState.collect {} }
+            val shellJob = backgroundScope.launch { viewModel.shellState.collect {} }
 
             val initial =
-                viewModel.uiState.first { state ->
+                viewModel.inboxState.first { state ->
                     state.allEntries.any { it.id == "item-star-1" && it.isFavorite }
                 }
             assertTrue(initial.allEntries.first { it.id == "item-star-1" }.isFavorite)
 
             viewModel.dispatch(MainAction.ToggleStar("item-star-1"))
+            viewModel.shellState.first { state ->
+                state.undoEvent?.kind == UndoActionKind.RestoreEntryStar("item-star-1")
+            }
             val afterUnstar =
-                viewModel.uiState.first { state ->
-                    state.undoEvent?.kind == UndoActionKind.RestoreEntryStar("item-star-1") &&
-                        state.allEntries.firstOrNull { it.id == "item-star-1" }?.isFavorite == false
+                viewModel.inboxState.first { state ->
+                    state.allEntries.firstOrNull { it.id == "item-star-1" }?.isFavorite == false
                 }
             assertFalse(afterUnstar.allEntries.first { it.id == "item-star-1" }.isFavorite)
 
             viewModel.dispatch(MainAction.UndoLastArchive)
+            val afterUndoShell =
+                viewModel.shellState.first { state ->
+                    state.statusBanner == "Restored to Starred" && state.undoEvent == null
+                }
             val afterUndo =
-                viewModel.uiState.first { state ->
-                    state.statusBanner == "Restored to Starred" &&
-                        state.allEntries.firstOrNull { it.id == "item-star-1" }?.isFavorite == true
+                viewModel.inboxState.first { state ->
+                    state.allEntries.firstOrNull { it.id == "item-star-1" }?.isFavorite == true
                 }
             assertTrue(afterUndo.allEntries.first { it.id == "item-star-1" }.isFavorite)
-            assertNull(afterUndo.undoEvent)
+            assertNull(afterUndoShell.undoEvent)
             assertEquals(true, dao.getItemById("item-star-1")?.isFavorite)
-            collectJob.cancel()
+            inboxJob.cancel()
+            shellJob.cancel()
         }
+
+    private suspend fun seedStarredEssayItem() {
+        val dao = env.database.dao()
+        dao.upsertFeeds(
+            listOf(
+                FeedRow(
+                    id = "f-star",
+                    title = "Star Feed",
+                    url = "https://star.example.com/rss",
+                    siteUrl = "https://star.example.com",
+                    feedType = "rss",
+                )
+            )
+        )
+        dao.upsertItem(
+            InboxItemRow(
+                id = "item-star-1",
+                feedId = "f-star",
+                feedTitle = "Star Feed",
+                title = "Starred Essay",
+                url = "https://star.example.com/post-1",
+                author = "Author",
+                summary = "Summary",
+                contentText = null,
+                contentHtml = "<p>Body</p>",
+                contentType = "article",
+                status = "unread",
+                isFavorite = true,
+                isCachedOffline = false,
+                publishedAt = "2026-11-20T00:00:00Z",
+                createdAt = "2026-11-20T00:00:00Z",
+                readProgress = 0.0,
+                thumbnailMediaId = null,
+                duration = null,
+            )
+        )
+    }
 
     @Test
     fun `unranked catalog appearance omits bogus scoreOutOfTen when tier is null`() = runTest {
@@ -163,27 +175,29 @@ class StarUndoAndUnrankedScoreTest {
     fun `board reader rank on already finished single item shows compare threshold message`() =
         runTest {
             seedSingleBoardStory()
-            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            val boardsJob = backgroundScope.launch { viewModel.boardsState.collect {} }
+            val shellJob = backgroundScope.launch { viewModel.shellState.collect {} }
             val loaded =
-                viewModel.uiState.first { state ->
+                viewModel.boardsState.first { state ->
                     state.boardItemsByBoardId["board-single"]?.isNotEmpty() == true
                 }
             val story = loaded.boardItemsByBoardId["board-single"]!!.first()
 
             viewModel.dispatch(MainAction.FinishBoardItem("board-single", story.externalId, story))
+            viewModel.shellState.first { state ->
+                state.statusBanner == "Marked finished · Saved to Diary"
+            }
             val finishedState =
-                viewModel.uiState.first { state ->
+                viewModel.boardsState.first { state ->
                     val finished =
                         state.boardItemsByBoardId["board-single"]?.firstOrNull {
                             it.externalId == "hn-1"
                         }
-                    finished?.isFinished == true &&
-                        finished.linkedEntryId != null &&
-                        state.statusBanner == "Marked finished · Saved to Diary"
+                    finished?.isFinished == true && finished.linkedEntryId != null
                 }
             val finishedStory = finishedState.boardItemsByBoardId["board-single"]!!.first()
             viewModel.dispatch(MainAction.DismissMessages)
-            viewModel.uiState.first { state -> state.statusBanner == null }
+            viewModel.shellState.first { state -> state.statusBanner == null }
 
             viewModel.dispatch(
                 MainAction.FinishBoardItem(
@@ -194,12 +208,13 @@ class StarUndoAndUnrankedScoreTest {
                 )
             )
             val afterRankTap =
-                viewModel.uiState.first { state -> !state.statusBanner.isNullOrBlank() }
+                viewModel.shellState.first { state -> !state.statusBanner.isNullOrBlank() }
             assertEquals(
                 "Need at least 2 entries in this list to compare",
                 afterRankTap.statusBanner,
             )
-            collectJob.cancel()
+            boardsJob.cancel()
+            shellJob.cancel()
         }
 
     private suspend fun seedSingleBoardStory() {

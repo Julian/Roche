@@ -91,7 +91,7 @@ import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.MainUiState
+import com.grayvines.roche.ui.shell.SearchUiState
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -101,7 +101,7 @@ import kotlinx.coroutines.flow.first
 
 @Composable
 private fun rememberSearchOverlayComputed(
-    displayState: MainUiState,
+    displayState: SearchUiState,
     scopeFilter: SearchScopeFilter,
 ): SearchOverlayComputed =
     remember(
@@ -124,7 +124,7 @@ private fun rememberSearchOverlayComputed(
 
 @Composable
 fun SearchOverlay(
-    state: MainUiState,
+    state: SearchUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     isSearchActive: Boolean = state.isSearchOpen,
@@ -331,7 +331,7 @@ internal fun SearchScopeFilterStrip(
 internal fun SearchResultsBody(
     results: List<InboxEntry>,
     catalogMatches: List<CatalogSearchEntryMatch>,
-    state: MainUiState,
+    state: SearchUiState,
     selectedScope: SearchScopeFilter = SearchScopeFilter.ALL,
     catalogTotalCount: Int = catalogMatches.size,
     listMatches: List<CatalogListSummary> = emptyList(),
@@ -392,7 +392,7 @@ private fun SearchResultsList(
     catalogMatches: List<CatalogSearchEntryMatch>,
     listMatches: List<CatalogListSummary>,
     diaryMatches: List<DiaryEntryItem>,
-    state: MainUiState,
+    state: SearchUiState,
     catalogTotalCount: Int,
     onShowMoreCatalog: (() -> Unit)?,
     isCompactWidth: Boolean,
@@ -471,7 +471,7 @@ private fun resolveCatalogEndIndex(
 private fun LazyListScope.searchInboxMatchItems(
     results: List<InboxEntry>,
     showHeader: Boolean,
-    state: MainUiState,
+    state: SearchUiState,
     isCompactWidth: Boolean,
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
@@ -575,7 +575,7 @@ private fun SearchListMatchRow(
 @Composable
 private fun SearchDiaryMatchesSection(
     diaryMatches: List<DiaryEntryItem>,
-    state: MainUiState,
+    state: SearchUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -669,7 +669,7 @@ private fun SearchEmptyState(
     selectedScope: SearchScopeFilter,
     hasOtherScopeMatches: Boolean,
     onSelectAllScope: (() -> Unit)?,
-    state: MainUiState,
+    state: SearchUiState,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -849,7 +849,7 @@ private fun SearchSectionLabelRow(
 @Suppress("LongParameterList")
 private fun SearchInboxMatchRow(
     entry: InboxEntry,
-    state: MainUiState,
+    state: SearchUiState,
     isCompactWidth: Boolean,
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
@@ -948,7 +948,7 @@ internal fun SearchMatchContextBanner(
 }
 
 @Composable
-private fun SearchQuickTagStrip(state: MainUiState, onAction: (MainAction) -> Unit) {
+private fun SearchQuickTagStrip(state: SearchUiState, onAction: (MainAction) -> Unit) {
     Row(
         modifier =
             Modifier.fillMaxWidth()

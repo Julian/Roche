@@ -119,10 +119,10 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(songsSummary.previewThumbnails.isNotEmpty())
 
             // Open Songs list via ViewModel and paginate all the way past 500 to 620
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val listsJob = launch(UnconfinedTestDispatcher()) { viewModel.listsState.collect {} }
             viewModel.dispatch(MainAction.OpenCatalogCollection(songsId))
             val page1 =
-                viewModel.uiState.first {
+                viewModel.listsState.first {
                     it.activeCollection.collectionId == songsId &&
                         it.activeCollection.isLoaded &&
                         it.activeCollection.entries.size == DEFAULT_COLLECTION_PAGE_SIZE
@@ -135,10 +135,11 @@ class CatalogScaleAndOnDemandTest {
             repeat(6) { step ->
                 val expected = minOf(620, DEFAULT_COLLECTION_PAGE_SIZE * (step + 2))
                 viewModel.dispatch(MainAction.LoadMoreCatalogCollection)
-                val next = viewModel.uiState.first { it.activeCollection.entries.size == expected }
+                val next =
+                    viewModel.listsState.first { it.activeCollection.entries.size == expected }
                 assertEquals(expected < 620, next.activeCollection.hasMore)
             }
-            val fullUiEntries = viewModel.uiState.value.activeCollection.entries
+            val fullUiEntries = viewModel.listsState.value.activeCollection.entries
             assertEquals((1..620).toList(), fullUiEntries.map { it.rank })
             assertEquals(
                 catalog.loadCollectionEntries(songsId).map { it.entry.id },
@@ -148,52 +149,59 @@ class CatalogScaleAndOnDemandTest {
             // Filter by S tier on 620-item dynamic list
             viewModel.dispatch(MainAction.SetCatalogCollectionTierFilter(songsId, 'S'))
             val sTier =
-                viewModel.uiState.first {
+                viewModel.listsState.first {
                     it.activeCollection.selectedTier == 'S' && it.activeCollection.isLoaded
                 }
             assertTrue(sTier.activeCollection.entries.isNotEmpty())
             assertTrue(sTier.activeCollection.entries.all { it.tier == 'S' })
 
             // Sampled cluster selection + settlement with neighbors on >500-item list
-            val cluster = catalog.selectNextRankCluster(songsId, focusEntryId = "song-001")
-            assertTrue(cluster.size >= EpRankingEngine.MIN_K)
-            assertTrue(cluster.any { it.entryId == "song-001" })
+            assertLargeSongsRankAndSettlement(catalog, songsId)
 
-            val topSettlement = catalog.resolveEntrySettlement("song-001", songsId)
-            assertNotNull(topSettlement)
-            assertEquals(1, topSettlement!!.rank)
-            assertEquals(620, topSettlement.totalCount)
-            assertEquals(2, topSettlement.neighbors.size)
-
-            val midSettlement = catalog.resolveEntrySettlement("song-300", songsId)
-            assertNotNull(midSettlement)
-            assertEquals(620, midSettlement!!.totalCount)
-            assertEquals(3, midSettlement.neighbors.size)
-            assertEquals("song-300", midSettlement.neighbors[1].entry.id)
-
-            uiJob.cancel()
+            listsJob.cancel()
         }
+
+    private suspend fun assertLargeSongsRankAndSettlement(
+        catalog: com.grayvines.roche.data.catalog.CatalogStore,
+        songsId: String,
+    ) {
+        val cluster = catalog.selectNextRankCluster(songsId, focusEntryId = "song-001")
+        assertTrue(cluster.size >= EpRankingEngine.MIN_K)
+        assertTrue(cluster.any { it.entryId == "song-001" })
+
+        val topSettlement = catalog.resolveEntrySettlement("song-001", songsId)
+        assertNotNull(topSettlement)
+        assertEquals(1, topSettlement!!.rank)
+        assertEquals(620, topSettlement.totalCount)
+        assertEquals(2, topSettlement.neighbors.size)
+
+        val midSettlement = catalog.resolveEntrySettlement("song-300", songsId)
+        assertNotNull(midSettlement)
+        assertEquals(620, midSettlement!!.totalCount)
+        assertEquals(3, midSettlement.neighbors.size)
+        assertEquals("song-300", midSettlement.neighbors[1].entry.id)
+    }
 
     @Test
     fun `returning to Lists overview clears stale collection tier filter`() = runTest {
         seedLargeSongsCatalog(songCount = 520)
         val songsId = env.database.dao().getCollectionSpecBySlug("songs")!!.collectionId
-        val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+        val listsJob = launch(UnconfinedTestDispatcher()) { viewModel.listsState.collect {} }
         viewModel.dispatch(MainAction.OpenCatalogCollection(songsId))
-        viewModel.uiState.first {
+        viewModel.listsState.first {
             it.activeCollection.collectionId == songsId && it.activeCollection.isLoaded
         }
         viewModel.dispatch(MainAction.SetCatalogCollectionTierFilter(songsId, 'S'))
-        viewModel.uiState.first { it.activeCollection.selectedTier == 'S' }
+        viewModel.listsState.first { it.activeCollection.selectedTier == 'S' }
         viewModel.dispatch(MainAction.SelectCatalogCollection(null))
-        viewModel.uiState.first { it.activeCollection.collectionId == null }
+        viewModel.listsState.first { it.activeCollection.collectionId == null }
         viewModel.dispatch(MainAction.SelectCatalogCollection(songsId))
         val reopened =
-            viewModel.uiState.first {
+            viewModel.listsState.first {
                 it.activeCollection.collectionId == songsId && it.activeCollection.isLoaded
             }
         assertEquals(null, reopened.activeCollection.selectedTier)
-        uiJob.cancel()
+        listsJob.cancel()
     }
 
     @Test
@@ -430,17 +438,17 @@ class CatalogScaleAndOnDemandTest {
                 EntryIdentifierEntity("arxiv", "2601.12345", "paper-long"),
             )
         )
-        val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
-        viewModel.uiState.first { "paper-long" in it.entryById }
+        val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
+        viewModel.modalState.first { "paper-long" in it.entryById }
         viewModel.dispatch(MainAction.OpenEditEntrySheet("paper-long"))
         val hydrated =
-            viewModel.uiState
+            viewModel.modalState
                 .first { it.editingCatalogEntry?.id == "paper-long" }
                 .editingCatalogEntry!!
         assertEquals(1_500, hydrated.summary?.length)
         assertTrue(hydrated.identifiers.any { it.scheme == "doi" && it.value == "10.1000/test" })
         assertTrue(hydrated.identifiers.any { it.scheme == "arxiv" && it.value == "2601.12345" })
-        uiJob.cancel()
+        modalJob.cancel()
     }
 
     @Test
@@ -449,33 +457,40 @@ class CatalogScaleAndOnDemandTest {
             val catalog = env.repository.catalog
             catalog.ensureSystemSeeded()
             val (artistId, albumId, articleId) = seedDetailAndBoardScenario()
-            val uiJob = launch(UnconfinedTestDispatcher()) { viewModel.uiState.collect {} }
+            val boardsJob = launch(UnconfinedTestDispatcher()) { viewModel.boardsState.collect {} }
+            val inboxJob = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+            val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
 
             val withBoard =
-                viewModel.uiState.first { st ->
+                viewModel.boardsState.first { st ->
                     st.boardItemsByBoardId["board-hn"]?.singleOrNull()?.linkedEntryId == articleId
                 }
             val story = withBoard.boardItemsByBoardId["board-hn"]!!.single()
             assertTrue(story.isStarred)
-            assertEquals(2026, withBoard.entryById[articleId]?.releaseYear)
+            val inbox = viewModel.inboxState.first { articleId in it.entryById }
+            assertEquals(2026, inbox.entryById[articleId]?.releaseYear)
             val txBeforeOnDemand = env.repository.unifiedSnapshotLoader.unifiedTxCount
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(albumId))
             val albumDetail =
-                viewModel.uiState.first { it.catalogDetail?.entry?.id == albumId }.catalogDetail!!
+                viewModel.modalState
+                    .first { it.catalogDetail?.entry?.id == albumId }
+                    .catalogDetail!!
             assertTrue(albumDetail.isStarred)
             assertEquals(artistId, albumDetail.matchingArtistId)
             assertTrue(albumDetail.appearances.any { it.title == "Albums" })
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(artistId))
             val artistDetail =
-                viewModel.uiState.first { it.catalogDetail?.entry?.id == artistId }.catalogDetail!!
+                viewModel.modalState
+                    .first { it.catalogDetail?.entry?.id == artistId }
+                    .catalogDetail!!
             assertEquals("In Rainbows", artistDetail.previousEntryTitle)
             assertEquals(listOf(albumId), artistDetail.artistLibraryAlbums.map { it.entry.id })
 
             viewModel.dispatch(MainAction.OpenEditEntrySheet(albumId))
             val editing =
-                viewModel.uiState
+                viewModel.modalState
                     .first { it.editingCatalogEntry?.id == albumId }
                     .editingCatalogEntry!!
             assertTrue(editing.identifiers.any { it.scheme == "isbn" })
@@ -485,7 +500,9 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(searchRes.catalogTotalCount >= 2)
             assertEquals(txBeforeOnDemand, env.repository.unifiedSnapshotLoader.unifiedTxCount)
 
-            uiJob.cancel()
+            boardsJob.cancel()
+            inboxJob.cancel()
+            modalJob.cancel()
         }
 
     private suspend fun seedDetailAndBoardScenario(): Triple<String, String, String> {

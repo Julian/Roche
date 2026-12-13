@@ -58,26 +58,6 @@ internal data class OfflineCacheSizes(
     val totalBytes: Long = 0L,
 )
 
-internal data class SyncAndOfflineMeta(
-    val offlineSizes: OfflineCacheSizes = OfflineCacheSizes(),
-    val syncStatus: SyncStatusState = SyncStatusState(),
-    val isManualRefreshing: Boolean = false,
-    val isSyncActive: Boolean = false,
-    val inFlightOfflineEntryIds: Set<String> = emptySet(),
-)
-
-internal data class InboxFeedsDerivedState(
-    val entryProjections: EntryProjections = EntryProjections(),
-    val scopeBuckets: InboxScopeBuckets = InboxScopeBuckets(),
-    val queueEntries: List<InboxEntry> = emptyList(),
-    val feedProjections: FeedProjections = FeedProjections(),
-    val offlineSizes: OfflineCacheSizes = OfflineCacheSizes(),
-    val syncStatus: SyncStatusState = SyncStatusState(),
-    val isManualRefreshing: Boolean = false,
-    val isSyncActive: Boolean = false,
-    val inFlightOfflineEntryIds: Set<String> = emptySet(),
-)
-
 internal class InboxFeedsFeatureModel(
     private val scope: CoroutineScope,
     private val inbox: InboxRepository,
@@ -94,15 +74,6 @@ internal class InboxFeedsFeatureModel(
     val isSyncActive: StateFlow<Boolean> = sync.isSyncActive
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = inbox.inFlightOfflineEntryIds
-
-    fun currentSyncAndOfflineMeta(): SyncAndOfflineMeta =
-        SyncAndOfflineMeta(
-            offlineSizes = offlineSizes.value,
-            syncStatus = syncStatus.value,
-            isManualRefreshing = isManualRefreshing.value,
-            isSyncActive = isSyncActive.value,
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds.value,
-        )
 
     fun startObservingOfflineSizes(snapshotFlow: Flow<RepositorySnapshot>) {
         scope.launch {
