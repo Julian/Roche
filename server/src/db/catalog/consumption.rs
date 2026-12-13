@@ -11,12 +11,11 @@ use super::{
     CatalogRepo,
     batch::BatchTxCache,
     models::{
-        ActiveStartedEntry, CatalogError, CatalogResult, ConsumptionLogRow, ConsumptionLogView,
-        UpsertEntryInput,
+        ActiveStartedEntry, ConsumptionLogRow, ConsumptionLogView, DiaryQuery, UpsertEntryInput,
     },
 };
 use crate::{
-    db::{WriteTx, sync::SyncRepo},
+    db::{DbError, DbResult, WriteTx, sync::SyncRepo},
     domain::{ActivityAction, ActivityEntityType, ConsumptionStatus, EntryKind},
     util::clock::now_utc,
 };
@@ -72,7 +71,7 @@ impl CatalogRepo<'_> {
         status: ConsumptionStatus,
         notes: Option<&str>,
         ts: Option<DateTime<Utc>>,
-    ) -> CatalogResult<ConsumptionLogView> {
+    ) -> DbResult<ConsumptionLogView> {
         let now = now_utc();
         let event_ts = ts.unwrap_or(now);
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -91,13 +90,12 @@ impl CatalogRepo<'_> {
         status: ConsumptionStatus,
         notes: Option<&str>,
         ts: Option<DateTime<Utc>>,
-    ) -> CatalogResult<ConsumptionLogView> {
-        let kind = input
-            .kind
-            .ok_or_else(|| CatalogError::InvalidInput("Entry kind is required".to_owned()))?;
+    ) -> DbResult<ConsumptionLogView> {
+        let kind =
+            input.kind.ok_or_else(|| DbError::InvalidInput("Entry kind is required".to_owned()))?;
         let title = input.title.trim();
         if title.is_empty() {
-            return Err(CatalogError::InvalidInput("Entry title cannot be empty".to_owned()));
+            return Err(DbError::InvalidInput("Entry title cannot be empty".to_owned()));
         }
 
         let now = now_utc();
@@ -115,11 +113,11 @@ impl CatalogRepo<'_> {
         &self,
         log_id: &str,
         canon_id: &str,
-    ) -> CatalogResult<ConsumptionLogView> {
+    ) -> DbResult<ConsumptionLogView> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let entry = Self::get_entry_in_tx(tx.conn(), canon_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{canon_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))?;
         let row = sqlx::query_as!(
             ConsumptionLogRow,
             r#"SELECT id as "id!", entry_id as "entry_id!", ts as "ts!: DateTime<Utc>",
@@ -149,7 +147,7 @@ impl CatalogRepo<'_> {
         notes: Option<&str>,
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<(String, String)> {
+    ) -> DbResult<(String, String)> {
         Self::log_consumption_cached_in_tx(tx, entry_id, status, notes, event_ts, now, None).await
     }
 
@@ -161,10 +159,10 @@ impl CatalogRepo<'_> {
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
         cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<(String, String)> {
+    ) -> DbResult<(String, String)> {
         let canon_id = Self::follow_merged_id_in_tx(tx.conn(), entry_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{entry_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{entry_id}'")))?;
         let clean_notes = notes.map(str::trim).filter(|s| !s.is_empty());
         let log_id = deterministic_consumption_log_id(
             &canon_id,
@@ -206,10 +204,10 @@ impl CatalogRepo<'_> {
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
         explicit_hlc: Option<&str>,
-    ) -> CatalogResult<(String, String, bool)> {
+    ) -> DbResult<(String, String, bool)> {
         let canon_id = Self::follow_merged_id_in_tx(tx.conn(), raw_entry_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{raw_entry_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{raw_entry_id}'")))?;
         let trimmed_incoming = incoming_log_id.trim();
 
         let is_auto_id = status == ConsumptionStatus::Consumed
@@ -273,7 +271,7 @@ impl CatalogRepo<'_> {
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
         synced_hlc: &str,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         remove_from_want_queues_in_tx(tx, entry_id, now).await?;
         let _ =
             crate::db::prune_entry_from_audio_queue_if_older_in_tx(tx.conn(), entry_id, synced_hlc)
@@ -291,7 +289,7 @@ impl CatalogRepo<'_> {
         notes: Option<&str>,
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         Ok(Self::ensure_auto_consumed_with_parents_inner_in_tx(
             tx, entry_id, notes, event_ts, now, true, None,
         )
@@ -307,7 +305,7 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         advance_generators: bool,
         explicit_hlc: Option<&str>,
-    ) -> CatalogResult<Option<(String, bool)>> {
+    ) -> DbResult<Option<(String, bool)>> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
             return Ok(None);
         };
@@ -399,7 +397,7 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         advance_generators: bool,
         explicit_hlc: Option<&str>,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         Self::insert_consumption_and_engage_cached_in_tx(
             tx,
             log_id,
@@ -427,7 +425,7 @@ impl CatalogRepo<'_> {
         advance_generators: bool,
         explicit_hlc: Option<&str>,
         mut cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let existing: Option<(Option<String>, ConsumptionStatus)> =
             sqlx::query_as("SELECT notes, status FROM consumption_log WHERE id = ?")
                 .bind(log_id)
@@ -541,7 +539,7 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         advance_generators: bool,
         mut cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if clean_notes.is_some() && existing_notes != clean_notes {
             SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, log_id)
                 .await?;
@@ -594,7 +592,7 @@ impl CatalogRepo<'_> {
         canon_id: &str,
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         Self::engage_consumed_parents_cached_in_tx(tx, canon_id, event_ts, now, None).await
     }
 
@@ -604,7 +602,7 @@ impl CatalogRepo<'_> {
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
         mut cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let row_meta = sqlx::query!(
             r#"SELECT kind as "kind!: EntryKind", creators_json as "creators_json!"
                FROM entries WHERE id = ?"#,
@@ -713,55 +711,19 @@ impl CatalogRepo<'_> {
         Ok(())
     }
 
-    pub async fn list_diary(
-        &self,
-        year: Option<i32>,
-        status: Option<ConsumptionStatus>,
-        limit: usize,
-    ) -> CatalogResult<Vec<ConsumptionLogView>> {
-        self.list_diary_page_with_kind(
-            year,
-            status,
-            super::models::DiaryKindFilter::DefaultNonSong,
-            limit,
-            0,
-        )
-        .await
-    }
-
-    pub async fn list_diary_with_kind(
-        &self,
-        year: Option<i32>,
-        status: Option<ConsumptionStatus>,
-        kind_filter: super::models::DiaryKindFilter,
-        limit: usize,
-    ) -> CatalogResult<Vec<ConsumptionLogView>> {
-        self.list_diary_page_with_kind(year, status, kind_filter, limit, 0).await
-    }
-
-    pub async fn list_diary_page_with_kind(
-        &self,
-        year: Option<i32>,
-        status: Option<ConsumptionStatus>,
-        kind_filter: super::models::DiaryKindFilter,
-        limit: usize,
-        offset: usize,
-    ) -> CatalogResult<Vec<ConsumptionLogView>> {
-        use super::models::DiaryKindFilter;
-
-        let cap = i64::try_from(limit.clamp(1, 2_000)).unwrap_or(200);
-        let skip = i64::try_from(offset).unwrap_or(0).max(0);
-        validate_diary_year(year)?;
+    pub async fn list_diary(&self, query: DiaryQuery) -> DbResult<Vec<ConsumptionLogView>> {
+        let cap = i64::try_from(query.limit.clamp(1, 2_000)).unwrap_or(200);
+        let skip = i64::try_from(query.offset).unwrap_or(0).max(0);
+        validate_diary_year(query.year)?;
 
         // Drive from `entries CROSS JOIN consumption_log` for sparse non-song views (so 200k
         // song plays are never scanned to find books/albums/films), and from
         // `consumption_log CROSS JOIN entries` for `All` / `Only(Song)` (walking `ts_iso`
         // backwards in O(limit) with zero temp B-tree).
-        let drive_from_entries = match kind_filter {
-            DiaryKindFilter::DefaultNonSong => true,
-            DiaryKindFilter::Only(k) => k != EntryKind::Song,
-            DiaryKindFilter::All => false,
-        };
+        let drive_from_entries = query.kind_filter.drives_from_entries();
+        let year = query.year;
+        let status = query.status;
+        let kind_filter = query.kind_filter;
 
         let mut qb = if drive_from_entries {
             QueryBuilder::<Sqlite>::new(
@@ -832,7 +794,7 @@ impl CatalogRepo<'_> {
     pub async fn list_active_started_entries(
         &self,
         limit: Option<usize>,
-    ) -> CatalogResult<Vec<ActiveStartedEntry>> {
+    ) -> DbResult<Vec<ActiveStartedEntry>> {
         let cap = i64::try_from(limit.unwrap_or(100).clamp(1, 200)).unwrap_or(100);
         let mut tx = crate::db::begin_read(self.pool).await?;
         let log_rows: Vec<ConsumptionLogRow> = sqlx::query_as(
@@ -917,7 +879,7 @@ impl CatalogRepo<'_> {
 
     /// Returns the subset of `entry_ids` that belong to any active `want` collection
     /// (excluding legacy `system` collections such as `up_next`).
-    pub async fn want_entry_ids_in(&self, entry_ids: &[String]) -> CatalogResult<HashSet<String>> {
+    pub async fn want_entry_ids_in(&self, entry_ids: &[String]) -> DbResult<HashSet<String>> {
         if entry_ids.is_empty() {
             return Ok(HashSet::new());
         }
@@ -944,7 +906,7 @@ impl CatalogRepo<'_> {
         &self,
         query: &str,
         limit: usize,
-    ) -> CatalogResult<Vec<ConsumptionLogView>> {
+    ) -> DbResult<Vec<ConsumptionLogView>> {
         let trimmed = query.trim();
         let terms = crate::db::ItemFilter::tokenize_search_terms(trimmed);
         if terms.is_empty() {
@@ -1015,32 +977,11 @@ impl CatalogRepo<'_> {
         Ok(out)
     }
 
-    /// Returns exact `(year, count)` totals across the default non-song diary history.
-    #[cfg(test)]
-    pub async fn list_diary_year_counts(
-        &self,
-        status: Option<ConsumptionStatus>,
-    ) -> CatalogResult<Vec<(i32, i64)>> {
-        self.list_diary_year_counts_with_kind(
-            status,
-            super::models::DiaryKindFilter::DefaultNonSong,
-        )
-        .await
-    }
-
     /// Returns exact `(year, count)` totals for the specified status and kind filter.
-    pub async fn list_diary_year_counts_with_kind(
-        &self,
-        status: Option<ConsumptionStatus>,
-        kind_filter: super::models::DiaryKindFilter,
-    ) -> CatalogResult<Vec<(i32, i64)>> {
-        use super::models::DiaryKindFilter;
-
-        let drive_from_entries = match kind_filter {
-            DiaryKindFilter::DefaultNonSong => true,
-            DiaryKindFilter::Only(k) => k != EntryKind::Song,
-            DiaryKindFilter::All => false,
-        };
+    pub async fn list_diary_year_counts(&self, query: DiaryQuery) -> DbResult<Vec<(i32, i64)>> {
+        let drive_from_entries = query.kind_filter.drives_from_entries();
+        let status = query.status;
+        let kind_filter = query.kind_filter;
         let mut qb = if drive_from_entries {
             QueryBuilder::<Sqlite>::new(
                 "SELECT CAST(strftime('%Y', cl.ts) AS INTEGER) AS yr, COUNT(*) AS cnt
@@ -1078,9 +1019,10 @@ impl CatalogRepo<'_> {
     /// scanning hundreds of thousands of `song` rows on default `/diary` loads.
     pub async fn list_diary_kind_summary(
         &self,
-        year: Option<i32>,
-        status: Option<ConsumptionStatus>,
-    ) -> CatalogResult<(Vec<(EntryKind, usize)>, bool)> {
+        query: DiaryQuery,
+    ) -> DbResult<(Vec<(EntryKind, usize)>, bool)> {
+        let year = query.year;
+        let status = query.status;
         validate_diary_year(year)?;
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT e.kind, COUNT(*) AS cnt
@@ -1151,7 +1093,7 @@ impl CatalogRepo<'_> {
         status: Option<ConsumptionStatus>,
         notes: Option<Option<&str>>,
         ts: Option<DateTime<Utc>>,
-    ) -> CatalogResult<ConsumptionLogView> {
+    ) -> DbResult<ConsumptionLogView> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let existing: Option<ConsumptionLogRow> = sqlx::query_as(
@@ -1162,7 +1104,7 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
         let Some(row) = existing else {
-            return Err(CatalogError::NotFound(format!("Consumption log '{log_id}'")));
+            return Err(DbError::NotFound(format!("Consumption log '{log_id}'")));
         };
         let next_status = status.unwrap_or(row.status);
         let next_notes = match notes {
@@ -1206,7 +1148,7 @@ impl CatalogRepo<'_> {
     }
 
     /// Deletes a single diary log by ID, recording a sync tombstone and delete activity event.
-    pub async fn delete_consumption_log(&self, log_id: &str) -> CatalogResult<bool> {
+    pub async fn delete_consumption_log(&self, log_id: &str) -> DbResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let res = sqlx::query("DELETE FROM consumption_log WHERE id = ?")
@@ -1234,7 +1176,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         entry_id: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
             return Ok(0);
         };
@@ -1270,7 +1212,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         now: DateTime<Utc>,
         max_age: chrono::Duration,
-    ) -> CatalogResult<(bool, bool)> {
+    ) -> DbResult<(bool, bool)> {
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), entry_id).await? else {
             return Ok((false, false));
         };
@@ -1328,17 +1270,12 @@ impl CatalogRepo<'_> {
     pub async fn diary_month_counts_for_year(
         &self,
         year: i32,
-        status: Option<ConsumptionStatus>,
-        kind_filter: super::models::DiaryKindFilter,
-    ) -> CatalogResult<Vec<(u32, usize)>> {
-        use super::models::DiaryKindFilter;
-
+        query: DiaryQuery,
+    ) -> DbResult<Vec<(u32, usize)>> {
         validate_diary_year(Some(year))?;
-        let drive_from_entries = match kind_filter {
-            DiaryKindFilter::DefaultNonSong => true,
-            DiaryKindFilter::Only(k) => k != EntryKind::Song,
-            DiaryKindFilter::All => false,
-        };
+        let status = query.status;
+        let kind_filter = query.kind_filter;
+        let drive_from_entries = kind_filter.drives_from_entries();
         let mut qb = if drive_from_entries {
             QueryBuilder::<Sqlite>::new(
                 "SELECT CAST(strftime('%m', cl.ts) AS INTEGER) AS mo, COUNT(*) AS cnt
@@ -1382,13 +1319,11 @@ impl CatalogRepo<'_> {
     }
 }
 
-fn validate_diary_year(year: Option<i32>) -> CatalogResult<()> {
+fn validate_diary_year(year: Option<i32>) -> DbResult<()> {
     if let Some(y) = year
         && !(1..=9998).contains(&y)
     {
-        return Err(CatalogError::InvalidInput(
-            "Year filter must be between 1 and 9998".to_owned(),
-        ));
+        return Err(DbError::InvalidInput("Year filter must be between 1 and 9998".to_owned()));
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use super::CatalogService;
 use crate::{
-    content::SafeHttpClient,
+    content::{SafeHttpClient, TextFetchError, TextFetcher},
     db::{
         EntryIdentifier, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
         SongDedupMetadataOp, SongDedupSnapshot,
@@ -21,8 +21,7 @@ use crate::{
     service::{
         AppError,
         enrich::musicbrainz::{
-            CanonicalFetchError, CanonicalJsonFetcher, CanonicalSongResolver,
-            MUSICBRAINZ_USER_AGENT, SongLookupQuery, durations_compatible,
+            CanonicalSongResolver, MUSICBRAINZ_USER_AGENT, SongLookupQuery, durations_compatible,
             has_benign_edition_suffix, has_song_remaster_suffix, normalize_exact_song_key,
             normalize_song_candidate_key, song_version_markers,
         },
@@ -248,10 +247,7 @@ impl CatalogService<'_> {
 
     /// Testable entry point accepting an optional injected [`CanonicalSongResolver`] and progress
     /// callback.
-    pub async fn deduplicate_songs_with_resolver<
-        F: CanonicalJsonFetcher,
-        P: FnMut(SongDedupProgress),
-    >(
+    pub async fn deduplicate_songs_with_resolver<F: TextFetcher, P: FnMut(SongDedupProgress)>(
         &self,
         options: &SongDeduplicationOptions,
         mut resolver: Option<&mut CanonicalSongResolver<F>>,
@@ -336,7 +332,7 @@ impl CatalogService<'_> {
         })
     }
 
-    async fn process_candidate_group<F: CanonicalJsonFetcher>(
+    async fn process_candidate_group<F: TextFetcher>(
         &self,
         prepared: &mut [PreparedSong],
         id_to_idx: &HashMap<String, usize>,
@@ -462,13 +458,13 @@ impl CatalogService<'_> {
 
 struct NoopFetcher;
 
-impl CanonicalJsonFetcher for NoopFetcher {
-    fn fetch_json_text<'a>(
+impl TextFetcher for NoopFetcher {
+    fn fetch_text_classified<'a>(
         &'a self,
         _url: &'a url::Url,
         _max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>> {
-        Box::pin(async { Err(CanonicalFetchError::NotFound) })
+    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        Box::pin(async { Err(TextFetchError::NotFound) })
     }
 }
 
@@ -614,7 +610,7 @@ fn sort_merged_groups(merged_groups: &mut [SongMergedGroupReport]) {
     });
 }
 
-async fn backfill_group_spotify_meta<F: CanonicalJsonFetcher>(
+async fn backfill_group_spotify_meta<F: TextFetcher>(
     prepared: &mut [PreparedSong],
     group: &[usize],
     resolver: &mut CanonicalSongResolver<F>,
@@ -654,7 +650,7 @@ async fn backfill_group_spotify_meta<F: CanonicalJsonFetcher>(
     deltas
 }
 
-async fn resolve_group_canonical_ids_online<F: CanonicalJsonFetcher>(
+async fn resolve_group_canonical_ids_online<F: TextFetcher>(
     prepared: &[PreparedSong],
     group: &[usize],
     resolver: &mut CanonicalSongResolver<F>,
@@ -1608,15 +1604,13 @@ mod tests {
         responses: HashMap<String, String>,
     }
 
-    impl CanonicalJsonFetcher for MockFetcher {
-        fn fetch_json_text<'a>(
+    impl TextFetcher for MockFetcher {
+        fn fetch_text_classified<'a>(
             &'a self,
             url: &'a Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
-        {
-            let res =
-                self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
+        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+            let res = self.responses.get(url.as_str()).cloned().ok_or(TextFetchError::NotFound);
             Box::pin(async move { res })
         }
     }
@@ -1626,16 +1620,14 @@ mod tests {
         requested: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
-    impl CanonicalJsonFetcher for TrackingFetcher {
-        fn fetch_json_text<'a>(
+    impl TextFetcher for TrackingFetcher {
+        fn fetch_text_classified<'a>(
             &'a self,
             url: &'a Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
             self.requested.lock().expect("lock").push(url.as_str().to_owned());
-            let res =
-                self.responses.get(url.as_str()).cloned().ok_or(CanonicalFetchError::NotFound);
+            let res = self.responses.get(url.as_str()).cloned().ok_or(TextFetchError::NotFound);
             Box::pin(async move { res })
         }
     }

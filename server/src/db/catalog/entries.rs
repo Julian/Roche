@@ -15,14 +15,14 @@ use super::{
     CatalogRepo,
     batch::BatchTxCache,
     models::{
-        CatalogEntry, CatalogError, CatalogResult, ConsumptionLogRow, EntryDetailView,
-        EntryIdentifier, RawEntryRow, UpdateEntryInput, UpsertEntryInput,
-        collection_immutable_reason, is_dynamic_rule, raw_entry_columns,
+        CatalogEntry, ConsumptionLogRow, EntryDetailView, EntryIdentifier, RawEntryRow,
+        UpdateEntryInput, UpsertEntryInput, collection_immutable_reason, is_dynamic_rule,
+        raw_entry_columns,
     },
 };
 use crate::{
     db::{
-        WriteTx,
+        DbError, DbResult, WriteTx,
         entries_core::{self, EntryInsertParams},
         sync::SyncRepo,
     },
@@ -30,7 +30,7 @@ use crate::{
 };
 
 impl CatalogRepo<'_> {
-    pub async fn get_entry(&self, id: &str) -> CatalogResult<Option<CatalogEntry>> {
+    pub async fn get_entry(&self, id: &str) -> DbResult<Option<CatalogEntry>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let entry = Self::get_entry_in_tx(tx.conn(), id).await?;
         tx.commit().await?;
@@ -40,7 +40,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn get_entry_in_tx(
         conn: &mut SqliteConnection,
         id: &str,
-    ) -> CatalogResult<Option<CatalogEntry>> {
+    ) -> DbResult<Option<CatalogEntry>> {
         let Some(raw) = Self::get_entry_raw_in_tx(&mut *conn, id).await? else {
             return Ok(None);
         };
@@ -51,7 +51,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn get_entry_raw_in_tx(
         conn: &mut SqliteConnection,
         id: &str,
-    ) -> CatalogResult<Option<RawEntryRow>> {
+    ) -> DbResult<Option<RawEntryRow>> {
         let Some(target_id) = Self::follow_merged_id_in_tx(&mut *conn, id).await? else {
             return Ok(None);
         };
@@ -66,7 +66,7 @@ impl CatalogRepo<'_> {
         Ok(row)
     }
 
-    pub async fn get_entry_detail(&self, id: &str) -> CatalogResult<Option<EntryDetailView>> {
+    pub async fn get_entry_detail(&self, id: &str) -> DbResult<Option<EntryDetailView>> {
         const ENTRY_DETAIL_LOG_LIMIT: i64 = 100;
 
         let mut tx = crate::db::begin_read(self.pool).await?;
@@ -133,7 +133,7 @@ impl CatalogRepo<'_> {
     async fn load_entry_detail_child_rows_in_tx(
         conn: &mut SqliteConnection,
         entry: &CatalogEntry,
-    ) -> CatalogResult<Vec<RawEntryRow>> {
+    ) -> DbResult<Vec<RawEntryRow>> {
         const ARTIST_DETAIL_SONG_SAMPLE_LIMIT: i64 = 16;
 
         if entry.kind == EntryKind::Artist {
@@ -189,7 +189,7 @@ impl CatalogRepo<'_> {
         query: Option<&str>,
         kind: Option<EntryKind>,
         limit: usize,
-    ) -> CatalogResult<Vec<CatalogEntry>> {
+    ) -> DbResult<Vec<CatalogEntry>> {
         let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
         let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
         let mut qb = QueryBuilder::<Sqlite>::new(concat!(
@@ -234,7 +234,7 @@ impl CatalogRepo<'_> {
     pub async fn find_artist_ids_by_names(
         &self,
         names: &[String],
-    ) -> CatalogResult<HashMap<String, String>> {
+    ) -> DbResult<HashMap<String, String>> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut ascii_lower_keys: Vec<String> = Vec::new();
         let mut ascii_seen: HashSet<String> = HashSet::new();
@@ -337,7 +337,7 @@ impl CatalogRepo<'_> {
         query: &str,
         kind: Option<EntryKind>,
         only_collection_id: Option<&str>,
-    ) -> CatalogResult<CatalogEntry> {
+    ) -> DbResult<CatalogEntry> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw = Self::resolve_entry_raw_in_tx(tx.conn(), query, kind, only_collection_id).await?;
         let idents = Self::load_identifiers_for_one_in_tx(tx.conn(), &raw.id).await?;
@@ -350,10 +350,10 @@ impl CatalogRepo<'_> {
         query: &str,
         kind: Option<EntryKind>,
         only_collection_id: Option<&str>,
-    ) -> CatalogResult<RawEntryRow> {
+    ) -> DbResult<RawEntryRow> {
         let q = query.trim();
         if q.is_empty() {
-            return Err(CatalogError::InvalidInput("Lookup query cannot be empty".to_owned()));
+            return Err(DbError::InvalidInput("Lookup query cannot be empty".to_owned()));
         }
 
         if let Some(by_id) = Self::get_entry_raw_in_tx(&mut *conn, q).await?
@@ -418,26 +418,26 @@ impl CatalogRepo<'_> {
         }
 
         if candidates.is_empty() {
-            return Err(CatalogError::NotFound(format!("Entry '{q}'")));
+            return Err(DbError::NotFound(format!("Entry '{q}'")));
         }
         if candidates.len() > 1 {
             let matched_candidates = candidates
                 .iter()
                 .map(|c| format!("'{}' (kind={}, id={})", c.title, c.kind.as_str(), c.id))
                 .collect();
-            return Err(CatalogError::AmbiguousLookup {
+            return Err(DbError::AmbiguousLookup {
                 query: q.to_owned(),
                 candidates: matched_candidates,
             });
         }
-        candidates.into_iter().next().ok_or_else(|| CatalogError::NotFound(format!("Entry '{q}'")))
+        candidates.into_iter().next().ok_or_else(|| DbError::NotFound(format!("Entry '{q}'")))
     }
 
     async fn resolve_album_edition_fallback_in_tx(
         conn: &mut SqliteConnection,
         query: &str,
         only_collection_id: Option<&str>,
-    ) -> CatalogResult<Vec<RawEntryRow>> {
+    ) -> DbResult<Vec<RawEntryRow>> {
         let stripped_q = strip_album_edition_suffix(query).to_lowercase();
         let mut aqb = QueryBuilder::<Sqlite>::new(concat!(
             "SELECT ",
@@ -458,13 +458,12 @@ impl CatalogRepo<'_> {
 
     /// Upserts a catalog entry with upfront `entry_identifiers` deduplication, album edition-variant
     /// matching, and automatic `artist` synthesis for music works.
-    pub async fn upsert_entry(&self, input: &UpsertEntryInput) -> CatalogResult<CatalogEntry> {
-        let kind = input
-            .kind
-            .ok_or_else(|| CatalogError::InvalidInput("Entry kind is required".to_owned()))?;
+    pub async fn upsert_entry(&self, input: &UpsertEntryInput) -> DbResult<CatalogEntry> {
+        let kind =
+            input.kind.ok_or_else(|| DbError::InvalidInput("Entry kind is required".to_owned()))?;
         let title = input.title.trim();
         if title.is_empty() {
-            return Err(CatalogError::InvalidInput("Entry title cannot be empty".to_owned()));
+            return Err(DbError::InvalidInput("Entry title cannot be empty".to_owned()));
         }
 
         let now = crate::util::clock::now_utc();
@@ -474,7 +473,7 @@ impl CatalogRepo<'_> {
 
         self.get_entry(&entry_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{entry_id}'")))
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{entry_id}'")))
     }
 
     /// Explicitly edits bibliographic metadata on an existing non-collection catalog entry.
@@ -487,23 +486,23 @@ impl CatalogRepo<'_> {
         &self,
         id: &str,
         input: &UpdateEntryInput,
-    ) -> CatalogResult<EntryDetailView> {
+    ) -> DbResult<EntryDetailView> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), id).await? else {
-            return Err(CatalogError::NotFound(format!("Entry '{id}'")));
+            return Err(DbError::NotFound(format!("Entry '{id}'")));
         };
         if roche_core::identity::is_protected_system_collection_id(&canon_id) {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Protected system collection '{canon_id}' cannot be edited"
             )));
         }
         let Some(raw) = Self::get_entry_raw_in_tx(tx.conn(), &canon_id).await? else {
-            return Err(CatalogError::NotFound(format!("Entry '{id}'")));
+            return Err(DbError::NotFound(format!("Entry '{id}'")));
         };
         if raw.kind == EntryKind::Collection {
-            return Err(CatalogError::Conflict(
+            return Err(DbError::Conflict(
                 "Collections cannot be edited via entry update".to_owned(),
             ));
         }
@@ -518,14 +517,14 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
         if is_collection_or_feed.is_some() {
-            return Err(CatalogError::Conflict(
+            return Err(DbError::Conflict(
                 "Collections and feeds cannot be edited via entry update".to_owned(),
             ));
         }
 
         let target_kind = match input.kind {
             Some(EntryKind::Collection) => {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Entry kind cannot be changed to collection".to_owned(),
                 ));
             }
@@ -537,9 +536,7 @@ impl CatalogRepo<'_> {
             Some(t) => {
                 let trimmed = t.trim();
                 if trimmed.is_empty() {
-                    return Err(CatalogError::InvalidInput(
-                        "Entry title cannot be empty".to_owned(),
-                    ));
+                    return Err(DbError::InvalidInput("Entry title cannot be empty".to_owned()));
                 }
                 trimmed.to_owned()
             }
@@ -576,7 +573,7 @@ impl CatalogRepo<'_> {
         if let Some(Some(yr)) = input.release_year
             && !(1000..=2100).contains(&yr)
         {
-            return Err(CatalogError::InvalidInput(
+            return Err(DbError::InvalidInput(
                 "Release year must be between 1000 and 2100".to_owned(),
             ));
         }
@@ -611,12 +608,10 @@ impl CatalogRepo<'_> {
         for (raw_scheme, raw_val) in &input.identifier_updates {
             let scheme = normalize_identifier_scheme(raw_scheme);
             if scheme.is_empty() {
-                return Err(CatalogError::InvalidInput(
-                    "Identifier scheme cannot be empty".to_owned(),
-                ));
+                return Err(DbError::InvalidInput("Identifier scheme cannot be empty".to_owned()));
             }
             if matches!(scheme.as_str(), "slug" | "tag" | "feed_url" | "url") {
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "Identifier scheme '{scheme}' cannot be edited directly"
                 )));
             }
@@ -626,17 +621,17 @@ impl CatalogRepo<'_> {
                     let validated =
                         match scheme.as_str() {
                             "doi" => roche_core::document_meta::normalize_doi(raw_v).ok_or_else(
-                                || CatalogError::InvalidInput(format!("Invalid DOI: {raw_v}")),
+                                || DbError::InvalidInput(format!("Invalid DOI: {raw_v}")),
                             )?,
                             "arxiv" => crate::util::media_urls::extract_arxiv_id(raw_v)
                                 .ok_or_else(|| {
-                                    CatalogError::InvalidInput(format!("Invalid arXiv ID: {raw_v}"))
+                                    DbError::InvalidInput(format!("Invalid arXiv ID: {raw_v}"))
                                 })?,
                             "isbn" => roche_core::document_meta::normalize_isbn(raw_v).ok_or_else(
-                                || CatalogError::InvalidInput(format!("Invalid ISBN: {raw_v}")),
+                                || DbError::InvalidInput(format!("Invalid ISBN: {raw_v}")),
                             )?,
                             "isrc" => roche_core::identity_norm::normalize_isrc(raw_v).ok_or_else(
-                                || CatalogError::InvalidInput(format!("Invalid ISRC: {raw_v}")),
+                                || DbError::InvalidInput(format!("Invalid ISRC: {raw_v}")),
                             )?,
                             "musicbrainz_recording" => {
                                 roche_core::identity_norm::normalize_musicbrainz_id(
@@ -644,7 +639,7 @@ impl CatalogRepo<'_> {
                                     "recording",
                                 )
                                 .ok_or_else(|| {
-                                    CatalogError::InvalidInput(format!(
+                                    DbError::InvalidInput(format!(
                                         "Invalid MusicBrainz recording ID: {raw_v}"
                                     ))
                                 })?
@@ -654,7 +649,7 @@ impl CatalogRepo<'_> {
                                     raw_v, "release",
                                 )
                                 .ok_or_else(|| {
-                                    CatalogError::InvalidInput(format!(
+                                    DbError::InvalidInput(format!(
                                         "Invalid MusicBrainz release ID: {raw_v}"
                                     ))
                                 })?
@@ -662,7 +657,7 @@ impl CatalogRepo<'_> {
                             "musicbrainz_artist" => {
                                 roche_core::identity_norm::normalize_musicbrainz_id(raw_v, "artist")
                                     .ok_or_else(|| {
-                                        CatalogError::InvalidInput(format!(
+                                        DbError::InvalidInput(format!(
                                             "Invalid MusicBrainz artist ID: {raw_v}"
                                         ))
                                     })?
@@ -679,7 +674,7 @@ impl CatalogRepo<'_> {
                     Self::follow_merged_id_in_tx(tx.conn(), &owner_raw).await?
                 && owner_canon != canon_id
             {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Identifier {scheme}:{val} is already assigned to another entry"
                 )));
             }
@@ -706,7 +701,7 @@ impl CatalogRepo<'_> {
                         .fetch_optional(tx.conn())
                         .await?;
                 if owner_kind == Some(target_kind) {
-                    return Err(CatalogError::Conflict(format!(
+                    return Err(DbError::Conflict(format!(
                         "URL '{new_u}' is already assigned to another entry"
                     )));
                 }
@@ -837,7 +832,7 @@ impl CatalogRepo<'_> {
 
         self.get_entry_detail(&canon_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{canon_id}'")))
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))
     }
 
     /// Merges explicit key overrides into an existing entry's `metadata_json` (replacing matching
@@ -847,13 +842,13 @@ impl CatalogRepo<'_> {
         &self,
         id: &str,
         patch: &serde_json::Map<String, serde_json::Value>,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         if patch.is_empty() {
             return Ok(false);
         }
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let Some(canon_id) = Self::follow_merged_id_in_tx(tx.conn(), id).await? else {
-            return Err(CatalogError::NotFound(format!("Entry '{id}'")));
+            return Err(DbError::NotFound(format!("Entry '{id}'")));
         };
         let cur_meta_str: String =
             sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
@@ -934,7 +929,7 @@ impl CatalogRepo<'_> {
         kind: EntryKind,
         title: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
             tx, input, kind, title, now, None, None, None,
         )
@@ -949,7 +944,7 @@ impl CatalogRepo<'_> {
         title: &str,
         now: DateTime<Utc>,
         cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
             tx, input, kind, title, now, None, None, cache,
         )
@@ -965,7 +960,7 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         explicit_created_at: Option<DateTime<Utc>>,
         explicit_hlc: Option<&str>,
-    ) -> CatalogResult<(String, bool)> {
+    ) -> DbResult<(String, bool)> {
         Self::upsert_entry_with_created_cached_in_tx(
             tx,
             input,
@@ -989,9 +984,9 @@ impl CatalogRepo<'_> {
         explicit_created_at: Option<DateTime<Utc>>,
         explicit_hlc: Option<&str>,
         mut cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<(String, bool)> {
+    ) -> DbResult<(String, bool)> {
         if kind == EntryKind::Collection {
-            return Err(CatalogError::InvalidInput(
+            return Err(DbError::InvalidInput(
                 "Collections must be created via collection endpoints".to_owned(),
             ));
         }
@@ -1025,7 +1020,7 @@ impl CatalogRepo<'_> {
         for ident in &input.identifiers {
             let scheme = normalize_identifier_scheme(&ident.scheme);
             if matches!(scheme.as_str(), "slug" | "tag" | "feed_url") {
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "Identifier scheme '{scheme}' is reserved for internal collections and feeds"
                 )));
             }
@@ -1043,7 +1038,7 @@ impl CatalogRepo<'_> {
             input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
             if roche_core::identity::is_protected_system_collection_id(explicit_id) {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Protected system collection '{explicit_id}' cannot be modified via entry upsert"
                 )));
             }
@@ -1091,7 +1086,7 @@ impl CatalogRepo<'_> {
 
         if let Some(ref existing_id) = matched_id {
             if roche_core::identity::is_protected_system_collection_id(existing_id) {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Protected system collection '{existing_id}' cannot be modified via entry upsert"
                 )));
             }
@@ -1106,7 +1101,7 @@ impl CatalogRepo<'_> {
                     || matches!(role.as_str(), "system" | "feed" | "tag")
                     || kind != EntryKind::Collection)
             {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Collection '{existing_id}' cannot be modified via entry upsert"
                 )));
             }
@@ -1197,10 +1192,9 @@ impl CatalogRepo<'_> {
         let resolved_parent_id = if let Some(parent_id) =
             input.parent_collection_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
-            let canon_parent =
-                Self::follow_merged_id_in_tx(tx.conn(), parent_id).await?.ok_or_else(|| {
-                    CatalogError::NotFound(format!("Parent collection '{parent_id}'"))
-                })?;
+            let canon_parent = Self::follow_merged_id_in_tx(tx.conn(), parent_id)
+                .await?
+                .ok_or_else(|| DbError::NotFound(format!("Parent collection '{parent_id}'")))?;
             let spec_row = sqlx::query!(
                 r#"SELECT e.title as "title!",
                           cs.collection_role as "collection_role!: CollectionRole",
@@ -1217,7 +1211,7 @@ impl CatalogRepo<'_> {
                 && let Some(reason) =
                     collection_immutable_reason(spec.collection_role, spec.rule_json.as_deref())
             {
-                return Err(CatalogError::ImmutableCollection { title: spec.title, reason });
+                return Err(DbError::ImmutableCollection { title: spec.title, reason });
             }
             Some(canon_parent)
         } else {
@@ -1474,7 +1468,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         artist_name: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         Self::ensure_artist_entry_cached_in_tx(tx, artist_name, now, None).await
     }
 
@@ -1483,7 +1477,7 @@ impl CatalogRepo<'_> {
         artist_name: &str,
         now: DateTime<Utc>,
         mut cache: Option<&mut BatchTxCache>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         let trimmed = artist_name.trim();
         let lower_name = trimmed.to_lowercase();
         if let Some(cached) = cache.as_deref().and_then(|c| c.artist_ids.get(&lower_name)) {
@@ -1568,7 +1562,7 @@ impl CatalogRepo<'_> {
         Ok(det_artist_id)
     }
 
-    pub(super) async fn follow_merged_id(&self, id: &str) -> CatalogResult<Option<String>> {
+    pub(super) async fn follow_merged_id(&self, id: &str) -> DbResult<Option<String>> {
         let mut conn = self.pool.acquire().await?;
         Ok(Self::follow_merged_id_in_tx(&mut conn, id).await?)
     }
@@ -1606,7 +1600,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn load_identifiers_for_one_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
-    ) -> CatalogResult<Vec<EntryIdentifier>> {
+    ) -> DbResult<Vec<EntryIdentifier>> {
         Ok(sqlx::query_as!(
             EntryIdentifier,
             r#"SELECT scheme as "scheme!", value as "value!" FROM entry_identifiers
@@ -1621,7 +1615,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn hydrate_entries_in_tx(
         conn: &mut SqliteConnection,
         raw_rows: Vec<RawEntryRow>,
-    ) -> CatalogResult<Vec<CatalogEntry>> {
+    ) -> DbResult<Vec<CatalogEntry>> {
         if raw_rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -1650,7 +1644,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn load_entries_by_ids_in_tx(
         conn: &mut SqliteConnection,
         ids: &[String],
-    ) -> CatalogResult<HashMap<String, CatalogEntry>> {
+    ) -> DbResult<HashMap<String, CatalogEntry>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1669,7 +1663,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         candidate_id: &str,
         incoming_idents: &[EntryIdentifier],
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let streaming_incoming: Vec<&EntryIdentifier> = incoming_idents
             .iter()
             .filter(|i| matches!(i.scheme.as_str(), "apple_music" | "spotify"))
@@ -1736,16 +1730,16 @@ fn ascii_prefix_upper_bound(prefix: &str) -> Option<String> {
     None
 }
 
-fn validate_http_url(raw: &str, label: &str) -> CatalogResult<()> {
+fn validate_http_url(raw: &str, label: &str) -> DbResult<()> {
     let parsed = url::Url::parse(raw)
-        .map_err(|_| CatalogError::InvalidInput(format!("{label} must be a valid URL")))?;
+        .map_err(|_| DbError::InvalidInput(format!("{label} must be a valid URL")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(CatalogError::InvalidInput(format!("{label} must use http or https")));
+        return Err(DbError::InvalidInput(format!("{label} must use http or https")));
     }
     Ok(())
 }
 
-fn validate_editable_entry_url(raw: &str) -> CatalogResult<()> {
+fn validate_editable_entry_url(raw: &str) -> DbResult<()> {
     if raw.starts_with("local-pdf://") {
         return Ok(());
     }

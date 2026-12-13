@@ -14,10 +14,10 @@ use url::Url;
 use super::ApiRoutes;
 use crate::{
     api::http_media::{ByteRangeParse, parse_byte_range},
-    auth::{pairing::PairingManager, tokens::TokenManager},
     db::{Db, ReadAtPatch},
     ingest::FeedFetcher,
     service::RocheService,
+    service::{create_device_token, create_pairing_code},
 };
 
 #[derive(Clone)]
@@ -74,7 +74,7 @@ impl FeedFetcher for FakeFeedFetcher {
 
 async fn setup_app() -> (Router, String) {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     (ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher), format!("Bearer {token}"))
 }
 
@@ -82,7 +82,7 @@ async fn setup_app() -> (Router, String) {
 #[allow(clippy::too_many_lines)]
 async fn test_auth_required_and_rfc9457_problem_details_on_all_errors() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
     // Unauthenticated request returns 401 with application/problem+json and WWW-Authenticate: Bearer
@@ -468,7 +468,7 @@ async fn test_items_save_dismiss_and_tags() {
 #[tokio::test]
 async fn test_media_serving_and_inbox_projections() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
 
     let temp_dir = std::env::temp_dir().join(format!("roche-media-test-{}", uuid::Uuid::new_v4()));
@@ -581,7 +581,7 @@ async fn test_opml_import_and_export_with_entities() {
 #[tokio::test]
 async fn test_save_article_snapshot_and_arxiv_pdf_ingestion() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
 
     let temp_dir = std::env::temp_dir().join(format!("roche-save-test-{}", uuid::Uuid::new_v4()));
@@ -715,7 +715,7 @@ async fn test_health_exposes_tailscale_discovery_urls() {
 #[tokio::test]
 async fn test_media_byte_range_partial_content_and_416() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
 
     let temp_dir = std::env::temp_dir().join(format!("roche-range-test-{}", uuid::Uuid::new_v4()));
@@ -1048,7 +1048,7 @@ async fn test_pairing_rate_limit_protects_active_code_from_rapid_burst() {
 
     // Simulating `roche pair` in a separate CLI process (writing directly to SQLite)
     // automatically resets the server's rate-limiter state because the active code hash changed!
-    let fresh_code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let fresh_code = create_pairing_code(db.auth(), 300).await.unwrap();
     assert_ne!(fresh_code, valid_code);
     let pair_request = Request::builder()
         .method("POST")
@@ -1066,7 +1066,7 @@ async fn test_pairing_rate_limit_protects_active_code_from_rapid_burst() {
 #[allow(clippy::too_many_lines)]
 async fn peer_sync_endpoint_replicates_feeds_items_tags_and_tombstones() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
@@ -1362,7 +1362,7 @@ async fn test_large_body_routes_accept_payloads_over_2_mib() {
 #[allow(clippy::too_many_lines)]
 async fn test_peer_sync_skips_lan_feeds_and_accepts_non_standard_port_items() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
@@ -1580,7 +1580,7 @@ async fn test_per_ip_pairing_rate_limit_isolates_attacker_from_legitimate_ip() {
 #[allow(clippy::too_many_lines)]
 async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
@@ -1775,7 +1775,7 @@ async fn test_oversized_payload_returns_rfc9457_problem_details_413() {
 #[tokio::test]
 async fn test_ambiguous_lookup_and_item_ssrf_problem_details() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
@@ -2006,8 +2006,8 @@ async fn test_api_item_patch_respects_reader_auto_read_threshold() {
 async fn test_sync_peer_binding_diary_crud_enrich_and_workspace_search() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
-    let token_a = TokenManager::new(db.auth()).create("Pixel A", 32).await.unwrap();
-    let token_b = TokenManager::new(db.auth()).create("Pixel B", 32).await.unwrap();
+    let token_a = create_device_token(db.auth(), "Pixel A", 32).await.unwrap();
+    let token_b = create_device_token(db.auth(), "Pixel B", 32).await.unwrap();
     let auth_a = format!("Bearer {token_a}");
     let auth_b = format!("Bearer {token_b}");
 
@@ -2231,7 +2231,7 @@ async fn test_route_attached_timeout_policies() {
     use super::{AppliedRequestTimeout, LONG_REQUEST_TIMEOUT, STANDARD_REQUEST_TIMEOUT};
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("timeout-policy-test", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "timeout-policy-test", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_service(RocheService::new(
         db,
@@ -2318,7 +2318,7 @@ async fn test_route_attached_timeout_policies() {
 #[allow(clippy::too_many_lines)]
 async fn test_api_feed_type_toggle_item_audio_filters_and_progress_source() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("decouple-api", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "decouple-api", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let service = RocheService::new(db.clone(), FakeFeedFetcher, crate::config::Config::default());
     let app = ApiRoutes::router_with_service(service);
@@ -2575,7 +2575,7 @@ async fn test_api_feed_type_toggle_item_audio_filters_and_progress_source() {
 #[tokio::test]
 async fn test_api_patch_feed_url_updates_validates_and_rejects_conflicts() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("feed-url-api", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "feed-url-api", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let service = RocheService::new(db.clone(), FakeFeedFetcher, crate::config::Config::default());
     let app = ApiRoutes::router_with_service(service);
@@ -2699,7 +2699,7 @@ async fn test_patch_catalog_entry_and_document_refresh_api() {
     cfg.storage.media_dir = tmp_dir.clone();
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("api-edit-test", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "api-edit-test", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let service = RocheService::new(db.clone(), FakeFeedFetcher, cfg);
     let app = ApiRoutes::router_with_service(service.clone());
@@ -2911,7 +2911,7 @@ async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
     }
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("api-backfill-test", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "api-backfill-test", 32).await.unwrap();
     let auth = format!("Bearer {token}");
     let app = ApiRoutes::router_with_fetcher(&db, ApiBackfillFetcher);
 
@@ -3071,7 +3071,7 @@ fn frame_lounge_chunk(json: &str) -> String {
 async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let bearer =
-        format!("Bearer {}", TokenManager::new(db.auth()).create("tv-client", 32).await.unwrap());
+        format!("Bearer {}", create_device_token(db.auth(), "tv-client", 32).await.unwrap());
 
     let bind_chunk = frame_lounge_chunk(r#"[[0,["c","SID-API","",8]],[1,["S","GSID-API"]]]"#);
     let now_playing_chunk = frame_lounge_chunk(
@@ -3113,7 +3113,7 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
     // 2. Browser cookie login + CSRF enforcement on POST and DELETE
-    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
     let login_resp = app
         .clone()
         .oneshot(
@@ -3425,7 +3425,7 @@ async fn test_tv_devices_api_offline_mode_behavior() {
 #[allow(clippy::too_many_lines)]
 async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 
@@ -3489,7 +3489,7 @@ async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
     db.catalog().add_collection_entry(&list.id, &album.id, None).await.unwrap();
 
     // 1. Web session cookie must be rejected with 403 (device bearer token required)
-    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
     let login_resp = app
         .clone()
         .oneshot(
@@ -3584,7 +3584,7 @@ async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
 #[allow(clippy::too_many_lines)]
 async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader_metadata() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 
@@ -3831,7 +3831,7 @@ async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader
 #[tokio::test]
 async fn test_api_patch_item_progress_source_video_auto_finish_rules() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 
@@ -3938,7 +3938,7 @@ async fn test_api_patch_item_progress_source_video_auto_finish_rules() {
 #[allow(clippy::too_many_lines)]
 async fn test_api_audio_queue_crud_order_validation_and_durations() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 
@@ -4208,7 +4208,7 @@ async fn test_api_audio_queue_crud_order_validation_and_durations() {
 #[tokio::test]
 async fn test_api_item_audio_supports_video_podcast_episode_and_blocks_ssrf() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 
@@ -4309,7 +4309,7 @@ async fn test_api_item_audio_supports_video_podcast_episode_and_blocks_ssrf() {
 #[allow(clippy::too_many_lines)]
 async fn test_api_podcast_playback_settings_partial_patch_preserves_other_fields() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
     let auth = format!("Bearer {token}");
 

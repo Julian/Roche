@@ -1,7 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    future::Future,
-    pin::Pin,
     time::Duration,
 };
 
@@ -15,7 +13,7 @@ use url::Url;
 
 use super::{normalize_artist_tokens, spotify::MAX_SPOTIFY_HTML_BYTES, strip_leading_the};
 use crate::{
-    content::{HttpFetchError, SafeHttpClient},
+    content::{TextFetchError, TextFetcher},
     util::rate_limit::{interval_limiter, wait_for_limiter},
 };
 
@@ -59,43 +57,6 @@ const FEATURE_DASH_PREFIXES: [&str; 5] = ["feat.", "feat ", "ft.", "ft ", "featu
 const FEATURE_BRACKET_EXTRA_PREFIXES: [&str; 1] = ["with "];
 
 /// Typed fetch error distinguishing definitive 404 misses from retryable upstream/network errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CanonicalFetchError {
-    NotFound,
-    Retryable,
-    Failed,
-}
-
-/// Async JSON fetcher used by [`CanonicalSongResolver`] with status-aware error classification.
-pub trait CanonicalJsonFetcher: Send + Sync {
-    fn fetch_json_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>;
-}
-
-impl CanonicalJsonFetcher for SafeHttpClient {
-    fn fetch_json_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>> {
-        Box::pin(async move {
-            match self.fetch_text(url, max_bytes).await {
-                Ok(text) => Ok(text),
-                Err(HttpFetchError::HttpStatus { status })
-                    if status == reqwest::StatusCode::NOT_FOUND =>
-                {
-                    Err(CanonicalFetchError::NotFound)
-                }
-                Err(err) if err.is_retryable() => Err(CanonicalFetchError::Retryable),
-                Err(_) => Err(CanonicalFetchError::Failed),
-            }
-        })
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct SongLookupQuery<'a> {
     pub title: &'a str,
@@ -707,7 +668,7 @@ pub struct CanonicalSongResolver<F> {
     lookup_errors: usize,
 }
 
-impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
+impl<F: TextFetcher> CanonicalSongResolver<F> {
     #[must_use]
     pub fn new(fetcher: F) -> Self {
         Self::with_timing(
@@ -759,17 +720,17 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         let url_str = format!("https://open.spotify.com/embed/track/{track_id}");
         let url = Url::parse(&url_str).ok()?;
         Self::pace(self.spotify_limiter.as_ref()).await;
-        match self.fetcher.fetch_json_text(&url, MAX_SPOTIFY_HTML_BYTES).await {
+        match self.fetcher.fetch_text_classified(&url, MAX_SPOTIFY_HTML_BYTES).await {
             Ok(html) => {
                 let parsed = parse_spotify_embed_track_meta(&html);
                 self.spotify_meta_cache.insert(track_id, parsed.clone());
                 parsed
             }
-            Err(CanonicalFetchError::NotFound) => {
+            Err(TextFetchError::NotFound) => {
                 self.spotify_meta_cache.insert(track_id, None);
                 None
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => None,
+            Err(TextFetchError::Retryable | TextFetchError::Failed) => None,
         }
     }
 
@@ -1129,18 +1090,14 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
         })
     }
 
-    async fn fetch_with_retry(
-        &mut self,
-        url: &Url,
-        is_mb: bool,
-    ) -> Result<String, CanonicalFetchError> {
+    async fn fetch_with_retry(&mut self, url: &Url, is_mb: bool) -> Result<String, TextFetchError> {
         for attempt in 0..=MAX_FETCH_RETRIES {
             Self::pace(if is_mb { self.mb_limiter.as_ref() } else { self.deezer_limiter.as_ref() })
                 .await;
-            match self.fetcher.fetch_json_text(url, MAX_API_JSON_BYTES).await {
+            match self.fetcher.fetch_text_classified(url, MAX_API_JSON_BYTES).await {
                 Ok(body) => {
                     if !is_mb && let Some(dz_err) = classify_deezer_error(&body) {
-                        if dz_err == CanonicalFetchError::Retryable && attempt < MAX_FETCH_RETRIES {
+                        if dz_err == TextFetchError::Retryable && attempt < MAX_FETCH_RETRIES {
                             self.sleep_retry(attempt).await;
                             continue;
                         }
@@ -1149,8 +1106,8 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
                     }
                     return Ok(body);
                 }
-                Err(CanonicalFetchError::NotFound) => return Err(CanonicalFetchError::NotFound),
-                Err(CanonicalFetchError::Retryable) if attempt < MAX_FETCH_RETRIES => {
+                Err(TextFetchError::NotFound) => return Err(TextFetchError::NotFound),
+                Err(TextFetchError::Retryable) if attempt < MAX_FETCH_RETRIES => {
                     self.sleep_retry(attempt).await;
                 }
                 Err(err) => {
@@ -1160,7 +1117,7 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
             }
         }
         self.lookup_errors += 1;
-        Err(CanonicalFetchError::Retryable)
+        Err(TextFetchError::Retryable)
     }
 
     async fn sleep_retry(&self, attempt: usize) {
@@ -1203,11 +1160,11 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
                 self.deezer_search_cache.insert(cache_key, records.clone());
                 records
             }
-            Err(CanonicalFetchError::NotFound) => {
+            Err(TextFetchError::NotFound) => {
                 self.deezer_search_cache.insert(cache_key, Vec::new());
                 Vec::new()
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => Vec::new(),
+            Err(TextFetchError::Retryable | TextFetchError::Failed) => Vec::new(),
         }
     }
 
@@ -1239,11 +1196,11 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
                 self.mb_search_cache.insert(cache_key, records.clone());
                 records
             }
-            Err(CanonicalFetchError::NotFound) => {
+            Err(TextFetchError::NotFound) => {
                 self.mb_search_cache.insert(cache_key, Vec::new());
                 Vec::new()
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => Vec::new(),
+            Err(TextFetchError::Retryable | TextFetchError::Failed) => Vec::new(),
         }
     }
 
@@ -1265,11 +1222,11 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
                 self.mb_recording_cache.insert(lower, parsed.clone());
                 parsed
             }
-            Err(CanonicalFetchError::NotFound) => {
+            Err(TextFetchError::NotFound) => {
                 self.mb_recording_cache.insert(lower, None);
                 None
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => None,
+            Err(TextFetchError::Retryable | TextFetchError::Failed) => None,
         }
     }
 
@@ -1294,11 +1251,11 @@ impl<F: CanonicalJsonFetcher> CanonicalSongResolver<F> {
                 self.mb_isrc_cache.insert(isrc.to_owned(), records.clone());
                 records
             }
-            Err(CanonicalFetchError::NotFound) => {
+            Err(TextFetchError::NotFound) => {
                 self.mb_isrc_cache.insert(isrc.to_owned(), Vec::new());
                 Vec::new()
             }
-            Err(CanonicalFetchError::Retryable | CanonicalFetchError::Failed) => Vec::new(),
+            Err(TextFetchError::Retryable | TextFetchError::Failed) => Vec::new(),
         }
     }
 
@@ -1451,10 +1408,7 @@ fn extract_spotify_track_id(uri: &str) -> Option<String> {
     let id = if let Some(rest) = trimmed.strip_prefix("spotify:track:") {
         rest.to_owned()
     } else if let Ok(parsed) = Url::parse(trimmed) {
-        let host = parsed.host_str()?.trim_end_matches('.');
-        if !host.eq_ignore_ascii_case("open.spotify.com")
-            && !host.eq_ignore_ascii_case("play.spotify.com")
-        {
+        if !crate::util::is_spotify_host(parsed.host_str()) {
             return None;
         }
         let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
@@ -1492,14 +1446,14 @@ fn parse_spotify_embed_track_meta(html: &str) -> Option<SpotifyTrackMeta> {
         .then_some(SpotifyTrackMeta { duration_ms, release_year })
 }
 
-fn classify_deezer_error(body: &str) -> Option<CanonicalFetchError> {
+fn classify_deezer_error(body: &str) -> Option<TextFetchError> {
     let val = serde_json::from_str::<Value>(body).ok()?;
     let err = val.get("error")?;
     let code = err.get("code").and_then(Value::as_u64);
     if matches!(code, Some(4 | 700)) {
-        Some(CanonicalFetchError::Retryable)
+        Some(TextFetchError::Retryable)
     } else {
-        Some(CanonicalFetchError::Failed)
+        Some(TextFetchError::Failed)
     }
 }
 
@@ -1647,12 +1601,12 @@ fn parse_mb_recordings_list_json(body: &str) -> Vec<MbRecordingRecord> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Mutex};
+    use std::{collections::HashMap, pin::Pin, sync::Mutex};
 
     use super::*;
 
     struct MockFetcher {
-        responses: HashMap<String, Result<String, CanonicalFetchError>>,
+        responses: HashMap<String, Result<String, TextFetchError>>,
     }
 
     impl MockFetcher {
@@ -1661,18 +1615,14 @@ mod tests {
         }
     }
 
-    impl CanonicalJsonFetcher for MockFetcher {
-        fn fetch_json_text<'a>(
+    impl TextFetcher for MockFetcher {
+        fn fetch_text_classified<'a>(
             &'a self,
             url: &'a Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
-        {
-            let res = self
-                .responses
-                .get(url.as_str())
-                .cloned()
-                .unwrap_or(Err(CanonicalFetchError::NotFound));
+        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+            let res =
+                self.responses.get(url.as_str()).cloned().unwrap_or(Err(TextFetchError::NotFound));
             Box::pin(async move { res })
         }
     }
@@ -1683,13 +1633,12 @@ mod tests {
         responses: HashMap<String, String>,
     }
 
-    impl CanonicalJsonFetcher for FlakyFetcher {
-        fn fetch_json_text<'a>(
+    impl TextFetcher for FlakyFetcher {
+        fn fetch_text_classified<'a>(
             &'a self,
             url: &'a Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, CanonicalFetchError>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
             let key = url.as_str().to_owned();
             let attempt = {
                 let mut guard = self.attempts.lock().expect("lock");
@@ -1699,9 +1648,9 @@ mod tests {
                 next
             };
             let res = if attempt <= self.fail_first_n {
-                Err(CanonicalFetchError::Retryable)
+                Err(TextFetchError::Retryable)
             } else {
-                self.responses.get(&key).cloned().ok_or(CanonicalFetchError::NotFound)
+                self.responses.get(&key).cloned().ok_or(TextFetchError::NotFound)
             };
             Box::pin(async move { res })
         }

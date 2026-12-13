@@ -8,20 +8,98 @@ use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
 use hex::FromHex;
 use hmac::{Hmac, KeyInit, Mac};
 use moka::{policy::EvictionPolicy, sync::Cache};
-use rand::Rng as _;
+use rand::{Rng as _, RngExt, seq::IndexedRandom};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::{AppError, RocheService};
 use crate::{
-    auth::{pairing::PairingManager, tokens::TokenManager},
-    db::DeviceToken,
+    db::{AuthRepo, DbResult, DeviceToken},
     util::{
         clock::now_utc,
+        hash::sha256_hex,
         rate_limit::{check_retry_after_secs, per_minute_quota},
     },
 };
+
+pub const MIN_TOKEN_BYTES: usize = 16;
+
+#[must_use]
+pub fn generate_token(length: usize) -> String {
+    let byte_len = length.max(MIN_TOKEN_BYTES);
+    let mut bytes = vec![0u8; byte_len];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+#[must_use]
+pub fn hash_token(token: &str) -> String {
+    sha256_hex(token)
+}
+
+fn generate_human_readable_pairing_code() -> String {
+    const WORDS: &[&str] = &[
+        "guitarist",
+        "revenue",
+        "lantern",
+        "horizon",
+        "cascade",
+        "whisper",
+        "velvet",
+        "thunder",
+        "meadow",
+        "crystal",
+        "shadow",
+        "ember",
+        "frost",
+        "storm",
+        "harbor",
+        "orbit",
+        "pixel",
+        "nebula",
+        "quantum",
+        "zephyr",
+        "compass",
+        "granite",
+        "beacon",
+        "falcon",
+        "glacier",
+        "monolith",
+        "prism",
+        "solstice",
+        "tempest",
+        "voyager",
+        "wildfire",
+        "zenith",
+    ];
+
+    let mut rng = rand::rng();
+    let num = rng.random_range(1000..10000u16);
+    let words: Vec<&str> = (0..4).filter_map(|_| WORDS.choose(&mut rng).copied()).collect();
+
+    format!("{num}-{}", words.join("-"))
+}
+
+pub async fn create_pairing_code(repo: AuthRepo<'_>, ttl_seconds: u64) -> DbResult<String> {
+    let code = generate_human_readable_pairing_code();
+    let ttl = i64::try_from(ttl_seconds).unwrap_or(300).max(1);
+    let expires_at = now_utc() + chrono::Duration::seconds(ttl);
+    repo.save_pairing_code(&code, expires_at).await?;
+    Ok(code)
+}
+
+pub async fn create_device_token(
+    repo: AuthRepo<'_>,
+    device_name: &str,
+    token_length: usize,
+) -> DbResult<String> {
+    let token = generate_token(token_length);
+    let token_hash = hash_token(&token);
+    let id = Uuid::new_v4().to_string();
+    repo.create_device_token(&id, device_name, &token_hash).await?;
+    Ok(token)
+}
 
 const MAX_DEVICE_NAME_LEN: usize = 128;
 const MAX_TAILSCALE_LOGIN_KEY_LEN: usize = 256;
@@ -180,8 +258,9 @@ impl AuthService<'_> {
     }
 
     pub async fn issue_pairing_code(&self) -> Result<String, AppError> {
-        let pairing = PairingManager::new(self.service.db.auth());
-        let code = pairing.create_code(self.service.config.auth.pairing_code_ttl).await?;
+        let code =
+            create_pairing_code(self.service.db.auth(), self.service.config.auth.pairing_code_ttl)
+                .await?;
         self.service.pairing_limiter.reset();
         Ok(code)
     }
@@ -224,8 +303,7 @@ impl AuthService<'_> {
             return Err(AppError::pairing_code_invalid("Invalid or expired pairing code"));
         }
 
-        let pairing = PairingManager::new(self.service.db.auth());
-        if !pairing.consume_valid_code(pairing_code.trim()).await? {
+        if !self.service.db.auth().consume_valid_pairing_code(pairing_code.trim()).await? {
             return Err(AppError::pairing_code_invalid("Invalid or expired pairing code"));
         }
 
@@ -234,8 +312,8 @@ impl AuthService<'_> {
     }
 
     async fn create_web_session_token(&self, label: &str) -> Result<String, AppError> {
-        let raw_token = TokenManager::generate_token(self.service.config.auth.token_length);
-        let token_hash = TokenManager::hash_token(&raw_token);
+        let raw_token = generate_token(self.service.config.auth.token_length);
+        let token_hash = hash_token(&raw_token);
         let id = Uuid::new_v4().to_string();
         let expires_at = now_utc() + chrono::Duration::days(WEB_SESSION_TTL_DAYS);
         self.service.db.auth().create_web_session(&id, label, &token_hash, expires_at).await?;
@@ -250,8 +328,12 @@ impl AuthService<'_> {
     ) -> Result<String, AppError> {
         let trimmed_name =
             self.consume_pairing_code_for_label(device_name, pairing_code, client_key).await?;
-        let tokens = TokenManager::new(self.service.db.auth());
-        let token = tokens.create(&trimmed_name, self.service.config.auth.token_length).await?;
+        let token = create_device_token(
+            self.service.db.auth(),
+            &trimmed_name,
+            self.service.config.auth.token_length,
+        )
+        .await?;
         Ok(token)
     }
 
@@ -267,9 +349,11 @@ impl AuthService<'_> {
     }
 
     pub async fn authenticate_device(&self, bearer_token: &str) -> Result<String, AppError> {
-        let tokens = TokenManager::new(self.service.db.auth());
-        tokens
-            .validate_token_id(bearer_token)
+        let token_hash = hash_token(bearer_token);
+        self.service
+            .db
+            .auth()
+            .validate_device_token_id(&token_hash)
             .await?
             .ok_or_else(|| AppError::token_invalid("Invalid or revoked bearer token"))
     }
@@ -278,7 +362,7 @@ impl AuthService<'_> {
         &self,
         raw_session_token: &str,
     ) -> Result<String, AppError> {
-        let token_hash = TokenManager::hash_token(raw_session_token);
+        let token_hash = hash_token(raw_session_token);
         let Some((session_id, db_needs_touch)) =
             self.service.db.auth().lookup_valid_web_session_id(&token_hash).await?
         else {
@@ -408,7 +492,7 @@ impl AuthService<'_> {
             .service
             .tailscale_web_sessions
             .invalidate_entries_if(move |_, tok| tok == &token_to_revoke);
-        let token_hash = TokenManager::hash_token(raw_session_token);
+        let token_hash = hash_token(raw_session_token);
         Ok(self.service.db.auth().revoke_web_session_by_token_hash(&token_hash).await?)
     }
 }
@@ -419,6 +503,65 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     use super::*;
+    use crate::db::Db;
+
+    #[tokio::test]
+    async fn test_pairing_code_lifecycle_and_brute_force_lockout() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let code = create_pairing_code(db.auth(), 300).await.unwrap();
+
+        // Raw pairing code is never stored in plaintext in the database
+        let stored_code: String = sqlx::query_scalar!("SELECT code FROM pairing_codes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_ne!(stored_code, code);
+        assert_eq!(stored_code, hash_token(&code));
+
+        // Submitting the stored SHA-256 hash directly as the pairing code is rejected
+        assert!(!db.auth().consume_valid_pairing_code(&stored_code).await.unwrap());
+
+        // Auto-capitalized code from mobile keyboards still matches case-insensitively
+        assert!(db.auth().consume_valid_pairing_code(&code.to_ascii_uppercase()).await.unwrap());
+        assert!(!db.auth().consume_valid_pairing_code(&code).await.unwrap());
+
+        // Brute-force protection: 5 wrong attempts from a single IP do not burn the code,
+        // while 25 wrong attempts across IPs invalidate the active code
+        let code2 = create_pairing_code(db.auth(), 300).await.unwrap();
+        for _ in 0..5 {
+            assert!(!db.auth().consume_valid_pairing_code("0000-wrong-code").await.unwrap());
+        }
+        assert!(db.auth().active_pairing_code_hash().await.unwrap().is_some());
+        for _ in 5..25 {
+            assert!(!db.auth().consume_valid_pairing_code("0000-wrong-code").await.unwrap());
+        }
+        assert!(!db.auth().consume_valid_pairing_code(&code2).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_token_lifecycle_hashes_and_updates_last_used() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "test-device", 32).await.unwrap();
+        let hashed = hash_token(&token);
+        assert!(db.auth().validate_device_token(&hashed).await.unwrap());
+
+        // Raw token is not stored in plaintext in the database
+        let raw_count: i64 = sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!: i64\" FROM device_tokens WHERE token = ?",
+            token,
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(raw_count, 0);
+
+        let last_used: Option<String> =
+            sqlx::query_scalar!("SELECT last_used_at FROM device_tokens WHERE token = ?", hashed,)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(last_used.is_some());
+    }
 
     #[test]
     fn test_pairing_rate_limiter_bounds_tracked_ips_and_evicts_oldest() {

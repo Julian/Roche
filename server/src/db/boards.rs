@@ -35,7 +35,7 @@ use super::{
 };
 use crate::util::clock::now_utc;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Board {
     pub id: String,
     pub adapter_type: BoardType,
@@ -65,56 +65,11 @@ pub struct Board {
     pub visible_count: i64,
 }
 
-#[derive(sqlx::FromRow)]
-struct RawBoardRow {
-    id: String,
-    adapter_type: BoardType,
-    source_key: String,
-    source_url: String,
-    source_config_json: String,
-    title: String,
-    order_mode: BoardOrderMode,
-    poll_interval: i64,
-    is_active: bool,
-    last_polled_at: Option<DateTime<Utc>>,
-    last_polled_by: Option<String>,
-    last_error: Option<String>,
-    last_error_by: Option<String>,
-    consecutive_failures: i64,
-    snapshot_fetched_at: Option<DateTime<Utc>>,
-    snapshot_hlc: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    item_count: i64,
-    visible_count: i64,
-}
-
-impl From<RawBoardRow> for Board {
-    fn from(raw: RawBoardRow) -> Self {
-        let consecutive_failures =
-            normalize_consecutive_failures(raw.last_error.as_deref(), raw.consecutive_failures);
-        Self {
-            id: raw.id,
-            adapter_type: raw.adapter_type,
-            source_key: raw.source_key,
-            source_url: raw.source_url,
-            source_config_json: raw.source_config_json,
-            title: raw.title,
-            order_mode: raw.order_mode,
-            poll_interval: raw.poll_interval,
-            is_active: raw.is_active,
-            last_polled_at: raw.last_polled_at,
-            last_polled_by: raw.last_polled_by,
-            last_error: raw.last_error,
-            last_error_by: raw.last_error_by,
-            consecutive_failures,
-            snapshot_fetched_at: raw.snapshot_fetched_at,
-            snapshot_hlc: raw.snapshot_hlc,
-            created_at: raw.created_at,
-            updated_at: raw.updated_at,
-            item_count: raw.item_count,
-            visible_count: raw.visible_count,
-        }
+impl Board {
+    fn normalize(mut self) -> Self {
+        self.consecutive_failures =
+            normalize_consecutive_failures(self.last_error.as_deref(), self.consecutive_failures);
+        self
     }
 }
 
@@ -649,17 +604,16 @@ impl<'a> BoardRepo<'a> {
     }
 
     async fn get_in_conn(conn: &mut SqliteConnection, id: &str) -> Result<Option<Board>> {
-        let raw = sqlx::query_as::<_, RawBoardRow>(BOARD_SELECT_BY_ID_SQL)
+        let row = sqlx::query_as::<_, Board>(BOARD_SELECT_BY_ID_SQL)
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
-        Ok(raw.map(Board::from))
+        Ok(row.map(Board::normalize))
     }
 
     pub async fn list(&self) -> Result<Vec<Board>> {
-        let rows =
-            sqlx::query_as::<_, RawBoardRow>(BOARD_SELECT_ALL_SQL).fetch_all(self.pool).await?;
-        Ok(rows.into_iter().map(Board::from).collect())
+        let rows = sqlx::query_as::<_, Board>(BOARD_SELECT_ALL_SQL).fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(Board::normalize).collect())
     }
 
     pub async fn count(&self) -> Result<usize> {
@@ -669,10 +623,9 @@ impl<'a> BoardRepo<'a> {
     }
 
     pub async fn get_active_for_cooperative_polling(&self) -> Result<Vec<Board>> {
-        let rows = sqlx::query_as::<_, RawBoardRow>(BOARD_SELECT_ACTIVE_POLL_SQL)
-            .fetch_all(self.pool)
-            .await?;
-        Ok(rows.into_iter().map(Board::from).collect())
+        let rows =
+            sqlx::query_as::<_, Board>(BOARD_SELECT_ACTIVE_POLL_SQL).fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(Board::normalize).collect())
     }
 
     pub async fn update(

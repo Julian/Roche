@@ -1,5 +1,4 @@
 mod api;
-mod auth;
 pub mod backup;
 pub mod cli;
 pub mod config;
@@ -26,17 +25,19 @@ type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 
 /// Selected once from [`config::NetworkMode`] so online production runs wire live adapters while
 /// offline runs wire fail-closed null objects with zero outbound network or subprocess activity.
 trait NetworkRuntime: Send + Sync {
-    fn build_feed_fetcher(&self) -> anyhow::Result<ingest::DynFeedFetcher>;
+    fn build_http_parts(
+        &self,
+    ) -> anyhow::Result<(
+        ingest::DynFeedFetcher,
+        service::enrich::ArtistEnricher,
+        service::DynLoungeTransport,
+    )>;
 
     fn build_video_downloader(
         &self,
         cfg: &config::Config,
         media_store: media::MediaStore,
     ) -> media::ytdlp::DynVideoDownloader;
-
-    fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher;
-
-    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport>;
 
     fn spawn_poll_scheduler(
         &self,
@@ -73,8 +74,25 @@ trait NetworkRuntime: Send + Sync {
 struct OnlineNetworkRuntime;
 
 impl NetworkRuntime for OnlineNetworkRuntime {
-    fn build_feed_fetcher(&self) -> anyhow::Result<ingest::DynFeedFetcher> {
-        Ok(ingest::DynFeedFetcher::new(ingest::HttpFeedFetcher::new()?))
+    fn build_http_parts(
+        &self,
+    ) -> anyhow::Result<(
+        ingest::DynFeedFetcher,
+        service::enrich::ArtistEnricher,
+        service::DynLoungeTransport,
+    )> {
+        let shared_client = content::SafeHttpClient::new(std::time::Duration::from_secs(30))?;
+        let fetcher = ingest::DynFeedFetcher::new(ingest::HttpFeedFetcher::with_client(
+            shared_client.clone(),
+        ));
+        let artist_enricher = if cfg!(test) {
+            service::enrich::ArtistEnricher::disabled()
+        } else {
+            service::enrich::ArtistEnricher::online_with_client(&shared_client)
+        };
+        let lounge_transport =
+            service::DynLoungeTransport::new(service::smarttube::OnlineLoungeTransport::new()?);
+        Ok((fetcher, artist_enricher, lounge_transport))
     }
 
     fn build_video_downloader(
@@ -86,14 +104,6 @@ impl NetworkRuntime for OnlineNetworkRuntime {
             cfg.media.clone(),
             media_store,
         ))
-    }
-
-    fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher {
-        service::enrich::ArtistEnricher::default_for_runtime()
-    }
-
-    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport> {
-        Ok(service::DynLoungeTransport::new(service::smarttube::OnlineLoungeTransport::new()?))
     }
 
     fn spawn_poll_scheduler(
@@ -179,8 +189,18 @@ impl NetworkRuntime for OnlineNetworkRuntime {
 struct OfflineNetworkRuntime;
 
 impl NetworkRuntime for OfflineNetworkRuntime {
-    fn build_feed_fetcher(&self) -> anyhow::Result<ingest::DynFeedFetcher> {
-        Ok(ingest::DynFeedFetcher::new(ingest::OfflineFeedFetcher))
+    fn build_http_parts(
+        &self,
+    ) -> anyhow::Result<(
+        ingest::DynFeedFetcher,
+        service::enrich::ArtistEnricher,
+        service::DynLoungeTransport,
+    )> {
+        Ok((
+            ingest::DynFeedFetcher::new(ingest::OfflineFeedFetcher),
+            service::enrich::ArtistEnricher::disabled(),
+            service::DynLoungeTransport::new(service::smarttube::OfflineLoungeTransport),
+        ))
     }
 
     fn build_video_downloader(
@@ -189,14 +209,6 @@ impl NetworkRuntime for OfflineNetworkRuntime {
         _media_store: media::MediaStore,
     ) -> media::ytdlp::DynVideoDownloader {
         media::ytdlp::DynVideoDownloader::new(media::ytdlp::OfflineVideoDownloader)
-    }
-
-    fn build_artist_enricher(&self) -> service::enrich::ArtistEnricher {
-        service::enrich::ArtistEnricher::disabled()
-    }
-
-    fn build_lounge_transport(&self) -> anyhow::Result<service::DynLoungeTransport> {
-        Ok(service::DynLoungeTransport::new(service::smarttube::OfflineLoungeTransport))
     }
 
     fn spawn_poll_scheduler(
@@ -272,7 +284,14 @@ impl RocheServer {
             ts_identity.as_ref().and_then(tailscale::NodeIdentity::canonical_url);
 
         let roche_service = Self::build_service(db.clone(), &cfg, runtime, ts_identity)?;
-        Self::prepare_startup_media(&db, &cfg, &roche_service.video_downloader()).await;
+        let worker_mgr = workers::WorkerManager::new(
+            db.clone(),
+            cfg.sync.op_log_prune_after,
+            cfg.storage.media_dir.clone(),
+        )
+        .with_download_dir(cfg.media.download_dir.clone())
+        .with_backup(cfg.backup.clone());
+        Self::prepare_startup_media(&worker_mgr, &roche_service.video_downloader()).await;
 
         if cfg.tailscale.enabled && !cfg.tailscale.auto_auth_users.is_empty() {
             tracing::info!(
@@ -291,16 +310,8 @@ impl RocheServer {
         let shutdown = tokio_util::sync::CancellationToken::new();
         let scheduler_handle = runtime.spawn_poll_scheduler(&db, &roche_service, shutdown.clone());
 
-        let worker_db = db.clone();
-        let prune_after = cfg.sync.op_log_prune_after;
-        let media_dir = cfg.storage.media_dir.clone();
-        let download_dir = cfg.media.download_dir.clone();
-        let backup_cfg = cfg.backup.clone();
         let worker_shutdown = shutdown.clone();
         let worker_handle = tokio::spawn(async move {
-            let worker_mgr = workers::WorkerManager::new(worker_db, prune_after, media_dir)
-                .with_download_dir(download_dir)
-                .with_backup(backup_cfg);
             if let Err(e) = worker_mgr.run_all_until_shutdown(worker_shutdown).await {
                 tracing::error!(error = %e, "WorkerManager terminated with error");
             }
@@ -351,11 +362,9 @@ impl RocheServer {
         runtime: &dyn NetworkRuntime,
         ts_identity: Option<tailscale::NodeIdentity>,
     ) -> anyhow::Result<service::RocheService> {
-        let fetcher = runtime.build_feed_fetcher()?;
+        let (fetcher, artist_enricher, lounge_transport) = runtime.build_http_parts()?;
         let media_store = media::MediaStore::new(&cfg.storage.media_dir);
         let video_downloader = runtime.build_video_downloader(cfg, media_store.clone());
-        let artist_enricher = runtime.build_artist_enricher();
-        let lounge_transport = runtime.build_lounge_transport()?;
         let parts = service::ServiceRuntimeParts {
             media_store,
             fetcher,
@@ -393,17 +402,10 @@ impl RocheServer {
     }
 
     async fn prepare_startup_media(
-        db: &db::Db,
-        cfg: &config::Config,
+        worker_mgr: &workers::WorkerManager,
         video_downloader: &media::ytdlp::DynVideoDownloader,
     ) {
-        let startup_worker = workers::WorkerManager::new(
-            db.clone(),
-            cfg.sync.op_log_prune_after,
-            cfg.storage.media_dir.clone(),
-        )
-        .with_download_dir(cfg.media.download_dir.clone());
-        if let Err(e) = startup_worker.cleanup_startup_partials().await {
+        if let Err(e) = worker_mgr.cleanup_startup_partials().await {
             tracing::warn!(error = %e, "Startup partial media cleanup failed");
         }
         match video_downloader.check_version().await {

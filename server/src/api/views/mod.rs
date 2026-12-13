@@ -130,7 +130,7 @@ pub(super) async fn resolve_entry_reader_rank_info(
     entry_id: &str,
     default_can_rank: bool,
 ) -> EntryReaderRankInfo {
-    match service.catalog().get_entry_detail(entry_id).await {
+    match service.db().catalog().get_entry_detail(entry_id).await {
         Ok(Some(ed)) => {
             let is_consumed = ed.has_consumed_log
                 || ed.log_history.iter().any(|l| l.status == ConsumptionStatus::Consumed);

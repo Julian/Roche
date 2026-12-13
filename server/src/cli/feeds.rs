@@ -532,14 +532,17 @@ async fn run_feeds_update(
         .feeds()
         .update(
             &existing.id,
-            params.title,
-            params.poll_interval,
-            params.is_active,
-            params.feed_type,
-            params.url,
-            params.include_shorts,
-            params.fetch_full_content,
-            params.podcast_settings,
+            crate::service::UpdateFeedInput {
+                url: params.url.map(str::to_owned),
+                title: params.title.map(str::to_owned),
+                poll_interval: params.poll_interval,
+                is_active: params.is_active,
+                feed_type: params.feed_type,
+                include_shorts: params.include_shorts,
+                fetch_full_content: params.fetch_full_content,
+                podcast_settings: params.podcast_settings.unwrap_or_default(),
+            },
+            false,
         )
         .await?;
 

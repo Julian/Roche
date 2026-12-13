@@ -1,19 +1,20 @@
 use std::collections::HashMap;
 
-use quick_xml::{Reader, events::Event};
 use roche_core::{
-    html_escape::{escape_html, push_escaped_html},
-    media_urls::is_valid_youtube_video_id,
-    url_guard::resolve_and_validate_thumbnail_url,
+    media_urls::is_valid_youtube_video_id, url_guard::resolve_and_validate_thumbnail_url,
 };
 use url::Url;
 
 use super::{
-    html_policy::{
-        PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml, is_block_tag, is_void_tag,
-        resolve_thumbnail_from_img_attrs,
+    html::MAX_SUMMARY_CHARS,
+    html_dom::{
+        DomElement, DomNode, ParsedHtmlDocument, extract_first_paragraph_from_nodes,
+        extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment, serialize_nodes,
+        walk_elements,
     },
-    xml_util,
+    html_policy::{
+        PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
+    },
 };
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
@@ -107,128 +108,81 @@ impl AncestorContext {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) enum DomNode {
-    Element(DomElement),
-    /// Raw XML/HTML-escaped text node (must only hold already-escaped text).
-    RawText(String),
-    /// Internally generated safe markup (e.g., `MathML` from `roche_core::math`).
-    TrustedRawHtml(String),
+fn has_block_descendant(el: &DomElement) -> bool {
+    el.children.iter().any(|child| match child {
+        DomNode::Text(_) | DomNode::TrustedRawHtml(_) => false,
+        DomNode::Element(child_el) => is_block_tag(&child_el.tag) || has_block_descendant(child_el),
+    })
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct DomElement {
-    pub(super) tag: String,
-    pub(super) attrs: Vec<(String, String)>,
-    pub(super) children: Vec<DomNode>,
+fn has_visible_text(el: &DomElement) -> bool {
+    el.children.iter().any(|child| match child {
+        DomNode::Text(t) => has_non_ws_text(t),
+        DomNode::TrustedRawHtml(h) => !h.trim().is_empty(),
+        DomNode::Element(child_el) => !is_void_tag(&child_el.tag) && has_visible_text(child_el),
+    })
 }
 
-impl DomElement {
-    pub(super) fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find_map(|(k, v)| k.eq_ignore_ascii_case(name).then_some(v.as_str()))
-    }
-
-    pub(super) fn has_attr(&self, name: &str) -> bool {
-        self.attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
-    }
-
-    pub(super) fn remove_attrs(&mut self, names: &[&str]) {
-        self.attrs.retain(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n)));
-    }
-
-    pub(super) fn set_attr(&mut self, name: &str, value: String) {
-        if let Some((_, existing)) =
-            self.attrs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name))
-        {
-            *existing = value;
-        } else {
-            self.attrs.push((name.to_owned(), value));
-        }
-    }
-
-    fn has_block_descendant(&self) -> bool {
-        self.children.iter().any(|child| match child {
-            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => false,
-            DomNode::Element(el) => is_block_tag(&el.tag) || el.has_block_descendant(),
+fn element_text_len(el: &DomElement) -> usize {
+    el.children
+        .iter()
+        .map(|child| match child {
+            DomNode::Text(t) | DomNode::TrustedRawHtml(t) => {
+                t.split_whitespace().map(str::len).sum()
+            }
+            DomNode::Element(child_el) => element_text_len(child_el),
         })
-    }
-
-    fn has_visible_text(&self) -> bool {
-        self.children.iter().any(|child| match child {
-            DomNode::RawText(t) => has_non_ws_raw_text(t),
-            DomNode::TrustedRawHtml(h) => !h.trim().is_empty(),
-            DomNode::Element(el) => !is_void_tag(&el.tag) && el.has_visible_text(),
-        })
-    }
-
-    fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|child| match child {
-                DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => {
-                    t.split_whitespace().map(str::len).sum()
-                }
-                DomNode::Element(el) => el.text_len(),
-            })
-            .sum()
-    }
-
-    fn content_score(&self) -> usize {
-        self.text_len().saturating_add(self.media_bonus())
-    }
-
-    fn media_bonus(&self) -> usize {
-        let own = if self.tag == "img" {
-            40
-        } else if self.tag == "figure"
-            && self.attr("class").is_some_and(|c| c.split_whitespace().any(|t| t == "video-embed"))
-        {
-            80
-        } else {
-            0
-        };
-        self.children.iter().fold(own, |acc, child| match child {
-            DomNode::Element(el) => acc.saturating_add(el.media_bonus()),
-            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => acc,
-        })
-    }
+        .sum()
 }
 
-/// Extracts simple class-based typographic rules from inline `<style>` blocks in a raw HTML page.
+fn element_content_score(el: &DomElement) -> usize {
+    element_text_len(el).saturating_add(element_media_bonus(el))
+}
+
+fn element_media_bonus(el: &DomElement) -> usize {
+    let own = if el.tag == "img" {
+        40
+    } else if el.tag == "figure"
+        && el.attr("class").is_some_and(|c| c.split_whitespace().any(|t| t == "video-embed"))
+    {
+        80
+    } else {
+        0
+    };
+    el.children.iter().fold(own, |acc, child| match child {
+        DomNode::Element(child_el) => acc.saturating_add(element_media_bonus(child_el)),
+        DomNode::Text(_) | DomNode::TrustedRawHtml(_) => acc,
+    })
+}
+
+/// Extracts simple class-based typographic rules from inline `<style>` elements in a parsed HTML5
+/// document.
 ///
 /// Only unconditional or screen-scoped class selectors without pseudo-classes/pseudo-elements are
 /// collected, and `display: none` / `visibility: hidden` are only honored from top-level rules
 /// (never from responsive `@media` blocks).
 #[must_use]
-pub fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, TypographicFlags> {
+pub(super) fn parse_stylesheet_typographic_rules_from_dom(
+    doc: &ParsedHtmlDocument,
+) -> HashMap<String, TypographicFlags> {
     let mut rules: HashMap<String, TypographicFlags> = HashMap::new();
-    let lower = raw_html.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut cursor = 0usize;
-
-    while let Some(rel_start) = lower[cursor..].find("<style") {
-        let tag_start = cursor + rel_start;
-        let after_name = tag_start + "<style".len();
-        if bytes
-            .get(after_name)
-            .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'>' && *b != b'/')
-        {
-            cursor = after_name;
-            continue;
+    walk_elements(&doc.nodes, &["svg", "noscript", "template", "math"], &mut |el| {
+        if el.tag == "style" {
+            let css = el.plain_text();
+            if !css.trim().is_empty() {
+                parse_css_stylesheet_into(&css, false, &mut rules);
+            }
         }
-        let Some(rel_gt) = lower[after_name..].find('>') else {
-            break;
-        };
-        let body_start = after_name + rel_gt + 1;
-        let Some(rel_end) = lower[body_start..].find("</style") else {
-            break;
-        };
-        let css_block = &raw_html[body_start..body_start + rel_end];
-        parse_css_stylesheet_into(css_block, false, &mut rules);
-        cursor = body_start + rel_end + "</style".len();
-    }
-
+        true
+    });
     rules
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, TypographicFlags> {
+    let doc = super::html_dom::parse_html_document(raw_html);
+    parse_stylesheet_typographic_rules_from_dom(&doc)
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -527,9 +481,16 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
     haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Normalizes raw HTML5 via `ammonia`, optionally extracts the primary article container from a
-/// full webpage, and lifts safe typographic `style`, `class`, and `<style>` rules into semantic
-/// HTML elements (`<em>`, `<strong>`, `<u>`, `<s>`, `<code>`, `<sup>`, `<sub>`, `<small>`).
+pub(super) struct PreprocessedHtml {
+    pub(super) html: String,
+    pub(super) first_thumbnail: Option<String>,
+    pub(super) first_paragraph: Option<String>,
+    pub(super) plain_text_fallback: Option<String>,
+}
+
+/// Parses an HTML fragment via `html5ever`, lifts safe typographic `style`/`class` attributes into
+/// semantic HTML elements (`<em>`, `<strong>`, `<u>`, `<s>`, `<code>`, `<sup>`, `<sub>`,
+/// `<small>`), and rewrites recognized video embeds.
 ///
 /// The returned HTML must still be passed through the final `ammonia` sanitizer pass.
 #[cfg(test)]
@@ -539,36 +500,44 @@ pub fn preprocess_semantic_html(
     css_rules: &HashMap<String, TypographicFlags>,
     extract_article: bool,
 ) -> String {
-    preprocess_semantic_html_with_thumbnail(raw_html, css_rules, extract_article, None, false).0
+    let nodes = if extract_article {
+        super::html_dom::parse_html_document(raw_html).into_body_children()
+    } else {
+        parse_html_fragment(raw_html)
+    };
+    preprocess_parsed_dom(nodes, css_rules, extract_article, None, false, false).html
 }
 
-/// Like [`preprocess_semantic_html`], and when `find_first_image` is `true`, also extracts the
-/// first valid raster thumbnail `<img>` URL from the selected article DOM tree (after boilerplate
-/// stripping, video-embed rewriting, and primary container selection) — avoiding an extra `ammonia`
-/// pass over `raw_html`.
+/// Fast-path fragment preprocessor for [`super::HtmlSanitizer::clean_with_base`]: skips DOM parsing
+/// entirely when no class/style/hidden/embed attributes or tags are present.
 #[must_use]
-pub(super) fn preprocess_semantic_html_with_thumbnail(
-    raw_html: &str,
-    css_rules: &HashMap<String, TypographicFlags>,
-    extract_article: bool,
-    base_url: Option<&Url>,
-    find_first_image: bool,
-) -> (String, Option<String>) {
-    if !extract_article
-        && !find_first_image
-        && css_rules.is_empty()
-        && !contains_ascii_case_insensitive(raw_html, b"class=")
+pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
+    if !contains_ascii_case_insensitive(raw_html, b"class=")
         && !contains_ascii_case_insensitive(raw_html, b"style=")
         && !contains_ascii_case_insensitive(raw_html, b"hidden")
         && !contains_ascii_case_insensitive(raw_html, b"<iframe")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-youtube")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
     {
-        return (raw_html.to_owned(), None);
+        return raw_html.to_owned();
     }
+    let root = parse_html_fragment(raw_html);
+    preprocess_parsed_dom(root, &HashMap::new(), false, base_url, false, false).html
+}
 
-    let normalized = run_structural_pre_pass(raw_html, extract_article);
-    let mut root = parse_normalized_html_tree(&normalized);
+/// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and
+/// fallback summary extraction directly on an already-parsed `html5ever` DOM tree — eliminating
+/// intermediate `ammonia` / `quick_xml` round-trips.
+#[must_use]
+pub(super) fn preprocess_parsed_dom(
+    mut root: Vec<DomNode>,
+    css_rules: &HashMap<String, TypographicFlags>,
+    extract_article: bool,
+    base_url: Option<&Url>,
+    find_first_image: bool,
+    extract_summary_fallbacks: bool,
+) -> PreprocessedHtml {
+    strip_clean_content_tags(&mut root);
     if extract_article {
         strip_page_boilerplate(&mut root, false);
     }
@@ -588,9 +557,37 @@ pub(super) fn preprocess_semantic_html_with_thumbnail(
             &mut transformed,
         );
     }
-    let mut out = String::with_capacity(normalized.len() + 64);
+    let (first_paragraph, plain_text_fallback) = if extract_summary_fallbacks {
+        let first_p = extract_first_paragraph_from_nodes(&transformed);
+        let fallback = if first_p.is_none() {
+            let excerpt = extract_plain_text_excerpt(&transformed, MAX_SUMMARY_CHARS);
+            (!excerpt.is_empty()).then_some(excerpt)
+        } else {
+            None
+        };
+        (first_p, fallback)
+    } else {
+        (None, None)
+    };
+    let mut out = String::with_capacity(256);
     serialize_nodes(&transformed, &mut out);
-    (out, first_thumbnail)
+    PreprocessedHtml { html: out, first_thumbnail, first_paragraph, plain_text_fallback }
+}
+
+fn strip_clean_content_tags(nodes: &mut Vec<DomNode>) {
+    nodes.retain_mut(|node| {
+        let DomNode::Element(el) = node else {
+            return true;
+        };
+        let tag = el.tag.as_str();
+        if (tag != "iframe" && PROSE_CLEAN_CONTENT_TAGS.contains(&tag))
+            || matches!(tag, "annotation" | "annotation-xml")
+        {
+            return false;
+        }
+        strip_clean_content_tags(&mut el.children);
+        true
+    });
 }
 
 fn find_first_thumbnail_in_dom(nodes: &[DomNode], base_url: Option<&Url>) -> Option<String> {
@@ -619,128 +616,6 @@ fn find_first_thumbnail_in_dom(nodes: &[DomNode], base_url: Option<&Url>) -> Opt
         }
     }
     None
-}
-
-fn run_structural_pre_pass(raw_html: &str, include_page_chrome_tags: bool) -> String {
-    let mut builder = ammonia::Builder::default();
-    builder.add_tags([
-        "article",
-        "aside",
-        "details",
-        "figcaption",
-        "figure",
-        "footer",
-        "header",
-        "iframe",
-        "lite-vimeo",
-        "lite-youtube",
-        "main",
-        "mark",
-        "section",
-        "summary",
-        "time",
-    ]);
-    if include_page_chrome_tags {
-        builder.add_tags(["nav", "form", "dialog"]);
-    }
-    builder.add_tag_attributes("iframe", ["src", "data-src", "data-lazy-src", "title"]);
-    builder.add_tag_attributes(
-        "lite-youtube",
-        ["videoid", "poster", "title", "playlabel", "data-title"],
-    );
-    builder.add_tag_attributes(
-        "lite-vimeo",
-        ["videoid", "poster", "title", "playlabel", "data-title"],
-    );
-    builder.add_clean_content_tags(
-        PROSE_CLEAN_CONTENT_TAGS.into_iter().filter(|&tag| tag != "iframe"),
-    );
-    configure_safe_mathml(&mut builder);
-    builder.add_generic_attributes([
-        "class",
-        "style",
-        "id",
-        "hidden",
-        "role",
-        "itemprop",
-        "aria-modal",
-    ]);
-    builder.url_relative(ammonia::UrlRelative::PassThrough);
-    builder.link_rel(None);
-    builder.clean(raw_html).to_string()
-}
-
-pub(super) fn parse_normalized_html_tree(html: &str) -> Vec<DomNode> {
-    let mut reader = Reader::from_str(html);
-    reader.config_mut().check_end_names = false;
-
-    let mut stack: Vec<DomElement> =
-        vec![DomElement { tag: String::new(), attrs: Vec::new(), children: Vec::new() }];
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let name = tag.name().as_ref().to_ascii_lowercase();
-                let attrs: Vec<(String, String)> =
-                    xml_util::iter_attrs(&tag).map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
-                let elem = DomElement { tag: name.clone(), attrs, children: Vec::new() };
-                if is_void_tag(&name) {
-                    if let Some(parent) = stack.last_mut() {
-                        parent.children.push(DomNode::Element(elem));
-                    }
-                } else {
-                    stack.push(elem);
-                }
-            }
-            Ok(Event::Empty(tag)) => {
-                let name = tag.name().as_ref().to_ascii_lowercase();
-                let attrs: Vec<(String, String)> =
-                    xml_util::iter_attrs(&tag).map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(DomNode::Element(DomElement {
-                        tag: name,
-                        attrs,
-                        children: Vec::new(),
-                    }));
-                }
-            }
-            Ok(Event::End(tag)) => {
-                let end_name = tag.name().as_ref().to_ascii_lowercase();
-                if let Some(pos) =
-                    stack.iter().rposition(|el| !el.tag.is_empty() && el.tag == end_name)
-                {
-                    while stack.len() > pos {
-                        if let Some(finished) = stack.pop()
-                            && let Some(parent) = stack.last_mut()
-                        {
-                            parent.children.push(DomNode::Element(finished));
-                        }
-                    }
-                }
-            }
-            Ok(Event::Text(text)) => {
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(DomNode::RawText(text.as_ref().to_owned()));
-                }
-            }
-            Ok(Event::GeneralRef(entity)) => {
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(DomNode::RawText(format!("&{};", entity.as_ref())));
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-
-    while stack.len() > 1 {
-        if let Some(finished) = stack.pop()
-            && let Some(parent) = stack.last_mut()
-        {
-            parent.children.push(DomNode::Element(finished));
-        }
-    }
-    stack.pop().map_or_else(Vec::new, |root| root.children)
 }
 
 struct RecognizedVideoEmbed {
@@ -955,7 +830,7 @@ fn build_video_embed_figure(embed: RecognizedVideoEmbed) -> DomElement {
         children: vec![DomNode::Element(DomElement {
             tag: "a".to_owned(),
             attrs: vec![("href".to_owned(), embed.watch_url)],
-            children: vec![DomNode::RawText(escape_html(&caption_text))],
+            children: vec![DomNode::Text(caption_text)],
         })],
     }));
 
@@ -968,10 +843,10 @@ fn build_video_embed_figure(embed: RecognizedVideoEmbed) -> DomElement {
 
 fn nodes_content_score(nodes: &[DomNode]) -> usize {
     nodes.iter().fold(0usize, |acc, node| match node {
-        DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => {
+        DomNode::Text(t) | DomNode::TrustedRawHtml(t) => {
             acc.saturating_add(t.split_whitespace().map(str::len).sum::<usize>())
         }
-        DomNode::Element(el) => acc.saturating_add(el.content_score()),
+        DomNode::Element(el) => acc.saturating_add(element_content_score(el)),
     })
 }
 
@@ -995,25 +870,26 @@ fn select_primary_article_container(nodes: Vec<DomNode>) -> Vec<DomNode> {
     // tiny stray promo cards cannot discard the actual article body.
     let root_score = nodes_content_score(&nodes);
     let generic_wrapper = find_best_container(&nodes, is_generic_content_container)
-        .filter(|el| el.content_score().saturating_mul(5) >= root_score);
+        .filter(|el| element_content_score(el).saturating_mul(5) >= root_score);
     let semantic_post = find_best_container(&nodes, is_semantic_post_container);
 
     if let Some(wrapper) = generic_wrapper {
+        let wrapper_score = element_content_score(&wrapper);
         if let Some(inner_post) = find_best_container(&wrapper.children, is_semantic_post_container)
-            && inner_post.content_score().saturating_mul(3) >= wrapper.content_score()
+            && element_content_score(&inner_post).saturating_mul(3) >= wrapper_score
         {
             return inner_post.children;
         }
         if let Some(post) = semantic_post
-            && post.content_score().saturating_mul(2) >= wrapper.content_score()
+            && element_content_score(&post).saturating_mul(2) >= wrapper_score
         {
             return post.children;
         }
-        if wrapper.content_score().saturating_mul(3) >= root_score {
+        if wrapper_score.saturating_mul(3) >= root_score {
             return wrapper.children;
         }
     } else if let Some(post) = semantic_post
-        && post.content_score().saturating_mul(5) >= root_score
+        && element_content_score(&post).saturating_mul(5) >= root_score
     {
         return post.children;
     }
@@ -1252,7 +1128,7 @@ fn collect_best_container<F: Fn(&DomElement) -> bool + Copy>(
     for node in nodes {
         if let DomNode::Element(el) = node {
             if predicate(el) {
-                let score = el.content_score();
+                let score = element_content_score(el);
                 if score > 0 && best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
                     *best = Some((score, el.clone()));
                 }
@@ -1348,8 +1224,7 @@ fn transform_node(
         return;
     }
 
-    let is_block = is_block_tag(&el.tag);
-    let has_block_child = is_block && el.has_block_descendant();
+    let has_block_child = has_block_descendant(&el);
 
     if has_block_child {
         // Container block (e.g. `<div class="byline"><p>...</p></div>`): propagate style flags
@@ -1372,7 +1247,7 @@ fn transform_node(
     }
     el.children = new_children;
 
-    if el.has_visible_text() {
+    if has_visible_text(&el) {
         el.children = wrap_inline_children(el.children, effective, next_ctx, &el.tag);
     }
 
@@ -1420,8 +1295,8 @@ fn sole_meaningful_child_tag(children: &[DomNode]) -> Option<&str> {
     let mut found: Option<&str> = None;
     for child in children {
         match child {
-            DomNode::RawText(t) if !has_non_ws_raw_text(t) => {}
-            DomNode::RawText(_) | DomNode::TrustedRawHtml(_) => return None,
+            DomNode::Text(t) if !has_non_ws_text(t) => {}
+            DomNode::Text(_) | DomNode::TrustedRawHtml(_) => return None,
             DomNode::Element(el) => {
                 if found.is_some() {
                     return None;
@@ -1492,57 +1367,6 @@ fn wrap_inline_children(
         children = wrap_in_tag("small", children);
     }
     children
-}
-
-pub(super) fn serialize_nodes(nodes: &[DomNode], out: &mut String) {
-    for node in nodes {
-        match node {
-            DomNode::RawText(t) | DomNode::TrustedRawHtml(t) => out.push_str(t),
-            DomNode::Element(el) => {
-                out.push('<');
-                out.push_str(&el.tag);
-                for (k, v) in &el.attrs {
-                    out.push(' ');
-                    out.push_str(k);
-                    out.push_str("=\"");
-                    push_escaped_html(out, v);
-                    out.push('"');
-                }
-                out.push('>');
-                if !is_void_tag(&el.tag) {
-                    serialize_nodes(&el.children, out);
-                    out.push_str("</");
-                    out.push_str(&el.tag);
-                    out.push('>');
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn has_non_ws_raw_text(raw: &str) -> bool {
-    let mut rest = raw;
-    while !rest.is_empty() {
-        let trimmed = rest.trim_start();
-        if trimmed.is_empty() {
-            return false;
-        }
-        if let Some(after) = trimmed
-            .strip_prefix("&nbsp;")
-            .or_else(|| trimmed.strip_prefix("&#160;"))
-            .or_else(|| trimmed.strip_prefix("&#xA0;"))
-            .or_else(|| trimmed.strip_prefix("&#xa0;"))
-            .or_else(|| trimmed.strip_prefix("&ensp;"))
-            .or_else(|| trimmed.strip_prefix("&emsp;"))
-            .or_else(|| trimmed.strip_prefix("&thinsp;"))
-            .or_else(|| trimmed.strip_prefix('\u{00a0}'))
-        {
-            rest = after;
-        } else {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]

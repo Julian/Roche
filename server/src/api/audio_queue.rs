@@ -5,7 +5,7 @@ use roche_core::domain::AudioQueuePlacement;
 use serde::Deserialize;
 
 use super::error::{ApiError, ProblemJson, ProblemPath};
-use crate::{db::AudioQueueResponse, service::RocheService};
+use crate::service::{AudioQueueResponse, RocheService};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct AddAudioQueueItemRequest {

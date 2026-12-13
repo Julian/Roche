@@ -8,7 +8,7 @@ use super::DbError;
 use super::{
     ActivityAction, ActivityEntityType, DbResult as Result, EntryKind, HexColor, SyncRepo,
     WriteLock, WriteTx,
-    entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_IE},
+    entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL},
 };
 
 fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
@@ -21,22 +21,14 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
         FROM collection_entries ce
         LEFT JOIN entry_state es ON es.entry_id = ce.entry_id
         LEFT JOIN entry_content ec ON ec.entry_id = ce.entry_id
-        JOIN entries ie ON ie.id = ce.entry_id
+        JOIN entries i ON i.id = ce.entry_id
         WHERE ce.collection_id = e.id
-          AND ie.merged_into_id IS NULL
-          AND (
-              es.inbox_state IN ('unread', 'dismissed')
-              OR ec.entry_id IS NOT NULL
-              OR (
-                  ie.kind IN ('article', 'paper', 'video', 'podcast_episode')
-                  AND EXISTS (
-                      SELECT 1 FROM collection_entries ce_li
-                      JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
-                      WHERE ce_li.entry_id = ie.id
-                        AND cs_li.collection_role IN ('want', 'list')
-                  )
-              )
-          )
+          AND i.merged_into_id IS NULL
+          AND ",
+    );
+    qb.push(IS_LIVE_ITEM_SQL);
+    qb.push(
+        "
           AND (
               es.inbox_state = 'unread'
               OR (
@@ -45,7 +37,7 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
                       es.read_at IS NULL
                       OR ",
     );
-    qb.push(IS_IN_ANY_WANT_QUEUE_SQL_IE);
+    qb.push(IS_IN_ANY_WANT_QUEUE_SQL_I);
     qb.push(
         "
                   )

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use roche_core::boards::{BoardOrderMode, BoardType};
+use roche_core::boards::BoardOrderMode;
 use serde::Deserialize;
 
 use super::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery};
@@ -9,24 +9,6 @@ use crate::{
     db::{Board, BoardItemState},
     service::{BoardItemsPage, CreateBoardInput, RocheService},
 };
-
-#[derive(Debug, Deserialize)]
-pub(super) struct CreateBoardRequest {
-    #[serde(default)]
-    adapter_type: Option<BoardType>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    section: Option<String>,
-    #[serde(default)]
-    source_config: Option<serde_json::Value>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    order_mode: Option<BoardOrderMode>,
-    #[serde(default)]
-    poll_interval: Option<i64>,
-}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct UpdateBoardRequest {
@@ -65,20 +47,9 @@ pub(super) async fn boards_list(
 
 pub(super) async fn boards_create(
     State(service): State<Arc<RocheService>>,
-    ProblemJson(req): ProblemJson<CreateBoardRequest>,
+    ProblemJson(req): ProblemJson<CreateBoardInput>,
 ) -> Result<(StatusCode, Json<Board>), ApiError> {
-    let board = service
-        .boards()
-        .create(CreateBoardInput {
-            adapter_type: req.adapter_type,
-            url: req.url,
-            section: req.section,
-            source_config: req.source_config,
-            title: req.title,
-            order_mode: req.order_mode,
-            poll_interval: req.poll_interval,
-        })
-        .await?;
+    let board = service.boards().create(req).await?;
     Ok((StatusCode::CREATED, Json(board)))
 }
 
@@ -177,7 +148,7 @@ mod tests {
     use tower::ServiceExt;
     use url::Url;
 
-    use crate::{api::ApiRoutes, auth::tokens::TokenManager, db::Db, ingest::FeedFetcher};
+    use crate::{api::ApiRoutes, db::Db, ingest::FeedFetcher, service::create_device_token};
 
     #[derive(Clone)]
     struct MockBoardApiFetcher;
@@ -251,7 +222,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn test_boards_rest_api_full_lifecycle_reader_dismiss_and_promote() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let token = TokenManager::new(db.auth()).create("boards-api-test", 32).await.unwrap();
+        let token = create_device_token(db.auth(), "boards-api-test", 32).await.unwrap();
         let auth = format!("Bearer {token}");
         let app = ApiRoutes::router_with_fetcher(&db, MockBoardApiFetcher);
 
@@ -548,7 +519,7 @@ mod tests {
     #[tokio::test]
     async fn test_regular_reader_exposes_live_hn_comments_for_feed_entry() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        let token = TokenManager::new(db.auth()).create("boards-reader-test", 32).await.unwrap();
+        let token = create_device_token(db.auth(), "boards-reader-test", 32).await.unwrap();
         let auth = format!("Bearer {token}");
         let app = ApiRoutes::router_with_fetcher(&db, MockBoardApiFetcher);
 

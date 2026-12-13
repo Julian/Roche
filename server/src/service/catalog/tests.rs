@@ -13,7 +13,7 @@ use super::{
     *,
 };
 use crate::{
-    db::{Db, EntryIdentifier},
+    db::{Db, DiaryKindFilter, DiaryQuery, EntryIdentifier},
     ranking::{Score, sort_by_score_with_ties},
 };
 
@@ -23,6 +23,7 @@ async fn test_rank_target_after_consumption_requires_at_least_two_items() {
     let svc = CatalogService::new(&db);
 
     let m1 = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Stalker".to_owned(),
@@ -32,12 +33,13 @@ async fn test_rank_target_after_consumption_requires_at_least_two_items() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&m1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&m1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // First movie ever logged: cannot rank against itself!
     assert_eq!(svc.rank_target_after_consumption(&m1).await.unwrap(), None);
 
     let m2 = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Solaris".to_owned(),
@@ -47,7 +49,7 @@ async fn test_rank_target_after_consumption_requires_at_least_two_items() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&m2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&m2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // Second movie logged: ranking is now eligible!
     assert_eq!(svc.rank_target_after_consumption(&m2).await.unwrap(), Some("movies".to_owned()));
@@ -59,6 +61,7 @@ async fn test_want_resolved_or_upsert_reuses_existing_entry_and_stores_notes() {
     let svc = CatalogService::new(&db);
 
     let existing = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Blade Runner".to_owned(),
@@ -97,6 +100,7 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
     let svc = CatalogService::new(&db);
 
     let stalker = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Stalker".to_owned(),
@@ -106,6 +110,7 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
         .await
         .unwrap();
     let solaris = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Solaris".to_owned(),
@@ -115,6 +120,7 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
         .await
         .unwrap();
     let dune = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Dune".to_owned(),
@@ -124,16 +130,17 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
         .await
         .unwrap();
 
-    svc.log_consumption(&stalker.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&solaris.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&dune.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&stalker.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&solaris.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&dune.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     let sci_fi = svc
+        .repo()
         .create_manual_collection("Sci-Fi Canon", Some("sci-fi"), CollectionRole::List, None, None)
         .await
         .unwrap();
-    svc.add_collection_entry(&sci_fi.id, &stalker.id, None).await.unwrap();
-    svc.add_collection_entry(&sci_fi.id, &dune.id, None).await.unwrap();
+    svc.repo().add_collection_entry(&sci_fi.id, &stalker.id, None).await.unwrap();
+    svc.repo().add_collection_entry(&sci_fi.id, &dune.id, None).await.unwrap();
 
     svc.append_comparison(
         None,
@@ -143,7 +150,7 @@ async fn test_load_entry_ranked_appearances_matches_per_list_ranking_in_single_p
     .await
     .unwrap();
 
-    let detail = svc.get_entry_detail(&stalker.id).await.unwrap().unwrap();
+    let detail = svc.repo().get_entry_detail(&stalker.id).await.unwrap().unwrap();
     let appearances = svc.load_entry_ranked_appearances(&detail).await;
     assert_eq!(appearances.len(), 2);
 
@@ -171,6 +178,7 @@ async fn test_ep_score_cache_reuses_and_invalidates_and_filtered_collection_coun
     let svc = CatalogService::with_cache(&db, &cache);
 
     let a = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Stalker".to_owned(),
@@ -180,6 +188,7 @@ async fn test_ep_score_cache_reuses_and_invalidates_and_filtered_collection_coun
         .await
         .unwrap();
     let b = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
             title: "Solaris".to_owned(),
@@ -188,8 +197,8 @@ async fn test_ep_score_cache_reuses_and_invalidates_and_filtered_collection_coun
         })
         .await
         .unwrap();
-    svc.log_consumption(&a.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&b.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&a.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&b.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
     svc.append_comparison(None, &[vec![a.id.clone()], vec![b.id.clone()]], None).await.unwrap();
 
     let first = svc
@@ -227,6 +236,7 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
     let mut ids = Vec::new();
     for idx in 0..6 {
         let entry = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Movie),
                 title: format!("Film {idx}"),
@@ -234,7 +244,10 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
             })
             .await
             .unwrap();
-        svc.log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo()
+            .log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None)
+            .await
+            .unwrap();
         ids.push(entry.id);
     }
 
@@ -293,6 +306,7 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
     let mut song_ids = Vec::new();
     for i in 1..=12 {
         let s = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Song),
                 title: format!("Track {i:02}"),
@@ -301,13 +315,15 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
             })
             .await
             .unwrap();
-        svc.log_consumption(&s.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-        svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &s.id, None)
+        svc.repo().log_consumption(&s.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo()
+            .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &s.id, None)
             .await
             .unwrap();
         song_ids.push(s.id);
     }
     let book = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Dune".to_owned(),
@@ -316,8 +332,9 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
         })
         .await
         .unwrap();
-    svc.log_consumption(&book.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &book.id, None)
+    svc.repo().log_consumption(&book.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo()
+        .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &book.id, None)
         .await
         .unwrap();
 
@@ -382,6 +399,7 @@ async fn test_diary_kind_filter_hides_songs_by_default_and_supports_all_and_spec
     let svc = CatalogService::new(&db);
 
     let song = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Paranoid Android".to_owned(),
@@ -391,6 +409,7 @@ async fn test_diary_kind_filter_hides_songs_by_default_and_supports_all_and_spec
         .await
         .unwrap();
     let book = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Solaris".to_owned(),
@@ -399,28 +418,37 @@ async fn test_diary_kind_filter_hides_songs_by_default_and_supports_all_and_spec
         })
         .await
         .unwrap();
-    svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&book.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&song.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&book.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // Default diary excludes individual song plays.
-    let default_rows = svc.list_diary(None, None, 50).await.unwrap();
+    let default_rows = svc.repo().list_diary(DiaryQuery::default()).await.unwrap();
     assert_eq!(default_rows.len(), 1);
     assert_eq!(default_rows[0].entry.id, book.id);
 
     // Songs filter returns only song plays.
     let song_rows = svc
-        .list_diary_with_kind(None, None, DiaryKindFilter::Only(EntryKind::Song), 50)
+        .repo()
+        .list_diary(DiaryQuery {
+            kind_filter: DiaryKindFilter::Only(EntryKind::Song),
+            ..DiaryQuery::default()
+        })
         .await
         .unwrap();
     assert_eq!(song_rows.len(), 1);
     assert_eq!(song_rows[0].entry.id, song.id);
 
     // All filter returns both.
-    let all_rows = svc.list_diary_with_kind(None, None, DiaryKindFilter::All, 50).await.unwrap();
+    let all_rows = svc
+        .repo()
+        .list_diary(DiaryQuery { kind_filter: DiaryKindFilter::All, ..DiaryQuery::default() })
+        .await
+        .unwrap();
     assert_eq!(all_rows.len(), 2);
 
     // Kind summary reports non-song counts + has_songs=true.
-    let (non_song_counts, has_songs) = svc.list_diary_kind_summary(None, None).await.unwrap();
+    let (non_song_counts, has_songs) =
+        svc.repo().list_diary_kind_summary(DiaryQuery::default()).await.unwrap();
     assert_eq!(non_song_counts, vec![(EntryKind::Book, 1)]);
     assert!(has_songs);
 }
@@ -431,6 +459,7 @@ async fn test_find_artist_ids_by_names_resolves_ascii_and_unicode_artists() {
     let svc = CatalogService::new(&db);
 
     let ascii = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Artist),
             title: "Radiohead".to_owned(),
@@ -439,6 +468,7 @@ async fn test_find_artist_ids_by_names_resolves_ascii_and_unicode_artists() {
         .await
         .unwrap();
     let unicode = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Artist),
             title: "Édith Piaf".to_owned(),
@@ -447,6 +477,7 @@ async fn test_find_artist_ids_by_names_resolves_ascii_and_unicode_artists() {
         .await
         .unwrap();
     let custom_unicode = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             id: Some("custom-non-det-artist-id".to_owned()),
             kind: Some(EntryKind::Artist),
@@ -457,6 +488,7 @@ async fn test_find_artist_ids_by_names_resolves_ascii_and_unicode_artists() {
         .unwrap();
 
     let found = svc
+        .repo()
         .find_artist_ids_by_names(&[
             "radiohead".to_owned(),
             "édith piaf".to_owned(),
@@ -477,6 +509,7 @@ async fn test_entry_detail_caps_log_history_while_preserving_exact_total_log_cou
     let svc = CatalogService::new(&db);
 
     let song = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Repeat Track".to_owned(),
@@ -487,9 +520,12 @@ async fn test_entry_detail_caps_log_history_while_preserving_exact_total_log_cou
     let base = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
     for i in 0..120 {
         let ts = base + chrono::Duration::minutes(i);
-        svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(ts)).await.unwrap();
+        svc.repo()
+            .log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(ts))
+            .await
+            .unwrap();
     }
-    let detail = svc.get_entry_detail(&song.id).await.unwrap().unwrap();
+    let detail = svc.repo().get_entry_detail(&song.id).await.unwrap().unwrap();
     assert_eq!(detail.total_log_count, 120);
     assert_eq!(detail.log_history.len(), 100);
     assert!(detail.has_consumed_log);
@@ -501,6 +537,7 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
     let svc = CatalogService::new(&db);
 
     let a1 = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Kid A".to_owned(),
@@ -510,6 +547,7 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
         .await
         .unwrap();
     let a2 = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "OK Computer".to_owned(),
@@ -519,6 +557,7 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
         .await
         .unwrap();
     let unconsumed = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Pablo Honey".to_owned(),
@@ -527,8 +566,8 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&a1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&a2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&a1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&a2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
     svc.append_comparison(None, &[vec![a2.id.clone()], vec![a1.id.clone()]], None).await.unwrap();
 
     let tiers = svc.load_tiers_for_entries(&[a1.clone(), a2.clone(), unconsumed.clone()]).await;
@@ -555,6 +594,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
     .enumerate()
     {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Book),
                 title: title.to_owned(),
@@ -564,7 +604,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
             })
             .await
             .unwrap();
-        svc.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
         ids.push(e.id);
     }
     // Alpha > Epsilon puts Alpha in above-band, Beta/Gamma/Delta in zero-band, Epsilon in below-band.
@@ -682,20 +722,12 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
     assert!(DiaryKindFilter::parse_optional(Some("podcast")).is_err());
 
     // H5: i32::MAX year returns InvalidInput rather than overflowing.
-    assert!(svc.list_diary_kind_summary(Some(i32::MAX), None).await.is_err());
-    assert!(
-        svc.list_diary_page_with_kind(
-            Some(i32::MAX),
-            None,
-            DiaryKindFilter::DefaultNonSong,
-            10,
-            0,
-        )
-        .await
-        .is_err()
-    );
+    let overflow_q = DiaryQuery { year: Some(i32::MAX), limit: 10, ..DiaryQuery::default() };
+    assert!(svc.repo().list_diary_kind_summary(overflow_q).await.is_err());
+    assert!(svc.repo().list_diary(overflow_q).await.is_err());
 
     let book = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Solaris".to_owned(),
@@ -705,39 +737,39 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
         .await
         .unwrap();
     let ts_2025 = chrono::Utc.with_ymd_and_hms(2025, 6, 1, 12, 0, 0).unwrap();
-    svc.log_consumption(&book.id, ConsumptionStatus::Consumed, Some("oceanic"), Some(ts_2025))
+    svc.repo()
+        .log_consumption(&book.id, ConsumptionStatus::Consumed, Some("oceanic"), Some(ts_2025))
         .await
         .unwrap();
 
     // C1: year + status filter works cleanly.
-    let filtered = svc
-        .list_diary_page_with_kind(
-            Some(2025),
-            Some(ConsumptionStatus::Consumed),
-            DiaryKindFilter::DefaultNonSong,
-            10,
-            0,
-        )
-        .await
-        .unwrap();
+    let q_2025 = DiaryQuery {
+        year: Some(2025),
+        status: Some(ConsumptionStatus::Consumed),
+        limit: 10,
+        ..DiaryQuery::default()
+    };
+    let filtered = svc.repo().list_diary(q_2025).await.unwrap();
     assert_eq!(filtered.len(), 1);
-    let (counts, has_songs) =
-        svc.list_diary_kind_summary(Some(2025), Some(ConsumptionStatus::Consumed)).await.unwrap();
+    let (counts, has_songs) = svc.repo().list_diary_kind_summary(q_2025).await.unwrap();
     assert_eq!(counts, vec![(EntryKind::Book, 1)]);
     assert!(!has_songs);
 
     // H4: search_diary_logs matches both title (FTS) and notes (partial index UNION).
-    let by_title = svc.search_diary_logs("Solaris", 10).await.unwrap();
+    let by_title = svc.repo().search_diary_logs("Solaris", 10).await.unwrap();
     assert_eq!(by_title.len(), 1);
-    let by_note = svc.search_diary_logs("oceanic", 10).await.unwrap();
+    let by_note = svc.repo().search_diary_logs("oceanic", 10).await.unwrap();
     assert_eq!(by_note.len(), 1);
 
     // L6: has_consumed_log stays true even when >100 newer non-consumed logs exist.
     for i in 1..=105 {
         let ts = ts_2025 + chrono::Duration::hours(i);
-        svc.log_consumption(&book.id, ConsumptionStatus::Started, None, Some(ts)).await.unwrap();
+        svc.repo()
+            .log_consumption(&book.id, ConsumptionStatus::Started, None, Some(ts))
+            .await
+            .unwrap();
     }
-    let detail = svc.get_entry_detail(&book.id).await.unwrap().unwrap();
+    let detail = svc.repo().get_entry_detail(&book.id).await.unwrap().unwrap();
     assert_eq!(detail.total_log_count, 106);
     assert_eq!(detail.log_history.len(), 100);
     assert!(detail.has_consumed_log);
@@ -817,6 +849,7 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
     let mut album_ids = Vec::new();
     for title in ["Album One", "Album Two", "Album Three"] {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
                 title: title.to_owned(),
@@ -825,12 +858,13 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
             })
             .await
             .unwrap();
-        svc.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
         album_ids.push(e.id);
     }
     let mut artist_ids = Vec::new();
     for title in ["Artist Alpha", "Artist Beta", "Artist Gamma", "Artist Delta"] {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Artist),
                 title: title.to_owned(),
@@ -838,7 +872,7 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
             })
             .await
             .unwrap();
-        svc.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
         artist_ids.push(e.id);
     }
 
@@ -914,7 +948,7 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
     assert_eq!(cache.component_solve_count(), 3);
 
     // 5. Undoing the artist comparison immediately hits the cached prior artist component (0 solves!).
-    assert!(svc.delete_comparison(&new_comp.id).await.unwrap());
+    assert!(svc.repo().delete_comparison(&new_comp.id).await.unwrap());
     let sess3 = svc
         .prepare_rank_session(
             "artists",
@@ -946,6 +980,7 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     let mut ids = Vec::new();
     for title in ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"] {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Book),
                 title: title.to_owned(),
@@ -953,7 +988,7 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
             })
             .await
             .unwrap();
-        svc.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
         ids.push(e.id);
     }
     // Alpha > Epsilon puts Alpha above-zero, Beta/Gamma/Delta in zero-band, Epsilon below-zero.
@@ -1067,6 +1102,7 @@ async fn test_ep_component_cache_coalesces_concurrent_misses() {
     let mut ids = Vec::new();
     for i in 0..8 {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
                 title: format!("Album {i}"),
@@ -1075,7 +1111,7 @@ async fn test_ep_component_cache_coalesces_concurrent_misses() {
             })
             .await
             .unwrap();
-        svc.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
         ids.push(e.id);
     }
     for w in ids.windows(2) {
@@ -1106,6 +1142,7 @@ async fn test_ep_component_cache_coalesces_concurrent_misses() {
     // Verify `load_entries_by_ids` deduplicates across >400-ID chunks without dropping
     // hydrated identifiers.
     let with_ident = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Chunk Dup Book".to_owned(),
@@ -1206,10 +1243,10 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     let cache = EpScoreCache::new();
     let svc = CatalogService::with_cache(&db, &cache);
 
-    let watch_q = svc.get_or_create_want_collection("watch").await.unwrap();
-    let read_q = svc.get_or_create_want_collection("read").await.unwrap();
+    let watch_q = svc.repo().get_or_create_want_collection("watch").await.unwrap();
+    let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
     // Empty queue should be omitted from overview results.
-    let _empty_q = svc.get_or_create_want_collection("play").await.unwrap();
+    let _empty_q = svc.repo().get_or_create_want_collection("play").await.unwrap();
 
     let mut watch_ids = Vec::new();
     for title in [
@@ -1222,6 +1259,7 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
         "Zulu Film",
     ] {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Movie),
                 title: title.to_owned(),
@@ -1229,15 +1267,16 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
             })
             .await
             .unwrap();
-        svc.add_collection_entry(&watch_q.id, &e.id, None).await.unwrap();
+        svc.repo().add_collection_entry(&watch_q.id, &e.id, None).await.unwrap();
         watch_ids.push(e.id);
     }
     // Put Alpha Film in read_q too, where it is NOT compared, to prove per-queue pair scoping.
-    svc.add_collection_entry(&read_q.id, &watch_ids[0], None).await.unwrap();
+    svc.repo().add_collection_entry(&read_q.id, &watch_ids[0], None).await.unwrap();
 
     let mut read_ids = Vec::new();
     for title in ["Book A", "Book B", "Book C", "Book D"] {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Book),
                 title: title.to_owned(),
@@ -1245,7 +1284,7 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
             })
             .await
             .unwrap();
-        svc.add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+        svc.repo().add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
         read_ids.push(e.id);
     }
 
@@ -1269,6 +1308,7 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     // Read queue: Book D > Book B; Alpha Film, Book A, Book C remain uncompared.
     // Also add a merged entry and a stale comparison referencing an entry removed from the queue.
     let merged_dup = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Book B Duplicate".to_owned(),
@@ -1276,10 +1316,11 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
         })
         .await
         .unwrap();
-    svc.add_collection_entry(&read_q.id, &merged_dup.id, None).await.unwrap();
+    svc.repo().add_collection_entry(&read_q.id, &merged_dup.id, None).await.unwrap();
     svc.merge_entries(&merged_dup.id, &read_ids[1]).await.unwrap();
 
     let removed_entry = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Removed From Queue".to_owned(),
@@ -1287,7 +1328,7 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
         })
         .await
         .unwrap();
-    svc.add_collection_entry(&read_q.id, &removed_entry.id, None).await.unwrap();
+    svc.repo().add_collection_entry(&read_q.id, &removed_entry.id, None).await.unwrap();
     svc.append_comparison(
         Some(&read_q.id),
         &[vec![read_ids[3].clone()], vec![read_ids[1].clone()]],
@@ -1302,10 +1343,11 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     )
     .await
     .unwrap();
-    svc.remove_collection_entry(&read_q.id, &removed_entry.id).await.unwrap();
+    svc.repo().remove_collection_entry(&read_q.id, &removed_entry.id).await.unwrap();
 
     // Non-Want global list passed alongside Want collections must be ignored by overview.
     let non_want_list = svc
+        .repo()
         .create_manual_collection(
             "Global Shelf",
             Some("global-shelf"),
@@ -1315,9 +1357,10 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
         )
         .await
         .unwrap();
-    svc.add_collection_entry(&non_want_list.id, &read_ids[0], None).await.unwrap();
+    svc.repo().add_collection_entry(&non_want_list.id, &read_ids[0], None).await.unwrap();
 
     let mut candidate_cols: Vec<CollectionSummary> = svc
+        .repo()
         .list_collections(true, false)
         .await
         .unwrap()
@@ -1387,7 +1430,7 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
     let svc = CatalogService::with_cache(&db, &cache);
-    let read_q = svc.get_or_create_want_collection("read").await.unwrap();
+    let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
 
     let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
     let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
@@ -1408,6 +1451,7 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
     let mut ids = Vec::new();
     for (title, pub_at, year, added_at) in specs {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Article),
                 title: title.to_owned(),
@@ -1417,7 +1461,7 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
             })
             .await
             .unwrap();
-        svc.add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+        svc.repo().add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
         sqlx::query(
             "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
         )
@@ -1436,6 +1480,7 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
         .unwrap();
 
     let want_cols: Vec<CollectionSummary> = svc
+        .repo()
         .list_collections(true, false)
         .await
         .unwrap()
@@ -1489,7 +1534,7 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
     let svc = CatalogService::with_cache(&db, &cache);
-    let read_q = svc.get_or_create_want_collection("read").await.unwrap();
+    let read_q = svc.repo().get_or_create_want_collection("read").await.unwrap();
 
     let t1 = Utc.with_ymd_and_hms(2025, 1, 1, 10, 0, 0).unwrap();
     let t2 = Utc.with_ymd_and_hms(2025, 1, 2, 10, 0, 0).unwrap();
@@ -1511,6 +1556,7 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     let mut ids = Vec::new();
     for (title, pub_at, year, added_at) in specs {
         let e = svc
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Article),
                 title: title.to_owned(),
@@ -1520,7 +1566,7 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
             })
             .await
             .unwrap();
-        svc.add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
+        svc.repo().add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
         sqlx::query(
             "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
         )
@@ -1543,6 +1589,7 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     .unwrap();
 
     let manual_cols: Vec<CollectionSummary> = svc
+        .repo()
         .list_collections(true, false)
         .await
         .unwrap()
@@ -1611,10 +1658,12 @@ async fn test_catalog_service_resolve_add_and_toggle_want_queue() {
 
     // 1. resolve_or_create_and_add_to_collection: creates with dominant kind, links existing.
     let books_list = svc
+        .repo()
         .create_manual_collection("Reading Canon", Some("canon"), CollectionRole::List, None, None)
         .await
         .unwrap();
     let seed = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Dune".to_owned(),
@@ -1624,7 +1673,7 @@ async fn test_catalog_service_resolve_add_and_toggle_want_queue() {
         })
         .await
         .unwrap();
-    svc.add_collection_entry(&books_list.id, &seed.id, None).await.unwrap();
+    svc.repo().add_collection_entry(&books_list.id, &seed.id, None).await.unwrap();
 
     assert!(
         svc.resolve_or_create_and_add_to_collection(&books_list.id, "   ", None, vec![], None)
@@ -1746,6 +1795,7 @@ async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope
         (EntryKind::Book, "Book B"),
     ] {
         let e = svc1
+            .repo()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(kind),
                 title: title.to_owned(),
@@ -1753,8 +1803,9 @@ async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope
             })
             .await
             .unwrap();
-        svc1.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-        svc1.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e.id, None)
+        svc1.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        svc1.repo()
+            .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e.id, None)
             .await
             .unwrap();
         ids.push(e.id);
@@ -1860,6 +1911,7 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
     // Verify `load_entries_with_added_at_by_ids` filters out merged tombstones and non-members.
     let svc = CatalogService::new(&db);
     let e_keep = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Keep Book".to_owned(),
@@ -1868,6 +1920,7 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
         .await
         .unwrap();
     let e_dup = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Dup Book".to_owned(),
@@ -1876,6 +1929,7 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
         .await
         .unwrap();
     let e_unstarred = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Unstarred Book".to_owned(),
@@ -1883,10 +1937,12 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
         })
         .await
         .unwrap();
-    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_keep.id, None)
+    svc.repo()
+        .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_keep.id, None)
         .await
         .unwrap();
-    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_dup.id, None)
+    svc.repo()
+        .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_dup.id, None)
         .await
         .unwrap();
     svc.merge_entries(&e_dup.id, &e_keep.id).await.unwrap();
@@ -1915,6 +1971,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
     let svc = CatalogService::new(&db);
 
     let finished = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Kind of Blue".to_owned(),
@@ -1924,6 +1981,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     let started_direct = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "In Rainbows".to_owned(),
@@ -1933,6 +1991,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     let started_via_track = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Kid A".to_owned(),
@@ -1942,6 +2001,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     let unstarted = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Amnesiac".to_owned(),
@@ -1951,6 +2011,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     let track = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Everything In Its Right Place".to_owned(),
@@ -1961,10 +2022,16 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
 
-    svc.log_consumption(&finished.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&started_direct.id, ConsumptionStatus::Started, None, None).await.unwrap();
+    svc.repo()
+        .log_consumption(&finished.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    svc.repo()
+        .log_consumption(&started_direct.id, ConsumptionStatus::Started, None, None)
+        .await
+        .unwrap();
     // Playing/finishing a track implies its parent album is started (without marking the album finished).
-    svc.log_consumption(&track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
     svc.append_comparison(
         None,
         &[vec![finished.id.clone()], vec![started_direct.id.clone()]],
@@ -2057,7 +2124,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
 
     // 5. Unstarted album STILL appears in `load_entry_ranked_appearances` with `rank: None`
     //    and can be focus-ranked via `prepare_rank_session` and `select_next_cluster`.
-    let unstarted_detail = svc.get_entry_detail(&unstarted.id).await.unwrap().unwrap();
+    let unstarted_detail = svc.repo().get_entry_detail(&unstarted.id).await.unwrap().unwrap();
     let apps = svc.load_entry_ranked_appearances(&unstarted_detail).await;
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].slug, "albums");
@@ -2128,6 +2195,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     let svc = CatalogService::new(&db);
 
     let a_win = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Alpha Winner".to_owned(),
@@ -2137,6 +2205,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let a_zero = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Beta Zero".to_owned(),
@@ -2146,6 +2215,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let a_lose = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Gamma Loser".to_owned(),
@@ -2155,6 +2225,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let a_unstarted = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Delta Unstarted".to_owned(),
@@ -2164,6 +2235,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let a_abandoned = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Epsilon Abandoned".to_owned(),
@@ -2173,6 +2245,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let a_merged_track_host = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Zeta Merged Track Host".to_owned(),
@@ -2184,6 +2257,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
 
     // `a_win` has BOTH a consumed child track AND its own consumed log -> Finished, NOT Started.
     let win_track = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Win Track".to_owned(),
@@ -2194,11 +2268,15 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&win_track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.log_consumption(&a_win.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo()
+        .log_consumption(&win_track.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    svc.repo().log_consumption(&a_win.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // `a_zero` is started via a `started` child song.
     let zero_track = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Zero Track".to_owned(),
@@ -2209,21 +2287,29 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&zero_track.id, ConsumptionStatus::Started, None, None).await.unwrap();
+    svc.repo()
+        .log_consumption(&zero_track.id, ConsumptionStatus::Started, None, None)
+        .await
+        .unwrap();
 
     // `a_lose` is consumed.
-    svc.log_consumption(&a_lose.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo().log_consumption(&a_lose.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
 
     // `a_abandoned` was started then later abandoned -> NOT in Engaged or Started.
     let t1 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
     let t2 = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
-    svc.log_consumption(&a_abandoned.id, ConsumptionStatus::Started, None, Some(t1)).await.unwrap();
-    svc.log_consumption(&a_abandoned.id, ConsumptionStatus::Abandoned, None, Some(t2))
+    svc.repo()
+        .log_consumption(&a_abandoned.id, ConsumptionStatus::Started, None, Some(t1))
+        .await
+        .unwrap();
+    svc.repo()
+        .log_consumption(&a_abandoned.id, ConsumptionStatus::Abandoned, None, Some(t2))
         .await
         .unwrap();
 
     // `a_merged_track_host` has a child track tombstoned via `merged_into_id` -> NOT implied started.
     let merged_track = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Merged Dup Track".to_owned(),
@@ -2234,7 +2320,10 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         })
         .await
         .unwrap();
-    svc.log_consumption(&merged_track.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    svc.repo()
+        .log_consumption(&merged_track.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
     sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
         .bind(&win_track.id)
         .bind(&merged_track.id)
@@ -2321,6 +2410,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     // Mixed-kind generator list: switching to `status=all` exposes unengaged kinds in `kind_counts`,
     // and export snapshot `member_count` matches live Engaged pool count.
     let gen_col = svc
+        .repo()
         .create_manual_collection(
             "Mixed Draw",
             Some("mixed-draw"),
@@ -2331,6 +2421,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
         .await
         .unwrap();
     let book = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Book),
             title: "Unstarted Book".to_owned(),
@@ -2387,6 +2478,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
     let svc = CatalogService::new(&db);
 
     let album = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Album),
             title: "Skipped Album".to_owned(),
@@ -2396,6 +2488,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
         .await
         .unwrap();
     let song = svc
+        .repo()
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Song),
             title: "Single Track".to_owned(),
@@ -2411,13 +2504,23 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
     let t2 = Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap();
     let t2_later = Utc.with_ymd_and_hms(2026, 12, 2, 15, 0, 0).unwrap();
     let t3 = Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap();
-    svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t1)).await.unwrap();
-    svc.log_consumption(&album.id, ConsumptionStatus::Abandoned, None, Some(t2)).await.unwrap();
+    svc.repo()
+        .log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t1))
+        .await
+        .unwrap();
+    svc.repo()
+        .log_consumption(&album.id, ConsumptionStatus::Abandoned, None, Some(t2))
+        .await
+        .unwrap();
     // Even a subsequent child-track play does not undo an explicit album abandon.
-    svc.log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t2_later)).await.unwrap();
+    svc.repo()
+        .log_consumption(&song.id, ConsumptionStatus::Consumed, None, Some(t2_later))
+        .await
+        .unwrap();
 
     // Abandoned album in a generator list: counts as abandoned in pool, NOT engaged.
     let gen_col = svc
+        .repo()
         .create_manual_collection("Draw Test", Some("draw-test"), CollectionRole::List, None, None)
         .await
         .unwrap();
@@ -2465,7 +2568,10 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
     assert_eq!(gen_summary.member_count, 0);
 
     // Explicitly re-starting the album after abandoning re-engages it directly.
-    svc.log_consumption(&album.id, ConsumptionStatus::Started, None, Some(t3)).await.unwrap();
+    svc.repo()
+        .log_consumption(&album.id, ConsumptionStatus::Started, None, Some(t3))
+        .await
+        .unwrap();
     let re_engaged = svc
         .get_ranked_collection_page(
             "albums",
@@ -2499,7 +2605,10 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
     assert_eq!(albums_after.member_count, 1);
 
     // Consumed + abandoned album remains Engaged (not Started) and matches export.
-    svc.log_consumption(&album.id, ConsumptionStatus::Consumed, None, Some(t3)).await.unwrap();
+    svc.repo()
+        .log_consumption(&album.id, ConsumptionStatus::Consumed, None, Some(t3))
+        .await
+        .unwrap();
     let consumed_engaged = svc
         .get_ranked_collection_page(
             "albums",

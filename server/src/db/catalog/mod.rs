@@ -20,9 +20,9 @@ pub use consumption::remove_from_want_queues_in_tx;
 pub use models::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
     BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogResult, CollectionGeneratorState,
-    CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs, CollectionSummary,
-    ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter,
+    CatalogBatchStreamResult, CatalogEntry, CollectionGeneratorState, CollectionPageMeta,
+    CollectionRankableIds, CollectionRankingInputs, CollectionSummary, ComparedMemberStub,
+    ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter, DiaryQuery,
     DynamicCollectionRule, EntryDetailView, EntryIdentifier, LocalDocDbAppliedItem,
     LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch,
     UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,

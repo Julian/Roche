@@ -175,8 +175,6 @@ macro_rules! in_any_want_queue_sql {
 pub const IS_IN_ANY_WANT_QUEUE_SQL_I: &str = in_any_want_queue_sql!("i.id");
 /// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `e`.
 pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
-/// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `ie`.
-pub const IS_IN_ANY_WANT_QUEUE_SQL_IE: &str = in_any_want_queue_sql!("ie.id");
 
 /// Resolves the target Want queue collection ID for a reader entry, ensuring `"want:videos"`
 /// exists for `EntryKind::Video` and defaulting to `WANT_TO_READ_COLLECTION_ID` (`want:read`)

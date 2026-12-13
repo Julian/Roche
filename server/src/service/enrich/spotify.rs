@@ -1,19 +1,25 @@
 use std::collections::HashSet;
 
-use quick_xml::{Reader, events::Event};
 use serde_json::Value;
 use url::Url;
 
 use super::{
-    ArtistMetadataFetcher,
     itunes::{AlbumTrack, MAX_ALBUM_TRACKS},
     normalize_artist_tokens,
 };
-use crate::{content::xml_util, db::CatalogEntry, util::url_guard::sanitize_public_http_href};
+use crate::{
+    content::{
+        TextFetcher,
+        html_dom::{parse_html_document, walk_elements},
+        html_policy::META_CLEAN_CONTENT_TAGS,
+    },
+    db::CatalogEntry,
+    util::url_guard::sanitize_public_http_href,
+};
 
 pub(super) const MAX_SPOTIFY_HTML_BYTES: usize = 2 * 1024 * 1024;
 
-pub(super) async fn resolve_spotify_artist_from_children<M: ArtistMetadataFetcher>(
+pub(super) async fn resolve_spotify_artist_from_children<M: TextFetcher>(
     artist_name: &str,
     children: &[CatalogEntry],
     fetcher: &M,
@@ -43,8 +49,7 @@ pub(super) fn child_spotify_web_url(child: &CatalogEntry) -> Option<Url> {
         Some(child.kind),
     )?;
     let parsed = Url::parse(&ext).ok()?;
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    if host != "open.spotify.com" && host != "play.spotify.com" {
+    if !crate::util::is_spotify_host(parsed.host_str()) {
         return None;
     }
     let path = parsed.path();
@@ -87,8 +92,7 @@ fn parse_spotify_album_id_str(raw: &str) -> Option<String> {
 
 fn parse_spotify_album_id_from_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    if host != "open.spotify.com" && host != "play.spotify.com" {
+    if !crate::util::is_spotify_host(url.host_str()) {
         return None;
     }
     let mut segments = url.path_segments()?;
@@ -110,76 +114,33 @@ pub fn extract_spotify_artist_uri_from_album_html(
         return None;
     }
 
-    // Use `ammonia` (backed by html5ever) to strip `<script>`/`<style>` blocks and emit clean
-    // `<a>`, `<meta>`, and `<link>` elements before scanning with `quick_xml`.
-    let mut sanitizer = ammonia::Builder::empty();
-    sanitizer
-        .tags(HashSet::from(["a", "meta", "link"]))
-        .add_tag_attributes("a", ["href"])
-        .add_tag_attributes("meta", ["content"])
-        .add_tag_attributes("link", ["href"])
-        .add_clean_content_tags(["script", "style"])
-        .url_schemes(HashSet::from(["http", "https"]))
-        .url_relative(ammonia::UrlRelative::PassThrough);
-    let cleaned = sanitizer.clean(html).to_string();
-
+    let doc = parse_html_document(html);
     let target_norm = normalize_artist_tokens(artist_name);
-    let mut reader = Reader::from_str(&cleaned);
-    reader.config_mut().check_end_names = false;
-
-    let mut active_anchor: Option<(String, String)> = None;
+    let mut matched_uri: Option<String> = None;
     let mut unique_fallback_ids: HashSet<String> = HashSet::new();
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let tag_name = tag.name();
-                let is_anchor = tag_name.as_ref().eq_ignore_ascii_case("a");
-                for (k, v) in xml_util::iter_attrs(&tag) {
-                    if (k.eq_ignore_ascii_case("href") || k.eq_ignore_ascii_case("content"))
-                        && let Some(id) = extract_artist_id_from_attr(&v)
-                    {
-                        unique_fallback_ids.insert(id.clone());
-                        if is_anchor && k.eq_ignore_ascii_case("href") {
-                            active_anchor = Some((id, String::new()));
-                        }
-                    }
-                }
+    walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+        let attr_val = match el.tag.as_str() {
+            "a" | "link" => el.attr("href"),
+            "meta" => el.attr("content"),
+            _ => None,
+        };
+        if let Some(id) = attr_val.and_then(extract_artist_id_from_attr) {
+            if el.tag == "a"
+                && !target_norm.is_empty()
+                && normalize_artist_tokens(&el.plain_text_skipping(&META_CLEAN_CONTENT_TAGS))
+                    == target_norm
+            {
+                matched_uri = Some(format!("spotify:artist:{id}"));
+                return false;
             }
-            Ok(Event::Empty(tag)) => {
-                for (k, v) in xml_util::iter_attrs(&tag) {
-                    if (k.eq_ignore_ascii_case("href") || k.eq_ignore_ascii_case("content"))
-                        && let Some(id) = extract_artist_id_from_attr(&v)
-                    {
-                        unique_fallback_ids.insert(id);
-                    }
-                }
-            }
-            Ok(Event::Text(text)) => {
-                if let Some((_, ref mut buf)) = active_anchor {
-                    buf.push_str(&xml_util::decode_text(&text));
-                }
-            }
-            Ok(Event::GeneralRef(entity)) => {
-                if let Some((_, ref mut buf)) = active_anchor {
-                    if entity.as_ref() == "nbsp" {
-                        buf.push(' ');
-                    } else {
-                        buf.push_str(&xml_util::decode_entity(&entity));
-                    }
-                }
-            }
-            Ok(Event::End(tag)) if tag.name().as_ref().eq_ignore_ascii_case("a") => {
-                if let Some((artist_id, inner)) = active_anchor.take()
-                    && !target_norm.is_empty()
-                    && normalize_artist_tokens(&inner) == target_norm
-                {
-                    return Some(format!("spotify:artist:{artist_id}"));
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            Ok(_) => {}
+            unique_fallback_ids.insert(id);
         }
+        true
+    });
+
+    if matched_uri.is_some() {
+        return matched_uri;
     }
 
     if allow_single_fallback && unique_fallback_ids.len() == 1 {
@@ -315,6 +276,18 @@ mod tests {
         let valid = r#"<div><a href="https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb">Radiohead</a></div>"#;
         assert_eq!(
             extract_spotify_artist_uri_from_album_html(valid, "Radiohead", true).as_deref(),
+            Some("spotify:artist:4Z8W4fKeB5YxbusRsdQVPb")
+        );
+    }
+
+    #[test]
+    fn test_spotify_artist_anchor_ignores_nested_svg_style_and_script_text() {
+        let html = r#"<div>
+            <a href="https://open.spotify.com/artist/1111111111111111111111">Other Artist</a>
+            <a href="https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb"><svg><title>Verified</title></svg><style>.badge { color: blue; }</style><script>const x = 1;</script>Radiohead</a>
+        </div>"#;
+        assert_eq!(
+            extract_spotify_artist_uri_from_album_html(html, "Radiohead", false).as_deref(),
             Some("spotify:artist:4Z8W4fKeB5YxbusRsdQVPb")
         );
     }

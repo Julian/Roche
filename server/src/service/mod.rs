@@ -10,7 +10,6 @@ mod media;
 mod refresh;
 pub mod smarttube;
 mod sync;
-mod tags;
 
 use std::{
     collections::HashMap,
@@ -29,7 +28,8 @@ use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
 pub use self::{
-    auth::WEB_SESSION_MAX_AGE_SECS,
+    audio_queue::AudioQueueResponse,
+    auth::{MIN_TOKEN_BYTES, WEB_SESSION_MAX_AGE_SECS},
     boards::{
         BoardDismissOutcome, BoardItemsPage, BoardPromoteResult, BoardReaderCache, BoardReaderView,
         BoardService, CreateBoardInput,
@@ -44,7 +44,7 @@ pub use self::{
     error::AppError,
     feeds::{
         FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions, FeedBackfillResult,
-        FeedService,
+        FeedService, UpdateFeedInput,
     },
     items::ItemDetail,
     media::unlink_and_delete_media_rows,
@@ -55,6 +55,8 @@ pub use self::{
     sync::SyncStatus,
 };
 
+#[cfg(test)]
+pub use self::auth::{create_device_token, create_pairing_code};
 use self::{
     audio_queue::AudioQueueService,
     auth::{
@@ -65,18 +67,30 @@ use self::{
     items::ItemService,
     media::MediaService,
     sync::SyncService,
-    tags::TagService,
 };
 use crate::{
     config::Config,
+    content::{HtmlSanitizer, HttpFetchError, html::ExtractedSnapshot},
     db::{
         ActiveStartedEntry, CatalogEntry, CollectionSummary, ConsumptionLogView, Db, Item,
         ItemFilter, ItemStatusFilter, WantSearchMatch,
     },
     domain::EntryKind,
-    ingest::{DynFeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext},
+    ingest::{
+        DynFeedFetcher, FeedFetcher as _, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext,
+    },
     media::{MediaStore, ytdlp::DynVideoDownloader},
 };
+
+/// Typed failure outcome from [`RocheService::fetch_and_extract_article_snapshot`] shared across
+/// reader full-content fetching (`service::items`) and ephemeral board reading (`service::boards`).
+pub enum ArticleSnapshotError {
+    Pdf,
+    Binary,
+    Unextractable,
+    Timeout,
+    FetchFailed(anyhow::Error),
+}
 
 /// A currently active, unfinished entry surfaced in "Continue Reading & Listening" and Queue:
 /// either a live reader/audio `Item` with `IN_PROGRESS_MIN_PROGRESS <= progress < READER_AUTO_READ_THRESHOLD`,
@@ -300,6 +314,11 @@ impl RocheService {
     }
 
     #[must_use]
+    pub const fn db(&self) -> &Db {
+        &self.db
+    }
+
+    #[must_use]
     pub const fn config(&self) -> &Config {
         &self.config
     }
@@ -367,11 +386,6 @@ impl RocheService {
     }
 
     #[must_use]
-    pub const fn tags(&self) -> TagService<'_> {
-        TagService { service: self }
-    }
-
-    #[must_use]
     pub const fn media(&self) -> MediaService<'_> {
         MediaService { service: self }
     }
@@ -388,13 +402,13 @@ impl RocheService {
 
     #[must_use]
     pub const fn catalog(&self) -> CatalogService<'_> {
-        CatalogService::with_cache(&self.db, &self.ep_cache)
+        CatalogService::from_service(self)
     }
 
     /// Schedules a single-flight, debounced background task to warm global EP component scores
     /// into both the in-memory LRU and SQLite cache so subsequent page loads (e.g. Starred) hit
     /// cache without flooding the EP worker pool during rapid mutations.
-    pub fn spawn_ep_cache_warm(&self) {
+    pub(super) fn spawn_ep_cache_warm(&self) {
         self.spawn_ep_cache_warm_with_delay(std::time::Duration::from_millis(150));
     }
 
@@ -443,7 +457,7 @@ impl RocheService {
         {
             self.items().finish_reader_item(entry_id, notes).await?.logged
         } else {
-            self.catalog().log_consumption(entry_id, status, notes, None).await?
+            self.db.catalog().log_consumption(entry_id, status, notes, None).await?
         };
         let rank_slug = if status == crate::domain::ConsumptionStatus::Consumed && rank_after {
             self.catalog().rank_target_after_consumption(&logged.entry).await.ok().flatten()
@@ -474,11 +488,14 @@ impl RocheService {
             ..ItemFilter::default()
         };
         let items_svc = self.items();
-        let catalog_svc = self.catalog();
-        let (item_page, started_entries) = tokio::try_join!(
-            items_svc.query().with_filter(readable_filter).list_page(),
-            catalog_svc.list_active_started_entries(Some(fetch_cap)),
-        )?;
+        let catalog_repo = self.db.catalog();
+        let (item_page, started_entries) =
+            tokio::try_join!(items_svc.list_page(&readable_filter), async {
+                catalog_repo
+                    .list_active_started_entries(Some(fetch_cap))
+                    .await
+                    .map_err(AppError::from)
+            },)?;
 
         let mut started_by_id: HashMap<String, ActiveStartedEntry> =
             started_entries.into_iter().map(|s| (s.entry.id.clone(), s)).collect();
@@ -536,13 +553,19 @@ impl RocheService {
             per_page: Some(cap),
             ..ItemFilter::default()
         };
-        let catalog = self.catalog();
+        let catalog_repo = self.db.catalog();
+        let items_svc = self.items();
         let (raw_entries, all_collections, want_entries, item_page, diary_logs) = tokio::try_join!(
-            catalog.search_entries(Some(trimmed), None, cap.saturating_mul(2).min(200)),
-            catalog.list_collections(false, false),
-            catalog.search_want_entries(trimmed, cap),
-            self.items().query().with_filter(item_filter).list_page(),
-            catalog.search_diary_logs(trimmed, cap),
+            async {
+                catalog_repo
+                    .search_entries(Some(trimmed), None, cap.saturating_mul(2).min(200))
+                    .await
+                    .map_err(AppError::from)
+            },
+            async { catalog_repo.list_collections(false, false).await.map_err(AppError::from) },
+            async { catalog_repo.search_want_entries(trimmed, cap).await.map_err(AppError::from) },
+            items_svc.list_page(&item_filter),
+            async { catalog_repo.search_diary_logs(trimmed, cap).await.map_err(AppError::from) },
         )?;
 
         let catalog_entries: Vec<CatalogEntry> =
@@ -607,6 +630,56 @@ impl RocheService {
     #[must_use]
     pub fn download_semaphore(&self) -> Arc<Semaphore> {
         Arc::clone(&self.download_semaphore)
+    }
+
+    /// Fetches a web article's HTML (12s timeout), classifies PDF / binary / timeout responses,
+    /// and extracts a sanitized reader snapshot off the async runtime.
+    pub(super) async fn fetch_and_extract_article_snapshot(
+        &self,
+        parsed: &url::Url,
+    ) -> Result<ExtractedSnapshot, ArticleSnapshotError> {
+        let raw_html =
+            match tokio::time::timeout(Duration::from_secs(12), self.fetcher.fetch_html(parsed))
+                .await
+            {
+                Ok(Ok(Some(html))) => html,
+                Ok(Ok(None)) => return Err(ArticleSnapshotError::Unextractable),
+                Ok(Err(err)) => {
+                    if err.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<HttpFetchError>()
+                            .is_some_and(HttpFetchError::is_pdf_content_type)
+                    }) || err.to_string().contains("application/pdf")
+                    {
+                        return Err(ArticleSnapshotError::Pdf);
+                    }
+                    if err.chain().any(|cause| {
+                        matches!(
+                            cause.downcast_ref::<HttpFetchError>(),
+                            Some(HttpFetchError::BinaryHtmlResponse { .. })
+                        )
+                    }) {
+                        return Err(ArticleSnapshotError::Binary);
+                    }
+                    return Err(ArticleSnapshotError::FetchFailed(err));
+                }
+                Err(_) => return Err(ArticleSnapshotError::Timeout),
+            };
+
+        if raw_html.trim().is_empty() {
+            return Err(ArticleSnapshotError::Unextractable);
+        }
+        let base_url = parsed.clone();
+        let snap = tokio::task::spawn_blocking(move || {
+            HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
+        })
+        .await
+        .map_err(|_| ArticleSnapshotError::Unextractable)?;
+
+        if snap.content_html.trim().is_empty() {
+            return Err(ArticleSnapshotError::Unextractable);
+        }
+        Ok(snap)
     }
 
     const fn media_ingest_context(&self) -> MediaIngestContext<'_, DynFeedFetcher> {

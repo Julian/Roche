@@ -2565,6 +2565,7 @@ dependencies = [
  "headers",
  "hex",
  "hmac",
+ "html5ever",
  "mime_guess",
  "moka",
  "open",

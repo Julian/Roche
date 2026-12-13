@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{LIST_PAGE_SIZE, ViewHydrationInput};
 use crate::{
     api::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
-    db::{CatalogEntry, CollectionSummary, ConsumptionLogView, DiaryKindFilter},
+    db::{CatalogEntry, CollectionSummary, ConsumptionLogView, DiaryKindFilter, DiaryQuery},
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
     service::{
         InProgressRow, QuickLogInput, QuickLogOutcome, RankedCollectionView, RocheService,
@@ -65,9 +65,12 @@ pub(in crate::api) async fn diary_page_get(
         .unwrap_or(DiaryKindFilter::DefaultNonSong);
 
     let catalog = service.catalog();
+    let repo = catalog.repo();
+    let base_query =
+        DiaryQuery { year: q.year, status: status_filter, kind_filter, ..DiaryQuery::default() };
     let (sql_year_counts_res, kind_summary_res) = tokio::join!(
-        catalog.list_diary_year_counts_with_kind(status_filter, kind_filter),
-        catalog.list_diary_kind_summary(q.year, status_filter),
+        repo.list_diary_year_counts(base_query),
+        repo.list_diary_kind_summary(base_query),
     );
     let sql_year_counts = sql_year_counts_res?;
     let (non_song_kind_counts, has_songs) = kind_summary_res?;
@@ -86,14 +89,12 @@ pub(in crate::api) async fn diary_page_get(
     let page_num = q.page.unwrap_or(1).clamp(1, total_pages);
     let offset = (page_num - 1) * DIARY_PAGE_SIZE;
 
-    let entries = catalog
-        .list_diary_page_with_kind(q.year, status_filter, kind_filter, DIARY_PAGE_SIZE, offset)
-        .await?;
+    let entries =
+        repo.list_diary(DiaryQuery { limit: DIARY_PAGE_SIZE, offset, ..base_query }).await?;
 
     let cadence_year = q.year.or_else(|| year_counts_map.keys().next_back().copied());
     let cadence_months: Vec<(String, usize)> = if let Some(target_yr) = cadence_year {
-        catalog
-            .diary_month_counts_for_year(target_yr, status_filter, kind_filter)
+        repo.diary_month_counts_for_year(target_yr, base_query)
             .await?
             .into_iter()
             .rev()
@@ -157,8 +158,9 @@ pub(in crate::api) async fn queues_get(
 ) -> Result<Json<QueuesPayload>, ApiError> {
     let sort = WantQueueSort::parse_optional(q.sort.as_deref());
     let catalog = service.catalog();
+    let repo = catalog.repo();
     let (collections_res, in_progress_res) =
-        tokio::join!(catalog.list_collections(true, false), service.list_in_progress(Some(100)));
+        tokio::join!(repo.list_collections(true, false), service.list_in_progress(Some(100)));
     let collections = collections_res?;
     let in_progress = in_progress_res?;
     let mut want_cols: Vec<CollectionSummary> = collections
@@ -169,10 +171,12 @@ pub(in crate::api) async fn queues_get(
 
     let in_progress_ids: Vec<String> =
         in_progress.iter().map(|row| row.entry_id().to_owned()).collect();
-    let ((queues, mut total_items), in_progress_in_want) = tokio::try_join!(
+    let (queues_res, in_progress_in_want_res) = tokio::join!(
         catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE, sort),
-        catalog.want_entry_ids_in(&in_progress_ids),
-    )?;
+        repo.want_entry_ids_in(&in_progress_ids),
+    );
+    let (queues, mut total_items) = queues_res?;
+    let in_progress_in_want = in_progress_in_want_res?;
     let in_progress_only_count =
         in_progress.iter().filter(|row| !in_progress_in_want.contains(row.entry_id())).count();
     total_items = total_items.saturating_add(in_progress_only_count);
@@ -206,40 +210,11 @@ pub(in crate::api) async fn queues_get(
     }))
 }
 
-#[derive(Debug, Deserialize)]
-pub(in crate::api) struct QuickLogRequest {
-    title: String,
-    kind: String,
-    action: String,
-    #[serde(default)]
-    creators: Vec<String>,
-    #[serde(default)]
-    release_year: Option<i32>,
-    #[serde(default)]
-    identifier: Option<String>,
-    #[serde(default)]
-    notes: Option<String>,
-    #[serde(default)]
-    rank_after: bool,
-}
-
 pub(in crate::api) async fn quick_log_post(
     State(service): State<Arc<RocheService>>,
-    ProblemJson(req): ProblemJson<QuickLogRequest>,
+    ProblemJson(req): ProblemJson<QuickLogInput>,
 ) -> Result<(StatusCode, Json<QuickLogOutcome>), ApiError> {
-    let outcome = service
-        .catalog()
-        .quick_log_entry(QuickLogInput {
-            title: req.title,
-            kind: req.kind,
-            action: req.action,
-            creators: req.creators,
-            release_year: req.release_year,
-            identifier: req.identifier,
-            notes: req.notes,
-            rank_after: req.rank_after,
-        })
-        .await?;
+    let outcome = service.catalog().quick_log_entry(req).await?;
     Ok((StatusCode::CREATED, Json(outcome)))
 }
 

@@ -92,7 +92,7 @@ fn classify_url_host(raw_url: &str) -> Option<UrlHostClass> {
     if is_ignored_music_host(&host) {
         return Some(UrlHostClass::IgnoredMusic);
     }
-    if host == "open.spotify.com" || host == "play.spotify.com" {
+    if crate::util::is_spotify_host(Some(host.as_str())) {
         return Some(UrlHostClass::Spotify);
     }
     if host == "wikipedia.org" || host.ends_with(".wikipedia.org") {
@@ -260,7 +260,7 @@ pub async fn load_artist_id_by_lower_name(
     service: &RocheService,
     creator_names: &[String],
 ) -> HashMap<String, String> {
-    service.catalog().find_artist_ids_by_names(creator_names).await.unwrap_or_default()
+    service.db().catalog().find_artist_ids_by_names(creator_names).await.unwrap_or_default()
 }
 
 #[must_use]

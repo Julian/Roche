@@ -286,7 +286,11 @@ async fn test_cli_consumed_rank_on_first_item_does_not_bail() {
     };
     // Previously bailed with "Need at least 2 items in 'Movies' to rank (found 1)."
     run_log_entry_cmd(&db, &args, ConsumptionStatus::Consumed, true).await.unwrap();
-    let diary = db.catalog().list_diary(None, None, 10).await.unwrap();
+    let diary = db
+        .catalog()
+        .list_diary(crate::db::DiaryQuery { limit: 10, ..crate::db::DiaryQuery::default() })
+        .await
+        .unwrap();
     assert_eq!(diary.len(), 1);
     assert_eq!(diary[0].entry.title, "Stalker");
 }
@@ -864,14 +868,12 @@ async fn test_cli_feeds_backfill_full_archive_all_and_offline_guard() {
 
     let items = service
         .items()
-        .query()
-        .with_filter(ItemFilter {
+        .list_page(&ItemFilter {
+            feed_id: Some(yt_feed.id),
             status: Some(ItemStatusFilter::All),
             per_page: Some(20),
             ..ItemFilter::default()
         })
-        .feed_id(yt_feed.id)
-        .list_page()
         .await
         .unwrap();
     assert_eq!(items.items.len(), 2);

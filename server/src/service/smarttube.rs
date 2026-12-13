@@ -67,7 +67,7 @@ pub struct OnlineLoungeTransport {
 
 impl OnlineLoungeTransport {
     pub fn new() -> Result<Self, HttpFetchError> {
-        Ok(Self { client: SafeHttpClient::new(Duration::from_secs(15))? })
+        Ok(Self { client: SafeHttpClient::new_no_redirect(Duration::from_secs(15))? })
     }
 }
 

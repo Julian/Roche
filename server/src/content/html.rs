@@ -1,10 +1,6 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::{borrow::Cow, collections::HashSet};
 
 use chrono::{DateTime, Datelike, Utc};
-use quick_xml::{Reader, events::Event};
 use roche_core::document_meta::{
     ParsedPublicationDate, extract_doi_from_text, normalize_doi, normalize_isbn,
     parse_publication_date_str, split_author_names,
@@ -12,12 +8,13 @@ use roche_core::document_meta::{
 use url::Url;
 
 use super::{
+    html_dom::{self, DomElement, ParsedHtmlDocument},
     html_policy::{
-        MathMlAttrFilter, PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml,
-        filter_mathml_layout_attr, is_block_tag, meta_scan_ammonia_builder, normalize_prose_id,
-        resolve_public_canonical_url, resolve_thumbnail_from_img_attrs,
+        META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml,
+        filter_mathml_layout_attr, normalize_prose_id, resolve_public_canonical_url,
+        resolve_thumbnail_from_img_attrs,
     },
-    semantic_html, xml_util,
+    semantic_html,
     youtube_html::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata},
 };
 use crate::util::url_guard::{sanitize_public_http_href, validate_public_url};
@@ -68,13 +65,7 @@ impl HtmlSanitizer {
     #[must_use]
     pub fn clean_with_base(html: &str, base_url: Option<&Url>) -> String {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
-        let (prepared, _) = semantic_html::preprocess_semantic_html_with_thumbnail(
-            html,
-            &HashMap::new(),
-            false,
-            valid_base,
-            false,
-        );
+        let prepared = semantic_html::preprocess_semantic_fragment(html, valid_base);
         Self::sanitize_prepared_html(&prepared, base_url)
     }
 
@@ -162,7 +153,7 @@ impl HtmlSanitizer {
             return String::new();
         }
         let collapsed = plain_text.split_whitespace().collect::<Vec<_>>().join(" ");
-        Self::truncate_excerpt(&collapsed, max_chars)
+        html_dom::truncate_excerpt(&collapsed, max_chars)
     }
 
     /// Extracts a plain-text excerpt from already-sanitized HTML, stripping all markup tags,
@@ -172,110 +163,13 @@ impl HtmlSanitizer {
         if clean_html.trim().is_empty() || max_chars == 0 {
             return String::new();
         }
-
-        let mut reader = Reader::from_str(clean_html);
-        reader.config_mut().check_end_names = false;
-
-        let mut collapsed = String::new();
-        let target_scan_chars = max_chars.saturating_add(96);
-        let mut collected_chars = 0usize;
-        let mut pending_space = false;
-
-        loop {
-            if collected_chars >= target_scan_chars {
-                break;
-            }
-            match reader.read_event() {
-                Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                    if Self::is_block_or_break_tag(tag.name().as_ref()) && !collapsed.is_empty() {
-                        pending_space = true;
-                    }
-                }
-                Ok(Event::End(tag)) => {
-                    if Self::is_block_or_break_tag(tag.name().as_ref()) && !collapsed.is_empty() {
-                        pending_space = true;
-                    }
-                }
-                Ok(Event::Text(text)) => {
-                    let decoded = xml_util::decode_text(&text);
-                    collected_chars = collected_chars.saturating_add(Self::push_collapsed_segment(
-                        &mut collapsed,
-                        &mut pending_space,
-                        &decoded,
-                    ));
-                }
-                Ok(Event::GeneralRef(entity)) => {
-                    let decoded = match entity.as_ref() {
-                        "nbsp" | "ensp" | "emsp" | "thinsp" => " ".to_owned(),
-                        _ => xml_util::decode_entity(&entity),
-                    };
-                    collected_chars = collected_chars.saturating_add(Self::push_collapsed_segment(
-                        &mut collapsed,
-                        &mut pending_space,
-                        &decoded,
-                    ));
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-        }
-
-        Self::truncate_excerpt(&collapsed, max_chars)
-    }
-
-    fn push_collapsed_segment(
-        collapsed: &mut String,
-        pending_space: &mut bool,
-        segment: &str,
-    ) -> usize {
-        if segment.is_empty() {
-            return 0;
-        }
-        let starts_ws = segment.chars().next().is_some_and(char::is_whitespace);
-        let ends_ws = segment.chars().last().is_some_and(char::is_whitespace);
-        let mut added = 0usize;
-
-        for (idx, word) in segment.split_whitespace().enumerate() {
-            if !collapsed.is_empty() && (idx > 0 || *pending_space || starts_ws) {
-                collapsed.push(' ');
-                added = added.saturating_add(1);
-            }
-            collapsed.push_str(word);
-            added = added.saturating_add(word.chars().count());
-            *pending_space = false;
-        }
-        if ends_ws && !collapsed.is_empty() {
-            *pending_space = true;
-        }
-        added
-    }
-
-    fn is_block_or_break_tag(name: &str) -> bool {
-        let lower = name.to_ascii_lowercase();
-        lower == "br" || is_block_tag(&lower)
-    }
-
-    fn truncate_excerpt(collapsed: &str, max_chars: usize) -> String {
-        let total_chars = collapsed.chars().count();
-        if total_chars <= max_chars {
-            return collapsed.to_owned();
-        }
-        if max_chars <= 1 {
-            return "…".to_owned();
-        }
-        let budget = max_chars - 1;
-        let prefix: String = collapsed.chars().take(budget).collect();
-        if let Some(last_space) = prefix.rfind(' ')
-            && prefix[..last_space].chars().count() >= budget * 2 / 3
-        {
-            format!("{}…", prefix[..last_space].trim_end())
-        } else {
-            format!("{}…", prefix.trim_end())
-        }
+        let nodes = html_dom::parse_html_fragment(clean_html);
+        html_dom::extract_plain_text_excerpt(&nodes, max_chars)
     }
 
     /// Extracts `<title>`, `<meta name="description">` / `<meta property="og:description">`,
-    /// and sanitized `content_html` from a raw HTML5 document using `ammonia` (`html5ever`) + `quick_xml`.
+    /// bibliographic/JSON-LD metadata, and sanitized `content_html` from a raw HTML5 document in
+    /// a single `html5ever` parse followed by one final `ammonia` sanitization pass.
     #[cfg(test)]
     #[must_use]
     pub fn extract_snapshot(raw_html: &str) -> ExtractedSnapshot {
@@ -284,20 +178,10 @@ impl HtmlSanitizer {
 
     #[must_use]
     pub fn extract_snapshot_with_base(raw_html: &str, base_url: Option<&Url>) -> ExtractedSnapshot {
-        // Normalize <title>, <meta>, <time>, and <link> tags through html5ever (via ammonia) so
-        // inline <script>if (a < b)</script>, <svg><title>, unquoted attributes, and bare
-        // ampersands are parsed per HTML5 spec in a single head-metadata pass.
-        let mut meta_builder = meta_scan_ammonia_builder(["title", "meta", "time", "link"]);
-        meta_builder
-            .add_tag_attributes("meta", &["name", "property", "content"])
-            .add_tag_attributes("time", &["datetime"])
-            .add_tag_attributes("link", &["rel", "href"])
-            .url_schemes(HashSet::from(["http", "https"]))
-            .url_relative(ammonia::UrlRelative::PassThrough);
-        let normalized_meta_html = meta_builder.clean(raw_html).to_string();
-
-        let mut acc = Self::parse_title_and_meta(&normalized_meta_html, base_url);
-        let jsonld = Self::extract_jsonld_metadata(raw_html);
+        let doc = html_dom::parse_html_document(raw_html);
+        let mut acc = Self::collect_title_and_meta(&doc, base_url);
+        let jsonld = Self::extract_jsonld_metadata_from_dom(&doc);
+        let css_rules = semantic_html::parse_stylesheet_typographic_rules_from_dom(&doc);
 
         let canonical_url = acc.canonical_link.take().or_else(|| acc.og_url.take());
         let effective_base = base_url.or(canonical_url.as_ref());
@@ -322,32 +206,30 @@ impl HtmlSanitizer {
             .raw_meta_images
             .iter()
             .find_map(|raw| Self::resolve_and_validate_thumbnail_url(raw, effective_base));
-
-        let css_rules = semantic_html::parse_stylesheet_typographic_rules(raw_html);
-        let (prepared_body, fallback_thumb) =
-            semantic_html::preprocess_semantic_html_with_thumbnail(
-                raw_html,
-                &css_rules,
-                true,
-                effective_base,
-                meta_image.is_none(),
-            );
-        let content_html = Self::sanitize_prepared_html(&prepared_body, effective_base);
-        let thumbnail_url = meta_image.or(fallback_thumb);
-        let summary = acc
+        let meta_summary = acc
             .meta_desc
             .map(|desc| Self::plain_text_truncate(&desc, MAX_SUMMARY_CHARS))
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty());
+
+        let body_nodes = doc.into_body_children();
+        let preprocessed = semantic_html::preprocess_parsed_dom(
+            body_nodes,
+            &css_rules,
+            true,
+            effective_base,
+            meta_image.is_none(),
+            meta_summary.is_none(),
+        );
+        let content_html = Self::sanitize_prepared_html(&preprocessed.html, effective_base);
+        let thumbnail_url = meta_image.or(preprocessed.first_thumbnail);
+        let summary = meta_summary
             .or_else(|| {
-                Self::extract_first_paragraph(&content_html)
+                preprocessed
+                    .first_paragraph
                     .map(|p| Self::plain_text_truncate(&p, MAX_SUMMARY_CHARS))
                     .filter(|s| !s.is_empty())
             })
-            .or_else(|| {
-                let fallback =
-                    Self::plain_text_excerpt_from_clean(&content_html, MAX_SUMMARY_CHARS);
-                (!fallback.is_empty()).then_some(fallback)
-            });
+            .or(preprocessed.plain_text_fallback);
 
         ExtractedSnapshot {
             title,
@@ -373,75 +255,59 @@ impl HtmlSanitizer {
         fallback_base: Option<&Url>,
     ) -> Option<Url> {
         let head_slice = &raw_html[..raw_html.floor_char_boundary(256 * 1024)];
-        let mut builder = meta_scan_ammonia_builder(["link", "meta"]);
-        builder
-            .add_tag_attributes("link", &["rel", "href"])
-            .add_tag_attributes("meta", &["property", "name", "content"])
-            .url_schemes(HashSet::from(["http", "https"]))
-            .url_relative(ammonia::UrlRelative::PassThrough);
-        let normalized = builder.clean(head_slice).to_string();
+        let doc = html_dom::parse_html_document(head_slice);
 
-        let mut reader = Reader::from_str(&normalized);
-        reader.config_mut().check_end_names = false;
-
+        let mut canonical: Option<Url> = None;
         let mut og_url: Option<Url> = None;
-        let mut events = 0usize;
-        while events < 1024 {
-            events += 1;
-            match reader.read_event() {
-                Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                    let name = tag.name();
-                    let raw_name = name.as_ref();
-                    if raw_name.eq_ignore_ascii_case("link") {
-                        if let Some(canonical) = Self::inspect_canonical_link(&tag, fallback_base) {
-                            return Some(canonical);
-                        }
-                    } else if raw_name.eq_ignore_ascii_case("meta")
-                        && og_url.is_none()
-                        && let Some(found) = Self::inspect_og_url_meta(&tag, fallback_base)
-                    {
-                        og_url = Some(found);
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
+        let mut visited = 0usize;
+        html_dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+            visited += 1;
+            if visited > 1024 {
+                return false;
             }
-        }
-        og_url
+            if el.tag == "link" {
+                if let Some(found) = Self::inspect_canonical_link_element(el, fallback_base) {
+                    canonical = Some(found);
+                    return false;
+                }
+            } else if el.tag == "meta"
+                && og_url.is_none()
+                && let Some(found) = Self::inspect_og_url_meta_element(el, fallback_base)
+            {
+                og_url = Some(found);
+            }
+            true
+        });
+        canonical.or(og_url)
     }
 
-    /// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against `base_url`),
-    /// skipping tracking pixels, inline emojis, footnote icons, and `.svg` images.
-    ///
-    /// Normalizes the input through `ammonia` (`html5ever`) first so `<script>`, `<style>`,
-    /// `<noscript>`, `<template>`, `<svg>`, and `<math>` contents cannot spoof thumbnails or break
-    /// XML parsing.
+    /// Scans HTML for the first valid raster `<img src="...">` URL (resolving relative URLs against
+    /// `base_url`), skipping tracking pixels, inline emojis, footnote icons, `.svg` images, and
+    /// `<script>` / `<style>` / `<noscript>` / `<template>` / `<svg>` / `<math>` subtrees.
     #[must_use]
     pub fn extract_first_image_url_with_base(html: &str, base_url: Option<&Url>) -> Option<String> {
         if !html.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
             return None;
         }
-        let mut img_builder = meta_scan_ammonia_builder(["img"]);
-        img_builder.add_tag_attributes("img", &["src", "width", "height", "class", "alt"]);
-        let normalized_html = img_builder.clean(html).to_string();
-
-        let mut reader = Reader::from_str(&normalized_html);
-        reader.config_mut().check_end_names = false;
-
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(tag) | Event::Empty(tag))
-                    if tag.name().as_ref().eq_ignore_ascii_case("img") =>
-                {
-                    if let Some(url) = Self::inspect_img_tag(&tag, base_url) {
-                        return Some(url);
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
+        let doc = html_dom::parse_html_document(html);
+        let mut found = None;
+        html_dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+            if el.tag == "img"
+                && let Some(url) = resolve_thumbnail_from_img_attrs(
+                    el.attr("src"),
+                    el.attr("width"),
+                    el.attr("height"),
+                    el.attr("class"),
+                    el.attr("alt"),
+                    base_url,
+                )
+            {
+                found = Some(url);
+                return false;
             }
-        }
-        None
+            true
+        });
+        found
     }
 
     #[must_use]
@@ -449,189 +315,83 @@ impl HtmlSanitizer {
         roche_core::url_guard::resolve_and_validate_thumbnail_url(raw, base_url)
     }
 
-    fn inspect_img_tag(
-        tag: &quick_xml::events::BytesStart<'_>,
-        base_url: Option<&Url>,
-    ) -> Option<String> {
-        let mut src: Option<String> = None;
-        let mut width: Option<String> = None;
-        let mut height: Option<String> = None;
-        let mut class_attr: Option<String> = None;
-        let mut alt_attr: Option<String> = None;
-
-        for (key, val) in xml_util::iter_attrs(tag) {
-            if key.eq_ignore_ascii_case("src") {
-                src = Some(val);
-            } else if key.eq_ignore_ascii_case("width") {
-                width = Some(val);
-            } else if key.eq_ignore_ascii_case("height") {
-                height = Some(val);
-            } else if key.eq_ignore_ascii_case("class") {
-                class_attr = Some(val);
-            } else if key.eq_ignore_ascii_case("alt") {
-                alt_attr = Some(val);
-            }
-        }
-
-        resolve_thumbnail_from_img_attrs(
-            src.as_deref(),
-            width.as_deref(),
-            height.as_deref(),
-            class_attr.as_deref(),
-            alt_attr.as_deref(),
-            base_url,
-        )
-    }
-
-    fn inspect_canonical_link(
-        tag: &quick_xml::events::BytesStart<'_>,
-        fallback_base: Option<&Url>,
-    ) -> Option<Url> {
-        let mut is_canonical = false;
-        let mut href = None;
-        for (k, v) in xml_util::iter_attrs(tag) {
-            if k.eq_ignore_ascii_case("rel")
-                && v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical"))
-            {
-                is_canonical = true;
-            } else if k.eq_ignore_ascii_case("href") {
-                href = Some(v);
-            }
-        }
+    fn inspect_canonical_link_element(el: &DomElement, fallback_base: Option<&Url>) -> Option<Url> {
+        let is_canonical = el
+            .attr("rel")
+            .is_some_and(|v| v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical")));
         if is_canonical {
-            href.as_deref().and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
+            el.attr("href").and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
         } else {
             None
         }
     }
 
-    fn inspect_og_url_meta(
-        tag: &quick_xml::events::BytesStart<'_>,
-        fallback_base: Option<&Url>,
-    ) -> Option<Url> {
-        let mut is_og_url = false;
-        let mut content = None;
-        for (k, v) in xml_util::iter_attrs(tag) {
-            if (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name"))
+    fn inspect_og_url_meta_element(el: &DomElement, fallback_base: Option<&Url>) -> Option<Url> {
+        let is_og_url = el.attrs.iter().any(|(k, v)| {
+            (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name"))
                 && v.trim().eq_ignore_ascii_case("og:url")
-            {
-                is_og_url = true;
-            } else if k.eq_ignore_ascii_case("content") {
-                content = Some(v);
-            }
-        }
+        });
         if is_og_url {
-            content.as_deref().and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
+            el.attr("content").and_then(|raw| resolve_public_canonical_url(raw, fallback_base))
         } else {
             None
         }
     }
 
-    fn parse_title_and_meta(normalized_html: &str, base_url: Option<&Url>) -> HtmlMetaAccumulator {
-        let mut reader = Reader::from_str(normalized_html);
-        reader.config_mut().check_end_names = false;
-
+    fn collect_title_and_meta(
+        doc: &ParsedHtmlDocument,
+        base_url: Option<&Url>,
+    ) -> HtmlMetaAccumulator {
         let mut acc = HtmlMetaAccumulator::default();
-        let mut in_title = false;
-        let mut current_buf = String::new();
-
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(tag)) => {
-                    let name = tag.name();
-                    let name_bytes = name.as_ref();
-                    if name_bytes.eq_ignore_ascii_case("title") && acc.title.is_none() {
-                        in_title = true;
-                        current_buf.clear();
-                    } else if name_bytes.eq_ignore_ascii_case("meta") {
-                        Self::inspect_meta_tag(&tag, base_url, &mut acc);
-                    } else if name_bytes.eq_ignore_ascii_case("link")
-                        && acc.canonical_link.is_none()
-                    {
-                        acc.canonical_link = Self::inspect_canonical_link(&tag, base_url);
-                    } else if name_bytes.eq_ignore_ascii_case("time") && acc.time_date.is_none() {
-                        Self::inspect_time_tag(&tag, &mut acc);
-                    }
-                }
-                Ok(Event::Empty(tag)) => {
-                    let name = tag.name();
-                    let name_bytes = name.as_ref();
-                    if name_bytes.eq_ignore_ascii_case("meta") {
-                        Self::inspect_meta_tag(&tag, base_url, &mut acc);
-                    } else if name_bytes.eq_ignore_ascii_case("link")
-                        && acc.canonical_link.is_none()
-                    {
-                        acc.canonical_link = Self::inspect_canonical_link(&tag, base_url);
-                    } else if name_bytes.eq_ignore_ascii_case("time") && acc.time_date.is_none() {
-                        Self::inspect_time_tag(&tag, &mut acc);
-                    }
-                }
-                Ok(Event::Text(text)) if in_title => {
-                    current_buf.push_str(&xml_util::decode_text(&text));
-                }
-                Ok(Event::GeneralRef(entity)) if in_title => {
-                    current_buf.push_str(&xml_util::decode_entity(&entity));
-                }
-                Ok(Event::End(tag))
-                    if in_title && tag.name().as_ref().eq_ignore_ascii_case("title") =>
-                {
-                    in_title = false;
-                    let trimmed = current_buf.trim();
+        html_dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+            match el.tag.as_str() {
+                "title" if acc.title.is_none() => {
+                    let text = el.plain_text();
+                    let trimmed = text.trim();
                     if !trimmed.is_empty() {
                         acc.title = Some(trimmed.to_owned());
                     }
                 }
-                Ok(Event::Eof) | Err(_) => break,
+                "meta" => Self::inspect_meta_element(el, base_url, &mut acc),
+                "link" if acc.canonical_link.is_none() => {
+                    acc.canonical_link = Self::inspect_canonical_link_element(el, base_url);
+                }
+                "time" if acc.time_date.is_none() => {
+                    if let Some(dt_attr) = el.attr("datetime")
+                        && let Some(parsed) = parse_publication_date_str(dt_attr)
+                    {
+                        acc.time_date = Some(parsed);
+                    }
+                }
                 _ => {}
             }
-        }
-
+            true
+        });
         acc
     }
 
-    fn inspect_time_tag(tag: &quick_xml::events::BytesStart<'_>, acc: &mut HtmlMetaAccumulator) {
-        if let Some(dt_attr) = xml_util::find_attr_ignore_ascii_case(tag, "datetime")
-            && let Some(parsed) = parse_publication_date_str(&dt_attr)
-        {
-            acc.time_date = Some(parsed);
-        }
-    }
-
-    fn extract_jsonld_metadata(raw_html: &str) -> JsonLdMetadata {
+    fn extract_jsonld_metadata_from_dom(doc: &ParsedHtmlDocument) -> JsonLdMetadata {
         let mut out = JsonLdMetadata::default();
-        if !raw_html.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"ld+json")) {
-            return out;
-        }
-        let lower = raw_html.to_ascii_lowercase();
-        let mut cursor = 0usize;
         let mut inspected = 0usize;
-        while inspected < 12
-            && let Some(rel_start) = lower[cursor..].find("<script")
-        {
-            let tag_start = cursor + rel_start;
-            let Some(rel_gt) = lower[tag_start..].find('>') else {
-                break;
-            };
-            let open_end = tag_start + rel_gt + 1;
-            let open_tag = &lower[tag_start..open_end];
-            let Some(rel_close) = lower[open_end..].find("</script") else {
-                break;
-            };
-            let body_end = open_end + rel_close;
-            cursor = body_end + 8;
-
-            if !open_tag.contains("ld+json") {
-                continue;
+        html_dom::walk_elements(&doc.nodes, &["svg", "noscript", "template", "math"], &mut |el| {
+            if inspected >= 12 {
+                return false;
             }
-            inspected += 1;
-            let json_text = raw_html[open_end..body_end].trim();
-            if json_text.is_empty() || json_text.len() > 256_000 {
-                continue;
+            if el.tag == "script"
+                && el.attr("type").is_some_and(|t| t.to_ascii_lowercase().contains("ld+json"))
+            {
+                inspected += 1;
+                let raw = el.plain_text();
+                let json_text = raw.trim();
+                if !json_text.is_empty()
+                    && json_text.len() <= 256_000
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(json_text)
+                {
+                    Self::collect_jsonld_value(&val, &mut out, 0);
+                }
             }
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_text) {
-                Self::collect_jsonld_value(&val, &mut out, 0);
-            }
-        }
+            true
+        });
         out
     }
 
@@ -695,63 +455,22 @@ impl HtmlSanitizer {
         }
     }
 
-    fn extract_first_paragraph(clean_body_html: &str) -> Option<String> {
-        let mut reader = Reader::from_str(clean_body_html);
-        reader.config_mut().check_end_names = false;
-
-        let mut in_p = false;
-        let mut current_buf = String::new();
-
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(tag)) if tag.name().as_ref().eq_ignore_ascii_case("p") => {
-                    if !in_p {
-                        in_p = true;
-                        current_buf.clear();
-                    }
-                }
-                Ok(Event::Start(tag) | Event::Empty(tag))
-                    if in_p && Self::is_block_or_break_tag(tag.name().as_ref()) =>
-                {
-                    current_buf.push(' ');
-                }
-                Ok(Event::Text(text)) if in_p => {
-                    current_buf.push_str(&xml_util::decode_text(&text));
-                }
-                Ok(Event::GeneralRef(entity)) if in_p => {
-                    current_buf.push_str(&xml_util::decode_entity(&entity));
-                }
-                Ok(Event::End(tag)) if in_p && tag.name().as_ref().eq_ignore_ascii_case("p") => {
-                    in_p = false;
-                    let trimmed = current_buf.trim();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed.to_owned());
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-        }
-
-        None
-    }
-
-    fn inspect_meta_tag(
-        tag: &quick_xml::events::BytesStart<'_>,
+    fn inspect_meta_element(
+        el: &DomElement,
         base_url: Option<&Url>,
         acc: &mut HtmlMetaAccumulator,
     ) {
         let mut attr_names: Vec<String> = Vec::new();
-        let mut attr_content: Option<String> = None;
+        let mut attr_content: Option<&str> = None;
 
-        for (key, val) in xml_util::iter_attrs(tag) {
+        for (key, val) in &el.attrs {
             if key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("property") {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
                     attr_names.push(trimmed.to_ascii_lowercase());
                 }
             } else if key.eq_ignore_ascii_case("content") {
-                attr_content = Some(val);
+                attr_content = Some(val.as_str());
             }
         }
 
@@ -1580,5 +1299,28 @@ mod tests {
         let snap2 = HtmlSanitizer::extract_snapshot_with_base(&promo_html, Some(&base));
         assert!(snap2.content_html.contains("register allocation"));
         assert!(!snap2.content_html.contains("Short promo"));
+    }
+
+    #[test]
+    fn test_mathml_and_annotation_xml_mxss_payloads_are_neutralized() {
+        let base = Url::parse("https://blog.example.org/math-mxss").unwrap();
+        let payloads = [
+            "<math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math>",
+            r#"<p class="math-mxss"><math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math></p>"#,
+            r#"<math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math>"#,
+            r#"<p class="math-mxss"><math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math></p>"#,
+        ];
+        for payload in payloads {
+            let cleaned = HtmlSanitizer::clean(payload);
+            let cleaned_with_base = HtmlSanitizer::clean_with_base(payload, Some(&base));
+            let snap = HtmlSanitizer::extract_snapshot_with_base(payload, Some(&base));
+            for out in [&cleaned, &cleaned_with_base, &snap.content_html] {
+                let lower = out.to_ascii_lowercase();
+                assert!(!lower.contains("onerror"), "onerror survived in: {out}");
+                assert!(!lower.contains("<script"), "script tag survived in: {out}");
+                assert!(!lower.contains("alert("), "script payload survived in: {out}");
+                assert!(!lower.contains("annotation-xml"), "annotation-xml survived in: {out}");
+            }
+        }
     }
 }

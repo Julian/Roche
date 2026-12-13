@@ -19,7 +19,7 @@ use crate::{
     },
     db::EntryDetailView,
     domain::{ContentType, EntryKind, MediaType},
-    ingest::{FeedFetcher, FeedFetcherTextAdapter, FeedIngester},
+    ingest::{FeedFetcher, FeedIngester},
     service::RocheService,
     util::{
         media_urls::{canonical_youtube_watch_url, extract_arxiv_id, extract_youtube_video_id},
@@ -201,24 +201,26 @@ pub async fn enrich_saved_item_in_background(
     service: &RocheService,
     spec: SavedItemBackgroundEnrichSpec<'_>,
 ) {
-    if let Some(aid) = spec.arxiv_id {
-        let adapter =
-            FeedFetcherTextAdapter::with_timeout(&service.fetcher, Duration::from_secs(10));
-        if let Some(record) = fetch_arxiv_atom_record(aid, &adapter).await {
-            let _ = service
-                .db
-                .items()
-                .apply_background_enrichment(
-                    spec.item_id,
-                    record.metadata.title.as_deref(),
-                    &record.metadata.authors,
-                    record.metadata.published_at,
-                    record.metadata.summary.as_deref(),
-                    None,
-                    None,
-                )
-                .await;
-        }
+    if let Some(aid) = spec.arxiv_id
+        && let Ok(Some(record)) = tokio::time::timeout(
+            Duration::from_secs(10),
+            fetch_arxiv_atom_record(aid, &service.fetcher),
+        )
+        .await
+    {
+        let _ = service
+            .db
+            .items()
+            .apply_background_enrichment(
+                spec.item_id,
+                record.metadata.title.as_deref(),
+                &record.metadata.authors,
+                record.metadata.published_at,
+                record.metadata.summary.as_deref(),
+                None,
+                None,
+            )
+            .await;
     }
 
     let mut fetched_youtube_watch_html = false;
@@ -351,7 +353,7 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
         )
         .await
         .is_ok()
-        && let Ok(Some(refreshed)) = service.catalog().get_entry_detail(&entry_id).await
+        && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
     {
         *detail = refreshed;
     }

@@ -2605,7 +2605,7 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
         })
         .await
         .unwrap_err();
-    assert!(matches!(err, crate::db::CatalogError::InvalidInput(_)));
+    assert!(matches!(err, crate::db::DbError::InvalidInput(_)));
 
     // #11: Entry tombstone blocks stale manual collection resurrection
     let tomb_id = deterministic_system_collection_id("custom:deleted-list");
@@ -6476,7 +6476,7 @@ async fn test_peer_sync_edited_hlc_lww_clears_fields_reconciles_identifiers_and_
 
 #[tokio::test]
 async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmonization() {
-    use crate::db::{CatalogError, UpdateEntryInput};
+    use crate::db::{DbError, UpdateEntryInput};
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let arxiv_url = "https://arxiv.org/abs/2301.07041";
@@ -6632,7 +6632,7 @@ async fn test_peer_sync_equal_edited_hlc_thumbnail_preservation_and_date_harmoni
             },
         )
         .await;
-    assert!(matches!(bad_doi, Err(CatalogError::InvalidInput(_))));
+    assert!(matches!(bad_doi, Err(DbError::InvalidInput(_))));
 }
 
 #[tokio::test]

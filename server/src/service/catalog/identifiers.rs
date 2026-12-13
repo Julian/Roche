@@ -90,15 +90,7 @@ impl CatalogService<'_> {
     }
 }
 
-fn is_spotify_web_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|parsed| {
-        matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|h| {
-                let norm = h.trim_end_matches('.').to_ascii_lowercase();
-                norm == "open.spotify.com" || norm == "play.spotify.com"
-            })
-    })
-}
+use crate::util::is_spotify_web_url;
 
 fn looks_like_isbn(raw: &str) -> bool {
     if !raw.chars().all(|c| c.is_ascii_digit() || c == '-' || c == ' ' || c == 'X' || c == 'x') {

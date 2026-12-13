@@ -14,7 +14,9 @@ use super::error::{
 use crate::{
     db::Feed,
     domain::{FeedType, PodcastFeedSettingsPatch},
-    service::{FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService},
+    service::{
+        FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService, UpdateFeedInput,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -24,19 +26,6 @@ pub(super) struct CreateFeedRequest {
     feed_type: FeedType,
     title: Option<String>,
     description: Option<String>,
-    include_shorts: Option<bool>,
-    fetch_full_content: Option<bool>,
-    #[serde(flatten)]
-    podcast_settings: PodcastFeedSettingsPatch,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct UpdateFeedRequest {
-    url: Option<String>,
-    title: Option<String>,
-    poll_interval: Option<i64>,
-    is_active: Option<bool>,
-    feed_type: Option<FeedType>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
     #[serde(flatten)]
@@ -106,45 +95,9 @@ pub(super) async fn feeds_update(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<BackgroundQuery>,
-    ProblemJson(req): ProblemJson<UpdateFeedRequest>,
+    ProblemJson(req): ProblemJson<UpdateFeedInput>,
 ) -> Result<Json<Feed>, ApiError> {
-    let previous_feed = if q.background
-        && (req.url.is_some() || req.include_shorts.is_some() || req.fetch_full_content.is_some())
-    {
-        Some(service.feeds().get(&id).await?)
-    } else {
-        None
-    };
-    let podcast_settings = (!req.podcast_settings.is_empty()).then_some(req.podcast_settings);
-    let updated = service
-        .feeds()
-        .update(
-            &id,
-            req.title.as_deref(),
-            req.poll_interval,
-            req.is_active,
-            req.feed_type,
-            req.url.as_deref(),
-            req.include_shorts,
-            req.fetch_full_content,
-            podcast_settings,
-        )
-        .await?;
-    let should_refresh = previous_feed.as_ref().is_some_and(|prev| {
-        prev.url != updated.url || (!prev.include_shorts && updated.include_shorts)
-    });
-    let enabled_full_content = updated.feed_type == FeedType::Rss
-        && previous_feed
-            .as_ref()
-            .is_some_and(|prev| !prev.fetch_full_content && updated.fetch_full_content);
-    if q.background && updated.is_active {
-        if should_refresh {
-            let _ = service.feeds().refresh_in_background(&updated.id).await;
-        }
-        if enabled_full_content {
-            service.feeds().spawn_backfill_full_content_for_feed(&updated.id);
-        }
-    }
+    let updated = service.feeds().update(&id, req, q.background).await?;
     Ok(Json(updated))
 }
 

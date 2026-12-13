@@ -5,8 +5,10 @@ pub use roche_core::domain::{DynamicCollectionRule, EntryIdentifier};
 use roche_core::external_links::EXTERNAL_ID_DISPLAY_ORDER;
 use serde::{Deserialize, Serialize};
 
-pub use crate::db::error::{DbError as CatalogError, DbResult as CatalogResult};
-use crate::domain::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor};
+use crate::{
+    db::{DbError, DbResult},
+    domain::{CollectionRole, ConsumptionStatus, ContentType, EntryKind, HexColor},
+};
 
 #[must_use]
 pub fn is_dynamic_rule(rule_json: Option<&str>) -> bool {
@@ -86,13 +88,7 @@ impl CatalogEntry {
     #[must_use]
     pub fn primary_open_url(&self) -> Option<String> {
         if let Some(u) = self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let is_spotify_url = url::Url::parse(u).is_ok_and(|parsed| {
-                parsed.host_str().is_some_and(|h| {
-                    let norm = h.trim_end_matches('.');
-                    norm.eq_ignore_ascii_case("open.spotify.com")
-                        || norm.eq_ignore_ascii_case("play.spotify.com")
-                })
-            });
+            let is_spotify_url = crate::util::is_spotify_web_url(u);
             if is_spotify_url
                 && let Some(pref_uri) = self.preferred_spotify_uri()
                 && let Some(pref_url) = roche_core::external_links::external_identifier_url_for_kind(
@@ -355,25 +351,58 @@ pub enum DiaryKindFilter {
 impl DiaryKindFilter {
     /// Parses a `?kind=` / `--kind` filter value (`""`/`None` -> `DefaultNonSong`,
     /// `"all"` -> `All`, otherwise [`EntryKind::parse_flexible`]).
-    pub fn parse_optional(raw: Option<&str>) -> CatalogResult<Self> {
+    pub fn parse_optional(raw: Option<&str>) -> DbResult<Self> {
         let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(Self::DefaultNonSong);
         };
         if trimmed.eq_ignore_ascii_case("all") {
             return Ok(Self::All);
         }
-        let kind = EntryKind::parse_flexible(trimmed)
-            .map_err(|e| CatalogError::InvalidInput(e.to_string()))?;
+        let kind =
+            EntryKind::parse_flexible(trimmed).map_err(|e| DbError::InvalidInput(e.to_string()))?;
         if matches!(
             kind,
             EntryKind::Artist | EntryKind::Podcast | EntryKind::Publication | EntryKind::Channel
         ) {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Kind '{}' is a container and does not appear in Diary",
                 kind.as_str()
             )));
         }
         Ok(Self::Only(kind))
+    }
+
+    /// Returns `true` when diary SQL queries should drive from `entries CROSS JOIN consumption_log`
+    /// so sparse non-song views avoid scanning large song-play histories.
+    #[must_use]
+    pub(crate) const fn drives_from_entries(self) -> bool {
+        match self {
+            Self::DefaultNonSong => true,
+            Self::Only(k) => !matches!(k, EntryKind::Song),
+            Self::All => false,
+        }
+    }
+}
+
+/// Filter and pagination parameters shared across diary listing and aggregation queries.
+#[derive(Debug, Clone, Copy)]
+pub struct DiaryQuery {
+    pub year: Option<i32>,
+    pub status: Option<ConsumptionStatus>,
+    pub kind_filter: DiaryKindFilter,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl Default for DiaryQuery {
+    fn default() -> Self {
+        Self {
+            year: None,
+            status: None,
+            kind_filter: DiaryKindFilter::DefaultNonSong,
+            limit: 50,
+            offset: 0,
+        }
     }
 }
 

@@ -42,9 +42,8 @@ pub use self::{
     },
 };
 use super::{AppError, RocheService};
-pub use crate::content::TextFetcher as ArtistMetadataFetcher;
 use crate::{
-    content::http::SafeHttpClient,
+    content::{SafeHttpClient, TextFetcher},
     db::{CatalogEntry, EntryDetailView, EntryIdentifier, UpdateEntryInput, UpsertEntryInput},
     domain::EntryKind,
     util::url_guard::sanitize_public_http_href,
@@ -109,12 +108,13 @@ pub struct ArtistEnricher {
 }
 
 impl ArtistEnricher {
-    /// Constructs an online enricher backed by live [`SafeHttpClient`] instances.
+    /// Constructs an online enricher sharing `base_client`'s underlying connection pool with
+    /// dedicated per-request timeouts for artist/album metadata and document enrichment.
     #[must_use]
-    pub fn online() -> Self {
+    pub fn online_with_client(base_client: &SafeHttpClient) -> Self {
         Self {
-            http_client: SafeHttpClient::new(Duration::from_millis(2_500)).ok(),
-            doc_http_client: SafeHttpClient::new(Duration::from_secs(12)).ok(),
+            http_client: Some(base_client.with_timeout(Duration::from_millis(2_500))),
+            doc_http_client: Some(base_client.with_timeout(Duration::from_secs(12))),
             attempt_cache: EnrichAttemptCache::default(),
             semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
         }
@@ -131,9 +131,10 @@ impl ArtistEnricher {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn default_for_runtime() -> Self {
-        if cfg!(test) { Self::disabled() } else { Self::online() }
+        Self::disabled()
     }
 
     #[must_use]
@@ -274,6 +275,7 @@ impl EnrichService<'_> {
     ) -> Result<EntryDetailView, AppError> {
         let mut detail = self
             .service
+            .db()
             .catalog()
             .get_entry_detail(id)
             .await?
@@ -307,7 +309,7 @@ impl EnrichService<'_> {
                         .await;
                         if timed.is_err()
                             && let Ok(Some(refreshed)) =
-                                self.service.catalog().get_entry_detail(&artist_id).await
+                                self.service.db().catalog().get_entry_detail(&artist_id).await
                         {
                             detail = refreshed;
                         }
@@ -375,7 +377,7 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
     fetcher: &M,
     force_refresh: bool,
 ) where
-    M: ArtistMetadataFetcher,
+    M: TextFetcher,
 {
     if !has_artist_enrichment_source(detail)
         || (!force_refresh && !should_attempt_enrichment(detail))
@@ -479,12 +481,13 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
             identifiers: new_identifiers,
             ..UpsertEntryInput::default()
         };
-        if service.catalog().upsert_entry(&input).await.is_ok() {
+        if service.db().catalog().upsert_entry(&input).await.is_ok() {
             updated_any = true;
         }
     }
     if !meta_patch.is_empty()
         && service
+            .db()
             .catalog()
             .replace_entry_metadata_keys(&entry_id, &meta_patch)
             .await
@@ -499,13 +502,14 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
         updated_any = true;
     }
 
-    if updated_any && let Ok(Some(refreshed)) = service.catalog().get_entry_detail(&entry_id).await
+    if updated_any
+        && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
     {
         *detail = refreshed;
     }
 }
 
-async fn backfill_artist_child_album_artwork<M: ArtistMetadataFetcher>(
+async fn backfill_artist_child_album_artwork<M: TextFetcher>(
     service: &RocheService,
     detail: &EntryDetailView,
     discography: &[DiscographyAlbum],
@@ -617,7 +621,7 @@ async fn persist_album_artwork_backfill(
             identifiers: new_identifiers,
             ..UpsertEntryInput::default()
         };
-        if service.catalog().upsert_entry(&input).await.is_ok() {
+        if service.db().catalog().upsert_entry(&input).await.is_ok() {
             updated = true;
         }
     }
@@ -626,7 +630,7 @@ async fn persist_album_artwork_backfill(
             thumbnail_url: Some(Some(new_thumb)),
             ..UpdateEntryInput::default()
         };
-        if service.catalog().update_entry(&album.id, &patch).await.is_ok() {
+        if service.db().catalog().update_entry(&album.id, &patch).await.is_ok() {
             updated = true;
         }
     }
@@ -639,7 +643,7 @@ struct AlbumEnrichmentOutcome {
     discovered_am_id: Option<String>,
 }
 
-async fn fetch_album_enrichment_sources<M: ArtistMetadataFetcher>(
+async fn fetch_album_enrichment_sources<M: TextFetcher>(
     entry: &crate::db::CatalogEntry,
     fetcher: &M,
     need_tracks: bool,
@@ -726,7 +730,7 @@ pub async fn enrich_album_detail_with_fetcher<M>(
     fetcher: &M,
     force_refresh: bool,
 ) where
-    M: ArtistMetadataFetcher,
+    M: TextFetcher,
 {
     if !has_album_enrichment_source(detail) {
         return;
@@ -788,7 +792,7 @@ pub async fn enrich_album_detail_with_fetcher<M>(
             identifiers: new_identifiers,
             ..UpsertEntryInput::default()
         };
-        if service.catalog().upsert_entry(&input).await.is_ok() {
+        if service.db().catalog().upsert_entry(&input).await.is_ok() {
             updated_any = true;
         }
     }
@@ -800,12 +804,13 @@ pub async fn enrich_album_detail_with_fetcher<M>(
             thumbnail_url: Some(Some(new_thumb)),
             ..UpdateEntryInput::default()
         };
-        if service.catalog().update_entry(&entry_id, &patch).await.is_ok() {
+        if service.db().catalog().update_entry(&entry_id, &patch).await.is_ok() {
             updated_any = true;
         }
     }
 
-    if updated_any && let Ok(Some(refreshed)) = service.catalog().get_entry_detail(&entry_id).await
+    if updated_any
+        && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
     {
         *detail = refreshed;
     }
@@ -986,13 +991,18 @@ mod tests {
         }
     }
 
-    impl ArtistMetadataFetcher for MapTextFetcher {
-        fn fetch_text<'a>(
+    impl TextFetcher for MapTextFetcher {
+        fn fetch_text_classified<'a>(
             &'a self,
             url: &'a Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-            let found = self.responses.get(url.as_str()).cloned();
+        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
+        {
+            let found = self
+                .responses
+                .get(url.as_str())
+                .cloned()
+                .ok_or(crate::content::TextFetchError::NotFound);
             Box::pin(async move { found })
         }
     }
@@ -1103,6 +1113,7 @@ mod tests {
         let service = RocheService::new(db, NoopFetcher, Config::default());
 
         let album = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1121,7 +1132,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut detail = service.catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let mut detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
         assert!(should_attempt_album_enrichment(&detail));
         assert!(EnrichService::can_manual_refresh(&detail));
 
@@ -1179,6 +1190,7 @@ mod tests {
         let service = RocheService::new(db, NoopFetcher, Config::default());
 
         let album = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1190,7 +1202,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut detail = service.catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let mut detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
         assert!(should_attempt_album_enrichment(&detail));
 
         let search_json = r#"{"resultCount":1,"results":[
@@ -1226,6 +1238,7 @@ mod tests {
 
         // Localized Spotify URL + invalid existing thumbnail gets auto-repaired without force_refresh.
         let localized = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1255,7 +1268,8 @@ mod tests {
             "https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA",
             embed_html,
         )]);
-        let mut detail = service.catalog().get_entry_detail(&localized.id).await.unwrap().unwrap();
+        let mut detail =
+            service.db().catalog().get_entry_detail(&localized.id).await.unwrap().unwrap();
         assert!(should_attempt_album_enrichment(&detail));
         enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
         assert_eq!(
@@ -1265,6 +1279,7 @@ mod tests {
 
         // Legacy iTunes URL with `/id...` segment extracts numeric Apple Music ID.
         let legacy_am = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1279,6 +1294,7 @@ mod tests {
 
         // Non-ASCII UTF-8 Spotify identifier crossing byte offset 7/8 must not panic.
         let utf8_ident = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1296,6 +1312,7 @@ mod tests {
 
         // "Various Artists" album without streaming IDs is rejected by iTunes search guard.
         let compilation = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1314,6 +1331,7 @@ mod tests {
         let service = RocheService::new(db, NoopFetcher, Config::default());
 
         let artist = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Artist),
@@ -1330,6 +1348,7 @@ mod tests {
             .unwrap();
 
         let discog_album = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1342,6 +1361,7 @@ mod tests {
             .unwrap();
 
         let spotify_only_album = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1375,7 +1395,8 @@ mod tests {
             ("https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA", spotify_embed),
         ]);
 
-        let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
+        let mut detail =
+            service.db().catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
         assert!(should_attempt_enrichment(&detail));
         enrich_artist_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
 
@@ -1399,6 +1420,7 @@ mod tests {
         let service = RocheService::new(db, NoopFetcher, Config::default());
 
         let artist = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Artist),
@@ -1420,6 +1442,7 @@ mod tests {
             .unwrap();
 
         let _song = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Song),
@@ -1431,7 +1454,8 @@ mod tests {
             .await
             .unwrap();
 
-        let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
+        let mut detail =
+            service.db().catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
         assert!(
             extract_album_tracks(&detail).is_empty(),
             "artist entries must never return album tracks even when Song children exist"
@@ -1603,6 +1627,7 @@ mod tests {
         let service = RocheService::new(db, NoopFetcher, Config::default());
 
         let artist = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Artist),
@@ -1622,6 +1647,7 @@ mod tests {
             .unwrap();
 
         let studio_album = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Album),
@@ -1634,7 +1660,8 @@ mod tests {
             .unwrap();
 
         // 1. Transient iTunes fetch failure (empty MapTextFetcher) must NOT stamp discography_version=2.
-        let mut detail = service.catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
+        let mut detail =
+            service.db().catalog().get_entry_detail(&artist.id).await.unwrap().unwrap();
         let failing_fetcher = MapTextFetcher::new([]);
         enrich_artist_detail_with_fetcher(&service, &mut detail, &failing_fetcher, false).await;
         assert!(

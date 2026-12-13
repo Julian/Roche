@@ -169,7 +169,7 @@ impl Cli {
             }
             Some(Command::Unwant { target, query }) => {
                 let db = crate::RocheServer::connect_db(&cfg).await?;
-                let entry = CatalogService::new(&db).unwant_entry(&target, &query).await?;
+                let entry = db.catalog().unwant_entry(&target, &query).await?;
                 println!(
                     "Removed '{}' ({}) from want queue '{}'",
                     sanitize_terminal_text(&entry.title),

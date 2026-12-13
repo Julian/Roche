@@ -16,10 +16,10 @@ use tower::ServiceExt as _;
 use url::Url;
 
 use crate::{
-    auth::pairing::PairingManager,
     config::Config,
     db::{CatalogEntry, Db, EntryIdentifier, NewItem},
     domain::{ContentType, EntryKind, FeedType},
+    service::create_pairing_code,
     service::{
         RocheService,
         enrich::{
@@ -110,7 +110,7 @@ async fn post_json_authed(
 }
 
 async fn login_browser(db: &Db, app: &Router) -> (String, String) {
-    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
     let mut login_req = Request::builder()
         .method("POST")
         .uri("/api/v1/auth/login")
@@ -406,7 +406,7 @@ async fn test_dual_auth_isolation_precedence_peer_sync_expiry_and_masked_csrf() 
     assert_eq!(peer_sync_cookie.status(), StatusCode::FORBIDDEN);
 
     // 5. Device token CANNOT authenticate browser routes or browser logout
-    let pair_code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let pair_code = create_pairing_code(db.auth(), 300).await.unwrap();
     let pair_resp = app
         .clone()
         .oneshot(
@@ -781,7 +781,7 @@ async fn test_mixed_https_http_localhost_cookie_precedence_and_cleanup() {
 
     // 2. HTTP login while browser still sends stale __Host-roche_session and __Host-roche_logged_out=1
     //    clears both stale __Host-* cookies and mints a fresh unprefixed roche_session
-    let code = PairingManager::new(db.auth()).create_code(300).await.unwrap();
+    let code = create_pairing_code(db.auth(), 300).await.unwrap();
     let http_login_resp = app
         .clone()
         .oneshot(

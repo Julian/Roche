@@ -1,17 +1,16 @@
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use serde::Serialize;
 use url::Url;
 
 use super::{
-    ActiveRefreshGuard, AppError, RocheService,
+    ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
     enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
 };
 use crate::{
-    content::{HtmlSanitizer, HttpFetchError, classify_url, document::fetch_arxiv_html5},
-    db::{ConsumptionLogView, Db, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
+    content::{classify_url, document::fetch_arxiv_html5},
+    db::{ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
     domain::{ArchiveBatchScope, ContentType, ItemStatus, ProgressSource, ReadAtPatch},
-    ingest::{FeedFetcher, FeedFetcherTextAdapter},
     util::{
         media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
         url_guard::{parse_public_url, sanitize_upstream_error, validate_public_url},
@@ -39,11 +38,9 @@ pub struct ItemService<'a> {
     pub(super) service: &'a RocheService,
 }
 
-impl<'a> ItemService<'a> {
-    /// Starts a chainable query builder for filtering, searching, sorting, and paginating items.
-    #[must_use]
-    pub fn query(&self) -> ItemQuery<'a> {
-        ItemQuery { db: &self.service.db, filter: ItemFilter::default() }
+impl ItemService<'_> {
+    pub async fn list_page(&self, filter: &ItemFilter) -> Result<ItemPage, AppError> {
+        Ok(self.service.db.items().list_filtered_page(filter).await?)
     }
 
     pub async fn get(&self, id: &str) -> Result<ItemDetail, AppError> {
@@ -93,11 +90,7 @@ impl<'a> ItemService<'a> {
         if let Some(aid) = extract_arxiv_id(parsed.as_str())
             && is_valid_arxiv_id(&aid)
         {
-            let adapter = FeedFetcherTextAdapter::with_timeout(
-                &self.service.fetcher,
-                Duration::from_secs(12),
-            );
-            if let Some(arxiv_html) = fetch_arxiv_html5(&aid, &adapter).await
+            if let Some(arxiv_html) = fetch_arxiv_html5(&aid, &self.service.fetcher).await
                 && !arxiv_html.trim().is_empty()
             {
                 let empty_meta = roche_core::document_meta::ExtractedDocumentMetadata::default();
@@ -125,19 +118,26 @@ impl<'a> ItemService<'a> {
             ));
         }
 
-        let raw_html = self.fetch_article_html_for_extraction(&parsed).await?;
-        let base_url = parsed;
-        let snap = tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base_url))
-        })
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Article extraction task failed: {e}")))?;
-
-        if snap.content_html.trim().is_empty() {
-            return Err(AppError::bad_gateway(
-                "Could not extract readable article content from the original page",
-            ));
-        }
+        let snap = self.service.fetch_and_extract_article_snapshot(&parsed).await.map_err(
+            |err| match err {
+                ArticleSnapshotError::Pdf => {
+                    AppError::bad_request("This link points to a PDF rather than a web article")
+                }
+                ArticleSnapshotError::Binary => AppError::bad_request(
+                    "This link points to a binary file or PDF rather than a web article",
+                ),
+                ArticleSnapshotError::Unextractable => AppError::bad_gateway(
+                    "Could not extract readable article content from the original page",
+                ),
+                ArticleSnapshotError::Timeout => {
+                    AppError::bad_gateway("Timed out fetching original article")
+                }
+                ArticleSnapshotError::FetchFailed(e) => {
+                    let safe_msg = sanitize_upstream_error(&e);
+                    AppError::bad_gateway(format!("Failed to fetch original article: {safe_msg}"))
+                }
+            },
+        )?;
 
         let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
             title: snap.title,
@@ -208,58 +208,6 @@ impl<'a> ItemService<'a> {
                 .await?;
         }
         Ok(())
-    }
-
-    async fn fetch_article_html_for_extraction(&self, parsed: &Url) -> Result<String, AppError> {
-        let raw_html = match tokio::time::timeout(
-            Duration::from_secs(12),
-            self.service.fetcher.fetch_html(parsed),
-        )
-        .await
-        {
-            Ok(Ok(Some(html))) => html,
-            Ok(Ok(None)) => {
-                return Err(AppError::bad_gateway(
-                    "Could not extract readable article content from the original page",
-                ));
-            }
-            Ok(Err(err)) => {
-                if err.chain().any(|cause| {
-                    cause
-                        .downcast_ref::<HttpFetchError>()
-                        .is_some_and(HttpFetchError::is_pdf_content_type)
-                }) || err.to_string().contains("application/pdf")
-                {
-                    return Err(AppError::bad_request(
-                        "This link points to a PDF rather than a web article",
-                    ));
-                }
-                if err.chain().any(|cause| {
-                    matches!(
-                        cause.downcast_ref::<HttpFetchError>(),
-                        Some(HttpFetchError::BinaryHtmlResponse { .. })
-                    )
-                }) {
-                    return Err(AppError::bad_request(
-                        "This link points to a binary file or PDF rather than a web article",
-                    ));
-                }
-                let safe_msg = sanitize_upstream_error(&err);
-                return Err(AppError::bad_gateway(format!(
-                    "Failed to fetch original article: {safe_msg}"
-                )));
-            }
-            Err(_) => {
-                return Err(AppError::bad_gateway("Timed out fetching original article"));
-            }
-        };
-
-        if raw_html.trim().is_empty() {
-            return Err(AppError::bad_gateway(
-                "Could not extract readable article content from the original page",
-            ));
-        }
-        Ok(raw_html)
     }
 
     pub async fn existing_ids(&self, ids: &[String]) -> Result<HashSet<String>, AppError> {
@@ -473,7 +421,13 @@ impl<'a> ItemService<'a> {
         }
 
         if let Some(tid) = tag_id {
-            let tag = self.service.tags().get(tid).await?;
+            let tag = self
+                .service
+                .db
+                .tags()
+                .get(tid)
+                .await?
+                .ok_or_else(|| AppError::not_found("Tag not found"))?;
             self.service.db.tags().add_to_item(item_id, &tag.id).await?;
         } else if let Some(name) = name {
             let trimmed = name.trim();
@@ -504,38 +458,13 @@ impl<'a> ItemService<'a> {
     }
 }
 
-/// Fluent, chainable query builder for items (`service.items().query().with_filter(...).feed_id(...).list_page()`).
-pub struct ItemQuery<'a> {
-    db: &'a Db,
-    filter: ItemFilter,
-}
-
-impl ItemQuery<'_> {
-    #[must_use]
-    pub fn with_filter(mut self, filter: ItemFilter) -> Self {
-        self.filter = filter;
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn feed_id(mut self, feed_id: impl Into<String>) -> Self {
-        self.filter.feed_id = Some(feed_id.into());
-        self
-    }
-
-    pub async fn list_page(self) -> Result<ItemPage, AppError> {
-        Ok(self.db.items().list_filtered_page(&self.filter).await?)
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::{config::Config, ingest::FeedFetcher};
+    use crate::{config::Config, db::Db, ingest::FeedFetcher};
 
     struct DummyItemFetcher;
 
@@ -693,6 +622,7 @@ mod tests {
         // Catalog-only branch (no reader item): Started never triggers rank_slug; Consumed with
         // >= 2 movies resolves `movies` only when `rank_after=true`.
         let m1 = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Movie),
@@ -702,6 +632,7 @@ mod tests {
             .await
             .unwrap();
         let m2 = service
+            .db()
             .catalog()
             .upsert_entry(&UpsertEntryInput {
                 kind: Some(EntryKind::Movie),

@@ -29,10 +29,7 @@ pub use crate::domain::{
     InboxState, ItemSortField, ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD,
     ReadAtPatch, SortOrder,
 };
-pub use audio_queue::{
-    AudioQueueError, AudioQueueRepo, AudioQueueResponse, AudioQueueResult,
-    MAX_AUDIO_QUEUE_REORDER_IDS,
-};
+pub use audio_queue::{AudioQueueRepo, MAX_AUDIO_QUEUE_REORDER_IDS};
 pub(crate) use audio_queue::{
     MAX_AUTO_QUEUE_PER_POLL, enqueue_audio_entries_in_tx,
     prune_entry_from_audio_queue_if_older_in_tx, remove_entry_from_audio_queue_in_tx,
@@ -46,18 +43,17 @@ pub use boards::{
 pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
     BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogRepo, CatalogResult,
-    CollectionGeneratorState, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
-    CollectionSummary, ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView,
-    DiaryKindFilter, DynamicCollectionRule, EntryDetailView, EntryIdentifier,
-    LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
-    ManualWantQueueBatch, PREFERRED_IDENTIFIER_SCHEMES, SongDedupApplyCounts, SongDedupApplyPlan,
-    SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
-    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
-    choose_deterministic_entry_id, derive_manual_collection_slug_and_id, external_identifier_label,
-    external_identifier_url, external_identifier_url_for_kind, matches_dynamic_collection_rule,
-    normalize_identifier_scheme, normalize_identifier_value, parse_dynamic_collection_rule,
-    strip_album_edition_suffix,
+    CatalogBatchStreamResult, CatalogEntry, CatalogRepo, CollectionGeneratorState,
+    CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs, CollectionSummary,
+    ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter,
+    DiaryQuery, DynamicCollectionRule, EntryDetailView, EntryIdentifier, LocalDocDbAppliedItem,
+    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch,
+    PREFERRED_IDENTIFIER_SCHEMES, SongDedupApplyCounts, SongDedupApplyPlan, SongDedupIdentifierOp,
+    SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput,
+    WantQueueSort, WantSearchMatch, choose_deterministic_entry_id,
+    derive_manual_collection_slug_and_id, external_identifier_label, external_identifier_url,
+    external_identifier_url_for_kind, matches_dynamic_collection_rule, normalize_identifier_scheme,
+    normalize_identifier_value, parse_dynamic_collection_rule, strip_album_edition_suffix,
 };
 pub use error::{DbError, DbResult};
 pub use feeds::{

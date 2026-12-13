@@ -4,11 +4,12 @@ use sqlx::SqliteConnection;
 
 use super::{
     CatalogRepo,
-    models::{CatalogResult, EntryIdentifier, RawEntryRow, raw_entry_columns},
+    models::{EntryIdentifier, RawEntryRow, raw_entry_columns},
 };
 use crate::{
-    db::{entries_core, sync::SyncRepo},
+    db::{DbResult, entries_core, sync::SyncRepo},
     domain::{ActivityAction, ActivityEntityType},
+    util::is_spotify_web_url,
 };
 
 /// Lightweight snapshot of a live catalog song used for canonical deduplication planning.
@@ -73,7 +74,7 @@ pub struct SongDedupApplyCounts {
 impl CatalogRepo<'_> {
     /// Loads every live (`merged_into_id IS NULL`) song along with its identifiers and
     /// consumption/comparison activity counts for deduplication analysis.
-    pub async fn load_live_songs_for_dedup(&self) -> CatalogResult<Vec<SongDedupSnapshot>> {
+    pub async fn load_live_songs_for_dedup(&self) -> DbResult<Vec<SongDedupSnapshot>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_rows: Vec<RawEntryRow> = sqlx::query_as(concat!(
             "SELECT ",
@@ -138,7 +139,7 @@ impl CatalogRepo<'_> {
     pub async fn apply_song_dedup_plan(
         &self,
         plan: &SongDedupApplyPlan,
-    ) -> CatalogResult<SongDedupApplyCounts> {
+    ) -> DbResult<SongDedupApplyCounts> {
         if plan.merges.is_empty()
             && plan.canonical_identifiers.is_empty()
             && plan.metadata_updates.is_empty()
@@ -217,7 +218,7 @@ impl CatalogRepo<'_> {
         merges: &[SongDedupMergeOp],
         now: chrono::DateTime<chrono::Utc>,
         counts: &mut SongDedupApplyCounts,
-    ) -> CatalogResult<HashSet<String>> {
+    ) -> DbResult<HashSet<String>> {
         let mut touched_by_fold: HashSet<String> = HashSet::new();
         for op in merges {
             let Some(canon_resolved) =
@@ -256,7 +257,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         entry_id: &str,
         dup_to_canon: &HashMap<&str, &str>,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let Some(mut cur) = Self::follow_merged_id_in_tx(&mut *conn, entry_id).await? else {
             return Ok(None);
         };
@@ -289,7 +290,7 @@ impl CatalogRepo<'_> {
         op: &SongDedupMetadataOp,
         dup_to_canon: &HashMap<&str, &str>,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let desired_duration_ms = op.duration_ms.filter(|&ms| ms > 0);
         let desired_release_year = op.release_year.filter(|yr| (1900..=2100).contains(yr));
         if desired_duration_ms.is_none() && desired_release_year.is_none() {
@@ -359,7 +360,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         preferred_uri: &str,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let (cur_meta_str, cur_url): (String, Option<String>) =
             sqlx::query_as("SELECT metadata_json, url FROM entries WHERE id = ?")
                 .bind(entry_id)
@@ -432,7 +433,7 @@ impl CatalogRepo<'_> {
     async fn persist_canonical_identifier_in_tx(
         conn: &mut SqliteConnection,
         ident: &SongDedupIdentifierOp,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let Some(target_id) = Self::follow_merged_id_in_tx(&mut *conn, &ident.entry_id).await?
         else {
             return Ok(None);
@@ -470,17 +471,6 @@ impl CatalogRepo<'_> {
         .await?;
         Ok(inserted.then_some(target_id))
     }
-}
-
-fn is_spotify_web_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|parsed| {
-        matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|h| {
-                let norm = h.trim_end_matches('.');
-                norm.eq_ignore_ascii_case("open.spotify.com")
-                    || norm.eq_ignore_ascii_case("play.spotify.com")
-            })
-    })
 }
 
 async fn load_song_album_titles_in_tx(
