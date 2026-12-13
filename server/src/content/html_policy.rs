@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::borrow::Cow;
 
 use url::Url;
 
@@ -97,18 +97,6 @@ pub fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
     builder.add_tag_attributes("mtable", ["columnalign", "rowalign"]);
     builder.add_tag_attributes("mtr", ["columnalign", "rowalign"]);
     builder.add_tag_attributes("mtd", ["columnalign", "rowalign", "columnspan", "rowspan"]);
-}
-
-/// Builds an `ammonia::Builder` seeded with [`META_CLEAN_CONTENT_TAGS`] for HTML5-compliant
-/// metadata/link/image extraction passes.
-#[must_use]
-pub fn meta_scan_ammonia_builder<'a>(
-    tags: impl IntoIterator<Item = &'a str>,
-) -> ammonia::Builder<'a> {
-    let mut builder = ammonia::Builder::new();
-    builder.tags(tags.into_iter().collect::<HashSet<_>>());
-    builder.clean_content_tags(HashSet::from(META_CLEAN_CONTENT_TAGS));
-    builder
 }
 
 /// Validates and clamps presentation `MathML` layout attributes so untrusted markup cannot inject

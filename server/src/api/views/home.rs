@@ -79,7 +79,7 @@ pub(in crate::api) async fn inbox_page_get(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(query): ProblemQuery<InboxPageQuery>,
 ) -> Result<Json<InboxPagePayload>, ApiError> {
-    let page = service.items().query().with_filter(ItemFilter::from(query)).list_page().await?;
+    let page = service.items().list_page(&ItemFilter::from(query)).await?;
     let title_html =
         render_title_html_map(page.items.iter().map(|i| (i.id.as_str(), i.title.as_str())));
     Ok(Json(InboxPagePayload { page, title_html }))
@@ -96,13 +96,9 @@ pub(in crate::api) async fn refresh_all_sources(
     })))
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Deserialize)]
 pub(in crate::api) struct HomeQuery {
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::util::default_true")]
     include_unread: bool,
 }
 
@@ -139,6 +135,8 @@ pub(in crate::api) async fn home_get(
     };
 
     let catalog = service.catalog();
+    let repo = catalog.repo();
+    let items = service.items();
     let sync = service.sync();
     let unread_fut = async {
         if query.include_unread {
@@ -149,7 +147,7 @@ pub(in crate::api) async fn home_get(
                 per_page: Some(20),
                 ..ItemFilter::default()
             };
-            service.items().query().with_filter(unread_filter).list_page().await.map(Some)
+            items.list_page(&unread_filter).await.map(Some)
         } else {
             Ok(None)
         }
@@ -163,13 +161,17 @@ pub(in crate::api) async fn home_get(
         recent_diary_res,
         collections_res,
     ) = tokio::join!(
-        catalog.list_collection_generators(true),
+        repo.list_collection_generators(true),
         unread_fut,
         service.list_in_progress(Some(6)),
-        service.items().query().with_filter(wtr_filter).list_page(),
+        items.list_page(&wtr_filter),
         sync.status(),
-        catalog.list_diary(None, Some(ConsumptionStatus::Consumed), 8),
-        catalog.list_collections(true, false),
+        repo.list_diary(crate::db::DiaryQuery {
+            status: Some(ConsumptionStatus::Consumed),
+            limit: 8,
+            ..crate::db::DiaryQuery::default()
+        }),
+        repo.list_collections(true, false),
     );
     let active_generators = active_generators_res?;
     let unread_page = unread_page_res?;

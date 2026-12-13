@@ -20,13 +20,12 @@ use super::{
     collections::derive_manual_collection_slug_and_id,
     models::{
         BatchCollectionInput, BatchComparisonInput, BatchGeneratorInput, CatalogBatchInput,
-        CatalogBatchResult, CatalogBatchStreamResult, CatalogError, CatalogResult,
-        LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
-        collection_immutable_reason, is_dynamic_rule,
+        CatalogBatchResult, CatalogBatchStreamResult, LocalDocDbAppliedItem, LocalDocDbBatch,
+        LocalDocDbBatchResult, LocalDocDbInput, collection_immutable_reason, is_dynamic_rule,
     },
 };
 use crate::{
-    db::{TagRepo, WriteTx, entries_core, sync::SyncRepo},
+    db::{DbError, DbResult, TagRepo, WriteTx, entries_core, sync::SyncRepo},
     domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind, HexColor, InboxState},
     ranking::validate_ordering,
 };
@@ -51,35 +50,35 @@ pub(super) struct BatchTxCache {
     pub consumed_artists: HashSet<String>,
 }
 
-fn validate_batch_limits(batch: &CatalogBatchInput) -> CatalogResult<()> {
+fn validate_batch_limits(batch: &CatalogBatchInput) -> DbResult<()> {
     if batch.entries.len() > MAX_BATCH_ENTRIES {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_ENTRIES} entries"
         )));
     }
     if batch.collections.len() > MAX_BATCH_COLLECTIONS {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_COLLECTIONS} collections"
         )));
     }
     if batch.logs.len() > MAX_BATCH_LOGS {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_LOGS} consumption logs"
         )));
     }
     if batch.comparisons.len() > MAX_BATCH_COMPARISONS {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_COMPARISONS} comparisons"
         )));
     }
     if batch.generators.len() > MAX_BATCH_GENERATORS {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_GENERATORS} generators"
         )));
     }
     for item in &batch.entries {
         if item.entry.identifiers.len() > MAX_BATCH_IDENTIFIERS_PER_ENTRY {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Batch entry exceeds maximum of {MAX_BATCH_IDENTIFIERS_PER_ENTRY} identifiers"
             )));
         }
@@ -87,13 +86,13 @@ fn validate_batch_limits(batch: &CatalogBatchInput) -> CatalogResult<()> {
     let mut total_members = 0usize;
     for col in &batch.collections {
         if col.members.len() > MAX_BATCH_MEMBERS_PER_COLLECTION {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Batch collection exceeds maximum of {MAX_BATCH_MEMBERS_PER_COLLECTION} members"
             )));
         }
         total_members = total_members.saturating_add(col.members.len());
         if total_members > MAX_BATCH_TOTAL_MEMBERS {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Batch exceeds maximum of {MAX_BATCH_TOTAL_MEMBERS} total collection members"
             )));
         }
@@ -101,20 +100,20 @@ fn validate_batch_limits(batch: &CatalogBatchInput) -> CatalogResult<()> {
     Ok(())
 }
 
-fn validate_local_doc_batch_limits(batch: &LocalDocDbBatch) -> CatalogResult<()> {
+fn validate_local_doc_batch_limits(batch: &LocalDocDbBatch) -> DbResult<()> {
     if batch.collections.len() > MAX_BATCH_COLLECTIONS {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_COLLECTIONS} collections"
         )));
     }
     if batch.documents.len() > MAX_BATCH_ENTRIES {
-        return Err(CatalogError::InvalidInput(format!(
+        return Err(DbError::InvalidInput(format!(
             "Batch exceeds maximum of {MAX_BATCH_ENTRIES} documents"
         )));
     }
     for doc in &batch.documents {
         if doc.entry.identifiers.len() > MAX_BATCH_IDENTIFIERS_PER_ENTRY {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Document entry exceeds maximum of {MAX_BATCH_IDENTIFIERS_PER_ENTRY} identifiers"
             )));
         }
@@ -128,10 +127,7 @@ impl CatalogRepo<'_> {
     ///
     /// When `batch.dry_run` is `true`, all validation and database writes run inside the
     /// transaction and are rolled back cleanly before returning.
-    pub async fn apply_batch(
-        &self,
-        batch: &CatalogBatchInput,
-    ) -> CatalogResult<CatalogBatchResult> {
+    pub async fn apply_batch(&self, batch: &CatalogBatchInput) -> DbResult<CatalogBatchResult> {
         validate_batch_limits(batch)?;
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -158,7 +154,7 @@ impl CatalogRepo<'_> {
     pub async fn apply_local_document_batch(
         &self,
         batch: &LocalDocDbBatch,
-    ) -> CatalogResult<LocalDocDbBatchResult> {
+    ) -> DbResult<LocalDocDbBatchResult> {
         validate_local_doc_batch_limits(batch)?;
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -195,7 +191,7 @@ impl CatalogRepo<'_> {
             )
             .await?;
             if let Some(&prev_idx) = seen_entry_ids.get(&applied.entry_id) {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Manifest documents #{prev_idx} and #{idx} ('{}') resolve to the same entry ID '{}'; deduplicate them before importing",
                     doc.entry.title.trim(),
                     applied.entry_id
@@ -225,15 +221,14 @@ impl CatalogRepo<'_> {
         doc: &LocalDocDbInput,
         want_to_read_id: Option<&str>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<LocalDocDbAppliedItem> {
-        let kind = doc.entry.kind.ok_or_else(|| {
-            CatalogError::InvalidInput("Document entry `kind` is required".into())
-        })?;
+    ) -> DbResult<LocalDocDbAppliedItem> {
+        let kind = doc
+            .entry
+            .kind
+            .ok_or_else(|| DbError::InvalidInput("Document entry `kind` is required".into()))?;
         let title = doc.entry.title.trim();
         if title.is_empty() {
-            return Err(CatalogError::InvalidInput(
-                "Document entry `title` cannot be empty".into(),
-            ));
+            return Err(DbError::InvalidInput("Document entry `title` cannot be empty".into()));
         }
 
         if let Some(url) = doc.entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -330,7 +325,7 @@ impl CatalogRepo<'_> {
         doc: &LocalDocDbInput,
         want_to_read_id: Option<&str>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let has_consumed: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM consumption_log WHERE entry_id = ? AND status = 'consumed')",
         )
@@ -349,10 +344,10 @@ impl CatalogRepo<'_> {
             let (col_id, col_title, col_role, rule_json) =
                 Self::resolve_batch_collection_ref_in_tx(tx.conn(), ref_map, trimmed_ref).await?;
             if let Some(reason) = collection_immutable_reason(col_role, rule_json.as_deref()) {
-                return Err(CatalogError::ImmutableCollection { title: col_title, reason });
+                return Err(DbError::ImmutableCollection { title: col_title, reason });
             }
             if matches!(col_role, CollectionRole::Tag | CollectionRole::System) {
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Collection '{col_title}' cannot be modified as a document collection target"
                 )));
             }
@@ -403,7 +398,7 @@ impl CatalogRepo<'_> {
         kind: EntryKind,
         incoming_url: Option<&str>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let (cur_url, cur_meta_json): (Option<String>, String) =
             sqlx::query_as("SELECT url, metadata_json FROM entries WHERE id = ?")
                 .bind(entry_id)
@@ -450,7 +445,7 @@ impl CatalogRepo<'_> {
         entry: &crate::db::UpsertEntryInput,
         kind: EntryKind,
         title: &str,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let mut incoming_idents: Vec<(String, String)> = Vec::new();
         if let Some(u) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let norm_u = normalize_identifier_value(kind, "url", u);
@@ -545,7 +540,7 @@ impl CatalogRepo<'_> {
         mut reader: R,
         dry_run: bool,
         mut on_batch: F,
-    ) -> CatalogResult<CatalogBatchStreamResult>
+    ) -> DbResult<CatalogBatchStreamResult>
     where
         R: AsyncBufRead + Unpin,
         F: FnMut(usize, &CatalogBatchResult),
@@ -561,7 +556,7 @@ impl CatalogRepo<'_> {
             loop {
                 line.clear();
                 let bytes = reader.read_line(&mut line).await.map_err(|err| {
-                    CatalogError::InvalidInput(format!("Failed reading NDJSON stream: {err}"))
+                    DbError::InvalidInput(format!("Failed reading NDJSON stream: {err}"))
                 })?;
                 if bytes == 0 {
                     break;
@@ -572,7 +567,7 @@ impl CatalogRepo<'_> {
                     continue;
                 }
                 let batch: CatalogBatchInput = serde_json::from_str(trimmed).map_err(|err| {
-                    CatalogError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
+                    DbError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
                 })?;
                 validate_batch_limits(&batch).map_err(|err| prefix_line_error(line_num, err))?;
                 cache.engaged_consumed_entries.clear();
@@ -590,7 +585,7 @@ impl CatalogRepo<'_> {
         loop {
             line.clear();
             let bytes = reader.read_line(&mut line).await.map_err(|err| {
-                CatalogError::InvalidInput(format!("Failed reading NDJSON stream: {err}"))
+                DbError::InvalidInput(format!("Failed reading NDJSON stream: {err}"))
             })?;
             if bytes == 0 {
                 break;
@@ -601,10 +596,10 @@ impl CatalogRepo<'_> {
                 continue;
             }
             let batch: CatalogBatchInput = serde_json::from_str(trimmed).map_err(|err| {
-                CatalogError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
+                DbError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
             })?;
             if batch.dry_run {
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "NDJSON line {line_num} sets dry_run=true during live apply; pass --dry-run instead"
                 )));
             }
@@ -622,7 +617,7 @@ impl CatalogRepo<'_> {
         batch: &CatalogBatchInput,
         now: DateTime<Utc>,
         cache: &mut BatchTxCache,
-    ) -> CatalogResult<CatalogBatchResult> {
+    ) -> DbResult<CatalogBatchResult> {
         let mut ref_map: HashMap<String, String> =
             HashMap::with_capacity(batch.entries.len() + batch.collections.len());
 
@@ -641,11 +636,11 @@ impl CatalogRepo<'_> {
         let mut entries_processed = 0usize;
         for item in &batch.entries {
             let kind = item.entry.kind.ok_or_else(|| {
-                CatalogError::InvalidInput("Batch entry `kind` is required".to_owned())
+                DbError::InvalidInput("Batch entry `kind` is required".to_owned())
             })?;
             let title = item.entry.title.trim();
             if title.is_empty() {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Batch entry `title` cannot be empty".to_owned(),
                 ));
             }
@@ -729,7 +724,7 @@ impl CatalogRepo<'_> {
         collections: &[BatchCollectionInput],
         resolved_col_ids: &[String],
         now: DateTime<Utc>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut count = 0usize;
         for (col, col_id) in collections.iter().zip(resolved_col_ids.iter()) {
             // Deduplicate resolved members in memory (preserving last non-None position/added_at
@@ -774,7 +769,7 @@ impl CatalogRepo<'_> {
         col_id: &str,
         keep: &HashMap<String, (Option<f64>, Option<DateTime<Utc>>)>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let existing_members: Vec<String> =
             sqlx::query_scalar("SELECT entry_id FROM collection_entries WHERE collection_id = ?")
                 .bind(col_id)
@@ -815,9 +810,8 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         explicit_id: Option<&str>,
         explicit_slug: Option<&str>,
-    ) -> CatalogResult<
-        Option<(String, CollectionRole, Option<String>, Option<String>, Option<String>)>,
-    > {
+    ) -> DbResult<Option<(String, CollectionRole, Option<String>, Option<String>, Option<String>)>>
+    {
         if explicit_id.is_none() && explicit_slug.is_none() {
             return Ok(None);
         }
@@ -848,7 +842,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         col: &BatchCollectionInput,
         now: DateTime<Utc>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         let explicit_id = col.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let explicit_slug = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
@@ -876,7 +870,7 @@ impl CatalogRepo<'_> {
                 || matches!(ex_role, CollectionRole::Feed | CollectionRole::Tag)
             {
                 let label = explicit_slug.or(ex_slug.as_deref()).unwrap_or(&ex_id);
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Collection '{label}' conflicts with an immutable dynamic/feed/tag collection"
                 )));
             }
@@ -894,7 +888,7 @@ impl CatalogRepo<'_> {
             }
             if ex_role == CollectionRole::System {
                 let label = explicit_slug.or(ex_slug.as_deref()).unwrap_or(&ex_id);
-                return Err(CatalogError::Conflict(format!(
+                return Err(DbError::Conflict(format!(
                     "Collection '{label}' conflicts with an immutable system collection"
                 )));
             }
@@ -934,20 +928,20 @@ impl CatalogRepo<'_> {
         explicit_id: Option<&str>,
         explicit_slug: Option<&str>,
         col: &BatchCollectionInput,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if explicit_id.is_none() && explicit_slug.is_none() {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Collection '{}' conflicts with a protected system collection; pass explicit `slug` or `id` to attach members",
                 col.title.trim()
             )));
         }
         if col.replace_members {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Protected system collection '{ex_id}' does not support replace_members"
             )));
         }
         let validated_color = HexColor::parse_optional(col.color.as_deref())
-            .map_err(|e| CatalogError::InvalidInput(e.to_string()))?;
+            .map_err(|e| DbError::InvalidInput(e.to_string()))?;
         let has_summary = col.summary.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
         let role_conflict = col.role != ex_role && col.role != CollectionRole::List;
         let requested_title = col.title.trim();
@@ -962,7 +956,7 @@ impl CatalogRepo<'_> {
             stored_title.as_deref() != Some(requested_title)
         };
         if has_summary || validated_color.is_some() || role_conflict || title_conflict {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Protected system collection '{ex_id}' metadata cannot be modified via batch"
             )));
         }
@@ -976,9 +970,9 @@ impl CatalogRepo<'_> {
         derived_slug: &str,
         target_id: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if is_protected_system_collection_id(target_id) {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Collection '{derived_slug}' conflicts with a protected system collection"
             )));
         }
@@ -991,14 +985,14 @@ impl CatalogRepo<'_> {
         if let Some((ex_kind, ex_merged)) = existing_entry
             && (ex_kind != EntryKind::Collection || ex_merged.is_some())
         {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Collection '{derived_slug}' targets an existing non-collection or merged entry"
             )));
         }
 
         let clean_summary = col.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let validated_color = HexColor::parse_optional(col.color.as_deref())
-            .map_err(|e| CatalogError::InvalidInput(e.to_string()))?;
+            .map_err(|e| DbError::InvalidInput(e.to_string()))?;
         let clean_color = validated_color.as_ref().map(HexColor::as_str);
 
         let entry_hlc = tx.next_hlc().await?;
@@ -1050,24 +1044,24 @@ impl CatalogRepo<'_> {
         requested_title: Option<&str>,
         col: &BatchCollectionInput,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let existing_entry: Option<(EntryKind, Option<String>, String, Option<String>)> =
             sqlx::query_as("SELECT kind, merged_into_id, title, summary FROM entries WHERE id = ?")
                 .bind(target_id)
                 .fetch_optional(tx.conn())
                 .await?;
         let Some((ex_kind, ex_merged, cur_title, cur_summary)) = existing_entry else {
-            return Err(CatalogError::NotFound(format!("Collection entry '{target_id}'")));
+            return Err(DbError::NotFound(format!("Collection entry '{target_id}'")));
         };
         if ex_kind != EntryKind::Collection || ex_merged.is_some() {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Collection '{target_id}' targets an existing non-collection or merged entry"
             )));
         }
 
         let clean_summary = col.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let validated_color = HexColor::parse_optional(col.color.as_deref())
-            .map_err(|e| CatalogError::InvalidInput(e.to_string()))?;
+            .map_err(|e| DbError::InvalidInput(e.to_string()))?;
         let clean_color = validated_color.as_ref().map(HexColor::as_str);
 
         let next_title = requested_title.unwrap_or(&cur_title);
@@ -1125,7 +1119,7 @@ impl CatalogRepo<'_> {
         cache: &mut BatchTxCache,
         comparisons: &[BatchComparisonInput],
         now: DateTime<Utc>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut recorded = 0usize;
         for cmp in comparisons {
             let mut resolved_ordering: Vec<Vec<String>> = Vec::with_capacity(cmp.ordering.len());
@@ -1142,7 +1136,7 @@ impl CatalogRepo<'_> {
                     resolved_ordering.push(resolved_bucket);
                 }
             }
-            validate_ordering(&resolved_ordering).map_err(CatalogError::InvalidInput)?;
+            validate_ordering(&resolved_ordering).map_err(DbError::InvalidInput)?;
 
             let scope_id =
                 match cmp.scope_collection_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1169,7 +1163,7 @@ impl CatalogRepo<'_> {
         cache: &mut BatchTxCache,
         generators: &[BatchGeneratorInput],
         now: DateTime<Utc>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut updated = 0usize;
         for gen_input in generators {
             let (col_id, col_title, role, rule_json) = Self::resolve_batch_collection_ref_in_tx(
@@ -1213,10 +1207,10 @@ impl CatalogRepo<'_> {
         ref_map: &HashMap<String, String>,
         cache: &mut BatchTxCache,
         raw_parent: &str,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         match Self::resolve_batch_ref_in_tx(&mut *tx, ref_map, cache, raw_parent).await {
             Ok(id) => Ok(id),
-            Err(CatalogError::NotFound(_)) => {
+            Err(DbError::NotFound(_)) => {
                 let trimmed = raw_parent.trim();
                 if let Some(cached) = cache.resolved_collection_refs.get(trimmed) {
                     return Ok(cached.clone());
@@ -1234,7 +1228,7 @@ impl CatalogRepo<'_> {
         tx: &mut SqliteConnection,
         ref_map: &HashMap<String, String>,
         raw_ref: &str,
-    ) -> CatalogResult<(String, String, CollectionRole, Option<String>)> {
+    ) -> DbResult<(String, String, CollectionRole, Option<String>)> {
         let trimmed = raw_ref.trim();
         let candidate = ref_map.get(trimmed).map_or(trimmed, String::as_str);
         let norm_slug = candidate.to_ascii_lowercase().replace('-', "_");
@@ -1253,7 +1247,7 @@ impl CatalogRepo<'_> {
         .fetch_optional(&mut *tx)
         .await?;
 
-        row.ok_or_else(|| CatalogError::NotFound(format!("Batch collection reference '{trimmed}'")))
+        row.ok_or_else(|| DbError::NotFound(format!("Batch collection reference '{trimmed}'")))
     }
 
     async fn resolve_batch_ref_in_tx(
@@ -1261,10 +1255,10 @@ impl CatalogRepo<'_> {
         ref_map: &HashMap<String, String>,
         cache: &mut BatchTxCache,
         raw_ref: &str,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         let trimmed = raw_ref.trim();
         if trimmed.is_empty() {
-            return Err(CatalogError::InvalidInput("Batch entry reference cannot be empty".into()));
+            return Err(DbError::InvalidInput("Batch entry reference cannot be empty".into()));
         }
         if let Some(mapped) = ref_map.get(trimmed) {
             if let Some(cached) = cache.resolved_refs.get(mapped) {
@@ -1326,39 +1320,33 @@ impl CatalogRepo<'_> {
                 }
             }
         }
-        Err(CatalogError::NotFound(format!("Batch entry reference '{trimmed}'")))
+        Err(DbError::NotFound(format!("Batch entry reference '{trimmed}'")))
     }
 }
 
-fn prefix_line_error(line_num: usize, err: CatalogError) -> CatalogError {
+fn prefix_line_error(line_num: usize, err: DbError) -> DbError {
     match err {
-        CatalogError::InvalidInput(msg) => {
-            CatalogError::InvalidInput(format!("NDJSON line {line_num}: {msg}"))
+        DbError::InvalidInput(msg) => {
+            DbError::InvalidInput(format!("NDJSON line {line_num}: {msg}"))
         }
-        CatalogError::NotFound(msg) => {
-            CatalogError::NotFound(format!("NDJSON line {line_num}: {msg}"))
-        }
-        CatalogError::Conflict(msg) => {
-            CatalogError::Conflict(format!("NDJSON line {line_num}: {msg}"))
-        }
-        CatalogError::ImmutableCollection { title, reason } => CatalogError::ImmutableCollection {
+        DbError::NotFound(msg) => DbError::NotFound(format!("NDJSON line {line_num}: {msg}")),
+        DbError::Conflict(msg) => DbError::Conflict(format!("NDJSON line {line_num}: {msg}")),
+        DbError::ImmutableCollection { title, reason } => DbError::ImmutableCollection {
             title: format!("{title} (NDJSON line {line_num})"),
             reason,
         },
-        CatalogError::AmbiguousLookup { query, candidates } => CatalogError::AmbiguousLookup {
+        DbError::AmbiguousLookup { query, candidates } => DbError::AmbiguousLookup {
             query: format!("{query} (NDJSON line {line_num})"),
             candidates,
         },
-        CatalogError::Internal(msg) => {
-            CatalogError::Internal(format!("NDJSON line {line_num}: {msg}"))
-        }
-        CatalogError::Db(db_err) => CatalogError::Db(db_err),
+        DbError::Internal(msg) => DbError::Internal(format!("NDJSON line {line_num}: {msg}")),
+        DbError::Db(db_err) => DbError::Db(db_err),
     }
 }
 
 fn derive_batch_collection_slug_and_id(
     col: &BatchCollectionInput,
-) -> CatalogResult<(String, String, String)> {
+) -> DbResult<(String, String, String)> {
     let (clean_title, derived_slug, default_id) =
         derive_manual_collection_slug_and_id(&col.title, col.slug.as_deref(), col.role)?;
     let requested_id = col
@@ -1379,8 +1367,8 @@ mod tests {
 
     use crate::db::{
         BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput,
-        BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogError, CollectionRole,
-        ConsumptionStatus, Db, EntryIdentifier, EntryKind, UpsertEntryInput,
+        BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CollectionRole, ConsumptionStatus,
+        Db, DbError, EntryIdentifier, EntryKind, UpsertEntryInput,
     };
 
     fn sample_catalog_batch(dry_run: bool) -> CatalogBatchInput {
@@ -1490,7 +1478,10 @@ mod tests {
         assert_eq!(dry_res.logs_recorded, 2);
         assert_eq!(dry_res.comparisons_recorded, 1);
         assert_eq!(dry_res.generators_updated, 1);
-        assert_eq!(db.catalog().list_diary(None, None, 50).await.unwrap().len(), 0);
+        assert_eq!(
+            db.catalog().list_diary(crate::db::DiaryQuery::default()).await.unwrap().len(),
+            0
+        );
 
         batch.dry_run = false;
         let live_res = db.catalog().apply_batch(&batch).await.unwrap();
@@ -1550,7 +1541,7 @@ mod tests {
             .create_manual_collection("Empty Want", Some("WANT:"), CollectionRole::Want, None, None)
             .await
             .unwrap_err();
-        assert!(matches!(empty_err, CatalogError::InvalidInput(_)));
+        assert!(matches!(empty_err, DbError::InvalidInput(_)));
 
         let batch_db = Db::connect("sqlite::memory:").await.unwrap();
         let batch = CatalogBatchInput {
@@ -1721,7 +1712,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(matches!(catalog.apply_batch(&wipe_starred).await, Err(CatalogError::Conflict(_))));
+        assert!(matches!(catalog.apply_batch(&wipe_starred).await, Err(DbError::Conflict(_))));
 
         // 6. Dynamic system collections remain immutable in batch
         let mutate_dynamic = CatalogBatchInput {
@@ -1732,10 +1723,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(matches!(
-            catalog.apply_batch(&mutate_dynamic).await,
-            Err(CatalogError::Conflict(_))
-        ));
+        assert!(matches!(catalog.apply_batch(&mutate_dynamic).await, Err(DbError::Conflict(_))));
 
         // 7. Protected system collections reject title-only hijacking and metadata mutation
         let hijack_starred = CatalogBatchInput {
@@ -1745,10 +1733,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(matches!(
-            catalog.apply_batch(&hijack_starred).await,
-            Err(CatalogError::Conflict(_))
-        ));
+        assert!(matches!(catalog.apply_batch(&hijack_starred).await, Err(DbError::Conflict(_))));
         let mutate_starred = CatalogBatchInput {
             collections: vec![BatchCollectionInput {
                 slug: Some("starred".to_owned()),
@@ -1757,10 +1742,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(matches!(
-            catalog.apply_batch(&mutate_starred).await,
-            Err(CatalogError::Conflict(_))
-        ));
+        assert!(matches!(catalog.apply_batch(&mutate_starred).await, Err(DbError::Conflict(_))));
         let bad_color_starred = CatalogBatchInput {
             collections: vec![BatchCollectionInput {
                 slug: Some("starred".to_owned()),
@@ -1771,7 +1753,7 @@ mod tests {
         };
         assert!(matches!(
             catalog.apply_batch(&bad_color_starred).await,
-            Err(CatalogError::InvalidInput(_))
+            Err(DbError::InvalidInput(_))
         ));
 
         // 8. Duplicate members, -0.0 positions, uppercase SPOTIFY:, hyphenated slugs, and note edits
@@ -1831,6 +1813,6 @@ mod tests {
         .join("\n");
         let dry_err =
             catalog.apply_batch_ndjson(bad_ndjson.as_bytes(), true, |_, _| {}).await.unwrap_err();
-        assert!(matches!(dry_err, CatalogError::NotFound(_)));
+        assert!(matches!(dry_err, DbError::NotFound(_)));
     }
 }

@@ -1,5 +1,3 @@
-use std::future::Future;
-
 use anyhow::Result;
 use futures_util::stream::{self, StreamExt as _};
 use roche_core::boards::{
@@ -35,29 +33,6 @@ pub fn board_poll_lock_key(board_id: &str) -> String {
     format!("board:{board_id}")
 }
 
-/// Pluggable external board adapter abstraction (starting with Hacker News; extensible to other
-/// snapshot-based front-page / trending boards).
-pub trait BoardAdapter: Send + Sync {
-    fn fetch_snapshot<F: FeedFetcher>(
-        &self,
-        fetcher: &F,
-        limit: usize,
-    ) -> impl Future<Output = Result<BoardPollBatch>> + Send;
-
-    fn fetch_page<F: FeedFetcher>(
-        &self,
-        fetcher: &F,
-        offset: usize,
-        limit: usize,
-    ) -> impl Future<Output = Result<BoardPageFetch>> + Send;
-
-    fn fetch_single_item<F: FeedFetcher>(
-        &self,
-        fetcher: &F,
-        external_id: &str,
-    ) -> impl Future<Output = Result<Option<BoardPollCandidate>>> + Send;
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct HackerNewsAdapter {
     section: HackerNewsSection,
@@ -77,10 +52,8 @@ impl HackerNewsAdapter {
         )?;
         Ok(Self::new(section))
     }
-}
 
-impl BoardAdapter for HackerNewsAdapter {
-    async fn fetch_snapshot<F: FeedFetcher>(
+    pub async fn fetch_snapshot<F: FeedFetcher>(
         &self,
         fetcher: &F,
         limit: usize,
@@ -89,7 +62,7 @@ impl BoardAdapter for HackerNewsAdapter {
         Ok(BoardPollBatch { items: page.items })
     }
 
-    async fn fetch_page<F: FeedFetcher>(
+    pub async fn fetch_page<F: FeedFetcher>(
         &self,
         fetcher: &F,
         offset: usize,
@@ -133,7 +106,7 @@ impl BoardAdapter for HackerNewsAdapter {
         Ok(BoardPageFetch { items, has_more, next_offset })
     }
 
-    async fn fetch_single_item<F: FeedFetcher>(
+    pub async fn fetch_single_item<F: FeedFetcher>(
         &self,
         fetcher: &F,
         external_id: &str,

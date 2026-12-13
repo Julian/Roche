@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 
-use quick_xml::{Reader, events::Event};
-use roche_core::url_guard::{
-    parse_public_url, resolve_and_validate_thumbnail_url, validate_public_url,
+use roche_core::{
+    html_escape::push_escaped_html,
+    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url, validate_public_url},
 };
 use url::Url;
 
-use super::{html::HtmlSanitizer, html_policy::meta_scan_ammonia_builder, xml_util};
+use super::{
+    html::HtmlSanitizer,
+    html_dom::{DomElement, parse_html_document, walk_elements},
+    html_policy::META_CLEAN_CONTENT_TAGS,
+};
 use crate::util::media_urls::{
     extract_youtube_channel_id, extract_youtube_video_id, is_valid_youtube_channel_id,
     is_youtube_feed_url, is_youtube_host, youtube_feed_url_for_channel_id, youtube_thumbnail_url,
@@ -52,46 +56,30 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
     let is_yt = is_youtube_host(base_url.host_str());
     let is_yt_video = is_yt && extract_youtube_video_id(base_url).is_some();
 
-    let mut disc_builder = meta_scan_ammonia_builder(["link", "meta", "a"]);
-    disc_builder
-        .add_tag_attributes("link", &["rel", "type", "href", "itemprop", "content"])
-        .add_tag_attributes("meta", &["itemprop", "property", "name", "content"])
-        .add_tag_attributes("a", &["href"]);
-    let normalized_html = disc_builder.clean(raw_html).to_string();
+    let doc = parse_html_document(raw_html);
 
     let mut alt_links = Vec::new();
     let mut yt_buckets = YouTubeDiscoveryBuckets::default();
     let mut anchor_links = Vec::new();
 
-    let mut reader = Reader::from_str(&normalized_html);
-    reader.config_mut().check_end_names = false;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                let name = tag.name();
-                let name_bytes = name.as_ref();
-                if name_bytes.eq_ignore_ascii_case("link") {
-                    collect_link_feed_candidate(
-                        &tag,
-                        base_url,
-                        is_yt,
-                        &mut alt_links,
-                        &mut yt_buckets,
-                    );
-                    if is_yt_video {
-                        collect_watch_link_tag(&tag, &mut yt_buckets.link_author);
-                    }
-                } else if name_bytes.eq_ignore_ascii_case("meta") && is_yt {
-                    collect_meta_youtube_candidate(&tag, base_url, !is_yt_video, &mut yt_buckets);
-                } else if name_bytes.eq_ignore_ascii_case("a") && !is_yt {
-                    collect_anchor_feed_candidate(&tag, base_url, &mut anchor_links);
+    walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+        match el.tag.as_str() {
+            "link" => {
+                collect_link_feed_candidate(el, base_url, is_yt, &mut alt_links, &mut yt_buckets);
+                if is_yt_video {
+                    collect_watch_link_tag(el, &mut yt_buckets.link_author);
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
+            "meta" if is_yt => {
+                collect_meta_youtube_candidate(el, base_url, !is_yt_video, &mut yt_buckets);
+            }
+            "a" if !is_yt => {
+                collect_anchor_feed_candidate(el, base_url, &mut anchor_links);
+            }
             _ => {}
         }
-    }
+        true
+    });
 
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -230,42 +218,26 @@ fn extract_youtube_discovered_channel_title(
 }
 
 fn collect_link_feed_candidate(
-    tag: &quick_xml::events::BytesStart<'_>,
+    el: &DomElement,
     base_url: &Url,
     is_yt: bool,
     alt_links: &mut Vec<Url>,
     yt_buckets: &mut YouTubeDiscoveryBuckets,
 ) {
-    let mut rel: Option<String> = None;
-    let mut mime: Option<String> = None;
-    let mut href: Option<String> = None;
-    let mut itemprop: Option<String> = None;
-    for (key, val) in xml_util::iter_attrs(tag) {
-        if key.eq_ignore_ascii_case("rel") {
-            rel = Some(val);
-        } else if key.eq_ignore_ascii_case("type") {
-            mime = Some(val);
-        } else if key.eq_ignore_ascii_case("href") {
-            href = Some(val);
-        } else if key.eq_ignore_ascii_case("itemprop") {
-            itemprop = Some(val);
-        }
-    }
-    let Some(raw_href) = href.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) else {
+    let Some(raw_href) = el.attr("href").map(str::trim).filter(|h| !h.is_empty()) else {
         return;
     };
-    let Ok(resolved) = base_url.join(&raw_href) else {
+    let Ok(resolved) = base_url.join(raw_href) else {
         return;
     };
 
-    let is_alt = rel
-        .as_deref()
-        .is_some_and(|r| r.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("alternate")));
-    let is_canonical = rel
-        .as_deref()
-        .is_some_and(|r| r.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical")));
-    let is_itemprop_url = itemprop.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("url"));
-    let mime_lower = mime.unwrap_or_default().to_ascii_lowercase();
+    let rel = el.attr("rel");
+    let is_alt =
+        rel.is_some_and(|r| r.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("alternate")));
+    let is_canonical =
+        rel.is_some_and(|r| r.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical")));
+    let is_itemprop_url = el.attr("itemprop").is_some_and(|p| p.eq_ignore_ascii_case("url"));
+    let mime_lower = el.attr("type").unwrap_or("").to_ascii_lowercase();
     let is_feed_mime = mime_lower.contains("rss")
         || mime_lower.contains("atom")
         || mime_lower.contains("rdf")
@@ -306,45 +278,45 @@ fn collect_link_feed_candidate(
 }
 
 fn collect_meta_youtube_candidate(
-    tag: &quick_xml::events::BytesStart<'_>,
+    el: &DomElement,
     base_url: &Url,
     capture_channel_avatar: bool,
     yt_buckets: &mut YouTubeDiscoveryBuckets,
 ) {
-    let mut keys: Vec<(String, String)> = Vec::new();
-    let mut content: Option<String> = None;
-    for (key, val) in xml_util::iter_attrs(tag) {
+    let mut keys: Vec<(String, &str)> = Vec::new();
+    let mut content: Option<&str> = None;
+    for (key, val) in &el.attrs {
         if key.eq_ignore_ascii_case("itemprop")
             || key.eq_ignore_ascii_case("property")
             || key.eq_ignore_ascii_case("name")
         {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                keys.push((key.to_ascii_lowercase(), trimmed.to_owned()));
+                keys.push((key.to_ascii_lowercase(), trimmed));
             }
         } else if key.eq_ignore_ascii_case("content") {
-            content = Some(val);
+            content = Some(val.as_str());
         }
     }
-    let Some(raw_content) = content.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) else {
+    let Some(raw_content) = content.map(str::trim).filter(|c| !c.is_empty()) else {
         return;
     };
 
-    for (attr, k) in &keys {
+    for &(ref attr, k) in &keys {
         if k.eq_ignore_ascii_case("identifier") {
-            if let Some(cid) = extract_youtube_channel_id(&raw_content)
+            if let Some(cid) = extract_youtube_channel_id(raw_content)
                 && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
             {
                 yt_buckets.meta_identifier.push(yt_url);
             }
         } else if k.eq_ignore_ascii_case("channelId") {
-            if let Some(cid) = extract_youtube_channel_id(&raw_content)
+            if let Some(cid) = extract_youtube_channel_id(raw_content)
                 && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
             {
                 yt_buckets.meta_channel_id.push(yt_url);
             }
         } else if k.eq_ignore_ascii_case("og:url") {
-            if let Some(cid) = extract_youtube_channel_id(&raw_content)
+            if let Some(cid) = extract_youtube_channel_id(raw_content)
                 && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
             {
                 yt_buckets.og_url.push(yt_url);
@@ -353,43 +325,38 @@ fn collect_meta_youtube_candidate(
             && k.eq_ignore_ascii_case("og:image")
             && yt_buckets.avatar_url.is_none()
             && let Some(valid_avatar) =
-                resolve_and_validate_thumbnail_url(&raw_content, Some(base_url))
+                resolve_and_validate_thumbnail_url(raw_content, Some(base_url))
         {
             yt_buckets.avatar_url = Some(valid_avatar);
         } else if capture_channel_avatar
             && k.eq_ignore_ascii_case("og:title")
             && yt_buckets.og_title.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
         {
             yt_buckets.og_title = Some(clean);
         } else if capture_channel_avatar
             && attr == "itemprop"
             && k.eq_ignore_ascii_case("name")
             && yt_buckets.itemprop_name.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
         {
             yt_buckets.itemprop_name = Some(clean);
         } else if capture_channel_avatar
             && attr == "name"
             && k.eq_ignore_ascii_case("title")
             && yt_buckets.meta_title.is_none()
-            && let Some(clean) = clean_discovered_youtube_channel_title(&raw_content)
+            && let Some(clean) = clean_discovered_youtube_channel_title(raw_content)
         {
             yt_buckets.meta_title = Some(clean);
         }
     }
 }
 
-fn collect_anchor_feed_candidate(
-    tag: &quick_xml::events::BytesStart<'_>,
-    base_url: &Url,
-    anchor_links: &mut Vec<Url>,
-) {
-    let href = xml_util::find_attr_ignore_ascii_case(tag, "href");
-    let Some(raw_href) = href.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) else {
+fn collect_anchor_feed_candidate(el: &DomElement, base_url: &Url, anchor_links: &mut Vec<Url>) {
+    let Some(raw_href) = el.attr("href").map(str::trim).filter(|h| !h.is_empty()) else {
         return;
     };
-    let Ok(resolved) = base_url.join(&raw_href) else {
+    let Ok(resolved) = base_url.join(raw_href) else {
         return;
     };
     let path = resolved.path().to_ascii_lowercase();
@@ -595,61 +562,24 @@ struct WatchHeadTags {
 }
 
 fn scan_watch_head_tags(raw_html: &str, base_url: &Url) -> WatchHeadTags {
-    let mut meta_builder = meta_scan_ammonia_builder(["meta", "link", "title"]);
-    meta_builder
-        .add_tag_attributes("meta", &["itemprop", "property", "name", "content"])
-        .add_tag_attributes("link", &["itemprop", "content", "href"]);
-    let normalized = meta_builder.clean(raw_html).to_string();
-
+    let doc = parse_html_document(raw_html);
     let mut acc = WatchHeadTags::default();
-    let mut reader = Reader::from_str(&normalized);
-    reader.config_mut().check_end_names = false;
-    let mut in_title = false;
-    let mut title_buf = String::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let name = tag.name();
-                let name_bytes = name.as_ref();
-                if name_bytes.eq_ignore_ascii_case("title") {
-                    in_title = true;
-                    title_buf.clear();
-                } else if name_bytes.eq_ignore_ascii_case("meta") {
-                    collect_watch_meta_tag(&tag, base_url, &mut acc);
-                } else if name_bytes.eq_ignore_ascii_case("link") {
-                    collect_watch_link_tag(&tag, &mut acc.link_author);
+    walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+        match el.tag.as_str() {
+            "title" if acc.html_title.is_none() => {
+                let text = el.plain_text();
+                let trimmed = text.trim();
+                let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
+                if !stripped.is_empty() && !stripped.eq_ignore_ascii_case("YouTube") {
+                    acc.html_title = Some(stripped.to_owned());
                 }
             }
-            Ok(Event::Empty(tag)) => {
-                let name = tag.name();
-                let name_bytes = name.as_ref();
-                if name_bytes.eq_ignore_ascii_case("meta") {
-                    collect_watch_meta_tag(&tag, base_url, &mut acc);
-                } else if name_bytes.eq_ignore_ascii_case("link") {
-                    collect_watch_link_tag(&tag, &mut acc.link_author);
-                }
-            }
-            Ok(Event::Text(text)) if in_title => {
-                title_buf.push_str(&xml_util::decode_text(&text));
-            }
-            Ok(Event::GeneralRef(entity)) if in_title => {
-                title_buf.push_str(&xml_util::decode_entity(&entity));
-            }
-            Ok(Event::End(tag)) if tag.name().as_ref().eq_ignore_ascii_case("title") => {
-                in_title = false;
-                if acc.html_title.is_none() {
-                    let trimmed = title_buf.trim();
-                    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
-                    if !stripped.is_empty() && !stripped.eq_ignore_ascii_case("YouTube") {
-                        acc.html_title = Some(stripped.to_owned());
-                    }
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
+            "meta" => collect_watch_meta_tag(el, base_url, &mut acc),
+            "link" => collect_watch_link_tag(el, &mut acc.link_author),
             _ => {}
         }
-    }
+        true
+    });
     acc
 }
 
@@ -697,14 +627,10 @@ pub fn parse_youtube_watch_metadata(raw_html: &str, base_url: &Url) -> YouTubeWa
     YouTubeWatchMetadata { title, author, description, thumbnail_url, duration_secs }
 }
 
-fn collect_watch_meta_tag(
-    tag: &quick_xml::events::BytesStart<'_>,
-    base_url: &Url,
-    acc: &mut WatchHeadTags,
-) {
+fn collect_watch_meta_tag(el: &DomElement, base_url: &Url, acc: &mut WatchHeadTags) {
     let mut keys = Vec::new();
-    let mut content: Option<String> = None;
-    for (key, val) in xml_util::iter_attrs(tag) {
+    let mut content: Option<&str> = None;
+    for (key, val) in &el.attrs {
         if key.eq_ignore_ascii_case("itemprop")
             || key.eq_ignore_ascii_case("property")
             || key.eq_ignore_ascii_case("name")
@@ -714,57 +640,46 @@ fn collect_watch_meta_tag(
                 keys.push(trimmed.to_ascii_lowercase());
             }
         } else if key.eq_ignore_ascii_case("content") {
-            content = Some(val);
+            content = Some(val.as_str());
         }
     }
-    let Some(val) = content.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) else {
+    let Some(val) = content.map(str::trim).filter(|c| !c.is_empty()) else {
         return;
     };
 
     for k in keys {
         match k.as_str() {
             "duration" if acc.meta_duration.is_none() => {
-                acc.meta_duration = parse_iso8601_duration_secs(&val);
+                acc.meta_duration = parse_iso8601_duration_secs(val);
             }
             "og:title" if acc.og_title.is_none() => {
-                acc.og_title = Some(val.clone());
+                acc.og_title = Some(val.to_owned());
             }
             "title" if acc.name_title.is_none() => {
-                acc.name_title = Some(val.clone());
+                acc.name_title = Some(val.to_owned());
             }
             "author" if acc.meta_author.is_none() => {
-                acc.meta_author = Some(val.clone());
+                acc.meta_author = Some(val.to_owned());
             }
             "description" | "og:description" if acc.meta_desc.is_none() => {
-                acc.meta_desc = Some(val.clone());
+                acc.meta_desc = Some(val.to_owned());
             }
             "og:image" if acc.og_image.is_none() => {
-                acc.og_image = resolve_and_validate_thumbnail_url(&val, Some(base_url));
+                acc.og_image = resolve_and_validate_thumbnail_url(val, Some(base_url));
             }
             _ => {}
         }
     }
 }
 
-fn collect_watch_link_tag(
-    tag: &quick_xml::events::BytesStart<'_>,
-    link_author: &mut Option<String>,
-) {
+fn collect_watch_link_tag(el: &DomElement, link_author: &mut Option<String>) {
     if link_author.is_some() {
         return;
     }
-    let mut is_name = false;
-    let mut content: Option<String> = None;
-    for (key, val) in xml_util::iter_attrs(tag) {
-        if key.eq_ignore_ascii_case("itemprop") && val.trim().eq_ignore_ascii_case("name") {
-            is_name = true;
-        } else if key.eq_ignore_ascii_case("content") {
-            content = Some(val);
-        }
-    }
-    if is_name && let Some(author) = content.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty())
+    if el.attr("itemprop").is_some_and(|v| v.trim().eq_ignore_ascii_case("name"))
+        && let Some(author) = el.attr("content").map(str::trim).filter(|c| !c.is_empty())
     {
-        *link_author = Some(author);
+        *link_author = Some(author.to_owned());
     }
 }
 
@@ -820,12 +735,12 @@ fn push_linkified_escaped_line(out: &mut String, line: &str) {
             (Some(a), None) | (None, Some(a)) => Some(a),
             (None, None) => None,
         }) else {
-            push_html_escaped(out, rest);
+            push_escaped_html(out, rest);
             break;
         };
 
         let url_start = cursor + rel_start;
-        push_html_escaped(out, &line[cursor..url_start]);
+        push_escaped_html(out, &line[cursor..url_start]);
 
         let url_slice = &line[url_start..];
         let raw_end = url_slice
@@ -837,14 +752,14 @@ fn push_linkified_escaped_line(out: &mut String, line: &str) {
 
         if let Ok(valid_url) = parse_public_url(trimmed_candidate) {
             out.push_str("<a href=\"");
-            push_html_escaped(out, valid_url.as_str());
+            push_escaped_html(out, valid_url.as_str());
             out.push_str("\">");
-            push_html_escaped(out, trimmed_candidate);
+            push_escaped_html(out, trimmed_candidate);
             out.push_str("</a>");
         } else {
-            push_html_escaped(out, trimmed_candidate);
+            push_escaped_html(out, trimmed_candidate);
         }
-        push_html_escaped(out, trailing);
+        push_escaped_html(out, trailing);
         cursor = url_start + raw_end;
     }
 }
@@ -876,18 +791,6 @@ fn trim_trailing_url_punctuation(raw: &str) -> &str {
         }
     }
     &raw[..end]
-}
-
-fn push_html_escaped(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
 }
 
 #[cfg(test)]

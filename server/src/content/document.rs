@@ -1,7 +1,5 @@
 use std::{
-    future::Future,
     path::{Path, PathBuf},
-    pin::Pin,
     time::Duration,
 };
 
@@ -11,17 +9,15 @@ use roche_core::document_meta::{
     CrossrefWorkCandidate, ExtractedDocumentMetadata, crossref_work_matches_paper,
     document_metadata_matches_paper, encode_doi_for_url_path, extract_all_arxiv_ids_from_text,
     extract_all_dois_from_text, extract_arxiv_id_from_doi, extract_arxiv_id_from_text,
-    extract_doi_from_text, extract_metadata_from_plain_text, extract_pdf_metadata,
-    extract_pdf_metadata_with_front_text, is_auxiliary_document_title, normalize_doi,
-    parse_crossref_search_works_json, parse_crossref_work_candidate_json, parse_crossref_work_json,
-    parse_datacite_doi_json, select_verified_crossref_match, strip_references_section,
+    extract_doi_from_text, extract_metadata_from_plain_text, extract_pdf_metadata_with_front_text,
+    is_auxiliary_document_title, normalize_doi, parse_crossref_search_works_json,
+    parse_crossref_work_candidate_json, parse_crossref_work_json, parse_datacite_doi_json,
+    select_verified_crossref_match, strip_references_section,
 };
 use tokio::io::AsyncReadExt as _;
 use url::Url;
 
-use super::{
-    HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, extract_reflowed_pdf_html, xml_util,
-};
+use super::{HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html, xml_util};
 use crate::{
     feeds::ArxivParser,
     util::{
@@ -36,41 +32,6 @@ const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PDFTOTEXT_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_VERIFIED_DOI_CANDIDATES: usize = 4;
 const MAX_VERIFIED_ARXIV_CANDIDATES: usize = 2;
-
-/// Pure async text-fetching capability used by document, bibliographic, and metadata resolvers
-/// without coupling lower layers to `service::*` or `ingest::*`.
-pub trait TextFetcher: Send + Sync {
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
-}
-
-impl TextFetcher for SafeHttpClient {
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { self.fetch_text(url, max_bytes).await.ok() })
-    }
-}
-
-#[cfg(test)]
-impl<T> TextFetcher for T
-where
-    T: Fn(&Url) -> Option<String> + Send + Sync,
-{
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
-        _max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        let res = self(url);
-        Box::pin(async move { res })
-    }
-}
 
 /// Optional caller-supplied bibliographic hints (such as curated manifest metadata) used to verify
 /// candidate DOIs / arXiv IDs and run Crossref bibliographic search when PDF front-matter omits
@@ -168,6 +129,70 @@ pub fn truncate_doc_summary(meta: &mut ExtractedDocumentMetadata) {
     }
 }
 
+struct LocalPdfExtraction {
+    metadata: ExtractedDocumentMetadata,
+    rust_front_text: String,
+    pdftotext_front: Option<String>,
+    info_dois: Vec<String>,
+    info_arxiv_ids: Vec<String>,
+    year_is_creation_date_only: bool,
+}
+
+/// Shared local PDF metadata extraction pipeline used by both fast ingestion and manifest-verified
+/// imports: pure-Rust Info/XMP + pages 1–2 layout extraction, followed by optional `pdftotext`
+/// fallback (stripped before `References`/`Bibliography`) and plain-text heuristic merging.
+async fn extract_local_pdf_metadata(
+    pdf_bytes: Vec<u8>,
+    pdf_path: Option<PathBuf>,
+    always_run_pdftotext: bool,
+) -> LocalPdfExtraction {
+    let extraction =
+        tokio::task::spawn_blocking(move || extract_pdf_metadata_with_front_text(&pdf_bytes))
+            .await
+            .unwrap_or_default();
+    let mut local_meta = extraction.metadata;
+    let mut year_is_creation_date_only = extraction.year_is_creation_date_only;
+
+    let needs_pdftotext = always_run_pdftotext
+        || local_meta.title.is_none()
+        || local_meta.authors.is_empty()
+        || local_meta.doi.is_none()
+        || local_meta.arxiv_id.is_none();
+
+    let pdftotext_front = if needs_pdftotext
+        && let Some(path) = pdf_path.as_deref()
+        && let Some(raw) = extract_pages_with_pdftotext(path, 2).await
+    {
+        let (stripped, fallback) = tokio::task::spawn_blocking(move || {
+            let s = strip_references_section(&raw).to_owned();
+            let fb = extract_metadata_from_plain_text(&s);
+            (s, fb)
+        })
+        .await
+        .unwrap_or_default();
+        if year_is_creation_date_only
+            && (fallback.release_year.is_some() || fallback.published_at.is_some())
+        {
+            local_meta.release_year = fallback.release_year;
+            local_meta.published_at = fallback.published_at;
+            year_is_creation_date_only = false;
+        }
+        local_meta.fill_missing_from(fallback);
+        Some(stripped)
+    } else {
+        None
+    };
+
+    LocalPdfExtraction {
+        metadata: local_meta,
+        rust_front_text: extraction.front_text,
+        pdftotext_front,
+        info_dois: extraction.info_dois,
+        info_arxiv_ids: extraction.info_arxiv_ids,
+        year_is_creation_date_only,
+    }
+}
+
 /// Extracts bibliographic metadata from raw PDF bytes (pure-Rust Info + XMP + page-1 layout
 /// parser), optionally falling back to system `pdftotext` on `pdf_path` if available, and then
 /// enriches with authoritative arXiv or Crossref API records when an arXiv ID or DOI is found.
@@ -177,25 +202,7 @@ pub async fn discover_pdf_metadata_from_bytes<F: TextFetcher>(
     source_url: Option<String>,
     fetcher: Option<&F>,
 ) -> ExtractedDocumentMetadata {
-    let mut meta = tokio::task::spawn_blocking(move || extract_pdf_metadata(&pdf_bytes))
-        .await
-        .unwrap_or_default();
-
-    if (meta.title.is_none()
-        || meta.authors.is_empty()
-        || meta.doi.is_none()
-        || meta.arxiv_id.is_none())
-        && let Some(path) = pdf_path.as_deref()
-        && let Some(plain_text) = extract_pages_with_pdftotext(path, 2).await
-    {
-        let fallback = tokio::task::spawn_blocking(move || {
-            extract_metadata_from_plain_text(strip_references_section(&plain_text))
-        })
-        .await
-        .unwrap_or_default();
-        meta.fill_missing_from(fallback);
-    }
-
+    let mut meta = extract_local_pdf_metadata(pdf_bytes, pdf_path, false).await.metadata;
     seed_identifiers_from_url(&mut meta, source_url.as_deref());
 
     if let Some(f) = fetcher {
@@ -219,36 +226,8 @@ pub async fn discover_verified_pdf_metadata<F: TextFetcher>(
     hint: DocumentIdentifierHint<'_>,
     fetcher: Option<&F>,
 ) -> ExtractedDocumentMetadata {
-    let extraction =
-        tokio::task::spawn_blocking(move || extract_pdf_metadata_with_front_text(&pdf_bytes))
-            .await
-            .unwrap_or_default();
-    let mut local_meta = extraction.metadata;
-    let rust_front_text = extraction.front_text;
-    let mut year_is_creation_date_only = extraction.year_is_creation_date_only;
-
-    let pdftotext_front = if let Some(path) = pdf_path.as_deref()
-        && let Some(raw) = extract_pages_with_pdftotext(path, 2).await
-    {
-        let (stripped, fallback) = tokio::task::spawn_blocking(move || {
-            let s = strip_references_section(&raw).to_owned();
-            let fb = extract_metadata_from_plain_text(&s);
-            (s, fb)
-        })
-        .await
-        .unwrap_or_default();
-        if year_is_creation_date_only
-            && (fallback.release_year.is_some() || fallback.published_at.is_some())
-        {
-            local_meta.release_year = fallback.release_year;
-            local_meta.published_at = fallback.published_at;
-            year_is_creation_date_only = false;
-        }
-        local_meta.fill_missing_from(fallback);
-        Some(stripped)
-    } else {
-        None
-    };
+    let local = extract_local_pdf_metadata(pdf_bytes, pdf_path, true).await;
+    let mut local_meta = local.metadata;
 
     let explicit_hint_doi = hint.doi.and_then(normalize_doi);
     let explicit_hint_arxiv = hint
@@ -262,10 +241,10 @@ pub async fn discover_verified_pdf_metadata<F: TextFetcher>(
         explicit_hint_arxiv.as_deref(),
         source_url.as_deref(),
         &local_meta,
-        &extraction.info_dois,
-        &extraction.info_arxiv_ids,
-        pdftotext_front.as_deref(),
-        &rust_front_text,
+        &local.info_dois,
+        &local.info_arxiv_ids,
+        local.pdftotext_front.as_deref(),
+        &local.rust_front_text,
     );
 
     let Some(f) = fetcher else {
@@ -289,9 +268,9 @@ pub async fn discover_verified_pdf_metadata<F: TextFetcher>(
         if hint.authors.is_empty() { local_meta.authors.clone() } else { hint.authors.to_vec() };
     // Never feed PDF `/CreationDate` (file export timestamp) into Crossref search or year-delta
     // rejection, because modern re-typeset/scanned copies of classic papers carry recent timestamps.
-    let expected_year = hint
-        .release_year
-        .or_else(|| (!year_is_creation_date_only).then_some(local_meta.release_year).flatten());
+    let expected_year = hint.release_year.or_else(|| {
+        (!local.year_is_creation_date_only).then_some(local_meta.release_year).flatten()
+    });
 
     let (verified_crossref, verified_arxiv_id, verified_arxiv_meta) =
         verify_pdf_identifiers_online(

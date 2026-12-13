@@ -1,5 +1,6 @@
 pub mod document;
 pub mod html;
+pub mod html_dom;
 pub mod html_policy;
 pub mod http;
 pub mod pdf_reflow;
@@ -7,9 +8,10 @@ pub mod reader_html;
 pub mod semantic_html;
 pub mod youtube_html;
 
-pub use document::TextFetcher;
 pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};
-pub use http::{ConditionalTextResponse, HttpFetchError, SafeHttpClient};
+pub use http::{
+    ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
+};
 pub use pdf_reflow::extract_reflowed_pdf_html;
 pub use reader_html::{
     estimate_html_reading_minutes, render_summary_paragraphs_html, sanitize_and_harden_reader_html,

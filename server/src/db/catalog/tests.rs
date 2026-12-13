@@ -3,7 +3,7 @@ use url::Url;
 
 use super::*;
 use crate::{
-    db::{Db, FeedType, MediaType},
+    db::{Db, DbError, FeedType, MediaType},
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
 };
 
@@ -178,7 +178,7 @@ async fn test_collection_mode_and_cycle_enforcement_on_add_and_upsert() {
     // Dynamic collection (`movies`) rejects manual add & upsert parent_collection_id
     let dyn_col = catalog.get_collection_summary("movies").await.unwrap();
     let dyn_err = catalog.add_collection_entry("movies", &movie.id, None).await.unwrap_err();
-    assert!(matches!(dyn_err, CatalogError::ImmutableCollection { reason: "dynamic", .. }));
+    assert!(matches!(dyn_err, DbError::ImmutableCollection { reason: "dynamic", .. }));
     let upsert_dyn_err = catalog
         .upsert_entry(&UpsertEntryInput {
             kind: Some(EntryKind::Movie),
@@ -188,13 +188,13 @@ async fn test_collection_mode_and_cycle_enforcement_on_add_and_upsert() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(upsert_dyn_err, CatalogError::ImmutableCollection { reason: "dynamic", .. }));
+    assert!(matches!(upsert_dyn_err, DbError::ImmutableCollection { reason: "dynamic", .. }));
 
     // Feed collection rejects manual add & upsert parent_collection_id
     let feed_url = Url::parse("https://example.com/feed.xml").unwrap();
     let feed = db.feeds().create(FeedType::Rss, &feed_url, Some("Test Blog"), None).await.unwrap();
     let feed_err = catalog.add_collection_entry(&feed.id, &movie.id, None).await.unwrap_err();
-    assert!(matches!(feed_err, CatalogError::ImmutableCollection { reason: "feed", .. }));
+    assert!(matches!(feed_err, DbError::ImmutableCollection { reason: "feed", .. }));
 
     // Cycle check: Col A -> Col B -> Col A must fail
     let col_a = catalog
@@ -207,7 +207,7 @@ async fn test_collection_mode_and_cycle_enforcement_on_add_and_upsert() {
         .unwrap();
     catalog.add_collection_entry(&col_a.id, &col_b.id, None).await.unwrap();
     let cycle_err = catalog.add_collection_entry(&col_b.id, &col_a.id, None).await.unwrap_err();
-    assert!(matches!(cycle_err, CatalogError::InvalidInput(_)));
+    assert!(matches!(cycle_err, DbError::InvalidInput(_)));
 
     // Custom manual collection allows heterogeneous entries (Movie + Book) and global quality bleed
     let custom = catalog
@@ -297,7 +297,7 @@ async fn test_post_hoc_merge_folds_identifiers_media_logs_and_comparisons_and_gu
     let movies_sys = catalog.get_collection_summary("movies").await.unwrap();
     let books_sys = catalog.get_collection_summary("books").await.unwrap();
     let sys_merge_err = catalog.merge_entries(&movies_sys.id, &books_sys.id).await.unwrap_err();
-    assert!(matches!(sys_merge_err, CatalogError::InvalidInput(_)));
+    assert!(matches!(sys_merge_err, DbError::InvalidInput(_)));
 
     let a = catalog
         .upsert_entry(&UpsertEntryInput {
@@ -427,7 +427,8 @@ async fn test_diary_jan_1st_space_timestamp_and_auto_consumption_idempotency() {
     .await
     .unwrap();
 
-    let diary_2026 = catalog.list_diary(Some(2026), None, 50).await.unwrap();
+    let diary_2026 =
+        catalog.list_diary(DiaryQuery { year: Some(2026), ..DiaryQuery::default() }).await.unwrap();
     assert_eq!(diary_2026.len(), 1, "Jan 1st space-formatted timestamp must appear in 2026 diary");
     assert_eq!(diary_2026[0].entry.id, book.id);
 
@@ -442,7 +443,8 @@ async fn test_diary_jan_1st_space_timestamp_and_auto_consumption_idempotency() {
     tx.commit().await.unwrap();
     assert_eq!(returned_id, auto_id);
 
-    let diary_after = catalog.list_diary(Some(2026), None, 50).await.unwrap();
+    let diary_after =
+        catalog.list_diary(DiaryQuery { year: Some(2026), ..DiaryQuery::default() }).await.unwrap();
     assert_eq!(diary_after.len(), 1);
 }
 
@@ -934,7 +936,7 @@ async fn test_collection_hex_color_validation_normalization_and_tolerant_read() 
         .unwrap();
     assert_eq!(blank.color, None);
 
-    // Invalid colors are rejected with CatalogError::InvalidInput
+    // Invalid colors are rejected with DbError::InvalidInput
     for invalid in ["not-a-color", "javascript:alert(1)", "#12345", "#gggggg", "3b82f6"] {
         let err = catalog
             .create_manual_collection(
@@ -947,7 +949,7 @@ async fn test_collection_hex_color_validation_normalization_and_tolerant_read() 
             .await
             .unwrap_err();
         assert!(
-            matches!(err, CatalogError::InvalidInput(_)),
+            matches!(err, DbError::InvalidInput(_)),
             "expected InvalidInput for '{invalid}', got {err:?}"
         );
     }
@@ -1001,7 +1003,7 @@ async fn test_collection_hex_color_validation_normalization_and_tolerant_read() 
         ..CatalogBatchInput::default()
     };
     let batch_err = catalog.apply_batch(&bad_batch).await.unwrap_err();
-    assert!(matches!(batch_err, CatalogError::InvalidInput(_)));
+    assert!(matches!(batch_err, DbError::InvalidInput(_)));
     assert!(catalog.get_collection_summary("bad_batch_color").await.is_err());
 
     // Legacy / malformed rows in collection_specs.color remain readable tolerantly
@@ -1096,7 +1098,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, CatalogError::InvalidInput(_)), "must reject scheme '{bad_scheme}'");
+        assert!(matches!(err, DbError::InvalidInput(_)), "must reject scheme '{bad_scheme}'");
     }
 
     // 2. Protected system collections cannot be mutated via upsert_entry or batch
@@ -1109,7 +1111,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(sys_err, CatalogError::Conflict(_)));
+    assert!(matches!(sys_err, DbError::Conflict(_)));
 
     // 3. Batch limits reject oversized entry arrays cleanly
     let oversized = CatalogBatchInput {
@@ -1125,16 +1127,18 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
             .collect(),
         ..CatalogBatchInput::default()
     };
-    assert!(matches!(catalog.apply_batch(&oversized).await, Err(CatalogError::InvalidInput(_))));
+    assert!(matches!(catalog.apply_batch(&oversized).await, Err(DbError::InvalidInput(_))));
 
     // 4. Invalid diary year returns InvalidInput instead of panicking on i32::MAX + 1
     assert!(matches!(
-        catalog.list_diary(Some(i32::MAX), None, 20).await,
-        Err(CatalogError::InvalidInput(_))
+        catalog
+            .list_diary(DiaryQuery { year: Some(i32::MAX), limit: 20, ..DiaryQuery::default() })
+            .await,
+        Err(DbError::InvalidInput(_))
     ));
     assert!(matches!(
-        catalog.list_diary(Some(0), None, 20).await,
-        Err(CatalogError::InvalidInput(_))
+        catalog.list_diary(DiaryQuery { year: Some(0), limit: 20, ..DiaryQuery::default() }).await,
+        Err(DbError::InvalidInput(_))
     ));
 
     // 5. Diary year counts, edit note, delete log (with tombstone), and FTS search
@@ -1154,7 +1158,10 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         .log_consumption(&book.id, ConsumptionStatus::Started, Some("Chapter one"), Some(ts_2024))
         .await
         .unwrap();
-    assert_eq!(catalog.list_diary_year_counts(None).await.unwrap(), vec![(2024, 1)]);
+    assert_eq!(
+        catalog.list_diary_year_counts(DiaryQuery::default()).await.unwrap(),
+        vec![(2024, 1)]
+    );
 
     let updated = catalog
         .update_consumption_log(
@@ -1178,7 +1185,10 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
 
     // Deleting log removes row and records sync tombstone
     assert!(catalog.delete_consumption_log(&log.id).await.unwrap());
-    assert_eq!(catalog.list_diary_year_counts(None).await.unwrap(), Vec::<(i32, i64)>::new());
+    assert_eq!(
+        catalog.list_diary_year_counts(DiaryQuery::default()).await.unwrap(),
+        Vec::<(i32, i64)>::new()
+    );
     let tomb_found: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sync_tombstones WHERE entity_type = 'consumption_log' AND natural_key = ?",
     )
@@ -1197,7 +1207,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(col_err, CatalogError::InvalidInput(_)));
+    assert!(matches!(col_err, DbError::InvalidInput(_)));
 
     // 7. Fail-closed recursive CTE collection cycle detection (direct + transitive)
     let col_a = catalog
@@ -1216,11 +1226,11 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
     catalog.add_collection_entry(&col_b.id, &col_c.id, None).await.unwrap();
     assert!(matches!(
         catalog.add_collection_entry(&col_c.id, &col_a.id, None).await,
-        Err(CatalogError::InvalidInput(_))
+        Err(DbError::InvalidInput(_))
     ));
     assert!(matches!(
         catalog.add_collection_entry(&col_a.id, &col_a.id, None).await,
-        Err(CatalogError::InvalidInput(_))
+        Err(DbError::InvalidInput(_))
     ));
 
     // 8. `ItemRepo::toggle_star` works on unhydrated Want-to-Read reader items (3rd branch of IS_LIVE_ITEM_SQL)
@@ -1354,7 +1364,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
             },
         )
         .await;
-    assert!(matches!(conflict, Err(CatalogError::Conflict(_))));
+    assert!(matches!(conflict, Err(DbError::Conflict(_))));
 
     // System collections and manual lists cannot be edited via update_entry
     let sys_err = catalog
@@ -1366,7 +1376,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
             },
         )
         .await;
-    assert!(matches!(sys_err, Err(CatalogError::Conflict(_))));
+    assert!(matches!(sys_err, Err(DbError::Conflict(_))));
 }
 
 #[tokio::test]
@@ -1861,8 +1871,11 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
         catalog
             .diary_month_counts_for_year(
                 2026,
-                Some(ConsumptionStatus::Consumed),
-                DiaryKindFilter::DefaultNonSong,
+                DiaryQuery {
+                    status: Some(ConsumptionStatus::Consumed),
+                    kind_filter: DiaryKindFilter::DefaultNonSong,
+                    ..DiaryQuery::default()
+                },
             )
             .await
             .unwrap(),
@@ -1870,10 +1883,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
     );
     // Status = None includes Started in March
     assert_eq!(
-        catalog
-            .diary_month_counts_for_year(2026, None, DiaryKindFilter::DefaultNonSong)
-            .await
-            .unwrap(),
+        catalog.diary_month_counts_for_year(2026, DiaryQuery::default()).await.unwrap(),
         vec![(1, 1), (3, 2)]
     );
     // Only(Song) drives from consumption_log and sees Feb only
@@ -1881,8 +1891,11 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
         catalog
             .diary_month_counts_for_year(
                 2026,
-                Some(ConsumptionStatus::Consumed),
-                DiaryKindFilter::Only(EntryKind::Song),
+                DiaryQuery {
+                    status: Some(ConsumptionStatus::Consumed),
+                    kind_filter: DiaryKindFilter::Only(EntryKind::Song),
+                    ..DiaryQuery::default()
+                },
             )
             .await
             .unwrap(),
@@ -1893,8 +1906,11 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
         catalog
             .diary_month_counts_for_year(
                 2026,
-                Some(ConsumptionStatus::Consumed),
-                DiaryKindFilter::All,
+                DiaryQuery {
+                    status: Some(ConsumptionStatus::Consumed),
+                    kind_filter: DiaryKindFilter::All,
+                    ..DiaryQuery::default()
+                },
             )
             .await
             .unwrap(),
@@ -1902,18 +1918,12 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
     );
     // Invalid years rejected cleanly
     assert!(matches!(
-        catalog
-            .diary_month_counts_for_year(0, None, DiaryKindFilter::DefaultNonSong)
-            .await
-            .unwrap_err(),
-        CatalogError::InvalidInput(_)
+        catalog.diary_month_counts_for_year(0, DiaryQuery::default()).await.unwrap_err(),
+        DbError::InvalidInput(_)
     ));
     assert!(matches!(
-        catalog
-            .diary_month_counts_for_year(9999, None, DiaryKindFilter::DefaultNonSong)
-            .await
-            .unwrap_err(),
-        CatalogError::InvalidInput(_)
+        catalog.diary_month_counts_for_year(9999, DiaryQuery::default()).await.unwrap_err(),
+        DbError::InvalidInput(_)
     ));
 }
 
@@ -2211,7 +2221,7 @@ async fn test_add_collection_entry_multibyte_utf8_slug_returns_not_found_without
         .unwrap();
 
     let err = catalog.add_collection_entry("日本語リスト", &entry.id, None).await.unwrap_err();
-    assert!(matches!(err, CatalogError::NotFound(_)), "expected NotFound, got {err:?}");
+    assert!(matches!(err, DbError::NotFound(_)), "expected NotFound, got {err:?}");
 }
 
 #[tokio::test]

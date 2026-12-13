@@ -496,8 +496,8 @@ impl Config {
         if self.auth.pairing_code_ttl == 0 {
             anyhow::bail!("auth.pairing_code_ttl must be greater than 0");
         }
-        if self.auth.token_length < crate::auth::MIN_TOKEN_BYTES {
-            anyhow::bail!("auth.token_length must be at least {}", crate::auth::MIN_TOKEN_BYTES);
+        if self.auth.token_length < crate::service::MIN_TOKEN_BYTES {
+            anyhow::bail!("auth.token_length must be at least {}", crate::service::MIN_TOKEN_BYTES);
         }
         if let Some(svc) = &self.tailscale.advertise_service
             && !is_valid_service_name(svc)

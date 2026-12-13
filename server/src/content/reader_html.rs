@@ -3,16 +3,14 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use roche_core::{
-    html_escape::escape_html,
-    math::{render_inline_math_html, render_latex_expr_to_mathml},
-};
+use roche_core::math::{render_inline_math_html, render_latex_expr_to_mathml};
 use url::Url;
 
 use super::{
     HtmlSanitizer,
-    semantic_html::{
-        DomElement, DomNode, has_non_ws_raw_text, parse_normalized_html_tree, serialize_nodes,
+    html_dom::{
+        DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment,
+        serialize_nodes,
     },
 };
 
@@ -133,7 +131,7 @@ fn strip_duplicate_leading_h1(nodes: &mut Vec<DomNode>, article_title: Option<&s
         return;
     };
     let Some(first_idx) =
-        nodes.iter().position(|n| !matches!(n, DomNode::RawText(t) if !has_non_ws_raw_text(t)))
+        nodes.iter().position(|n| !matches!(n, DomNode::Text(t) if !has_non_ws_text(t)))
     else {
         return;
     };
@@ -143,9 +141,7 @@ fn strip_duplicate_leading_h1(nodes: &mut Vec<DomNode>, article_title: Option<&s
     if el.tag != "h1" {
         return;
     }
-    let mut inner_html = String::new();
-    serialize_nodes(&el.children, &mut inner_html);
-    let heading_text = HtmlSanitizer::plain_text_excerpt_from_clean(&inner_html, 512);
+    let heading_text = extract_plain_text_excerpt(&el.children, 512);
     if normalize_title_for_compare(&heading_text) == normalize_title_for_compare(title) {
         nodes.drain(..=first_idx);
     }
@@ -298,20 +294,10 @@ struct ReaderHardenState<'a> {
 }
 
 fn strip_leading_variation_selectors(raw: &mut String) {
-    loop {
-        if let Some(rest) = raw.strip_prefix('\u{FE0E}').or_else(|| raw.strip_prefix('\u{FE0F}')) {
-            let prefix_len = raw.len() - rest.len();
-            raw.drain(..prefix_len);
-            continue;
-        }
-        let entity_len = ["&#xfe0e;", "&#xfe0f;", "&#65038;", "&#65039;"].iter().find_map(|pat| {
-            raw.get(..pat.len()).filter(|head| head.eq_ignore_ascii_case(pat)).map(|_| pat.len())
-        });
-        if let Some(len) = entity_len {
-            raw.drain(..len);
-            continue;
-        }
-        break;
+    let trimmed_len = raw.trim_start_matches(['\u{FE0E}', '\u{FE0F}']).len();
+    let prefix_len = raw.len() - trimmed_len;
+    if prefix_len > 0 {
+        raw.drain(..prefix_len);
     }
 }
 
@@ -320,7 +306,7 @@ fn harden_dom_nodes(nodes: Vec<DomNode>, state: &mut ReaderHardenState<'_>) -> V
 
     for node in nodes {
         match node {
-            DomNode::RawText(mut raw) => {
+            DomNode::Text(mut raw) => {
                 if state.trim_next_variation_selectors {
                     strip_leading_variation_selectors(&mut raw);
                     if !raw.is_empty() {
@@ -328,7 +314,7 @@ fn harden_dom_nodes(nodes: Vec<DomNode>, state: &mut ReaderHardenState<'_>) -> V
                     }
                 }
                 if !raw.is_empty() {
-                    out.push(DomNode::RawText(raw));
+                    out.push(DomNode::Text(raw));
                 }
             }
             DomNode::TrustedRawHtml(raw) => {
@@ -368,12 +354,12 @@ fn harden_img_element(
     }
     if is_inline_emoji_img(src, alt) {
         if is_footnote_backarrow_emoji(src, alt) {
-            out.push(DomNode::RawText("↩\u{FE0E}".to_owned()));
+            out.push(DomNode::Text("↩\u{FE0E}".to_owned()));
             state.trim_next_variation_selectors = true;
         } else {
-            let escaped = escape_html(alt.trim());
-            if !escaped.is_empty() {
-                out.push(DomNode::RawText(escaped));
+            let trimmed = alt.trim();
+            if !trimmed.is_empty() {
+                out.push(DomNode::Text(trimmed.to_owned()));
             }
         }
         return;
@@ -408,7 +394,7 @@ fn harden_non_img_element(
     el.children = harden_dom_nodes(el.children, state);
 
     if el.tag == "p"
-        && el.children.iter().all(|c| matches!(c, DomNode::RawText(t) if !has_non_ws_raw_text(t)))
+        && el.children.iter().all(|c| matches!(c, DomNode::Text(t) if !has_non_ws_text(t)))
     {
         if let Some(id) = inserted_id {
             state.seen_ids.remove(&id);
@@ -479,7 +465,7 @@ fn harden_reader_prose_html_with_context(
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    let mut nodes = parse_normalized_html_tree(clean_html);
+    let mut nodes = parse_html_fragment(clean_html);
     strip_duplicate_leading_h1(&mut nodes, article_title);
 
     let mut analysis = ReaderDomAnalysis::default();
@@ -580,5 +566,27 @@ mod tests {
                 && !direct_out.contains("&#65039;"),
             "entity variation selector leaked: {direct_out}"
         );
+    }
+
+    #[test]
+    fn sanitize_and_harden_neutralizes_mathml_and_annotation_xml_mxss_payloads() {
+        let article_url = Url::parse("https://blog.example.org/math-mxss").unwrap();
+        let payloads = [
+            "<math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math>",
+            r#"<p class="math-mxss"><math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)></math></p>"#,
+            r#"<math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math>"#,
+            r#"<p class="math-mxss"><math><annotation-xml encoding="text/html"><img src=x onerror=alert(1)><script>alert(2)</script></annotation-xml></math></p>"#,
+        ];
+        for payload in payloads {
+            let out = sanitize_and_harden_reader_html(payload, Some(&article_url), None);
+            let lower = out.to_ascii_lowercase();
+            assert!(!lower.contains("onerror"), "onerror survived reader hardening: {out}");
+            assert!(!lower.contains("<script"), "script tag survived reader hardening: {out}");
+            assert!(!lower.contains("alert("), "script payload survived reader hardening: {out}");
+            assert!(
+                !lower.contains("annotation-xml"),
+                "annotation-xml survived reader hardening: {out}"
+            );
+        }
     }
 }

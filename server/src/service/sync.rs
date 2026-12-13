@@ -83,6 +83,12 @@ impl SyncService<'_> {
     pub async fn peer_sync(&self, mut req: PeerSyncRequest) -> Result<PeerSyncResponse, AppError> {
         validate_peer_sync_limits(&req)?;
         sanitize_peer_sync_request(&mut req);
+        let has_ranking_changes = !req.comparisons.is_empty()
+            || req.entries.iter().any(|e| e.merged_into_id.is_some())
+            || req
+                .tombstones
+                .iter()
+                .any(|t| t.entity_type == crate::db::ActivityEntityType::Comparison);
 
         // Run HTML sanitization and URL parsing off the SQLite write lock
         let prepared_entries = if req.entries.is_empty() {
@@ -108,6 +114,9 @@ impl SyncService<'_> {
             .sync()
             .merge_peer_state_prepared(&req, &prepared_entries, &prepared_boards)
             .await?;
+        if has_ranking_changes {
+            self.service.spawn_ep_cache_warm();
+        }
         inserted_candidates.retain(|(_, c)| validate_public_url(&c.url).is_ok());
 
         if !inserted_candidates.is_empty() {

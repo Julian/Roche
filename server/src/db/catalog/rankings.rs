@@ -14,14 +14,13 @@ use super::{
         append_list_status_filter_sql, append_unengaged_filter_sql,
     },
     models::{
-        CatalogEntry, CatalogError, CatalogResult, CollectionPageMeta, CollectionRankableIds,
-        CollectionRankingInputs, ComparedMemberStub, ComparisonRecord, DynamicCollectionRule,
-        ManualWantQueueBatch, RawCollectionRow, RawComparedStubRow, RawEntryRow, WantQueueSort,
-        raw_entry_columns,
+        CatalogEntry, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
+        ComparedMemberStub, ComparisonRecord, DynamicCollectionRule, ManualWantQueueBatch,
+        RawCollectionRow, RawComparedStubRow, RawEntryRow, WantQueueSort, raw_entry_columns,
     },
 };
 use crate::{
-    db::{WriteTx, sync::SyncRepo},
+    db::{DbError, DbResult, WriteTx, sync::SyncRepo},
     domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind},
     ranking::validate_ordering,
     util::clock::now_utc,
@@ -33,7 +32,7 @@ impl CatalogRepo<'_> {
         scope_collection_id: Option<&str>,
         ordering: &[Vec<String>],
         ts: Option<DateTime<Utc>>,
-    ) -> CatalogResult<ComparisonRecord> {
+    ) -> DbResult<ComparisonRecord> {
         let now = now_utc();
         let event_ts = ts.unwrap_or(now);
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -44,12 +43,12 @@ impl CatalogRepo<'_> {
             for raw_id in group {
                 let canon_id = Self::follow_merged_id_in_tx(tx.conn(), raw_id)
                     .await?
-                    .ok_or_else(|| CatalogError::NotFound(format!("Entry '{raw_id}'")))?;
+                    .ok_or_else(|| DbError::NotFound(format!("Entry '{raw_id}'")))?;
                 resolved_group.push(canon_id);
             }
             resolved_ordering.push(resolved_group);
         }
-        validate_ordering(&resolved_ordering).map_err(CatalogError::InvalidInput)?;
+        validate_ordering(&resolved_ordering).map_err(DbError::InvalidInput)?;
 
         let clean_scope = match scope_collection_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(sc) => {
@@ -68,7 +67,7 @@ impl CatalogRepo<'_> {
 
     /// Deletes a comparison by ID and records a sync tombstone so Rank Undo propagates cleanly.
     #[cfg(test)]
-    pub async fn delete_comparison(&self, comparison_id: &str) -> CatalogResult<bool> {
+    pub async fn delete_comparison(&self, comparison_id: &str) -> DbResult<bool> {
         Ok(self.delete_comparison_returning_scope(comparison_id).await?.is_some())
     }
 
@@ -78,7 +77,7 @@ impl CatalogRepo<'_> {
     pub async fn delete_comparison_returning_scope(
         &self,
         comparison_id: &str,
-    ) -> CatalogResult<Option<Option<String>>> {
+    ) -> DbResult<Option<Option<String>>> {
         let trimmed = comparison_id.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -121,7 +120,7 @@ impl CatalogRepo<'_> {
         resolved_ordering: Vec<Vec<String>>,
         event_ts: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<(ComparisonRecord, bool)> {
+    ) -> DbResult<(ComparisonRecord, bool)> {
         let comp_id = deterministic_comparison_id(
             clean_scope.as_deref(),
             event_ts.timestamp_millis(),
@@ -172,16 +171,16 @@ impl CatalogRepo<'_> {
     /// Loads a collection and its rankable members without running EP inference.
     ///
     /// Strictly read-only: when `want == true` and the queue does not yet exist, returns
-    /// [`CatalogError::NotFound`] rather than creating rows on `GET`.
+    /// [`DbError::NotFound`] rather than creating rows on `GET`.
     pub async fn load_collection_ranking_inputs(
         &self,
         slug_or_id: &str,
         want: bool,
-    ) -> CatalogResult<CollectionRankingInputs> {
+    ) -> DbResult<CollectionRankingInputs> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col = if want {
             Self::lookup_want_collection_row_in_tx(tx.conn(), slug_or_id).await?.ok_or_else(
-                || CatalogError::NotFound(format!("Want collection '{slug_or_id}' not found")),
+                || DbError::NotFound(format!("Want collection '{slug_or_id}' not found")),
             )?
         } else {
             Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, true).await?
@@ -208,12 +207,12 @@ impl CatalogRepo<'_> {
     /// avoiding thousands of `entry_identifiers` queries and JSON parses during ranking sessions.
     ///
     /// Strictly read-only: when `want == true` and the queue does not yet exist, returns
-    /// [`CatalogError::NotFound`] rather than creating rows on `GET`.
+    /// [`DbError::NotFound`] rather than creating rows on `GET`.
     pub async fn load_collection_rankable_ids(
         &self,
         slug_or_id: &str,
         want: bool,
-    ) -> CatalogResult<CollectionRankableIds> {
+    ) -> DbResult<CollectionRankableIds> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -229,7 +228,7 @@ impl CatalogRepo<'_> {
     pub async fn load_entries_by_ids(
         &self,
         ids: &[String],
-    ) -> CatalogResult<HashMap<String, CatalogEntry>> {
+    ) -> DbResult<HashMap<String, CatalogEntry>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -250,7 +249,7 @@ impl CatalogRepo<'_> {
         &self,
         manual_collection_id: Option<&str>,
         ids: &[String],
-    ) -> CatalogResult<(HashMap<String, CatalogEntry>, HashMap<String, DateTime<Utc>>)> {
+    ) -> DbResult<(HashMap<String, CatalogEntry>, HashMap<String, DateTime<Utc>>)> {
         if ids.is_empty() {
             return Ok((HashMap::new(), HashMap::new()));
         }
@@ -292,7 +291,7 @@ impl CatalogRepo<'_> {
     pub async fn load_entry_titles_by_ids(
         &self,
         ids: &[String],
-    ) -> CatalogResult<HashMap<String, String>> {
+    ) -> DbResult<HashMap<String, String>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -313,11 +312,7 @@ impl CatalogRepo<'_> {
 
     /// Lightweight count of rankable members in `slug_or_id` without hydrating entries,
     /// loading comparisons, or running EP inference. Strictly read-only.
-    pub async fn count_rankable_members(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-    ) -> CatalogResult<usize> {
+    pub async fn count_rankable_members(&self, slug_or_id: &str, want: bool) -> DbResult<usize> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col = if want {
             let Some(col) = Self::lookup_want_collection_row_in_tx(tx.conn(), slug_or_id).await?
@@ -363,7 +358,7 @@ impl CatalogRepo<'_> {
         slug_or_id: &str,
         want: bool,
         entry_id: &str,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -386,7 +381,7 @@ impl CatalogRepo<'_> {
         entry_ids: &[String],
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-    ) -> CatalogResult<HashSet<String>> {
+    ) -> DbResult<HashSet<String>> {
         if entry_ids.is_empty() {
             return Ok(HashSet::new());
         }
@@ -416,7 +411,7 @@ impl CatalogRepo<'_> {
     pub async fn load_child_entry_ids_for_parent(
         &self,
         raw_parent_id: &str,
-    ) -> CatalogResult<HashSet<String>> {
+    ) -> DbResult<HashSet<String>> {
         let resolved_parent =
             self.follow_merged_id(raw_parent_id).await?.unwrap_or_else(|| raw_parent_id.to_owned());
         let child_ids = sqlx::query_scalar!(
@@ -431,7 +426,7 @@ impl CatalogRepo<'_> {
     }
 
     /// Resolves a list of entry IDs through any `merged_into_id` chains, dropping missing entries.
-    pub async fn resolve_canonical_ids(&self, ids: &[String]) -> CatalogResult<Vec<String>> {
+    pub async fn resolve_canonical_ids(&self, ids: &[String]) -> DbResult<Vec<String>> {
         let mut resolved = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(canon) = self.follow_merged_id(id).await? {
@@ -442,7 +437,7 @@ impl CatalogRepo<'_> {
     }
 
     /// Returns up to `limit` most recently consumed entry IDs ordered newest-first.
-    pub async fn load_recent_consumed_entry_ids(&self, limit: usize) -> CatalogResult<Vec<String>> {
+    pub async fn load_recent_consumed_entry_ids(&self, limit: usize) -> DbResult<Vec<String>> {
         let recent_cap = i64::try_from(limit).unwrap_or(50);
         let recent_ids = sqlx::query_scalar!(
             r#"SELECT entry_id as "entry_id!"
@@ -464,7 +459,7 @@ impl CatalogRepo<'_> {
     pub async fn comparison_scope_revision(
         &self,
         scope_collection_id: Option<&str>,
-    ) -> CatalogResult<(i64, i64, i64)> {
+    ) -> DbResult<(i64, i64, i64)> {
         let rev: (i64, i64, i64) = if let Some(scope_id) = scope_collection_id {
             sqlx::query_as(
                 "SELECT COUNT(*), COALESCE(MAX(sync_seq), 0), COALESCE(SUM(sync_seq), 0)
@@ -492,11 +487,11 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         want: bool,
-    ) -> CatalogResult<(bool, Option<String>)> {
+    ) -> DbResult<(bool, Option<String>)> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col = if want {
             Self::lookup_want_collection_row_in_tx(tx.conn(), slug_or_id).await?.ok_or_else(
-                || CatalogError::NotFound(format!("Want collection '{slug_or_id}' not found")),
+                || DbError::NotFound(format!("Want collection '{slug_or_id}' not found")),
             )?
         } else {
             Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, true).await?
@@ -514,7 +509,7 @@ impl CatalogRepo<'_> {
     pub async fn load_revision_and_orderings_for_scope(
         &self,
         scope_collection_id: Option<&str>,
-    ) -> CatalogResult<((i64, i64, i64), Vec<Vec<Vec<String>>>)> {
+    ) -> DbResult<((i64, i64, i64), Vec<Vec<Vec<String>>>)> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let rev: (i64, i64, i64) = if let Some(scope_id) = scope_collection_id {
             sqlx::query_as(
@@ -543,7 +538,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn load_orderings_for_scope_in_tx(
         conn: &mut SqliteConnection,
         scope_collection_id: Option<&str>,
-    ) -> CatalogResult<Vec<Vec<Vec<String>>>> {
+    ) -> DbResult<Vec<Vec<Vec<String>>>> {
         let json_rows = if let Some(scope_id) = scope_collection_id {
             sqlx::query_scalar!(
                 r#"SELECT ordering_json as "ordering_json!" FROM comparisons
@@ -573,7 +568,7 @@ impl CatalogRepo<'_> {
     pub async fn load_orderings_for_scope(
         &self,
         scope_collection_id: Option<&str>,
-    ) -> CatalogResult<Vec<Vec<Vec<String>>>> {
+    ) -> DbResult<Vec<Vec<Vec<String>>>> {
         let mut conn = self.pool.acquire().await?;
         Self::load_orderings_for_scope_in_tx(&mut conn, scope_collection_id).await
     }
@@ -589,7 +584,7 @@ impl CatalogRepo<'_> {
         want: bool,
         compared_ids: &[String],
         check_member_ids: &[String],
-    ) -> CatalogResult<CollectionPageMeta> {
+    ) -> DbResult<CollectionPageMeta> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -712,7 +707,7 @@ impl CatalogRepo<'_> {
         want: bool,
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-    ) -> CatalogResult<Vec<(EntryKind, usize)>> {
+    ) -> DbResult<Vec<(EntryKind, usize)>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -739,7 +734,7 @@ impl CatalogRepo<'_> {
         kind_filter: Option<EntryKind>,
         query: Option<&str>,
         exclude_ids: &HashSet<String>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -776,7 +771,7 @@ impl CatalogRepo<'_> {
         engaged_compared_ids: &[String],
         kind_filter: Option<EntryKind>,
         query: Option<&str>,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -820,7 +815,7 @@ impl CatalogRepo<'_> {
         exclude_ids: &HashSet<String>,
         limit: usize,
         offset: usize,
-    ) -> CatalogResult<Vec<CatalogEntry>> {
+    ) -> DbResult<Vec<CatalogEntry>> {
         Ok(self
             .load_collection_zero_band_slice_with_added_at(
                 slug_or_id,
@@ -853,7 +848,7 @@ impl CatalogRepo<'_> {
         exclude_ids: &HashSet<String>,
         limit: usize,
         offset: usize,
-    ) -> CatalogResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -914,7 +909,7 @@ impl CatalogRepo<'_> {
         query: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> CatalogResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
+    ) -> DbResult<Vec<(CatalogEntry, Option<DateTime<Utc>>)>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -968,7 +963,7 @@ impl CatalogRepo<'_> {
         &self,
         collection_id: &str,
         entry_id: &str,
-    ) -> CatalogResult<Option<DateTime<Utc>>> {
+    ) -> DbResult<Option<DateTime<Utc>>> {
         let added_at: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT added_at FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
         )
@@ -983,7 +978,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         collection_id: &str,
         entry_ids: &[String],
-    ) -> CatalogResult<HashMap<String, DateTime<Utc>>> {
+    ) -> DbResult<HashMap<String, DateTime<Utc>>> {
         if entry_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1012,7 +1007,7 @@ impl CatalogRepo<'_> {
         engaged_compared_ids: &[String],
         target_ascii_lower_title: &str,
         target_id: &str,
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw_col =
             Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
@@ -1056,7 +1051,7 @@ impl CatalogRepo<'_> {
         collection_ids: &[String],
         page_size: usize,
         sort: WantQueueSort,
-    ) -> CatalogResult<HashMap<String, ManualWantQueueBatch>> {
+    ) -> DbResult<HashMap<String, ManualWantQueueBatch>> {
         if collection_ids.is_empty() || page_size == 0 {
             return Ok(HashMap::new());
         }
@@ -1253,10 +1248,10 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         slug_or_id: &str,
         want: bool,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         if want {
             Self::lookup_want_collection_row_in_tx(&mut *conn, slug_or_id).await?.ok_or_else(|| {
-                CatalogError::NotFound(format!("Want collection '{slug_or_id}' not found"))
+                DbError::NotFound(format!("Want collection '{slug_or_id}' not found"))
             })
         } else {
             Self::lookup_collection_row_in_tx(&mut *conn, slug_or_id, true).await
@@ -1268,7 +1263,7 @@ impl CatalogRepo<'_> {
         raw_col: &RawCollectionRow,
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-    ) -> CatalogResult<Vec<(EntryKind, usize)>> {
+    ) -> DbResult<Vec<(EntryKind, usize)>> {
         let dyn_rule = if raw_col.is_dynamic() {
             let Some(rule) = parse_dynamic_collection_rule(raw_col.rule_json.as_deref()) else {
                 return Ok(Vec::new());
@@ -1311,7 +1306,7 @@ impl CatalogRepo<'_> {
         candidate_ids: &[String],
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-    ) -> CatalogResult<Vec<ComparedMemberStub>> {
+    ) -> DbResult<Vec<ComparedMemberStub>> {
         if candidate_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -1350,7 +1345,7 @@ impl CatalogRepo<'_> {
         candidate_ids: &[String],
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
-    ) -> CatalogResult<HashSet<String>> {
+    ) -> DbResult<HashSet<String>> {
         if candidate_ids.is_empty() {
             return Ok(HashSet::new());
         }
@@ -1391,7 +1386,7 @@ impl CatalogRepo<'_> {
     pub async fn load_ep_component_cache_entries(
         &self,
         digests: &[[u8; 32]],
-    ) -> CatalogResult<HashMap<[u8; 32], (usize, Vec<u8>, i64)>> {
+    ) -> DbResult<HashMap<[u8; 32], (usize, Vec<u8>, i64)>> {
         if digests.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1426,7 +1421,7 @@ impl CatalogRepo<'_> {
         &self,
         digests: &[[u8; 32]],
         lock_timeout: std::time::Duration,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if digests.is_empty() {
             return Ok(());
         }
@@ -1461,7 +1456,7 @@ impl CatalogRepo<'_> {
         entries: &[([u8; 32], usize, Vec<u8>)],
         max_entries: usize,
         lock_timeout: std::time::Duration,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if entries.is_empty() {
             return Ok(());
         }

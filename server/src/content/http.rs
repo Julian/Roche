@@ -1,4 +1,6 @@
-use std::{error::Error as _, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    error::Error as _, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
+};
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -158,12 +160,75 @@ impl Resolve for SafeDnsResolver {
     }
 }
 
+/// Coarse retry/status classification returned by [`TextFetcher::fetch_text_classified`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFetchError {
+    NotFound,
+    Retryable,
+    Failed,
+}
+
+/// Pure async text-fetching capability used by document, bibliographic, artist/album, and
+/// canonical-song resolvers without coupling lower layers to `service::*` or `ingest::*`.
+pub trait TextFetcher: Send + Sync {
+    fn fetch_text_classified<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>>;
+
+    fn fetch_text<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move { self.fetch_text_classified(url, max_bytes).await.ok() })
+    }
+}
+
 /// Shared SSRF-hardened HTTP client enforcing [`SafeDnsResolver`], redirect validation,
-/// timeouts, and response body size limits.
+/// per-request timeouts, and response body size limits over a single `reqwest::Client` pool.
 #[derive(Debug, Clone)]
 pub struct SafeHttpClient {
     client: reqwest::Client,
-    no_redirect_client: reqwest::Client,
+    timeout: Duration,
+    redirects_enabled: bool,
+}
+
+impl TextFetcher for SafeHttpClient {
+    fn fetch_text_classified<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.fetch_text(url, max_bytes).await {
+                Ok(text) => Ok(text),
+                Err(HttpFetchError::HttpStatus { status })
+                    if status == reqwest::StatusCode::NOT_FOUND =>
+                {
+                    Err(TextFetchError::NotFound)
+                }
+                Err(err) if err.is_retryable() => Err(TextFetchError::Retryable),
+                Err(_) => Err(TextFetchError::Failed),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+impl<T> TextFetcher for T
+where
+    T: Fn(&Url) -> Option<String> + Send + Sync,
+{
+    fn fetch_text_classified<'a>(
+        &'a self,
+        url: &'a Url,
+        _max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        let res = self(url).ok_or(TextFetchError::NotFound);
+        Box::pin(async move { res })
+    }
 }
 
 /// Result of a conditional HTTP GET (`If-None-Match` / `If-Modified-Since`).
@@ -180,23 +245,34 @@ enum FetchValidation {
     PdfMagic,
 }
 
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
+const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+
 impl SafeHttpClient {
     pub fn new(timeout: Duration) -> Result<Self, HttpFetchError> {
-        Self::build_client(
-            timeout,
-            "Mozilla/5.0 (compatible; Roche/0.1)",
-            "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8",
-        )
+        Self::build_client(timeout, DEFAULT_USER_AGENT, DEFAULT_ACCEPT, true)
+    }
+
+    pub fn new_no_redirect(timeout: Duration) -> Result<Self, HttpFetchError> {
+        Self::build_client(timeout, DEFAULT_USER_AGENT, DEFAULT_ACCEPT, false)
     }
 
     pub fn new_json_api(timeout: Duration, user_agent: &str) -> Result<Self, HttpFetchError> {
-        Self::build_client(timeout, user_agent, "application/json")
+        Self::build_client(timeout, user_agent, "application/json", true)
+    }
+
+    /// Returns a lightweight clone sharing the same underlying `reqwest` connection pool with a
+    /// different per-request timeout.
+    #[must_use]
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        Self { client: self.client.clone(), timeout, redirects_enabled: self.redirects_enabled }
     }
 
     fn build_client(
         timeout: Duration,
         user_agent: &str,
         accept: &'static str,
+        redirects_enabled: bool,
     ) -> Result<Self, HttpFetchError> {
         let mut default_headers = reqwest::header::HeaderMap::new();
         default_headers
@@ -206,23 +282,20 @@ impl SafeHttpClient {
             reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
         );
 
+        let redirect_policy = if redirects_enabled {
+            Self::redirect_policy()
+        } else {
+            reqwest::redirect::Policy::none()
+        };
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(timeout)
             .dns_resolver(Arc::new(SafeDnsResolver))
-            .redirect(Self::redirect_policy())
-            .default_headers(default_headers.clone())
-            .user_agent(user_agent)
-            .build()?;
-        let no_redirect_client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(timeout)
-            .dns_resolver(Arc::new(SafeDnsResolver))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(redirect_policy)
             .default_headers(default_headers)
             .user_agent(user_agent)
             .build()?;
-        Ok(Self { client, no_redirect_client })
+        Ok(Self { client, timeout, redirects_enabled })
     }
 
     #[cfg(test)]
@@ -264,7 +337,7 @@ impl SafeHttpClient {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
-        let mut req = self.client.get(url.clone());
+        let mut req = self.client.get(url.clone()).timeout(self.timeout);
         let mut sent_conditional = false;
         for (header_name, raw_val) in [
             (reqwest::header::IF_NONE_MATCH, etag),
@@ -569,6 +642,7 @@ impl SafeHttpClient {
         let mut req = self
             .client
             .post(url.clone())
+            .timeout(self.timeout)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 reqwest::header::HeaderValue::from_static("application/json"),
@@ -598,6 +672,12 @@ impl SafeHttpClient {
     ) -> Result<(u16, String), HttpFetchError> {
         const MAX_FORM_RESPONSE_BYTES: usize = 1024 * 1024;
 
+        if self.redirects_enabled {
+            return Err(HttpFetchError::BlockedUrl(SsrfBlockedError(
+                "Form POST requires a no-redirect SafeHttpClient".to_owned(),
+            )));
+        }
+
         let parsed = Url::parse(url.trim()).map_err(|err| {
             HttpFetchError::BlockedUrl(SsrfBlockedError(format!("Invalid URL: {err}")))
         })?;
@@ -609,7 +689,7 @@ impl SafeHttpClient {
             .extend_pairs(form.iter().copied())
             .finish();
 
-        let mut req = self.no_redirect_client.post(parsed).header(
+        let mut req = self.client.post(parsed).timeout(self.timeout).header(
             reqwest::header::CONTENT_TYPE,
             reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
         );
@@ -655,7 +735,7 @@ impl SafeHttpClient {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
-        let mut req = self.client.get(url.clone());
+        let mut req = self.client.get(url.clone()).timeout(self.timeout);
         if should_send_youtube_consent_cookie(url) {
             req = req.header(
                 reqwest::header::COOKIE,
@@ -1045,7 +1125,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_post_form_text_with_status_enforces_ssrf_and_test_guards() {
-        let client = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let redirecting_client = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
+        let redirect_guard_err = redirecting_client
+            .post_form_text_with_status(
+                "https://www.youtube.com/api/lounge/pairing/get_screen",
+                &[("pairing_code", "123456789012")],
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(redirect_guard_err, HttpFetchError::BlockedUrl(_)));
+
+        let client = SafeHttpClient::new_no_redirect(Duration::from_secs(2)).unwrap();
 
         let invalid_err = client
             .post_form_text_with_status("not a valid url", &[("a", "b")], &[])

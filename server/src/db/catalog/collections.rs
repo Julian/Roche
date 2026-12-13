@@ -14,14 +14,13 @@ use roche_core::{
 use super::{
     CatalogRepo,
     models::{
-        CatalogEntry, CatalogError, CatalogResult, CollectionSummary, DynamicCollectionRule,
-        RawCollectionRow, RawEntryRow, UpsertEntryInput, WantSearchMatch, raw_collection_columns,
-        raw_entry_columns,
+        CatalogEntry, CollectionSummary, DynamicCollectionRule, RawCollectionRow, RawEntryRow,
+        UpsertEntryInput, WantSearchMatch, raw_collection_columns, raw_entry_columns,
     },
 };
 use crate::{
     db::{
-        WriteTx,
+        DbError, DbResult, WriteTx,
         entries_core::{self, EntryInsertParams},
         sync::SyncRepo,
     },
@@ -34,7 +33,7 @@ impl CatalogRepo<'_> {
         &self,
         include_want: bool,
         include_system: bool,
-    ) -> CatalogResult<Vec<CollectionSummary>> {
+    ) -> DbResult<Vec<CollectionSummary>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let mut qb = QueryBuilder::<Sqlite>::new(concat!(
             "SELECT ",
@@ -245,14 +244,14 @@ impl CatalogRepo<'_> {
         role: CollectionRole,
         summary: Option<&str>,
         color: Option<&str>,
-    ) -> CatalogResult<CollectionSummary> {
+    ) -> DbResult<CollectionSummary> {
         let (clean_title, derived_slug, id) =
             derive_manual_collection_slug_and_id(title, slug, role)?;
         let clean_title = clean_title.as_str();
         let now = crate::util::clock::now_utc();
         let clean_summary = summary.map(str::trim).filter(|s| !s.is_empty());
-        let validated_color = HexColor::parse_optional(color)
-            .map_err(|e| CatalogError::InvalidInput(e.to_string()))?;
+        let validated_color =
+            HexColor::parse_optional(color).map_err(|e| DbError::InvalidInput(e.to_string()))?;
         let clean_color = validated_color.as_ref().map(HexColor::as_str);
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -263,7 +262,7 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
         if existing.is_some() {
-            return Err(CatalogError::Conflict(format!(
+            return Err(DbError::Conflict(format!(
                 "Collection with slug '{derived_slug}' already exists"
             )));
         }
@@ -303,10 +302,7 @@ impl CatalogRepo<'_> {
         self.get_collection_summary(&id).await
     }
 
-    pub async fn get_collection_summary(
-        &self,
-        slug_or_id: &str,
-    ) -> CatalogResult<CollectionSummary> {
+    pub async fn get_collection_summary(&self, slug_or_id: &str) -> DbResult<CollectionSummary> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let raw = Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?;
         let summary = Self::summarize_collection_row_in_tx(tx.conn(), raw).await?;
@@ -316,10 +312,7 @@ impl CatalogRepo<'_> {
 
     /// Resolves or deterministically creates the `Want` queue collection for `target`
     /// (e.g. `"movie"` / `"movies"` -> `"want:movies"`, or an existing `want` collection).
-    pub async fn get_or_create_want_collection(
-        &self,
-        target: &str,
-    ) -> CatalogResult<CollectionSummary> {
+    pub async fn get_or_create_want_collection(&self, target: &str) -> DbResult<CollectionSummary> {
         let raw = self.ensure_want_collection_row(target).await?;
         let mut tx = crate::db::begin_read(self.pool).await?;
         let summary = Self::summarize_collection_row_in_tx(tx.conn(), raw).await?;
@@ -331,7 +324,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn lookup_want_collection_row_in_tx(
         conn: &mut SqliteConnection,
         target: &str,
-    ) -> CatalogResult<Option<RawCollectionRow>> {
+    ) -> DbResult<Option<RawCollectionRow>> {
         let trimmed = target.trim();
         if let Ok(existing) = Self::lookup_collection_row_in_tx(&mut *conn, trimmed, true).await
             && existing.collection_role == CollectionRole::Want
@@ -342,7 +335,7 @@ impl CatalogRepo<'_> {
         let (want_slug, _) = derive_want_collection_slug_and_label(trimmed)?;
         match Self::lookup_collection_row_in_tx(&mut *conn, &want_slug, false).await {
             Ok(existing) => Ok(Some(existing)),
-            Err(CatalogError::NotFound(_)) => Ok(None),
+            Err(DbError::NotFound(_)) => Ok(None),
             Err(other) => Err(other),
         }
     }
@@ -350,7 +343,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn ensure_want_collection_row(
         &self,
         target: &str,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         let trimmed = target.trim();
         if let Ok(existing) = self.lookup_collection_row(trimmed, true).await
             && existing.collection_role == CollectionRole::Want
@@ -374,7 +367,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         target: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         let trimmed = target.trim();
         if let Ok(existing) = Self::lookup_collection_row_in_tx(tx.conn(), trimmed, true).await
             && existing.collection_role == CollectionRole::Want
@@ -422,7 +415,7 @@ impl CatalogRepo<'_> {
         tx: &mut WriteTx<'_>,
         target: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<String> {
+    ) -> DbResult<String> {
         Ok(Self::ensure_want_collection_in_tx(tx, target, now).await?.id)
     }
 
@@ -433,7 +426,7 @@ impl CatalogRepo<'_> {
         position: Option<f64>,
         now: DateTime<Utc>,
         touch_parent_entry: bool,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let _ = Self::attach_collection_member_with_added_at_in_tx(
             tx,
             col_id,
@@ -456,15 +449,13 @@ impl CatalogRepo<'_> {
         explicit_added_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
         touch_parent_entry: bool,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         if col_id == member_id {
-            return Err(CatalogError::InvalidInput(
-                "A collection cannot contain itself".to_owned(),
-            ));
+            return Err(DbError::InvalidInput("A collection cannot contain itself".to_owned()));
         }
         let position = match position {
             Some(p) if !p.is_finite() => {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Collection member position must be a finite number".to_owned(),
                 ));
             }
@@ -521,7 +512,7 @@ impl CatalogRepo<'_> {
             .await?;
         } else {
             if Self::would_introduce_collection_cycle_in_tx(tx.conn(), col_id, member_id).await? {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Adding entry to collection would create a cycle".to_owned(),
                 ));
             }
@@ -560,7 +551,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         col_id: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
             .bind(now)
             .bind(col_id)
@@ -583,7 +574,7 @@ impl CatalogRepo<'_> {
         target_entry_id: &str,
         now: DateTime<Utc>,
         touch_parent_entry: bool,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         Self::remove_collection_member_inner_in_tx(
             tx,
             col_id,
@@ -600,7 +591,7 @@ impl CatalogRepo<'_> {
         col_id: &str,
         target_entry_id: &str,
         now: DateTime<Utc>,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         Self::remove_collection_member_inner_in_tx(tx, col_id, target_entry_id, now, false, false)
             .await
     }
@@ -612,7 +603,7 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         touch_parent_entry: bool,
         advance_generator: bool,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let res =
             sqlx::query("DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?")
                 .bind(col_id)
@@ -662,7 +653,7 @@ impl CatalogRepo<'_> {
         entry_id: &str,
         position: Option<f64>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let trimmed = slug_or_id.trim();
         let col = if trimmed.len() > 5 && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"want:") {
             Self::ensure_want_collection_in_tx(tx, trimmed, now).await?
@@ -670,7 +661,7 @@ impl CatalogRepo<'_> {
             Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?
         };
         if let Some(reason) = col.immutable_reason() {
-            return Err(CatalogError::ImmutableCollection { title: col.title, reason });
+            return Err(DbError::ImmutableCollection { title: col.title, reason });
         }
         Self::attach_collection_member_in_tx(tx, &col.id, entry_id, position, now, true).await
     }
@@ -682,12 +673,12 @@ impl CatalogRepo<'_> {
         slug_or_id: &str,
         entry_id: &str,
         position: Option<f64>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let target_entry_id = Self::follow_merged_id_in_tx(tx.conn(), entry_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{entry_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{entry_id}'")))?;
         Self::add_entry_to_manual_collection_in_tx(
             &mut tx,
             slug_or_id,
@@ -705,12 +696,12 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         entry_id: &str,
-    ) -> CatalogResult<bool> {
+    ) -> DbResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let col = Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?;
         if let Some(reason) = col.immutable_reason() {
-            return Err(CatalogError::ImmutableCollection { title: col.title, reason });
+            return Err(DbError::ImmutableCollection { title: col.title, reason });
         }
         let target_entry_id = Self::follow_merged_id_in_tx(tx.conn(), entry_id)
             .await?
@@ -732,7 +723,7 @@ impl CatalogRepo<'_> {
         &self,
         input: &UpsertEntryInput,
         target_queue: Option<&str>,
-    ) -> CatalogResult<(CollectionSummary, CatalogEntry)> {
+    ) -> DbResult<(CollectionSummary, CatalogEntry)> {
         self.want_resolved_or_upsert(input, None, target_queue, false).await
     }
 
@@ -745,7 +736,7 @@ impl CatalogRepo<'_> {
         notes: Option<&str>,
         target_queue: Option<&str>,
         try_resolve_existing: bool,
-    ) -> CatalogResult<(CollectionSummary, CatalogEntry)> {
+    ) -> DbResult<(CollectionSummary, CatalogEntry)> {
         let clean_notes = notes.map(str::trim).filter(|s| !s.is_empty());
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -772,10 +763,10 @@ impl CatalogRepo<'_> {
         } else {
             let kind = input
                 .kind
-                .ok_or_else(|| CatalogError::InvalidInput("Entry kind is required".to_owned()))?;
+                .ok_or_else(|| DbError::InvalidInput("Entry kind is required".to_owned()))?;
             let title = input.title.trim();
             if title.is_empty() {
-                return Err(CatalogError::InvalidInput("Entry title cannot be empty".to_owned()));
+                return Err(DbError::InvalidInput("Entry title cannot be empty".to_owned()));
             }
             let mut enriched = input.clone();
             if let Some(note_text) = clean_notes {
@@ -794,7 +785,7 @@ impl CatalogRepo<'_> {
             None => persisted_kind
                 .default_want_slug()
                 .ok_or_else(|| {
-                    CatalogError::InvalidInput(format!(
+                    DbError::InvalidInput(format!(
                         "Specify a target want queue for kind '{}'",
                         persisted_kind.as_str()
                     ))
@@ -810,7 +801,7 @@ impl CatalogRepo<'_> {
         let entry = self
             .get_entry(&entry_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{entry_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{entry_id}'")))?;
         Ok((refreshed_queue, entry))
     }
 
@@ -818,7 +809,7 @@ impl CatalogRepo<'_> {
         &self,
         target_queue: &str,
         query_or_id: &str,
-    ) -> CatalogResult<CatalogEntry> {
+    ) -> DbResult<CatalogEntry> {
         let queue = self.ensure_want_collection_row(target_queue).await?;
         let entry = self.resolve_entry(query_or_id, None, Some(&queue.id)).await?;
         self.remove_collection_entry(&queue.id, &entry.id).await?;
@@ -860,7 +851,7 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         allow_kind_alias: bool,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         let mut conn = self.pool.acquire().await?;
         Self::lookup_collection_row_in_tx(&mut conn, slug_or_id, allow_kind_alias).await
     }
@@ -869,7 +860,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         slug_or_id: &str,
         allow_kind_alias: bool,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         let q = slug_or_id.trim();
         let norm_slug = q.to_ascii_lowercase().replace('-', "_");
         // Fast exact probe on indexed `collection_id` PK and unique `slug` index before falling
@@ -928,13 +919,13 @@ impl CatalogRepo<'_> {
             return Ok(row);
         }
 
-        Err(CatalogError::NotFound(format!("Collection '{q}'")))
+        Err(DbError::NotFound(format!("Collection '{q}'")))
     }
 
     pub(super) async fn summarize_collection_row_in_tx(
         conn: &mut SqliteConnection,
         raw: RawCollectionRow,
-    ) -> CatalogResult<CollectionSummary> {
+    ) -> DbResult<CollectionSummary> {
         let member_ids = Self::resolve_rankable_member_ids_in_tx(&mut *conn, &raw).await?;
         let member_set: HashSet<&str> = member_ids.iter().map(String::as_str).collect();
         let is_priority = raw.collection_role == CollectionRole::Want;
@@ -959,7 +950,7 @@ impl CatalogRepo<'_> {
 
     pub(super) async fn load_global_compared_entry_ids_in_tx(
         conn: &mut SqliteConnection,
-    ) -> CatalogResult<Vec<String>> {
+    ) -> DbResult<Vec<String>> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT ordering_json FROM comparisons WHERE scope_collection_id IS NULL",
         )
@@ -982,7 +973,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn resolve_rankable_member_ids_in_tx(
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
-    ) -> CatalogResult<Vec<String>> {
+    ) -> DbResult<Vec<String>> {
         let default_status = default_list_status_filter(
             col.collection_role,
             col.rule_json.as_deref(),
@@ -1023,7 +1014,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn resolve_rankable_members_in_tx(
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
-    ) -> CatalogResult<Vec<CatalogEntry>> {
+    ) -> DbResult<Vec<CatalogEntry>> {
         let default_status = default_list_status_filter(
             col.collection_role,
             col.rule_json.as_deref(),
@@ -1071,7 +1062,7 @@ impl CatalogRepo<'_> {
         &self,
         collections: &[CollectionSummary],
         per_collection_limit: usize,
-    ) -> CatalogResult<HashMap<String, Vec<(String, String)>>> {
+    ) -> DbResult<HashMap<String, Vec<(String, String)>>> {
         let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
         if per_collection_limit == 0 {
             return Ok(out);
@@ -1126,7 +1117,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         rule: &DynamicCollectionRule,
         limit_i64: i64,
-    ) -> CatalogResult<Vec<(String, String)>> {
+    ) -> DbResult<Vec<(String, String)>> {
         // Fast indexed path for standard dynamic kind collections using
         // `idx_entries_kind_thumb_updated` so 30k songs stop after 5 rows instead of scanning
         // all `consumption_log` timestamps.
@@ -1176,7 +1167,7 @@ impl CatalogRepo<'_> {
     pub async fn infer_dominant_kind_in_collection(
         &self,
         slug_or_id: &str,
-    ) -> CatalogResult<Option<EntryKind>> {
+    ) -> DbResult<Option<EntryKind>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let Ok(raw_col) = Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, true).await
         else {
@@ -1209,7 +1200,7 @@ impl CatalogRepo<'_> {
 
     pub(super) async fn count_consumed_entries_by_kind_in_tx(
         conn: &mut SqliteConnection,
-    ) -> CatalogResult<HashMap<EntryKind, usize>> {
+    ) -> DbResult<HashMap<EntryKind, usize>> {
         let rows: Vec<(EntryKind, i64)> = sqlx::query_as(
             "SELECT e.kind, COUNT(*)
              FROM entries e
@@ -1228,7 +1219,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn count_engaged_entries_by_kind_in_tx(
         conn: &mut SqliteConnection,
         compared_ids: &[String],
-    ) -> CatalogResult<HashMap<EntryKind, usize>> {
+    ) -> DbResult<HashMap<EntryKind, usize>> {
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT e.kind, COUNT(*)
              FROM entries e
@@ -1245,7 +1236,7 @@ impl CatalogRepo<'_> {
         col_ids: &[&str],
         status: ListStatusFilter,
         compared_ids: &[String],
-    ) -> CatalogResult<HashMap<String, usize>> {
+    ) -> DbResult<HashMap<String, usize>> {
         if col_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1277,7 +1268,7 @@ impl CatalogRepo<'_> {
         raw: &RawCollectionRow,
         status: ListStatusFilter,
         compared_ids: &[String],
-    ) -> CatalogResult<usize> {
+    ) -> DbResult<usize> {
         let Some(rule) = parse_dynamic_collection_rule(raw.rule_json.as_deref()) else {
             return Ok(0);
         };
@@ -1294,7 +1285,7 @@ impl CatalogRepo<'_> {
     async fn load_compared_entry_memberships_in_tx(
         conn: &mut SqliteConnection,
         entry_ids: &[String],
-    ) -> CatalogResult<(
+    ) -> DbResult<(
         HashMap<String, (EntryKind, Vec<String>, Option<i32>)>,
         HashMap<String, Vec<crate::domain::ConsumptionStatus>>,
         HashMap<String, Vec<String>>,
@@ -1353,7 +1344,7 @@ impl CatalogRepo<'_> {
     async fn load_active_membership_pairs_for_entries_in_tx(
         conn: &mut SqliteConnection,
         entry_ids: &[String],
-    ) -> CatalogResult<HashSet<(String, String)>> {
+    ) -> DbResult<HashSet<(String, String)>> {
         let rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
             &mut *conn,
             entry_ids,
@@ -1455,12 +1446,12 @@ fn with_want_notes(base: Option<serde_json::Value>, note_text: &str) -> serde_js
     meta
 }
 
-fn derive_want_collection_slug_and_label(trimmed: &str) -> CatalogResult<(String, String)> {
+fn derive_want_collection_slug_and_label(trimmed: &str) -> DbResult<(String, String)> {
     if let Ok(kind) = EntryKind::parse_flexible(trimmed) {
         let slug = kind
             .default_want_slug()
             .ok_or_else(|| {
-                CatalogError::InvalidInput(format!(
+                DbError::InvalidInput(format!(
                     "Kind '{}' does not have a default want queue",
                     kind.as_str()
                 ))
@@ -1602,9 +1593,9 @@ pub fn derive_manual_collection_slug_and_id(
     title: &str,
     slug: Option<&str>,
     role: CollectionRole,
-) -> CatalogResult<(String, String, String)> {
+) -> DbResult<(String, String, String)> {
     roche_core::domain::derive_manual_collection_slug_and_id(title, slug, role)
-        .map_err(CatalogError::InvalidInput)
+        .map_err(DbError::InvalidInput)
 }
 
 impl CatalogRepo<'_> {
@@ -1614,7 +1605,7 @@ impl CatalogRepo<'_> {
         &self,
         query: &str,
         limit: usize,
-    ) -> CatalogResult<Vec<WantSearchMatch>> {
+    ) -> DbResult<Vec<WantSearchMatch>> {
         let trimmed = query.trim();
         let terms = crate::db::ItemFilter::tokenize_search_terms(trimmed);
         if terms.is_empty() {

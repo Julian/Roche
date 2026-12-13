@@ -341,12 +341,8 @@ pub(in crate::api) async fn item_finish_post(
 
 #[derive(Debug, Deserialize)]
 pub(in crate::api) struct UnfinishItemRequest {
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::util::default_true")]
     requeue: bool,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 impl Default for UnfinishItemRequest {

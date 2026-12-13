@@ -11,13 +11,11 @@ use sqlx::SqliteConnection;
 
 use super::{
     CatalogRepo,
-    models::{
-        CatalogEntry, CatalogError, CatalogResult, RawEntryRow, is_dynamic_rule, raw_entry_columns,
-    },
+    models::{CatalogEntry, RawEntryRow, is_dynamic_rule, raw_entry_columns},
 };
 use crate::{
     db::{
-        MediaRepo, WriteTx,
+        DbError, DbResult, MediaRepo, WriteTx,
         entries_core::{self, EntryStateUpsert},
         sync::SyncRepo,
     },
@@ -31,18 +29,18 @@ impl CatalogRepo<'_> {
         &self,
         duplicate_id: &str,
         canonical_id: &str,
-    ) -> CatalogResult<CatalogEntry> {
+    ) -> DbResult<CatalogEntry> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let dup_resolved = Self::follow_merged_id_in_tx(tx.conn(), duplicate_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Duplicate entry '{duplicate_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Duplicate entry '{duplicate_id}'")))?;
         let canon_resolved = Self::follow_merged_id_in_tx(tx.conn(), canonical_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Canonical entry '{canonical_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Canonical entry '{canonical_id}'")))?;
 
         if dup_resolved == canon_resolved {
-            return Err(CatalogError::InvalidInput("Cannot merge an entry into itself".to_owned()));
+            return Err(DbError::InvalidInput("Cannot merge an entry into itself".to_owned()));
         }
 
         Self::validate_mergeable_specs_in_tx(tx.conn(), &dup_resolved, &canon_resolved).await?;
@@ -51,14 +49,14 @@ impl CatalogRepo<'_> {
         tx.commit().await?;
         self.get_entry(&canon_resolved)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{canon_resolved}'")))
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_resolved}'")))
     }
 
     pub(crate) async fn validate_mergeable_specs_in_tx(
         tx: &mut SqliteConnection,
         dup_resolved: &str,
         canon_resolved: &str,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         let dup_spec = sqlx::query!(
             r#"SELECT collection_role as "collection_role!: CollectionRole",
                       rule_json as "rule_json?"
@@ -91,20 +89,20 @@ impl CatalogRepo<'_> {
                     ) =>
             {
                 let kind_label = if dup_dynamic { "dynamic" } else { "protected" };
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "Cannot merge {kind_label} {dup_role:?} collection '{dup_resolved}' as duplicate"
                 )));
             }
             (Some((dup_role, false)), Some((canon_role, false))) if dup_role == canon_role => {}
             (Some(_), _) => {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Manual collections can only be merged into another manual collection of the same role"
                         .to_owned(),
                 ));
             }
             (None, Some((canon_role, canon_dynamic))) => {
                 let kind_label = if canon_dynamic { "dynamic" } else { "manual" };
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "Cannot merge non-collection entry '{dup_resolved}' into {kind_label} {canon_role:?} collection '{canon_resolved}'"
                 )));
             }
@@ -122,7 +120,7 @@ impl CatalogRepo<'_> {
             if Self::would_introduce_collection_cycle_in_tx(tx, &parent_col_id, canon_resolved)
                 .await?
             {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Merging entries would create a collection cycle".to_owned(),
                 ));
             }
@@ -140,7 +138,7 @@ impl CatalogRepo<'_> {
             if Self::would_introduce_collection_cycle_in_tx(tx, canon_resolved, &child_entry_id)
                 .await?
             {
-                return Err(CatalogError::InvalidInput(
+                return Err(DbError::InvalidInput(
                     "Merging entries would create a collection cycle".to_owned(),
                 ));
             }

@@ -9,45 +9,34 @@ use roche_core::{
     media_urls::{extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id},
     url_guard::parse_public_url,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{
-    ActiveRefreshGuard, AppError, RocheService,
+    ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
     enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::{HtmlSanitizer, HttpFetchError, document::fetch_arxiv_atom_record},
+    content::{HtmlSanitizer, document::fetch_arxiv_atom_record},
     db::{
         Board, BoardItem, BoardItemState, BoardItemView, BoardPromoteAction, BoardPromoteContent,
         Item, LiveBoardDiscussion,
     },
     domain::ContentType,
-    ingest::{BoardIngester, FeedFetcher, FeedFetcherTextAdapter, board_poll_lock_key},
+    ingest::{BoardIngester, board_poll_lock_key},
     util::clock::now_utc,
 };
 
 pub const BOARD_READER_CACHE_CAPACITY: usize = 64;
 pub const BOARD_READER_CACHE_TTL: Duration = Duration::from_mins(30);
 
-#[derive(Debug, Clone)]
-pub struct CachedBoardReaderSnapshot {
-    pub title: Option<String>,
-    pub authors: Vec<String>,
-    pub published_at: Option<DateTime<Utc>>,
-    pub release_year: Option<i32>,
-    pub summary: Option<String>,
-    pub content_html: Option<String>,
-    pub thumbnail_url: Option<String>,
-}
-
 /// Bounded in-memory LRU + TTL cache (64 entries / 30 min) for lazily extracted board reader HTML
 /// so opening or promoting a board article reuses extracted HTML without writing ephemeral items
 /// into `entries`.
 #[derive(Debug, Clone)]
 pub struct BoardReaderCache {
-    inner: Cache<String, CachedBoardReaderSnapshot>,
+    inner: Cache<String, BoardPromoteContent>,
 }
 
 impl Default for BoardReaderCache {
@@ -69,11 +58,11 @@ impl BoardReaderCache {
     }
 
     #[must_use]
-    pub fn get(&self, canonical_url: &str) -> Option<CachedBoardReaderSnapshot> {
+    pub fn get(&self, canonical_url: &str) -> Option<BoardPromoteContent> {
         self.inner.get(canonical_url)
     }
 
-    pub fn insert(&self, canonical_url: String, snapshot: CachedBoardReaderSnapshot) {
+    pub fn insert(&self, canonical_url: String, snapshot: BoardPromoteContent) {
         self.inner.insert(canonical_url, snapshot);
     }
 
@@ -85,14 +74,21 @@ impl BoardReaderCache {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct CreateBoardInput {
+    #[serde(default)]
     pub adapter_type: Option<BoardType>,
+    #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
     pub section: Option<String>,
+    #[serde(default)]
     pub source_config: Option<serde_json::Value>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub order_mode: Option<BoardOrderMode>,
+    #[serde(default)]
     pub poll_interval: Option<i64>,
 }
 
@@ -610,16 +606,7 @@ impl BoardService<'_> {
         let is_self_post = raw_item.is_self_post();
         let cached = self.service.board_reader_cache.get(&canon_url);
         let had_cached_snapshot = cached.is_some();
-        let content =
-            cached.map_or_else(BoardPromoteContent::default, |snap| BoardPromoteContent {
-                title: snap.title,
-                authors: snap.authors,
-                published_at: snap.published_at,
-                release_year: snap.release_year,
-                content_html: snap.content_html,
-                summary: snap.summary,
-                thumbnail_url: snap.thumbnail_url,
-            });
+        let content = cached.unwrap_or_default();
 
         let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
         let outcome = self
@@ -713,7 +700,7 @@ impl BoardService<'_> {
     async fn fetch_and_extract_reader_snapshot(
         &self,
         raw_url: &str,
-    ) -> Result<CachedBoardReaderSnapshot, BoardReaderFallbackReason> {
+    ) -> Result<BoardPromoteContent, BoardReaderFallbackReason> {
         let parsed =
             parse_public_url(raw_url).map_err(|_| BoardReaderFallbackReason::FetchFailed)?;
 
@@ -731,44 +718,22 @@ impl BoardService<'_> {
             ContentType::Audio => return Err(BoardReaderFallbackReason::Unextractable),
         }
 
-        let fetched = match tokio::time::timeout(
-            Duration::from_secs(12),
-            self.service.fetcher.fetch_html(&parsed),
-        )
-        .await
-        {
-            Ok(Ok(Some(html))) => html,
-            Ok(Ok(None)) => return Err(BoardReaderFallbackReason::Unextractable),
-            Ok(Err(err)) => {
-                if err.chain().any(|cause| {
-                    cause
-                        .downcast_ref::<HttpFetchError>()
-                        .is_some_and(HttpFetchError::is_pdf_content_type)
-                }) || err.to_string().contains("application/pdf")
-                {
-                    return Err(BoardReaderFallbackReason::Pdf);
+        let snap = self.service.fetch_and_extract_article_snapshot(&parsed).await.map_err(
+            |err| match err {
+                ArticleSnapshotError::Pdf => BoardReaderFallbackReason::Pdf,
+                ArticleSnapshotError::Binary | ArticleSnapshotError::Unextractable => {
+                    BoardReaderFallbackReason::Unextractable
                 }
-                return Err(BoardReaderFallbackReason::FetchFailed);
-            }
-            Err(_) => return Err(BoardReaderFallbackReason::FetchFailed),
-        };
-        if fetched.trim().is_empty() {
-            return Err(BoardReaderFallbackReason::Unextractable);
-        }
-        let base_url = parsed;
-        let snap = tokio::task::spawn_blocking(move || {
-            HtmlSanitizer::extract_snapshot_with_base(&fetched, Some(&base_url))
-        })
-        .await
-        .map_err(|_| BoardReaderFallbackReason::Unextractable)?;
-        if snap.content_html.trim().is_empty() {
-            return Err(BoardReaderFallbackReason::Unextractable);
-        }
+                ArticleSnapshotError::Timeout | ArticleSnapshotError::FetchFailed(_) => {
+                    BoardReaderFallbackReason::FetchFailed
+                }
+            },
+        )?;
         let clean_title = snap.title.map(|t| t.trim().to_owned()).filter(|t| {
             !t.is_empty()
                 && !roche_core::document_meta::is_placeholder_entry_title(t, Some(raw_url))
         });
-        Ok(CachedBoardReaderSnapshot {
+        Ok(BoardPromoteContent {
             title: clean_title,
             authors: snap.authors,
             published_at: snap.published_at,
@@ -782,18 +747,21 @@ impl BoardService<'_> {
     async fn fetch_arxiv_reader_snapshot(
         &self,
         arxiv_id: &str,
-    ) -> Result<CachedBoardReaderSnapshot, BoardReaderFallbackReason> {
-        let adapter =
-            FeedFetcherTextAdapter::with_timeout(&self.service.fetcher, Duration::from_secs(10));
-        let record = fetch_arxiv_atom_record(arxiv_id, &adapter)
-            .await
-            .ok_or(BoardReaderFallbackReason::Paper)?;
+    ) -> Result<BoardPromoteContent, BoardReaderFallbackReason> {
+        let record = tokio::time::timeout(
+            Duration::from_secs(10),
+            fetch_arxiv_atom_record(arxiv_id, &self.service.fetcher),
+        )
+        .await
+        .ok()
+        .flatten()
+        .ok_or(BoardReaderFallbackReason::Paper)?;
         let abstract_html = format_arxiv_abstract_html(&record.raw_summary)
             .ok_or(BoardReaderFallbackReason::Paper)?;
         let clean_title = record.metadata.title.map(|t| t.trim().to_owned()).filter(|t| {
             !t.is_empty() && !roche_core::document_meta::is_placeholder_entry_title(t, None)
         });
-        Ok(CachedBoardReaderSnapshot {
+        Ok(BoardPromoteContent {
             title: clean_title,
             authors: record.metadata.authors,
             published_at: record.metadata.published_at,
@@ -877,7 +845,7 @@ mod tests {
         config::Config,
         db::Db,
         domain::FeedType,
-        ingest::{BoardAdapter, HackerNewsAdapter},
+        ingest::{FeedFetcher, HackerNewsAdapter},
     };
 
     #[derive(Clone, Default)]
@@ -945,7 +913,7 @@ mod tests {
     #[test]
     fn test_board_reader_cache_lru_eviction_at_capacity_64() {
         let cache = BoardReaderCache::new();
-        let make_snap = |idx: usize| CachedBoardReaderSnapshot {
+        let make_snap = |idx: usize| BoardPromoteContent {
             title: None,
             authors: Vec::new(),
             published_at: None,
@@ -1493,7 +1461,11 @@ Second paragraph of the abstract.</summary>
         // (NEVER attributed to HN submitters "pg" or "bob").
         let diary = db
             .catalog()
-            .list_diary(None, Some(crate::domain::ConsumptionStatus::Consumed), 10)
+            .list_diary(crate::db::DiaryQuery {
+                status: Some(crate::domain::ConsumptionStatus::Consumed),
+                limit: 10,
+                ..crate::db::DiaryQuery::default()
+            })
             .await
             .unwrap();
         let diary_article = diary.iter().find(|d| d.entry.id == fin_article.entry_id).unwrap();

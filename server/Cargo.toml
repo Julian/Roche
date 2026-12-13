@@ -47,8 +47,9 @@ quick-xml = "0.42"
 # Validation
 url = { version = "2", features = ["serde"] }
 
-# HTML sanitization
+# HTML parsing & sanitization
 ammonia = "4"
+html5ever = "0.40"
 
 # Utilities
 encoding_rs = "0.8"

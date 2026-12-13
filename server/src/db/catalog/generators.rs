@@ -4,12 +4,10 @@ use sqlx::SqliteConnection;
 
 use super::{
     CatalogRepo,
-    models::{
-        CatalogEntry, CatalogError, CatalogResult, CollectionGeneratorState, RawCollectionRow,
-    },
+    models::{CatalogEntry, CollectionGeneratorState, RawCollectionRow},
 };
 use crate::{
-    db::{WriteTx, sync::SyncRepo},
+    db::{DbError, DbResult, WriteTx, sync::SyncRepo},
     domain::{ActivityAction, ActivityEntityType, CollectionRole, ConsumptionStatus},
 };
 
@@ -92,7 +90,7 @@ impl CatalogRepo<'_> {
     pub async fn list_collection_generators(
         &self,
         only_enabled: bool,
-    ) -> CatalogResult<Vec<CollectionGeneratorState>> {
+    ) -> DbResult<Vec<CollectionGeneratorState>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let sql = if only_enabled { LIST_ENABLED_GENERATORS_SQL } else { LIST_ALL_GENERATORS_SQL };
         let rows: Vec<RawGeneratorRow> = sqlx::query_as(sql)
@@ -137,9 +135,9 @@ impl CatalogRepo<'_> {
         collection_title: &str,
         role: CollectionRole,
         is_dynamic: bool,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if !Self::is_generator_eligible(collection_id, role, is_dynamic) {
-            return Err(CatalogError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Collection '{collection_title}' cannot use a generator (must be a custom manual list)"
             )));
         }
@@ -149,7 +147,7 @@ impl CatalogRepo<'_> {
     pub async fn get_collection_generator(
         &self,
         slug_or_id: &str,
-    ) -> CatalogResult<CollectionGeneratorState> {
+    ) -> DbResult<CollectionGeneratorState> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let col = Self::lookup_generator_eligible_collection_in_tx(tx.conn(), slug_or_id).await?;
         let gen_row: Option<RawGeneratorStateRow> = sqlx::query_as(
@@ -215,7 +213,7 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         enabled: bool,
-    ) -> CatalogResult<CollectionGeneratorState> {
+    ) -> DbResult<CollectionGeneratorState> {
         self.update_collection_generator(slug_or_id, Some(enabled), None, None).await
     }
 
@@ -225,7 +223,7 @@ impl CatalogRepo<'_> {
         enabled: Option<bool>,
         explicit_entry_id: Option<&str>,
         explicit_drawn_at: Option<DateTime<Utc>>,
-    ) -> CatalogResult<CollectionGeneratorState> {
+    ) -> DbResult<CollectionGeneratorState> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let col = Self::lookup_generator_eligible_collection_in_tx(tx.conn(), slug_or_id).await?;
@@ -244,7 +242,7 @@ impl CatalogRepo<'_> {
     }
 
     #[cfg(test)]
-    pub async fn remove_collection_generator(&self, slug_or_id: &str) -> CatalogResult<bool> {
+    pub async fn remove_collection_generator(&self, slug_or_id: &str) -> DbResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let col = Self::lookup_generator_eligible_collection_in_tx(tx.conn(), slug_or_id).await?;
@@ -278,7 +276,7 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         notes: Option<&str>,
-    ) -> CatalogResult<(CatalogEntry, CollectionGeneratorState)> {
+    ) -> DbResult<(CatalogEntry, CollectionGeneratorState)> {
         self.advance_active_generator_entry(slug_or_id, ConsumptionStatus::Consumed, notes).await
     }
 
@@ -286,7 +284,7 @@ impl CatalogRepo<'_> {
         &self,
         slug_or_id: &str,
         notes: Option<&str>,
-    ) -> CatalogResult<(CatalogEntry, CollectionGeneratorState)> {
+    ) -> DbResult<(CatalogEntry, CollectionGeneratorState)> {
         self.advance_active_generator_entry(slug_or_id, ConsumptionStatus::Abandoned, notes).await
     }
 
@@ -295,7 +293,7 @@ impl CatalogRepo<'_> {
         slug_or_id: &str,
         status: ConsumptionStatus,
         notes: Option<&str>,
-    ) -> CatalogResult<(CatalogEntry, CollectionGeneratorState)> {
+    ) -> DbResult<(CatalogEntry, CollectionGeneratorState)> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let col = Self::lookup_generator_eligible_collection_in_tx(tx.conn(), slug_or_id).await?;
@@ -308,10 +306,7 @@ impl CatalogRepo<'_> {
         .await?;
 
         let active_id = active_opt.and_then(|r| r.0).ok_or_else(|| {
-            CatalogError::InvalidInput(format!(
-                "No active entry is currently drawn for '{}'",
-                col.title
-            ))
+            DbError::InvalidInput(format!("No active entry is currently drawn for '{}'", col.title))
         })?;
 
         // `log_consumption_in_tx` automatically advances all generators holding `active_id`.
@@ -323,7 +318,7 @@ impl CatalogRepo<'_> {
         let finished_entry = self
             .get_entry(&canon_finished_id)
             .await?
-            .ok_or_else(|| CatalogError::NotFound(format!("Entry '{canon_finished_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_finished_id}'")))?;
         let next_state = self.get_collection_generator(&col.id).await?;
         Ok((finished_entry, next_state))
     }
@@ -331,7 +326,7 @@ impl CatalogRepo<'_> {
     async fn lookup_generator_eligible_collection_in_tx(
         conn: &mut SqliteConnection,
         slug_or_id: &str,
-    ) -> CatalogResult<RawCollectionRow> {
+    ) -> DbResult<RawCollectionRow> {
         let col = Self::lookup_collection_row_in_tx(conn, slug_or_id, false).await?;
         Self::ensure_generator_eligible(
             &col.id,
@@ -374,7 +369,7 @@ impl CatalogRepo<'_> {
         explicit_entry_id: Option<&str>,
         explicit_drawn_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
-    ) -> CatalogResult<Option<String>> {
+    ) -> DbResult<Option<String>> {
         let cur: Option<RawExistingGenRow> = sqlx::query_as(
             "SELECT enabled, current_entry_id, drawn_at
              FROM collection_generators
@@ -474,12 +469,11 @@ impl CatalogRepo<'_> {
         now: DateTime<Utc>,
         current_id: &mut Option<String>,
         drawn_at: &mut Option<DateTime<Utc>>,
-    ) -> CatalogResult<()> {
+    ) -> DbResult<()> {
         if let Some(raw_explicit) = explicit_entry_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let canon_explicit =
-                Self::follow_merged_id_in_tx(tx, raw_explicit).await?.ok_or_else(|| {
-                    CatalogError::NotFound(format!("Generator entry '{raw_explicit}'"))
-                })?;
+            let canon_explicit = Self::follow_merged_id_in_tx(tx, raw_explicit)
+                .await?
+                .ok_or_else(|| DbError::NotFound(format!("Generator entry '{raw_explicit}'")))?;
             let in_pool: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
             )
@@ -488,7 +482,7 @@ impl CatalogRepo<'_> {
             .fetch_optional(&mut *tx)
             .await?;
             if in_pool.is_none() {
-                return Err(CatalogError::InvalidInput(format!(
+                return Err(DbError::InvalidInput(format!(
                     "Entry '{canon_explicit}' is not a member of '{collection_title}'"
                 )));
             }

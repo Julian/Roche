@@ -29,7 +29,7 @@ use self::{
 };
 use crate::{
     content::{
-        HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetcher,
+        HtmlSanitizer, MAX_SUMMARY_CHARS, SafeHttpClient, TextFetchError, TextFetcher,
         document::{
             DocumentIdentifierHint, discover_verified_pdf_metadata, resolve_paper_reader_html,
         },
@@ -132,11 +132,12 @@ impl PoliteEnrichmentFetcher {
 }
 
 impl TextFetcher for PoliteEnrichmentFetcher {
-    fn fetch_text<'a>(
+    fn fetch_text_classified<'a>(
         &'a self,
         url: &'a Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
+    {
         Box::pin(async move {
             let host = url.host_str().unwrap_or("").to_ascii_lowercase();
             for attempt in 0..MAX_ENRICH_FETCH_ATTEMPTS {
@@ -144,10 +145,18 @@ impl TextFetcher for PoliteEnrichmentFetcher {
                     self.wait_for_host_slot(&host).await;
                 }
                 match self.client.fetch_text(url, max_bytes).await {
-                    Ok(body) => return Some(body),
+                    Ok(body) => return Ok(body),
                     Err(err) => {
                         if attempt + 1 >= MAX_ENRICH_FETCH_ATTEMPTS || !err.is_retryable() {
-                            return None;
+                            return Err(match err {
+                                crate::content::HttpFetchError::HttpStatus { status }
+                                    if status == reqwest::StatusCode::NOT_FOUND =>
+                                {
+                                    TextFetchError::NotFound
+                                }
+                                other if other.is_retryable() => TextFetchError::Retryable,
+                                _ => TextFetchError::Failed,
+                            });
                         }
                         let backoff =
                             Duration::from_secs(2u64.saturating_mul(u64::from(attempt) + 1));
@@ -157,7 +166,7 @@ impl TextFetcher for PoliteEnrichmentFetcher {
                     }
                 }
             }
-            None
+            Err(TextFetchError::Retryable)
         })
     }
 }

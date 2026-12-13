@@ -147,7 +147,7 @@ pub(in crate::api) async fn board_promote_view_post(
     let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
     let result = service.boards().promote(&board_id, &external_id, action).await?;
     let rank_slug = if is_finish
-        && let Ok(Some(ed)) = service.catalog().get_entry_detail(&result.entry_id).await
+        && let Ok(Some(ed)) = service.db().catalog().get_entry_detail(&result.entry_id).await
     {
         service.catalog().rank_target_after_consumption(&ed.entry).await.ok().flatten()
     } else {

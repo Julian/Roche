@@ -15,6 +15,7 @@ use crate::{
     },
     domain::{NewEpisodesAction, PodcastFeedSettings},
     util::{
+        default_true,
         media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
         url_guard::{parse_public_url, validate_public_url},
     },
@@ -28,10 +29,6 @@ pub type InsertedItemCandidate = (String, PollItemCandidate);
 
 const fn default_poll_interval() -> i64 {
     30
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 fn default_empty_json_object() -> String {

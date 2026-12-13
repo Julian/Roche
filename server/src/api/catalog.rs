@@ -75,6 +75,7 @@ pub(super) async fn catalog_lists_create(
     ProblemJson(req): ProblemJson<CreateCollectionRequest>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
     let created = service
+        .db()
         .catalog()
         .create_manual_collection(
             &req.title,
@@ -92,7 +93,7 @@ pub(super) async fn catalog_list_add_entry(
     ProblemPath(slug_or_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<AddCollectionEntryRequest>,
 ) -> Result<StatusCode, ApiError> {
-    service.catalog().add_collection_entry(&slug_or_id, &req.entry_id, req.position).await?;
+    service.db().catalog().add_collection_entry(&slug_or_id, &req.entry_id, req.position).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -100,7 +101,7 @@ pub(super) async fn catalog_list_remove_entry(
     State(service): State<Arc<RocheService>>,
     ProblemPath((slug_or_id, entry_id)): ProblemPath<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    if !service.catalog().remove_collection_entry(&slug_or_id, &entry_id).await? {
+    if !service.db().catalog().remove_collection_entry(&slug_or_id, &entry_id).await? {
         return Err(ApiError::not_found("Entry is not in the specified collection"));
     }
     Ok(StatusCode::NO_CONTENT)
@@ -110,7 +111,7 @@ pub(super) async fn catalog_entries_upsert(
     State(service): State<Arc<RocheService>>,
     ProblemJson(input): ProblemJson<UpsertEntryInput>,
 ) -> Result<(StatusCode, Json<CatalogEntry>), ApiError> {
-    let entry = service.catalog().upsert_entry(&input).await?;
+    let entry = service.db().catalog().upsert_entry(&input).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
@@ -208,7 +209,7 @@ pub(super) async fn catalog_entry_update(
         thumbnail_url: req.thumbnail_url,
         identifier_updates,
     };
-    let updated = service.catalog().update_entry(&id, &input).await?;
+    let updated = service.db().catalog().update_entry(&id, &input).await?;
     Ok(Json(updated))
 }
 
@@ -235,7 +236,6 @@ pub(super) async fn catalog_entry_merge(
     ProblemJson(req): ProblemJson<MergeEntryRequest>,
 ) -> Result<Json<CatalogEntry>, ApiError> {
     let merged = service.catalog().merge_entries(&id, &req.canonical_id).await?;
-    service.spawn_ep_cache_warm();
     Ok(Json(merged))
 }
 
@@ -246,7 +246,7 @@ pub(super) async fn catalog_diary_update(
 ) -> Result<Json<ConsumptionLogView>, ApiError> {
     let notes_patch = req.notes.as_ref().map(|opt| opt.as_deref());
     let updated =
-        service.catalog().update_consumption_log(&id, req.status, notes_patch, req.ts).await?;
+        service.db().catalog().update_consumption_log(&id, req.status, notes_patch, req.ts).await?;
     Ok(Json(updated))
 }
 
@@ -254,7 +254,7 @@ pub(super) async fn catalog_diary_delete(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    if !service.catalog().delete_consumption_log(&id).await? {
+    if !service.db().catalog().delete_consumption_log(&id).await? {
         return Err(ApiError::not_found(format!("Consumption log '{id}' not found")));
     }
     Ok(StatusCode::NO_CONTENT)
@@ -281,7 +281,7 @@ pub(super) async fn catalog_want_remove(
     State(service): State<Arc<RocheService>>,
     ProblemPath((queue, entry_id_or_query)): ProblemPath<(String, String)>,
 ) -> Result<Json<CatalogEntry>, ApiError> {
-    let removed = service.catalog().unwant_entry(&queue, &entry_id_or_query).await?;
+    let removed = service.db().catalog().unwant_entry(&queue, &entry_id_or_query).await?;
     Ok(Json(removed))
 }
 
@@ -291,6 +291,7 @@ pub(super) async fn catalog_list_generator_patch(
     ProblemJson(req): ProblemJson<GeneratorUpdateRequest>,
 ) -> Result<Json<CollectionGeneratorState>, ApiError> {
     let state = service
+        .db()
         .catalog()
         .update_collection_generator(
             &slug_or_id,
@@ -307,8 +308,11 @@ pub(super) async fn catalog_list_generator_finish(
     ProblemPath(slug_or_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (completed_entry, generator) =
-        service.catalog().finish_active_generator_entry(&slug_or_id, req.notes.as_deref()).await?;
+    let (completed_entry, generator) = service
+        .db()
+        .catalog()
+        .finish_active_generator_entry(&slug_or_id, req.notes.as_deref())
+        .await?;
     Ok(Json(GeneratorAdvanceResponse { completed_entry, generator }))
 }
 
@@ -317,7 +321,10 @@ pub(super) async fn catalog_list_generator_abandon(
     ProblemPath(slug_or_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (completed_entry, generator) =
-        service.catalog().abandon_active_generator_entry(&slug_or_id, req.notes.as_deref()).await?;
+    let (completed_entry, generator) = service
+        .db()
+        .catalog()
+        .abandon_active_generator_entry(&slug_or_id, req.notes.as_deref())
+        .await?;
     Ok(Json(GeneratorAdvanceResponse { completed_entry, generator }))
 }

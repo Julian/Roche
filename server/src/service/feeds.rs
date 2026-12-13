@@ -42,6 +42,19 @@ const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
 #[cfg(test)]
 const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [0, 0];
 
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct UpdateFeedInput {
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub poll_interval: Option<i64>,
+    pub is_active: Option<bool>,
+    pub feed_type: Option<FeedType>,
+    pub include_shorts: Option<bool>,
+    pub fetch_full_content: Option<bool>,
+    #[serde(flatten)]
+    pub podcast_settings: PodcastFeedSettingsPatch,
+}
+
 #[derive(Debug, Clone)]
 pub struct FeedBackfillOptions {
     pub continuation: Option<String>,
@@ -449,25 +462,30 @@ impl FeedService<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     pub async fn update(
         &self,
         id: &str,
-        title: Option<&str>,
-        poll_interval: Option<i64>,
-        is_active: Option<bool>,
-        feed_type: Option<FeedType>,
-        url: Option<&str>,
-        include_shorts: Option<bool>,
-        fetch_full_content: Option<bool>,
-        podcast_settings: Option<PodcastFeedSettingsPatch>,
+        input: UpdateFeedInput,
+        background: bool,
     ) -> Result<Feed, AppError> {
+        let UpdateFeedInput {
+            url,
+            title,
+            poll_interval,
+            is_active,
+            feed_type,
+            include_shorts,
+            fetch_full_content,
+            podcast_settings,
+        } = input;
+        let podcast_settings = (!podcast_settings.is_empty()).then_some(podcast_settings);
         let validated_podcast_settings = podcast_settings
             .map(PodcastFeedSettingsPatch::validate_and_normalize)
             .transpose()
             .map_err(|e| AppError::bad_request(e.to_string()))?;
 
-        let clean_title = match title {
+        let clean_title = match title.as_deref() {
             Some(t) => {
                 let trimmed = t.trim();
                 if trimmed.is_empty() {
@@ -483,8 +501,10 @@ impl FeedService<'_> {
         }
 
         let repo = self.service.db.feeds();
-        let existing =
-            if feed_type.is_some() || url.is_some() { Some(self.get(id).await?) } else { None };
+        let needs_existing = feed_type.is_some()
+            || url.is_some()
+            || (background && (include_shorts.is_some() || fetch_full_content.is_some()));
+        let existing = if needs_existing { Some(self.get(id).await?) } else { None };
 
         if let Some(target_type) = feed_type
             && let Some(ref existing) = existing
@@ -501,7 +521,9 @@ impl FeedService<'_> {
             }
         }
 
-        let (validated_url, discovered_title, discovered_avatar) = if let Some(raw_url) = url {
+        let (validated_url, discovered_title, discovered_avatar) = if let Some(raw_url) =
+            url.as_deref()
+        {
             let trimmed_url = raw_url.trim();
             if trimmed_url.is_empty() {
                 return Err(AppError::bad_request("Feed URL cannot be empty"));
@@ -570,7 +592,24 @@ impl FeedService<'_> {
             return Err(AppError::not_found("Feed not found"));
         }
 
-        self.get(id).await
+        let updated = self.get(id).await?;
+        if background && updated.is_active {
+            let should_refresh = existing.as_ref().is_some_and(|prev| {
+                prev.url != updated.url || (!prev.include_shorts && updated.include_shorts)
+            });
+            let enabled_full_content = updated.feed_type == FeedType::Rss
+                && existing
+                    .as_ref()
+                    .is_some_and(|prev| !prev.fetch_full_content && updated.fetch_full_content);
+            if should_refresh {
+                let _ = self.refresh_in_background(&updated.id).await;
+            }
+            if enabled_full_content {
+                self.spawn_backfill_full_content_for_feed(&updated.id);
+            }
+        }
+
+        Ok(updated)
     }
 
     pub async fn archive(&self, id: &str) -> Result<Feed, AppError> {
@@ -656,7 +695,7 @@ impl FeedService<'_> {
     /// Spawns a tracked, deduplicated, semaphore-throttled background job to fetch full article
     /// HTML for recent unread articles in `feed_id` (used when `fetch_full_content` is newly
     /// enabled on an existing RSS feed).
-    pub fn spawn_backfill_full_content_for_feed(&self, feed_id: &str) {
+    fn spawn_backfill_full_content_for_feed(&self, feed_id: &str) {
         let lock_key = format!("full-content-backfill:{feed_id}");
         let Some(lock_guard) = self.service.feed_poll_locks.try_acquire(&lock_key) else {
             return;
@@ -1503,14 +1542,12 @@ mod tests {
             .feeds()
             .update(
                 &created.id,
-                None,
-                None,
-                None,
-                None,
-                Some("https://youtu.be/dQw4w9WgXcQ"),
-                Some(false),
-                None,
-                None,
+                UpdateFeedInput {
+                    url: Some("https://youtu.be/dQw4w9WgXcQ".to_owned()),
+                    include_shorts: Some(false),
+                    ..UpdateFeedInput::default()
+                },
+                false,
             )
             .await
             .unwrap();
@@ -1944,14 +1981,12 @@ mod tests {
 
         let all_channel_items = svc
             .items()
-            .query()
-            .with_filter(ItemFilter {
+            .list_page(&ItemFilter {
+                feed_id: Some(channel_feed.id.clone()),
                 status: Some(ItemStatusFilter::All),
                 per_page: Some(20),
                 ..ItemFilter::default()
             })
-            .feed_id(channel_feed.id.clone())
-            .list_page()
             .await
             .unwrap();
         assert_eq!(all_channel_items.items.len(), 3);
@@ -1998,14 +2033,12 @@ mod tests {
 
         let pl_items = svc
             .items()
-            .query()
-            .with_filter(ItemFilter {
+            .list_page(&ItemFilter {
+                feed_id: Some(playlist_feed.id.clone()),
                 status: Some(ItemStatusFilter::All),
                 per_page: Some(20),
                 ..ItemFilter::default()
             })
-            .feed_id(playlist_feed.id.clone())
-            .list_page()
             .await
             .unwrap();
         assert_eq!(pl_items.items.len(), 2);
@@ -2257,14 +2290,12 @@ mod tests {
 
         let chan_items = svc
             .items()
-            .query()
-            .with_filter(ItemFilter {
+            .list_page(&ItemFilter {
+                feed_id: Some(untitled_channel.id.clone()),
                 status: Some(ItemStatusFilter::All),
                 per_page: Some(20),
                 ..ItemFilter::default()
             })
-            .feed_id(untitled_channel.id.clone())
-            .list_page()
             .await
             .unwrap();
         let older =

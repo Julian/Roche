@@ -2,67 +2,23 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use roche_core::{
-    domain::{AudioQueuePlacement, NewEpisodesAction, compute_remaining_duration_secs},
+    domain::{AudioQueuePlacement, NewEpisodesAction},
     identity::{UP_NEXT_COLLECTION_ID, collection_entry_natural_key},
 };
-use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
-use thiserror::Error;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, Item, ItemStatus, SyncRepo, WriteLock,
-    WriteTx,
+    ActivityAction, ActivityEntityType, CatalogRepo, DbError, DbResult, Item, ItemStatus, SyncRepo,
+    WriteLock, WriteTx,
     entries_core::IS_IN_ANY_WANT_QUEUE_SQL_I,
     items::{ItemContentProjection, push_item_select_projection},
 };
 use crate::util::clock::now_utc;
 
-/// Summary payload returned by all `/api/v1/audio-queue*` endpoints.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AudioQueueResponse {
-    pub items: Vec<Item>,
-    pub total_count: usize,
-    pub total_duration_secs: i64,
-    pub remaining_duration_secs: i64,
-}
-
-impl AudioQueueResponse {
-    #[must_use]
-    pub fn from_items(items: Vec<Item>) -> Self {
-        let mut total_duration_secs = 0_i64;
-        let mut remaining_duration_secs = 0_i64;
-        for item in &items {
-            if let Some(dur) = item.duration.filter(|&d| d > 0) {
-                total_duration_secs = total_duration_secs.saturating_add(dur);
-                remaining_duration_secs = remaining_duration_secs
-                    .saturating_add(compute_remaining_duration_secs(Some(dur), item.read_progress));
-            }
-        }
-        let total_count = items.len();
-        Self { items, total_count, total_duration_secs, remaining_duration_secs }
-    }
-}
-
 /// Maximum number of entry IDs accepted in a single audio queue reorder request.
 pub const MAX_AUDIO_QUEUE_REORDER_IDS: usize = 2_000;
 /// Maximum number of newly polled episodes auto-enqueued in a single feed poll.
 pub const MAX_AUTO_QUEUE_PER_POLL: usize = 25;
-
-#[derive(Debug, Error)]
-pub enum AudioQueueError {
-    #[error("Entry not found: {0}")]
-    NotFound(String),
-    #[error("{0}")]
-    NotPlayable(String),
-    #[error("{0}")]
-    ArchivedOrFinished(String),
-    #[error("{0}")]
-    InvalidInput(String),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-}
-
-pub type AudioQueueResult<T> = std::result::Result<T, AudioQueueError>;
 
 /// Removes `entry_id` from [`UP_NEXT_COLLECTION_ID`] inside `tx` and records a `collection_entry`
 /// tombstone + delete activity event when a row was actually removed so peer sync propagates the
@@ -338,7 +294,7 @@ impl<'a> AudioQueueRepo<'a> {
 
     /// Lists playable, non-archived, non-finished items currently in the synced audio queue
     /// (`UP_NEXT_COLLECTION_ID`) in explicit queue order.
-    pub async fn list_audio_queue(&self) -> AudioQueueResult<Vec<Item>> {
+    pub async fn list_audio_queue(&self) -> DbResult<Vec<Item>> {
         let mut conn = self.pool.acquire().await?;
         Ok(Self::list_audio_queue_in_conn(&mut conn).await?)
     }
@@ -349,10 +305,10 @@ impl<'a> AudioQueueRepo<'a> {
         entry_id: &str,
         placement: AudioQueuePlacement,
         active_entry_id: Option<&str>,
-    ) -> AudioQueueResult<Vec<Item>> {
+    ) -> DbResult<Vec<Item>> {
         let trimmed = entry_id.trim();
         if trimmed.is_empty() {
-            return Err(AudioQueueError::NotFound(String::new()));
+            return Err(DbError::NotFound("Entry".to_owned()));
         }
 
         let now = now_utc();
@@ -360,19 +316,19 @@ impl<'a> AudioQueueRepo<'a> {
 
         let canon_id = CatalogRepo::follow_merged_id_in_tx(tx.conn(), trimmed)
             .await?
-            .ok_or_else(|| AudioQueueError::NotFound(trimmed.to_owned()))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{trimmed}'")))?;
 
         let item = Self::load_item_by_id_in_conn(tx.conn(), &canon_id)
             .await?
-            .ok_or_else(|| AudioQueueError::NotFound(canon_id.clone()))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))?;
 
         if item.is_finished || matches!(item.status, ItemStatus::Archived) {
-            return Err(AudioQueueError::ArchivedOrFinished(
+            return Err(DbError::InvalidInput(
                 "Archived or finished items cannot be added to the audio queue".to_owned(),
             ));
         }
         if !item.is_audio_queue_playable() {
-            return Err(AudioQueueError::NotPlayable(
+            return Err(DbError::InvalidInput(
                 "Entry has no playable audio or podcast video stream".to_owned(),
             ));
         }
@@ -441,9 +397,9 @@ impl<'a> AudioQueueRepo<'a> {
     ///
     /// Unknown or non-queued IDs are ignored; any currently-queued items omitted from `entry_ids`
     /// are preserved at the end in their existing relative order.
-    pub async fn reorder_audio_queue(&self, entry_ids: &[String]) -> AudioQueueResult<Vec<Item>> {
+    pub async fn reorder_audio_queue(&self, entry_ids: &[String]) -> DbResult<Vec<Item>> {
         if entry_ids.len() > MAX_AUDIO_QUEUE_REORDER_IDS {
-            return Err(AudioQueueError::InvalidInput(format!(
+            return Err(DbError::InvalidInput(format!(
                 "Cannot reorder more than {MAX_AUDIO_QUEUE_REORDER_IDS} audio queue entries at once"
             )));
         }
@@ -504,7 +460,7 @@ impl<'a> AudioQueueRepo<'a> {
 
     /// Removes `entry_id` from the synced audio queue and records a `collection_entry` tombstone
     /// so peer sync propagates the removal.
-    pub async fn remove_from_audio_queue(&self, entry_id: &str) -> AudioQueueResult<Vec<Item>> {
+    pub async fn remove_from_audio_queue(&self, entry_id: &str) -> DbResult<Vec<Item>> {
         let trimmed = entry_id.trim();
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -523,7 +479,7 @@ impl<'a> AudioQueueRepo<'a> {
 
     /// Removes all items from the synced audio queue and records a `collection_entry` tombstone
     /// for every removed entry.
-    pub async fn clear_audio_queue(&self) -> AudioQueueResult<Vec<Item>> {
+    pub async fn clear_audio_queue(&self) -> DbResult<Vec<Item>> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
@@ -568,10 +524,7 @@ impl<'a> AudioQueueRepo<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use roche_core::domain::{
-        ArchiveBatchScope, AudioQueuePlacement, FeedType, ProgressSource,
-        compute_remaining_duration_secs,
-    };
+    use roche_core::domain::{ArchiveBatchScope, AudioQueuePlacement, FeedType, ProgressSource};
     use url::Url;
 
     use super::*;
@@ -694,29 +647,29 @@ mod tests {
         );
 
         // Duration totals: ep2=1200 (rem 1200), ep3=None (0), ep1=600 (rem 300), ep4=1800 (rem 1800)
-        let resp = AudioQueueResponse::from_items(q);
+        let resp = crate::service::AudioQueueResponse::from_items(q);
         assert_eq!(resp.total_count, 4);
         assert_eq!(resp.total_duration_secs, 3600);
         assert_eq!(resp.remaining_duration_secs, 3300);
-        assert_eq!(compute_remaining_duration_secs(Some(100), 0.333), 67);
-        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.98), 0);
-        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.99), 0);
-        assert_eq!(compute_remaining_duration_secs(Some(1000), 0.97), 30);
-        assert_eq!(compute_remaining_duration_secs(None, 0.5), 0);
+        assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(100), 0.333), 67);
+        assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(1000), 0.98), 0);
+        assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(1000), 0.99), 0);
+        assert_eq!(roche_core::domain::compute_remaining_duration_secs(Some(1000), 0.97), 30);
+        assert_eq!(roche_core::domain::compute_remaining_duration_secs(None, 0.5), 0);
 
         // Reject unplayable article and plain YouTube video
         let art_url = Url::parse("https://blog.example.com/post").unwrap();
         let art = db.items().save_manual_with_tags(&art_url, "Blog Post", &[]).await.unwrap().0;
         assert!(matches!(
             db.audio_queue().add_to_audio_queue(&art.id, AudioQueuePlacement::End, None).await,
-            Err(AudioQueueError::NotPlayable(_))
+            Err(DbError::InvalidInput(_))
         ));
 
         let yt_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
         let yt = db.items().save_manual_with_tags(&yt_url, "YT Vid", &[]).await.unwrap().0;
         assert!(matches!(
             db.audio_queue().add_to_audio_queue(&yt.id, AudioQueuePlacement::End, None).await,
-            Err(AudioQueueError::NotPlayable(_))
+            Err(DbError::InvalidInput(_))
         ));
 
         // Reject missing ID -> NotFound
@@ -724,7 +677,7 @@ mod tests {
             db.audio_queue()
                 .add_to_audio_queue("does-not-exist", AudioQueuePlacement::End, None)
                 .await,
-            Err(AudioQueueError::NotFound(_))
+            Err(DbError::NotFound(_))
         ));
 
         // Merged ID resolves through merged_into_id
@@ -749,12 +702,12 @@ mod tests {
         db.items().dismiss(ep3).await.unwrap();
         assert!(matches!(
             db.audio_queue().add_to_audio_queue(ep3, AudioQueuePlacement::End, None).await,
-            Err(AudioQueueError::ArchivedOrFinished(_))
+            Err(DbError::InvalidInput(_))
         ));
         db.items().finish_reader_item(ep4, None).await.unwrap();
         assert!(matches!(
             db.audio_queue().add_to_audio_queue(ep4, AudioQueuePlacement::End, None).await,
-            Err(AudioQueueError::ArchivedOrFinished(_))
+            Err(DbError::InvalidInput(_))
         ));
     }
 
@@ -881,7 +834,7 @@ mod tests {
             (0..=MAX_AUDIO_QUEUE_REORDER_IDS).map(|i| format!("id-{i}")).collect();
         assert!(matches!(
             db.audio_queue().reorder_audio_queue(&oversized).await,
-            Err(AudioQueueError::InvalidInput(_))
+            Err(DbError::InvalidInput(_))
         ));
     }
 

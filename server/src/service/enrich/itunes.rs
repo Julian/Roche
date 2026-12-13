@@ -4,7 +4,8 @@ use roche_core::identity_norm::fold_latin_diacritics_lowercase;
 use serde_json::Value;
 use url::Url;
 
-use super::{ArtistMetadataFetcher, normalize_artist_tokens, strip_leading_the};
+use super::{normalize_artist_tokens, strip_leading_the};
+use crate::content::TextFetcher;
 use crate::{
     db::{CatalogEntry, EntryDetailView, strip_album_edition_suffix},
     domain::EntryKind,
@@ -539,7 +540,7 @@ fn fold_clean_title_key(clean_title: &str) -> String {
     strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
 }
 
-pub(super) async fn resolve_itunes_artist_discography<M: ArtistMetadataFetcher>(
+pub(super) async fn resolve_itunes_artist_discography<M: TextFetcher>(
     artist_name: &str,
     fetcher: &M,
 ) -> Option<ItunesArtistDiscography> {
@@ -734,7 +735,7 @@ fn fold_album_match_key(raw: &str) -> String {
     normalize_album_match_key(raw)
 }
 
-pub(super) async fn resolve_itunes_album_match<M: ArtistMetadataFetcher>(
+pub(super) async fn resolve_itunes_album_match<M: TextFetcher>(
     album_title: &str,
     creators: &[String],
     release_year: Option<i32>,

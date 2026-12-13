@@ -1,17 +1,32 @@
-use roche_core::domain::AudioQueuePlacement;
+use roche_core::domain::{AudioQueuePlacement, compute_remaining_duration_secs};
+use serde::{Deserialize, Serialize};
 
 use super::{AppError, RocheService};
-use crate::db::{AudioQueueError, AudioQueueResponse};
+use crate::db::Item;
 
-impl From<AudioQueueError> for AppError {
-    fn from(err: AudioQueueError) -> Self {
-        match err {
-            AudioQueueError::NotFound(msg) => Self::not_found(format!("Entry not found: {msg}")),
-            AudioQueueError::NotPlayable(msg)
-            | AudioQueueError::ArchivedOrFinished(msg)
-            | AudioQueueError::InvalidInput(msg) => Self::bad_request(msg),
-            AudioQueueError::Database(e) => Self::Database(e),
+/// Summary payload returned by all `/api/v1/audio-queue*` endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioQueueResponse {
+    pub items: Vec<Item>,
+    pub total_count: usize,
+    pub total_duration_secs: i64,
+    pub remaining_duration_secs: i64,
+}
+
+impl AudioQueueResponse {
+    #[must_use]
+    pub fn from_items(items: Vec<Item>) -> Self {
+        let mut total_duration_secs = 0_i64;
+        let mut remaining_duration_secs = 0_i64;
+        for item in &items {
+            if let Some(dur) = item.duration.filter(|&d| d > 0) {
+                total_duration_secs = total_duration_secs.saturating_add(dur);
+                remaining_duration_secs = remaining_duration_secs
+                    .saturating_add(compute_remaining_duration_secs(Some(dur), item.read_progress));
+            }
         }
+        let total_count = items.len();
+        Self { items, total_count, total_duration_secs, remaining_duration_secs }
     }
 }
 

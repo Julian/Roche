@@ -8,6 +8,6 @@ use crate::service::RocheService;
 pub(super) async fn tags_list(
     State(service): State<Arc<RocheService>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let tags = service.tags().list().await?;
+    let tags = service.db().tags().list().await?;
     Ok(Json(serde_json::json!({ "tags": tags })))
 }

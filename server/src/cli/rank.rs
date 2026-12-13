@@ -16,13 +16,13 @@ use crate::{
 pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()> {
     let catalog = CatalogService::new(db);
     let focus_ids = if let Some(ref f) = args.focus {
-        let entry = catalog.resolve_entry(f, None, None).await?;
+        let entry = db.catalog().resolve_entry(f, None, None).await?;
         vec![entry.id]
     } else {
         Vec::new()
     };
     let parent_id = if let Some(ref p) = args.from {
-        let entry = catalog.resolve_entry(p, None, None).await?;
+        let entry = db.catalog().resolve_entry(p, None, None).await?;
         Some(entry.id)
     } else {
         None
@@ -99,13 +99,13 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
 }
 
 async fn resolve_target_generator_collection(
-    catalog: &CatalogService<'_>,
+    db: &Db,
     explicit: Option<&str>,
 ) -> anyhow::Result<String> {
     if let Some(col) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(col.to_owned());
     }
-    let active = catalog.list_collection_generators(true).await?;
+    let active = db.catalog().list_collection_generators(true).await?;
     match active.as_slice() {
         [single] => Ok(single.collection_id.clone()),
         [] => anyhow::bail!(
@@ -129,14 +129,14 @@ async fn resolve_target_generator_collection(
 }
 
 pub(super) async fn run_draw_cmd(db: &Db, action: DrawCommand) -> anyhow::Result<()> {
-    let catalog = CatalogService::new(db);
+    let repo = db.catalog();
     match action {
         DrawCommand::Status { collection } => {
             if let Some(col) = collection.as_deref() {
-                let state = catalog.get_collection_generator(col).await?;
+                let state = repo.get_collection_generator(col).await?;
                 print_generator_state(&state);
             } else {
-                let states = catalog.list_collection_generators(false).await?;
+                let states = repo.list_collection_generators(false).await?;
                 if states.is_empty() {
                     println!(
                         "No collection draws configured. Run `roche draw enable <list>` to start one."
@@ -152,17 +152,16 @@ pub(super) async fn run_draw_cmd(db: &Db, action: DrawCommand) -> anyhow::Result
             }
         }
         DrawCommand::Enable { collection } => {
-            let state = catalog.set_collection_generator_enabled(&collection, true).await?;
+            let state = repo.set_collection_generator_enabled(&collection, true).await?;
             print_generator_state(&state);
         }
         DrawCommand::Disable { collection } => {
-            let state = catalog.set_collection_generator_enabled(&collection, false).await?;
+            let state = repo.set_collection_generator_enabled(&collection, false).await?;
             print_generator_state(&state);
         }
         DrawCommand::Open { collection } => {
-            let target =
-                resolve_target_generator_collection(&catalog, collection.as_deref()).await?;
-            let state = catalog.get_collection_generator(&target).await?;
+            let target = resolve_target_generator_collection(db, collection.as_deref()).await?;
+            let state = repo.get_collection_generator(&target).await?;
             let Some(active) = state.current_entry else {
                 anyhow::bail!(
                     "No active entry is currently drawn for '{}'.",
@@ -179,14 +178,14 @@ pub(super) async fn run_draw_cmd(db: &Db, action: DrawCommand) -> anyhow::Result
             println!("Opened {}", sanitize_terminal_text(&url));
         }
         DrawCommand::Finish { collection, notes, no_rank } => {
+            let catalog = CatalogService::new(db);
             run_draw_finish_cmd(db, &catalog, collection.as_deref(), notes.as_deref(), no_rank)
                 .await?;
         }
         DrawCommand::Abandon { collection, notes } => {
-            let target =
-                resolve_target_generator_collection(&catalog, collection.as_deref()).await?;
+            let target = resolve_target_generator_collection(db, collection.as_deref()).await?;
             let (abandoned, next_state) =
-                catalog.abandon_active_generator_entry(&target, notes.as_deref()).await?;
+                repo.abandon_active_generator_entry(&target, notes.as_deref()).await?;
             println!(
                 "Abandoned '{}' — {}",
                 sanitize_terminal_text(&abandoned.title),
@@ -206,8 +205,8 @@ async fn run_draw_finish_cmd(
     notes: Option<&str>,
     no_rank: bool,
 ) -> anyhow::Result<()> {
-    let target = resolve_target_generator_collection(catalog, collection).await?;
-    let (finished, next_state) = catalog.finish_active_generator_entry(&target, notes).await?;
+    let target = resolve_target_generator_collection(db, collection).await?;
+    let (finished, next_state) = db.catalog().finish_active_generator_entry(&target, notes).await?;
     println!(
         "Finished '{}' — {}",
         sanitize_terminal_text(&finished.title),

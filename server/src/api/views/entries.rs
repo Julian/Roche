@@ -73,6 +73,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
     ProblemQuery(q): ProblemQuery<EntryDetailRichQuery>,
 ) -> Result<Json<EntryDetailRichPayload>, ApiError> {
     let mut detail = service
+        .db()
         .catalog()
         .get_entry_detail(&id)
         .await?
@@ -92,11 +93,12 @@ pub(in crate::api) async fn entry_detail_rich_get(
     relevant_creators.extend(detail.parents.iter().flat_map(|p| p.creators.iter().cloned()));
 
     let catalog = service.catalog();
+    let repo = catalog.repo();
     let items = service.items();
     let (artist_links, appearances, collections_res, reader_ids_res, child_tiers) = tokio::join!(
         load_artist_id_by_lower_name(&service, &relevant_creators),
         catalog.load_entry_ranked_appearances(&detail),
-        catalog.list_collections(true, false),
+        repo.list_collections(true, false),
         items.reader_openable_ids(std::slice::from_ref(&detail.entry.id)),
         catalog.load_tiers_for_entries(&detail.children),
     );
@@ -145,22 +147,23 @@ pub(in crate::api) async fn entry_detail_rich_get(
     let (merge_preview, merge_preview_error) = if let Some(raw_target) =
         q.merge_preview.as_deref().map(str::trim).filter(|s| !s.is_empty())
     {
-        match catalog.resolve_entry(raw_target, None, None).await {
+        match repo.resolve_entry(raw_target, None, None).await {
             Ok(target) if target.id == detail.entry.id => {
                 (None, Some("Cannot merge an entry into itself.".to_owned()))
             }
-            Ok(target) => match catalog.get_entry_detail(&target.id).await {
+            Ok(target) => match repo.get_entry_detail(&target.id).await {
                 Ok(Some(td)) => (Some(td), None),
                 _ => (None, Some(format!("Could not load canonical target '{}'.", target.title))),
             },
             Err(err) => {
-                let safe_err = match &err {
+                let app_err = AppError::from(err);
+                let safe_err = match &app_err {
                     AppError::NotFound(m) | AppError::BadRequest(m) => {
                         format!("Could not find target '{raw_target}': {m}")
                     }
                     AppError::AmbiguousLookup { detail, .. } => detail.clone(),
                     _ => {
-                        tracing::error!(error = %err, target = %raw_target, "merge preview lookup failed");
+                        tracing::error!(error = %app_err, target = %raw_target, "merge preview lookup failed");
                         "Unable to resolve merge target right now.".to_owned()
                     }
                 };

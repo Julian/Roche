@@ -9,7 +9,7 @@ use std::{
 };
 
 #[cfg(test)]
-pub use boards::{BoardAdapter, HackerNewsAdapter};
+pub use boards::HackerNewsAdapter;
 pub use boards::{BoardIngester, board_poll_lock_key};
 
 use anyhow::Result;
@@ -21,7 +21,7 @@ use url::Url;
 use crate::{
     content::{
         ConditionalTextResponse, HtmlSanitizer, HttpFetchError, MAX_SUMMARY_CHARS, SafeHttpClient,
-        TextFetcher, classify_url,
+        TextFetchError, TextFetcher, classify_url,
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url,
     },
@@ -40,7 +40,7 @@ use crate::{
 const MAX_FEED_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 const MAX_HTML_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
-const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 const YOUTUBE_METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
 const FULL_ARTICLE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,38 +48,26 @@ pub const MAX_FULL_ARTICLE_FETCHES_PER_POLL: usize = 20;
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MAX_ITEMS_PER_POLL: usize = 500;
 
-/// Adapts any [`FeedFetcher`] to [`TextFetcher`] so lower-layer document metadata and arXiv
-/// resolvers can reuse the active feed fetcher in both production and unit tests without depending
-/// on `service::*`.
-pub struct FeedFetcherTextAdapter<'a, F: FeedFetcher> {
+/// Internal bridge allowing generic `F: FeedFetcher` inside [`FeedIngester`] to satisfy
+/// [`TextFetcher`] with bounded timeout and response size.
+struct FetcherAsText<'a, F: FeedFetcher> {
     fetcher: &'a F,
     timeout: Duration,
 }
 
-impl<'a, F: FeedFetcher> FeedFetcherTextAdapter<'a, F> {
-    #[must_use]
-    pub const fn new(fetcher: &'a F) -> Self {
-        Self { fetcher, timeout: DEFAULT_TEXT_FETCH_TIMEOUT }
-    }
-
-    #[must_use]
-    pub const fn with_timeout(fetcher: &'a F, timeout: Duration) -> Self {
-        Self { fetcher, timeout }
-    }
-}
-
-impl<F: FeedFetcher> TextFetcher for FeedFetcherTextAdapter<'_, F> {
-    fn fetch_text<'a>(
+impl<F: FeedFetcher> TextFetcher for FetcherAsText<'_, F> {
+    fn fetch_text_classified<'a>(
         &'a self,
         url: &'a Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
+    {
         Box::pin(async move {
             let text = tokio::time::timeout(self.timeout, self.fetcher.fetch_feed(url))
                 .await
-                .ok()
-                .and_then(Result::ok)?;
-            (text.len() <= max_bytes).then_some(text)
+                .map_err(|_| TextFetchError::Retryable)?
+                .map_err(|_| TextFetchError::Failed)?;
+            if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
         })
     }
 }
@@ -230,14 +218,32 @@ impl FeedFetcher for DynFeedFetcher {
     }
 }
 
+impl TextFetcher for DynFeedFetcher {
+    fn fetch_text_classified<'a>(
+        &'a self,
+        url: &'a Url,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let text = tokio::time::timeout(DEFAULT_TEXT_FETCH_TIMEOUT, self.0.fetch_feed(url))
+                .await
+                .map_err(|_| TextFetchError::Retryable)?
+                .map_err(|_| TextFetchError::Failed)?;
+            if text.len() <= max_bytes { Ok(text) } else { Err(TextFetchError::Failed) }
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpFeedFetcher {
     client: SafeHttpClient,
 }
 
 impl HttpFeedFetcher {
-    pub fn new() -> Result<Self> {
-        Ok(Self { client: SafeHttpClient::new(Duration::from_secs(30))? })
+    #[must_use]
+    pub const fn with_client(client: SafeHttpClient) -> Self {
+        Self { client }
     }
 }
 
@@ -853,7 +859,10 @@ impl FeedIngester {
                                 .validate_path_async(std::path::Path::new(&rel_path))
                                 .await
                                 .ok();
-                            let adapter = FeedFetcherTextAdapter::new(ctx.fetcher);
+                            let adapter = FetcherAsText {
+                                fetcher: ctx.fetcher,
+                                timeout: Duration::from_secs(8),
+                            };
                             let meta = discover_pdf_metadata_from_bytes(
                                 bytes.clone(),
                                 saved_path.clone(),

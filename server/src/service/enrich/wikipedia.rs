@@ -3,7 +3,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 use url::Url;
 
-use super::{ArtistMetadataFetcher, normalize_artist_tokens, strip_leading_the, truncate_summary};
+use super::{normalize_artist_tokens, strip_leading_the, truncate_summary};
+use crate::content::TextFetcher;
 use crate::{
     content::HtmlSanitizer,
     db::{CatalogEntry, EntryDetailView, strip_album_edition_suffix},
@@ -149,7 +150,7 @@ pub struct WikipediaArtistSummary {
     pub description: Option<String>,
 }
 
-pub(super) async fn resolve_wikipedia_artist_bundle<M: ArtistMetadataFetcher>(
+pub(super) async fn resolve_wikipedia_artist_bundle<M: TextFetcher>(
     detail: &EntryDetailView,
     fetcher: &M,
 ) -> (Option<String>, Option<WikipediaArtistSummary>) {
@@ -217,7 +218,7 @@ fn build_wikipedia_artist_search_url(artist_name: &str) -> Option<Url> {
     .ok()
 }
 
-async fn fetch_wikipedia_artist_summary<M: ArtistMetadataFetcher>(
+async fn fetch_wikipedia_artist_summary<M: TextFetcher>(
     slug: &str,
     require_music_context: bool,
     fetcher: &M,

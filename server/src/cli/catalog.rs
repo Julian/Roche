@@ -96,7 +96,7 @@ pub(super) async fn run_catalog_apply_cmd(
     dry_run_flag: bool,
     json: bool,
 ) -> anyhow::Result<()> {
-    let catalog = CatalogService::new(db);
+    let catalog = db.catalog();
     if ndjson {
         let mut on_batch = |batch_num: usize, _: &crate::db::CatalogBatchResult| {
             if !json && batch_num.is_multiple_of(10) {
@@ -420,8 +420,7 @@ pub(super) async fn run_lists_cmd(
     include_want: bool,
     include_system: bool,
 ) -> anyhow::Result<()> {
-    let collections =
-        CatalogService::new(db).list_collections(include_want, include_system).await?;
+    let collections = db.catalog().list_collections(include_want, include_system).await?;
     if collections.is_empty() {
         println!("No collections found.");
         return Ok(());
@@ -482,8 +481,10 @@ pub(super) async fn run_diary_cmd(
         None => None,
     };
     let kind_filter = DiaryKindFilter::parse_optional(kind_raw)?;
-    let entries =
-        CatalogService::new(db).list_diary_with_kind(year, status, kind_filter, limit).await?;
+    let entries = db
+        .catalog()
+        .list_diary(crate::db::DiaryQuery { year, status, kind_filter, limit, offset: 0 })
+        .await?;
     if entries.is_empty() {
         println!("No diary entries found.");
         return Ok(());
