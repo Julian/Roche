@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.catalog
 
 import androidx.activity.compose.BackHandler
@@ -167,7 +165,6 @@ private fun resolveActiveCollectionState(
     }
 
 @Composable
-@Suppress("LongParameterList")
 private fun MediaCompanionBody(
     state: ListsUiState,
     lists: List<CatalogListSummary>,
@@ -202,7 +199,6 @@ private fun MediaCompanionBody(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun ListsTopHeaderBar(
     activeList: CatalogListSummary?,
     countBadge: String,

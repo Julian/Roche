@@ -51,7 +51,6 @@ import com.grayvines.roche.ui.theme.RochePalette
 import com.grayvines.roche.ui.theme.RocheShapes
 import java.util.Locale
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AlbumDetailSheetBody(
     model: CatalogDetailModel,

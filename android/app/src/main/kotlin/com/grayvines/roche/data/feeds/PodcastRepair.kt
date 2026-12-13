@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST
@@ -151,7 +149,6 @@ private suspend fun reclassifyNonAudioEntry(
     return reverted
 }
 
-@Suppress("LongParameterList")
 private suspend fun applyEntryReclassification(
     dao: RocheDao,
     entry: EntryEntity,
@@ -190,7 +187,6 @@ private suspend fun applyEntryReclassification(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun repairPodcastFeedsInTx(
     dao: RocheDao,
     feedSources: List<FeedSourceEntity>,
@@ -254,7 +250,6 @@ private fun resolveTargetFeedSourceType(
     return if (majorityNonAudio) FEED_TYPE_RSS else fs.sourceType
 }
 
-@Suppress("LongParameterList")
 private suspend fun alignFeedTypeAndKindInTx(
     dao: RocheDao,
     fs: FeedSourceEntity,

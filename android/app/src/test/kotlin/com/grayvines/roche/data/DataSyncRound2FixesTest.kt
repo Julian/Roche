@@ -1,11 +1,3 @@
-@file:Suppress(
-    "TooManyFunctions",
-    "LongMethod",
-    "MagicNumber",
-    "LargeClass",
-    "StringLiteralDuplication",
-)
-
 package com.grayvines.roche.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -832,7 +824,7 @@ class DataSyncRound2FixesTest {
                 val badUrl = "localpdf://broken-doc-123"
                 assertThrows(IllegalStateException::class.java) {
                     runBlocking {
-                        repo.addUrlToWantToRead(
+                        repo.feeds.addUrlToWantToRead(
                             inputUrl = badUrl,
                             titleOverride = "Broken PDF",
                             forcedContentType = ContentType.PDF,
@@ -877,7 +869,7 @@ class DataSyncRound2FixesTest {
                 listOf("%PDF-1.7", "1 0 obj", "<<>>", "endobj", "").joinToString("\n").toByteArray()
             val secondBytes =
                 listOf("%PDF-1.7", "2 0 obj", "<<>>", "endobj", "").joinToString("\n").toByteArray()
-            repo.addUrlToWantToRead(
+            repo.feeds.addUrlToWantToRead(
                 inputUrl = localUrl,
                 titleOverride = "Original Paper",
                 forcedContentType = ContentType.PDF,
@@ -885,7 +877,7 @@ class DataSyncRound2FixesTest {
                 awaitPdfCacheCopy = true,
             )
             // Re-sharing the same localpdf URL must neither overwrite nor evict the cached PDF.
-            repo.addUrlToWantToRead(
+            repo.feeds.addUrlToWantToRead(
                 inputUrl = localUrl,
                 titleOverride = "Tampered Paper",
                 forcedContentType = ContentType.PDF,
@@ -1020,7 +1012,7 @@ class DataSyncRound2FixesTest {
                 )
             val dao = database.dao()
 
-            repo.addUrlToWantToRead(
+            repo.feeds.addUrlToWantToRead(
                 inputUrl = "https://example.com/tagged-article",
                 tagCsv = "systems",
             )
@@ -1031,7 +1023,7 @@ class DataSyncRound2FixesTest {
                 dao.getCollectionEntry(systemsTagId, itemId)!!.hlc.endsWith("-android-peer-42")
             )
 
-            repo.toggleTagOnItem(itemId, "databases")
+            repo.inbox.toggleTagOnItem(itemId, "databases")
             val dbTagId = deterministicTagId("databases")
             assertTrue(dao.getEntryById(dbTagId)!!.hlc.endsWith("-android-peer-42"))
             assertTrue(dao.getCollectionEntry(dbTagId, itemId)!!.hlc.endsWith("-android-peer-42"))
@@ -1070,7 +1062,7 @@ class DataSyncRound2FixesTest {
                         ),
                 )
                 .throwIfFailure()
-            assertEquals(1, repo.applyTagToFeedItems(feedId, "feedbulk"))
+            assertEquals(1, repo.feeds.applyTagToFeedItems(feedId, "feedbulk"))
             val feedBulkTagId = deterministicTagId("feedbulk")
             val feedItemId = deterministicItemId(feedUrl, "https://feedtag.example.com/post-1")
             assertTrue(dao.getEntryById(feedBulkTagId)!!.hlc.endsWith("-android-peer-42"))

@@ -325,7 +325,6 @@ data class ModalUiState(
 }
 
 @Stable
-@Suppress("LongParameterList")
 data class MainScreenSlices(
     val navBackStack: StateFlow<List<RocheNavKey>>,
     val shellState: StateFlow<ShellUiState>,
@@ -363,7 +362,6 @@ data class MainScreenSlices(
                 modalState = viewModel.modalState,
             )
 
-        @Suppress("LongParameterList")
         fun fromStatic(
             navBackStack: List<RocheNavKey> = listOf(RocheNavKey.Tab(AppTab.HOME)),
             shellState: ShellUiState? = null,

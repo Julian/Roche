@@ -48,7 +48,6 @@ fun tailnetNetworkTierProvider(
 fun tailnetServerApi(transport: HttpTransport): RocheServerApi =
     RocheServerApi(vpnCheck = VpnTransportCheck { true }, transport = transport)
 
-@Suppress("LongParameterList")
 fun mockRepository(
     database: RocheDatabase,
     settings: SettingsRepository,
@@ -60,7 +59,7 @@ fun mockRepository(
     thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(cacheDir),
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
 ): RocheRepository =
-    RocheRepository(
+    RocheRepository.create(
         database = database,
         serverApi = tailnetServerApi(transport),
         publicWebFetcher = PublicWebFetcher(transport),

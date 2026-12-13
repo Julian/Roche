@@ -120,7 +120,6 @@ internal fun computeMaxAllowedWall(phys: Long): Long =
         phys + MAX_CLOCK_DRIFT_MS
     }
 
-@Suppress("DataClassContainsFunctions")
 data class HlcTimestamp(
     val wallMs: Long,
     val counter: Int,

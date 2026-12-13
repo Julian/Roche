@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -23,6 +21,7 @@ private const val KNOWN_ID_BIND_CHUNK_SIZE = 450
  * Loads tombstones, feed sources, and collection specs at most once across tombstones, entries,
  * graph edges, and boards, keeping all in-memory indexes coherent as rows mutate within the tx.
  */
+@Suppress("TooManyFunctions")
 internal class SyncTransactionContext(
     val dao: RocheDao,
     val serverNode: String,

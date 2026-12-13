@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -385,7 +383,6 @@ class BoardAndQueueEdgeCasesTest {
             )
             .joinToString("\n")
 
-    @Suppress("LongParameterList")
     private suspend fun verifyUncachedFinishPreservesState(
         dao: RocheDao,
         board: BoardEntity,

@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.remote.HttpRequest
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.ConsumptionStatus
@@ -19,7 +20,6 @@ import com.grayvines.roche.model.EntryKind
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +145,6 @@ class RepositoryDecompositionTest {
 
     @Test
     fun `unfinishBoardItem atomically marks seen and emits one post-lock notification`() = runTest {
-        assertSame(env.repository.sync.syncStatus, env.repository.syncStatus)
         assertSame(env.repository.snapshotStream.snapshot, env.repository.snapshot)
 
         val probe = MutationLockProbe(env.database.writeLock)
@@ -224,6 +223,49 @@ class RepositoryDecompositionTest {
             )
         }
     }
+
+    @Test
+    fun `shared ServerConnectivityState coordinates backoff and auth state without cycles`() =
+        runTest {
+            var nowMs = 10_000L
+            val connectivity = ServerConnectivityState(isVpnActive = { true }, clockMs = { nowMs })
+            val serverUrl = "https://roche.tail.ts.net"
+            assertTrue(connectivity.isServerEndpointReachable(serverUrl))
+
+            // Transport failure recorded before repository creation must still apply to SyncManager
+            connectivity.recordTransportFailure()
+            assertFalse(connectivity.isServerEndpointReachable(serverUrl))
+
+            val repo =
+                RocheRepository.create(
+                    database = env.database,
+                    serverApi = tailnetServerApi { HttpResponse(statusCode = 200, body = "{}") },
+                    settings = env.settings,
+                    networkTierProvider = tailnetNetworkTierProvider(),
+                    clockMs = { nowMs },
+                    serverConnectivity = connectivity,
+                )
+            assertTrue(repo.sync.isServerInBackoff())
+
+            repo.sync.resetServerBackoff()
+            assertFalse(repo.sync.isServerInBackoff())
+            assertTrue(connectivity.isServerEndpointReachable(serverUrl))
+
+            // Backoff expires via shared clock
+            connectivity.recordTransportFailure()
+            assertTrue(repo.sync.isServerInBackoff())
+            nowMs += 31_000L
+            assertFalse(repo.sync.isServerInBackoff())
+            assertTrue(connectivity.isServerEndpointReachable(serverUrl))
+
+            repo.sync.recordServerAuthFailure(IllegalStateException("401 unauthorized"))
+            assertTrue(repo.sync.isServerInBackoff())
+            assertFalse(connectivity.isServerEndpointReachable(serverUrl))
+
+            repo.sync.clearServerConfigState()
+            assertFalse(repo.sync.isServerInBackoff())
+            assertTrue(connectivity.isServerEndpointReachable(serverUrl))
+        }
 }
 
 private class MutationLockProbe(private val writeLock: DbWriteLock) {
@@ -293,7 +335,12 @@ private fun buildTestBoardRepository(
             settings = env.settings,
             writeLock = env.database.writeLock,
         )
-    val catalogRef = AtomicReference<CatalogStore?>(null)
+    val catalog =
+        CatalogStore(
+            dao = env.database.dao(),
+            writeLock = env.database.writeLock,
+            mutationNotifier = notifier,
+        )
     val syncManager =
         SyncManager(
             database = env.database,
@@ -303,15 +350,8 @@ private fun buildTestBoardRepository(
             publicWebFetcher = fetcher,
             boardAdapterRegistry = registry,
             offlineCacheManager = offlineCache,
-            catalogProvider = { checkNotNull(catalogRef.get()) },
+            catalogSync = catalog,
         )
-    val catalog =
-        CatalogStore(
-            dao = env.database.dao(),
-            writeLock = env.database.writeLock,
-            mutationNotifier = notifier,
-        )
-    catalogRef.set(catalog)
     val feeds =
         FeedRepository(
             database = env.database,

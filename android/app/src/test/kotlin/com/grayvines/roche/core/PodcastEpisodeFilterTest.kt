@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.core
 
 import com.grayvines.roche.model.PodcastFeedSettings

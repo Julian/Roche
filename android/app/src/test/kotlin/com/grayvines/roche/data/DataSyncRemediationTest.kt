@@ -476,7 +476,6 @@ class DataSyncRemediationTest {
         assertFalse(afterPage2.isLocalDirty)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun reconcilePaginatedPage(
         dao: RocheDao,
         catalog: CatalogStore,

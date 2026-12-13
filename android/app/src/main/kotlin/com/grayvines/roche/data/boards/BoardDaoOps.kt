@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -81,7 +79,6 @@ internal data class BoardPromoteCommitResult(
     val needsHtmlEnrichment: Boolean,
 )
 
-@Suppress("LongParameterList")
 internal data class BoardPromoteParams(
     val board: BoardEntity,
     val item: BoardItemView,
@@ -98,7 +95,6 @@ internal data class BoardPromoteParams(
     val nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 )
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.createOrReactivateBoardInTx(
     adapterType: BoardAdapterType,
     sourceKey: String,
@@ -143,7 +139,6 @@ internal suspend fun RocheDao.createOrReactivateBoardInTx(
     return entity
 }
 
-@Suppress("LongParameterList")
 private fun buildBoardEntityForCreate(
     existing: BoardEntity?,
     targetId: String,
@@ -190,7 +185,6 @@ private fun buildBoardEntityForCreate(
         )
     }
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.updateBoardConfigInTx(
     boardId: String,
     title: String? = null,
@@ -285,7 +279,6 @@ internal suspend fun RocheDao.markBoardItemSeenInTx(
     return true
 }
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.setBoardItemDismissedInTx(
     boardId: String,
     externalId: String,
@@ -529,7 +522,6 @@ private fun buildBoardDiscussionLink(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.updatePromotedEntryInTx(
     existing: EntryEntity,
     params: BoardPromoteParams,
@@ -569,7 +561,6 @@ private suspend fun RocheDao.updatePromotedEntryInTx(
     return Triple(existing.id, updated.title, needsEnrichment)
 }
 
-@Suppress("LongParameterList")
 private fun mergePromotedEntryMetadata(
     existing: EntryEntity,
     params: BoardPromoteParams,
@@ -638,7 +629,6 @@ private fun isSubmitterPollutedCreators(creatorsJson: String, submitter: String?
     return existing.size == 1 && existing.first().trim().equals(target, ignoreCase = true)
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.createNewPromotedEntryInTx(
     params: BoardPromoteParams,
     discussionLink: DiscussionLink?,
@@ -688,7 +678,6 @@ private suspend fun RocheDao.createNewPromotedEntryInTx(
     return Triple(entry.id, entry.title, needsEnrichment)
 }
 
-@Suppress("LongParameterList")
 private fun buildNewPromotedEntry(
     params: BoardPromoteParams,
     targetUrl: String,
@@ -752,7 +741,6 @@ private suspend fun RocheDao.attachPromotedIdentsInTx(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.upsertPromotedContentInTx(
     entryId: String,
     existingContent: EntryContentEntity?,
@@ -819,7 +807,6 @@ private fun needsPromotedContentEnrichment(
             (isExtractableBoardHtmlUrl(targetUrl) || resolvedType == ContentType.PDF)
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.applyBoardPromoteActionInTx(
     entryId: String,
     params: BoardPromoteParams,
@@ -894,7 +881,6 @@ private suspend fun RocheDao.addBoardSystemCollectionInTx(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.finishBoardPromotedEntryInTx(
     entryId: String,
     params: BoardPromoteParams,

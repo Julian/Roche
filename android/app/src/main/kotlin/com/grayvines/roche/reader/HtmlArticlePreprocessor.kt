@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName", "TooManyFunctions")
-
 package com.grayvines.roche.reader
 
 import com.grayvines.roche.core.isEmojiImageUrl

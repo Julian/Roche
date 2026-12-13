@@ -36,17 +36,31 @@ import com.grayvines.roche.data.local.deleteEntryCascade
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import kotlin.random.Random
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
+/**
+ * Narrow port needed by peer sync to ensure system collections exist and draw replacement
+ * collection generator items without depending on [CatalogStore] or its mutation notifier.
+ */
+interface CatalogSyncPort {
+    val writeLock: DbWriteLock
+
+    suspend fun ensureSystemSeeded()
+
+    suspend fun drawRandomRemainingId(collectionId: String): String?
+}
+
 internal class CatalogSeeder(
     private val dao: RocheDao,
-    private val writeLock: DbWriteLock,
+    override val writeLock: DbWriteLock,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
-) {
+    internal val random: Random = Random.Default,
+) : CatalogSyncPort {
     @Volatile private var systemSeeded = false
 
-    suspend fun ensureSystemSeeded() {
+    override suspend fun ensureSystemSeeded() {
         if (systemSeeded) return
         writeLock.withLock {
             if (!systemSeeded) {
@@ -56,6 +70,11 @@ internal class CatalogSeeder(
                 }
             }
         }
+    }
+
+    override suspend fun drawRandomRemainingId(collectionId: String): String? {
+        val remaining = dao.getEligibleDrawEntryIds(collectionId)
+        return if (remaining.isEmpty()) null else remaining[random.nextInt(remaining.size)]
     }
 
     private suspend fun seedSystemSpecs() {
@@ -131,7 +150,6 @@ internal class CatalogSeeder(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun collectManualSystemSpecs(
         existingSpecs: Map<String, CollectionSpecEntity>,
         existingEntryIds: Set<String>,
@@ -176,7 +194,6 @@ internal class CatalogSeeder(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun seedOrUpgradeStarredSpec(
         existingSpecs: Map<String, CollectionSpecEntity>,
         existingEntryIds: Set<String>,
@@ -298,7 +315,6 @@ internal class CatalogSeeder(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun collectDynamicSystemSpecs(
         existingSpecs: Map<String, CollectionSpecEntity>,
         existingEntryIds: Set<String>,

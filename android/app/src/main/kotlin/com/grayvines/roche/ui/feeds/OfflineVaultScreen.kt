@@ -264,7 +264,6 @@ private fun OfflineVaultSubHeader(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun OfflineVaultEntryRow(
     entry: InboxEntry,

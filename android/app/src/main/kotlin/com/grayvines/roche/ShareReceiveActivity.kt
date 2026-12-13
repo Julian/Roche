@@ -131,7 +131,7 @@ class ShareReceiveActivity : ComponentActivity() {
                     Result.failure(IllegalStateException("Could not open shared PDF"))
                 } else {
                     runSuspendCatching {
-                        graph.repository.addUrlToWantToRead(
+                        graph.repository.feeds.addUrlToWantToRead(
                             inputUrl = payload.url,
                             titleOverride = payload.title,
                             forcedContentType = payload.forcedContentType,
@@ -168,7 +168,7 @@ class ShareReceiveActivity : ComponentActivity() {
         val result =
             withContext(Dispatchers.IO) {
                 withTimeoutOrNull(SHARE_DISCOVERY_TIMEOUT_MS) {
-                    graph.repository.discoverAndSubscribeFeed(
+                    graph.repository.feeds.discoverAndSubscribeFeed(
                         inputUrl = payload.url,
                         titleOverride = payload.title,
                     )
@@ -289,7 +289,7 @@ internal suspend fun executeInstantWantToReadSave(
     payload: SharedContentPayload,
 ) {
     val saveResult = runSuspendCatching {
-        graph.repository.addUrlToWantToRead(
+        graph.repository.feeds.addUrlToWantToRead(
             inputUrl = payload.url,
             titleOverride = payload.title,
             forcedContentType = payload.forcedContentType,

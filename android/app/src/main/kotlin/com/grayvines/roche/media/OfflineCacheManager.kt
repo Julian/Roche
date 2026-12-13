@@ -47,7 +47,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-@Suppress("LongParameterList", "TooManyFunctions")
 internal class OfflineCacheManager(
     private val dao: RocheDao,
     private val serverApi: RocheServerApi,
@@ -435,7 +434,6 @@ internal class OfflineCacheManager(
         return remoteMedia to !serverMediaFailedUnreachable
     }
 
-    @Suppress("LongParameterList")
     private suspend fun cacheItemMediaBestEffort(
         serverUrl: String,
         token: String,
@@ -505,7 +503,6 @@ internal class OfflineCacheManager(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun downloadAndCacheSingleMedia(
         serverUrl: String,
         token: String,

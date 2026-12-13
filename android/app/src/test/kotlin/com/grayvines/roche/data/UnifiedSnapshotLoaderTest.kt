@@ -53,7 +53,7 @@ class UnifiedSnapshotLoaderTest {
         runTest {
             env.seedDefaultData()
             catalog.ensureSystemSeeded()
-            val loader = env.repository.unifiedSnapshotLoader
+            val loader = env.repository.snapshotStream.unifiedSnapshotLoader
             val stamp = env.database.dao().getRepositoryStamp()
             val peerA = PeerNodeDto(peerId = "peer-a", deviceName = "A")
             val peerB = PeerNodeDto(peerId = "peer-b", deviceName = "B")
@@ -126,7 +126,7 @@ class UnifiedSnapshotLoaderTest {
         runTest {
             catalog.ensureSystemSeeded()
             val dao = env.database.dao()
-            val loader = env.repository.unifiedSnapshotLoader
+            val loader = env.repository.snapshotStream.unifiedSnapshotLoader
             val articlesCollectionId =
                 checkNotNull(dao.getCollectionSpecBySlug(EntryKind.ARTICLE.systemListSlug))
                     .collectionId

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.components
 
 import androidx.compose.animation.core.LinearEasing
@@ -732,7 +730,6 @@ private val SNACKBAR_DISMISS_THRESHOLD_DP = 88.dp
 private val SNACKBAR_DISMISS_FADE_DP = 220.dp
 
 @Composable
-@Suppress("LongParameterList")
 internal fun RocheSectionHeader(
     label: String,
     modifier: Modifier = Modifier,
@@ -778,7 +775,6 @@ internal fun RocheSectionHeader(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun SingleActionSectionHeaderRow(
     label: String,
     badgeText: String?,
@@ -822,7 +818,6 @@ private fun SingleActionSectionHeaderRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun DualActionSectionHeaderRow(
     label: String,
     badgeText: String?,

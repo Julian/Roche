@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
-
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope

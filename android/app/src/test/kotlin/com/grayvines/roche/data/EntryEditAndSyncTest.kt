@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -539,7 +537,7 @@ class EntryEditAndSyncTest {
                         cacheDir = cacheDir,
                     )
                 val pdfUrl = "https://web.maths.unsw.edu.au/~davidharvey/research/subnlogn.pdf"
-                repo.addUrlToWantToRead(
+                repo.feeds.addUrlToWantToRead(
                     inputUrl = pdfUrl,
                     titleOverride = "subnlogn.pdf",
                     pdfInputStream = ByteArrayInputStream(pdfBytes),

@@ -269,7 +269,6 @@ internal class YoutubeBackfillCoordinator(
         return BackfillPageOutcome(page = page, nextCursor = nextCursor)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun persistPageVideos(
         feedId: String,
         videos: List<ParsedFeedCandidateItem>,
@@ -295,7 +294,6 @@ internal class YoutubeBackfillCoordinator(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun persistPageVideosInTx(
         feedId: String,
         videos: List<ParsedFeedCandidateItem>,

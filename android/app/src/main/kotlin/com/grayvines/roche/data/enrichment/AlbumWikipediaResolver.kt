@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.data.enrichment
 
 import com.grayvines.roche.core.ROCHE_USER_AGENT
@@ -122,7 +120,6 @@ private fun hasWikipediaAlbumContext(
     return artistMatch || containsWord(normDisambig, WORD_ALBUM) || yearMatch
 }
 
-@Suppress("LongParameterList")
 private fun computePositiveWikiScore(
     normBase: String,
     normTitle: String,

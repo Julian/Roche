@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -92,7 +90,7 @@ class FeedUrlEditAndSyncTest {
                 val secondId = initialItems.getValue("Second Essay").id
 
                 // Hard-delete Second Essay and simulate a subsequent poll error before editing URL.
-                assertTrue(repo.deleteItem(secondId).isSuccess)
+                assertTrue(repo.inbox.deleteItem(secondId).isSuccess)
                 dao.upsertFeedSource(
                     dao.getFeedSourceById(feedId)!!.copy(
                         lastError = "HTTP 410",
@@ -102,12 +100,13 @@ class FeedUrlEditAndSyncTest {
                 )
 
                 // Edit URL using bare host syntax -> normalizes to https:// and preserves feedId.
-                val updated = repo.updateFeedUrl(feedId, "newsite.example.com/atom.xml")
+                val updated = repo.feeds.updateFeedUrl(feedId, "newsite.example.com/atom.xml")
                 assertTrue(updated.isSuccess)
                 assertEquals(newUrl to true, updated.getOrThrow())
 
                 // Re-submitting the canonical equivalent URL reports unchanged (changed = false).
-                val unchanged = repo.updateFeedUrl(feedId, "HTTPS://NEWSITE.EXAMPLE.COM/atom.xml")
+                val unchanged =
+                    repo.feeds.updateFeedUrl(feedId, "HTTPS://NEWSITE.EXAMPLE.COM/atom.xml")
                 assertTrue(unchanged.isSuccess)
                 assertEquals(newUrl to false, unchanged.getOrThrow())
 
@@ -140,15 +139,19 @@ class FeedUrlEditAndSyncTest {
                 assertEquals(listOf(firstId), afterRepoll.map { it.id })
 
                 // Invalid, SSRF/private, single-label, and incompatible source URLs are rejected.
-                assertTrue(repo.updateFeedUrl(feedId, "   ").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "ftp://example.com/feed.xml").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "http://127.0.0.1:8080/rss.xml").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "http://192.168.1.5/rss.xml").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "intranet").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "https://rss.arxiv.org/rss/cs.AI").isFailure)
-                assertTrue(repo.updateFeedUrl(feedId, "UCX6OQ3DkcsbYNE6H8uQQuVA").isFailure)
+                assertTrue(repo.feeds.updateFeedUrl(feedId, "   ").isFailure)
+                assertTrue(repo.feeds.updateFeedUrl(feedId, "ftp://example.com/feed.xml").isFailure)
                 assertTrue(
-                    repo
+                    repo.feeds.updateFeedUrl(feedId, "http://127.0.0.1:8080/rss.xml").isFailure
+                )
+                assertTrue(repo.feeds.updateFeedUrl(feedId, "http://192.168.1.5/rss.xml").isFailure)
+                assertTrue(repo.feeds.updateFeedUrl(feedId, "intranet").isFailure)
+                assertTrue(
+                    repo.feeds.updateFeedUrl(feedId, "https://rss.arxiv.org/rss/cs.AI").isFailure
+                )
+                assertTrue(repo.feeds.updateFeedUrl(feedId, "UCX6OQ3DkcsbYNE6H8uQQuVA").isFailure)
+                assertTrue(
+                    repo.feeds
                         .updateFeedUrl(
                             feedId,
                             "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA",
@@ -162,7 +165,7 @@ class FeedUrlEditAndSyncTest {
                 val ytId = deterministicFeedId(ytUrl)
                 dao.upsertFeed(FeedRow(ytId, "YT", ytUrl, null, "youtube"))
                 assertTrue(
-                    repo
+                    repo.feeds
                         .updateFeedUrl(ytId, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
                         .isFailure
                 )
@@ -172,19 +175,19 @@ class FeedUrlEditAndSyncTest {
                 val lowerPath = "https://case.example.com/feeda"
                 val caseId = deterministicFeedId(upperPath)
                 dao.upsertFeed(FeedRow(caseId, "Case Upper", upperPath, null, "rss"))
-                val lowerSub = repo.discoverAndSubscribeFeed(lowerPath)
+                val lowerSub = repo.feeds.discoverAndSubscribeFeed(lowerPath)
                 assertTrue(lowerSub.isSuccess)
                 assertNotEquals(caseId, dao.getAllFeeds().first { it.url == lowerPath }.id)
 
                 // Re-subscribing to oldUrl succeeds with a distinct collectionId instead of
                 // colliding.
-                val resub = repo.discoverAndSubscribeFeed(oldUrl)
+                val resub = repo.feeds.discoverAndSubscribeFeed(oldUrl)
                 assertTrue(resub.isSuccess)
                 val oldAgain = dao.getAllFeeds().first { it.url == oldUrl }
                 assertNotEquals(feedId, oldAgain.id)
 
                 // Editing oldAgain to newUrl fails due to uniqueness conflict.
-                val conflict = repo.updateFeedUrl(oldAgain.id, newUrl)
+                val conflict = repo.feeds.updateFeedUrl(oldAgain.id, newUrl)
                 assertTrue(conflict.isFailure)
             } finally {
                 env.close()
@@ -341,7 +344,7 @@ class FeedUrlEditAndSyncTest {
 
                 // 4. Deleting a moved feed records BOTH url and collectionId tombstones.
                 val repo = env.repository
-                assertTrue(repo.deleteFeed(feedId).isSuccess)
+                assertTrue(repo.feeds.deleteFeed(feedId).isSuccess)
                 val tombKeys =
                     dao.getAllTombstones().filter { it.entityType == "feed" }.map { it.naturalKey }
                 assertTrue(feedNaturalKey(newUrl) in tombKeys)

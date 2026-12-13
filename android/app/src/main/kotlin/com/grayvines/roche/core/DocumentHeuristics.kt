@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "MatchingDeclarationName")
-
 package com.grayvines.roche.core
 
 import java.util.Locale

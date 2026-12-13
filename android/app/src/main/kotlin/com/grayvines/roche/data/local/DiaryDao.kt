@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "StringLiteralDuplication")
-
 package com.grayvines.roche.data.local
 
 import androidx.room3.Dao
@@ -260,7 +258,6 @@ interface DiaryDao {
         offset: Int,
     ): List<DiaryLogRow>
 
-    @Suppress("LongParameterList")
     @Query(
         "$DIARY_LOG_ROW_ENTRIES_CROSS_SELECT " +
             "AND e.kind = :kind " +

@@ -484,7 +484,6 @@ data class BoardItemStateEntity(
     val isLocalDirty: Boolean = false,
 )
 
-@Suppress("LongParameterList")
 data class FeedRow(
     val id: String,
     val title: String,
@@ -516,7 +515,6 @@ data class FeedRow(
     val thumbnailUrl: String? = null,
 )
 
-@Suppress("LongParameterList")
 data class InboxItemRow(
     val id: String,
     val feedId: String?,
@@ -551,7 +549,6 @@ data class InboxItemRow(
     val feedThumbnailUrl: String? = null,
 )
 
-@Suppress("LongParameterList")
 data class ItemStateRow(
     val id: String,
     val status: String,
@@ -649,7 +646,6 @@ data class EntryTitleRow(
     val title: String,
 )
 
-@Suppress("LongParameterList")
 data class DiaryLogRow(
     val id: String,
     val entryId: String,
@@ -664,7 +660,6 @@ data class DiaryLogRow(
     val notes: String?,
 )
 
-@Suppress("LongParameterList")
 data class EntryContentPreviewRow(
     val entryId: String,
     val contentType: String,
@@ -677,7 +672,6 @@ data class EntryContentPreviewRow(
     val fallbackFeedTitle: String?,
 )
 
-@Suppress("LongParameterList")
 data class CatalogStampRow(
     val entriesStamp: Long,
     val identsStamp: Long,
@@ -688,7 +682,6 @@ data class CatalogStampRow(
     val comparisonsStamp: Long,
 )
 
-@Suppress("LongParameterList")
 data class RepositoryStampRow(
     val entriesStamp: Long,
     val identsStamp: Long,

@@ -21,7 +21,6 @@ internal data class MatchedHttpUrl(
     val startIndex: Int,
 )
 
-@Suppress("LongParameterList")
 fun extractSharedContent(
     action: String?,
     mimeType: String?,
@@ -110,7 +109,6 @@ fun extractSharedContentFromIntent(
 internal fun readParcelableUriExtra(intent: Intent, key: String): Uri? =
     intent.getParcelableExtra(key, Uri::class.java)
 
-@Suppress("LongParameterList")
 private fun findHttpMatchAcrossSources(
     extraText: String?,
     extraHtmlText: String?,

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -26,7 +24,7 @@ import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.newerIsoTimestamp
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.parseMetadataJsonObject
-import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.catalog.decodeComparisonOrdering
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.catalog.wouldIntroduceCycleInGraph
@@ -55,7 +53,7 @@ import com.grayvines.roche.ranking.EpRankingEngine
 
 internal suspend fun mergeIncomingGraphEdgesInTx(
     txCtx: SyncTransactionContext,
-    catalogStore: CatalogStore?,
+    catalogStore: CatalogSyncPort?,
     response: PeerSyncResponseDto,
     redirects: MergeRedirectIndex,
     suppressedEntryIds: Set<String> = emptySet(),
@@ -194,7 +192,6 @@ private fun extractTombstonedItemUrls(keys: Set<String>): Set<String> = buildSet
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun reconcileLinkedInboxTombstone(
     txCtx: SyncTransactionContext,
     entry: EntryEntity,
@@ -364,7 +361,6 @@ private suspend fun loadCycleCheckEdgesForBatch(
     return childrenByParent
 }
 
-@Suppress("LongParameterList")
 private data class IncomingMembershipCtx(
     val txCtx: SyncTransactionContext,
     val redirects: MergeRedirectIndex,
@@ -737,7 +733,7 @@ private fun canonicalizeIncomingOrdering(
 
 private suspend fun mergeIncomingGeneratorsInDao(
     txCtx: SyncTransactionContext,
-    catalogStore: CatalogStore?,
+    catalogStore: CatalogSyncPort?,
     incoming: List<SyncCollectionGeneratorDto>,
     redirects: MergeRedirectIndex,
     allowLocalAutoAdvance: Boolean,
@@ -803,10 +799,9 @@ private fun indexEligibleRemoteGenerators(
     return remoteByColId
 }
 
-@Suppress("LongParameterList")
 private suspend fun reconcileSingleGeneratorInDao(
     txCtx: SyncTransactionContext,
-    catalogStore: CatalogStore?,
+    catalogStore: CatalogSyncPort?,
     colId: String,
     localGen: CollectionGeneratorEntity?,
     remoteGen: SyncCollectionGeneratorDto?,
@@ -934,7 +929,6 @@ internal class DuplicateFoldBatchCache(private val dao: RocheDao) {
                 .also { generatorsByColId = it }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun foldMergedDuplicateInDao(
     dao: RocheDao,
     dupId: String,
@@ -1121,7 +1115,6 @@ private suspend fun repointMergedMembershipsInDao(
     }
 }
 
-@Suppress("LongParameterList")
 private fun planMergedMembershipMigration(
     mem: CollectionEntryEntity,
     dupId: String,

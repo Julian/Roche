@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.media
 
 import android.graphics.Bitmap

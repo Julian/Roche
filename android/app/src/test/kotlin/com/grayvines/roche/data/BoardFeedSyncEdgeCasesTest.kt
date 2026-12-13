@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
@@ -76,7 +74,7 @@ class BoardFeedSyncEdgeCasesTest {
             assertTrue(repo.boards.dismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
             assertEquals("dismissed", dao.getEntryStateById(entryId)?.inboxState)
 
-            assertTrue(repo.undismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
+            assertTrue(repo.boards.undismissBoardItem(BOARD_HN_ID, "88001", itemUrl = variantUrl))
             assertEquals("unread", dao.getEntryStateById(entryId)?.inboxState)
         } finally {
             env.close()
@@ -521,7 +519,6 @@ class BoardFeedSyncEdgeCasesTest {
             isEphemeralPageItem = true,
         )
 
-    @Suppress("LongParameterList")
     private fun sampleRow(
         id: String,
         feedId: String?,

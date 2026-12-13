@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.ui.reader
 
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,7 +29,6 @@ internal data class ScrollbarThumbGeometry(
     val heightPx: Float,
 )
 
-@Suppress("LongParameterList")
 internal fun computeScrollbarThumbGeometry(
     trackHeightPx: Float,
     viewportHeightPx: Float,

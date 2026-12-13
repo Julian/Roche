@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
@@ -180,7 +178,7 @@ class YoutubeBackfillReviewFixesTest {
                         transport = HttpTransport { HttpResponse(404, "") },
                     )
                 val playlistUrl = "https://www.youtube.com/playlist?list=$REVIEW_PLAYLIST_ID"
-                val result = repo.addUrlToWantToRead(inputUrl = playlistUrl)
+                val result = repo.feeds.addUrlToWantToRead(inputUrl = playlistUrl)
                 assertEquals(SavedResourceKind.ITEM, result.kind)
                 assertEquals("YouTube Playlist — Saved Entry", result.title)
                 assertEquals("YouTube Playlist", extractHostTitle(playlistUrl))

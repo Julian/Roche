@@ -23,7 +23,6 @@ class PodcastPlaybackOrchestrator(
     private val repository: RocheRepository,
     private val settingsRepository: SettingsRepository,
 ) {
-    @Suppress("LongParameterList")
     internal fun syncPlayerFromLatestSettings(
         playerController: PodcastPlayerController,
         fallbackEntries: List<InboxEntry>? = null,
@@ -78,7 +77,7 @@ class PodcastPlaybackOrchestrator(
         val currentEntryId = playerController.state.value.currentEntryId ?: return
         val activeEntry =
             repository.latestSnapshot?.entries?.firstOrNull { it.id == currentEntryId }
-                ?: repository.loadInboxEntry(currentEntryId)
+                ?: repository.inbox.loadInboxEntry(currentEntryId)
                 ?: return
         if (activeEntry.feedId != feedId) return
         val latestSettings =
@@ -132,17 +131,17 @@ class PodcastPlaybackOrchestrator(
         toggleIfCurrent: Boolean = false,
     ): Boolean {
         val latestSettings = settingsRepository.settings.first()
-        val entry = repository.loadInboxEntry(entryId) ?: return false
+        val entry = repository.inbox.loadInboxEntry(entryId) ?: return false
         if (playerController.state.value.currentEntryId == entryId) {
             if (toggleIfCurrent || !playerController.state.value.isPlaying) {
                 playerController.togglePlayPause(latestSettings.smartRewindEnabled)
             }
             return true
         }
-        val feedTarget = entry.feedId?.let { repository.loadFeedPlaybackTarget(it) }
+        val feedTarget = entry.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
         val effectiveSpeed = feedTarget?.customPlaybackSpeed ?: latestSettings.defaultPlaybackSpeed
-        val source = repository.resolveAudioPlaybackSource(entry)
-        val remoteAudioUrl = repository.resolveRemoteAudioUrl(entry)
+        val source = repository.inbox.resolveAudioPlaybackSource(entry)
+        val remoteAudioUrl = repository.inbox.resolveRemoteAudioUrl(entry)
         val existingQueue = repository.audioQueue.getQueueEntryIds()
         val updatedQueue =
             if (entryId in existingQueue || entry.isArchived || entry.isFinished) {
@@ -153,7 +152,7 @@ class PodcastPlaybackOrchestrator(
         val currentSettings = settingsRepository.latestSettings ?: latestSettings
         val effectiveSkipSilence =
             resolveEffectiveSkipSilence(feedTarget?.skipSilence, currentSettings.skipSilenceEnabled)
-        val queueEntries = repository.loadInboxEntriesByIds(updatedQueue)
+        val queueEntries = repository.inbox.loadInboxEntriesByIds(updatedQueue)
         val hasNextAudio = hasNextQueuedAudio(queueEntries, updatedQueue, excludeEntryId = entryId)
         playerController.playEntry(
             entry = entry,
@@ -166,7 +165,7 @@ class PodcastPlaybackOrchestrator(
             skipIntroSecs = feedTarget?.skipIntroSecs ?: 0,
             skipEndingSecs = feedTarget?.skipEndingSecs ?: 0,
         )
-        repository.recordEpisodePlaybackStarted(entryId)
+        repository.inbox.recordEpisodePlaybackStarted(entryId)
         return true
     }
 
@@ -174,7 +173,7 @@ class PodcastPlaybackOrchestrator(
         if (playerController.state.value.currentEntryId == null) return
         val currentSettings = settingsRepository.settings.first()
         val queueIds = repository.audioQueue.getQueueEntryIds()
-        val queueEntries = repository.loadInboxEntriesByIds(queueIds)
+        val queueEntries = repository.inbox.loadInboxEntriesByIds(queueIds)
         syncPlayerFromLatestSettings(
             playerController = playerController,
             fallbackEntries = queueEntries,
@@ -228,14 +227,14 @@ class PodcastPlaybackOrchestrator(
         completedEntryId: String,
     ) {
         val skippedOutroSecs = playerController.consumeLastSkippedOutroSecs()
-        repository.updateReadProgress(
+        repository.inbox.updateReadProgress(
             itemId = completedEntryId,
             progress = 1.0,
             recordPlayedTimestamp = true,
             syncRemote = false,
             fromAudioPlayback = true,
         )
-        repository.markFeedItemFinished(completedEntryId)
+        repository.inbox.markFeedItemFinished(completedEntryId)
         repository.audioQueue.remove(completedEntryId)
         val nextAudio = resolveNextQueuedAudioEntry(excludeEntryId = completedEntryId)
         if (nextAudio != null) {
@@ -303,7 +302,7 @@ class PodcastPlaybackOrchestrator(
         val queueIds = repository.audioQueue.getQueueEntryIds()
         val candidateIds = queueIds.filterNot { it == excludeEntryId }
         if (candidateIds.isEmpty()) return null
-        val entries = repository.loadInboxEntriesByIds(candidateIds)
+        val entries = repository.inbox.loadInboxEntriesByIds(candidateIds)
         return findNextQueuedAudioEntry(entries, queueIds, excludeEntryId)
     }
 
@@ -315,18 +314,17 @@ class PodcastPlaybackOrchestrator(
         val clamped = clampPlaybackSpeed(speed)
         playerController.setPlaybackSpeed(clamped)
         val currentEntryId = playerController.state.value.currentEntryId
-        val activeEntry = currentEntryId?.let { repository.loadInboxEntry(it) }
-        val activeFeed = activeEntry?.feedId?.let { repository.loadFeedPlaybackTarget(it) }
+        val activeEntry = currentEntryId?.let { repository.inbox.loadInboxEntry(it) }
+        val activeFeed = activeEntry?.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
         val rememberForFeed = applyToCurrentPodcast ?: (activeFeed?.customPlaybackSpeed != null)
         if (rememberForFeed && activeFeed != null) {
-            repository.setFeedPlaybackSpeed(feedId = activeFeed.feedId, speed = clamped)
+            repository.feeds.setFeedPlaybackSpeed(feedId = activeFeed.feedId, speed = clamped)
         } else {
             settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
         }
     }
 }
 
-@Suppress("LongParameterList")
 internal fun createManagedPlayerController(
     scope: CoroutineScope,
     repository: RocheRepository,
@@ -392,7 +390,7 @@ private fun buildProgressSaveHandler(
         val shouldRecordPlayedAt =
             reason == ProgressSaveReason.PAUSE || reason == ProgressSaveReason.FINISH
         scope.launch {
-            repository.updateReadProgress(
+            repository.inbox.updateReadProgress(
                 itemId = entryId,
                 progress = progress,
                 recordPlayedTimestamp = shouldRecordPlayedAt,

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.enrichment
 
 import com.grayvines.roche.core.SCHEME_AMAZON_MUSIC

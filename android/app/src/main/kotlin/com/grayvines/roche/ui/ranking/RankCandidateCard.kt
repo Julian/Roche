@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.ranking
 
 import androidx.compose.foundation.Canvas
@@ -249,7 +247,6 @@ private fun Modifier.rankCardChrome(
         .drawLeftAccentBar(if (isFocused && !isDraggingSource) colors.accentBlue else null)
 }
 
-@Suppress("LongParameterList")
 private fun rankCardA11yActions(
     canMoveUp: Boolean,
     canMoveDown: Boolean,

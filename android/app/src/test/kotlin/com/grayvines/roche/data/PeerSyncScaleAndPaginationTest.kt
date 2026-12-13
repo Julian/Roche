@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp

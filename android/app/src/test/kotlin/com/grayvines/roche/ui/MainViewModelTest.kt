@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod")
-
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.ViewModelProvider
@@ -100,7 +98,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass", "TooManyFunctions")
 class MainViewModelTest {
     @TempDir lateinit var tempDir: File
 

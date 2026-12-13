@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
@@ -213,7 +211,7 @@ class YoutubeChannelAvatarTest {
                     markDirty = false,
                 )
 
-                val result = repo.backfillYoutubeFeed(feedId = feedId, maxPages = 1)
+                val result = repo.feeds.backfillYoutubeFeed(feedId = feedId, maxPages = 1)
                 assertEquals(1, result.inserted)
 
                 val feedEntry = dao.getEntryById(feedId)!!
@@ -272,13 +270,13 @@ class YoutubeChannelAvatarTest {
                 )
                 val existingHlc = dao.getEntryById(chanFeedId)!!.hlc
 
-                repo.backfillYoutubeFeed(feedId = chanFeedId, maxPages = 1)
+                repo.feeds.backfillYoutubeFeed(feedId = chanFeedId, maxPages = 1)
                 val chanAfter = dao.getEntryById(chanFeedId)!!
                 assertEquals(OTHER_AVATAR_URL, chanAfter.thumbnailUrl)
                 assertEquals(existingHlc, chanAfter.hlc)
                 assertFalse(chanAfter.isLocalDirty)
 
-                repo.backfillYoutubeFeed(feedId = plFeedId, maxPages = 1)
+                repo.feeds.backfillYoutubeFeed(feedId = plFeedId, maxPages = 1)
                 val plAfter = dao.getEntryById(plFeedId)!!
                 assertNull(plAfter.thumbnailUrl)
                 assertFalse(plAfter.isLocalDirty)
@@ -320,7 +318,7 @@ class YoutubeChannelAvatarTest {
                 )
                 val revBefore = dao.getRepositoryStamp().entriesStamp
 
-                val result = repo.backfillYoutubeFeed(feedId = feedId, maxPages = 1)
+                val result = repo.feeds.backfillYoutubeFeed(feedId = feedId, maxPages = 1)
                 assertEquals(0, result.inserted)
                 assertEquals(1, result.existing)
                 assertEquals(SAMPLE_AVATAR_URL, dao.getEntryById(feedId)!!.thumbnailUrl)

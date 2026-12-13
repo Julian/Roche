@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.TestRocheEnv
@@ -203,11 +201,11 @@ class AudioQueueUiTest {
             assertFalse(plainVideo.isPlayableAudio)
             assertEquals(
                 "https://cdn.example.com/ep-vid.mp4",
-                env.repository.resolveAudioPlaybackSource(videoPodcast),
+                env.repository.inbox.resolveAudioPlaybackSource(videoPodcast),
             )
             assertEquals(
                 "https://cdn.example.com/ep-vid.mp4",
-                env.repository.resolveRemoteAudioUrl(videoPodcast),
+                env.repository.inbox.resolveRemoteAudioUrl(videoPodcast),
             )
         }
 

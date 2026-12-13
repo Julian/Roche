@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY

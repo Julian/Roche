@@ -106,7 +106,6 @@ internal data class FeedPlaybackTarget(
     val skipEndingSecs: Int = 0,
 )
 
-@Suppress("LongParameterList", "TooManyFunctions")
 class FeedRepository
 internal constructor(
     private val database: RocheDatabase,
@@ -126,7 +125,7 @@ internal constructor(
         YoutubeBackfillCoordinator(
             database = database,
             publicWebFetcher = publicWebFetcher,
-            localPeerIdProvider = syncManager::currentLocalPeerId,
+            localPeerIdProvider = settings::currentLocalPeerId,
             mutationNotifier = mutationNotifier,
         )
 
@@ -451,7 +450,6 @@ internal constructor(
             }
         }
 
-    @Suppress("LongParameterList")
     suspend fun addUrlToWantToRead(
         inputUrl: String,
         titleOverride: String? = null,
@@ -643,7 +641,6 @@ internal constructor(
             cleanId = cleanId,
         )
 
-    @Suppress("LongParameterList")
     private suspend fun subscribeFeedLocal(
         url: String,
         titleOverride: String?,
@@ -729,7 +726,6 @@ internal suspend fun exportOpmlCore(
     }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun setFeedAutoDownloadPref(
     database: RocheDatabase,
     syncManager: SyncManager,
@@ -789,7 +785,6 @@ internal suspend fun setFeedPlaybackSpeedPref(
     }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun updatePodcastFeedSettingsPref(
     database: RocheDatabase,
     syncManager: SyncManager,
@@ -850,7 +845,6 @@ internal fun isMissingEndpointFailure(error: Throwable): Boolean =
         else -> false
     }
 
-@Suppress("LongParameterList")
 internal suspend fun importOpmlCore(
     database: RocheDatabase,
     settings: SettingsRepository,
@@ -926,7 +920,6 @@ internal suspend fun importOpmlLocally(
     return imported
 }
 
-@Suppress("LongParameterList")
 internal suspend fun enrichCatalogEntryOnlineCore(
     dao: RocheDao,
     settings: SettingsRepository,
@@ -1030,7 +1023,6 @@ internal suspend fun resolveEditedFeedUrlInput(
     )
 }
 
-@Suppress("LongParameterList")
 internal suspend fun handleSharedPdfCacheAttachment(
     database: RocheDatabase,
     catalog: CatalogStore,
@@ -1100,7 +1092,6 @@ private suspend fun rollbackFailedLocalPdfSave(
     offlineCacheManager.evictCachedItemFiles(persisted.row.id)
 }
 
-@Suppress("LongParameterList")
 internal suspend fun persistWantToReadItemLocally(
     database: RocheDatabase,
     catalog: CatalogStore,
@@ -1125,7 +1116,6 @@ internal suspend fun persistWantToReadItemLocally(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun persistWantToReadInTx(
     dao: RocheDao,
     catalog: CatalogStore,
@@ -1209,7 +1199,6 @@ private suspend fun findExistingItemForSavedUrl(
     return resolvedId?.let { dao.getItemById(it) }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun upsertOrUnarchiveFeedLocked(
     database: RocheDatabase,
     rawUrl: String,
@@ -1343,7 +1332,6 @@ private suspend fun resolveFeedSubscriptionTarget(
     return matchingExisting to newFeedId
 }
 
-@Suppress("LongParameterList")
 private suspend fun buildActiveSubscriptionFeedRow(
     dao: RocheDao,
     existingLocal: FeedRow?,
@@ -1400,7 +1388,6 @@ private fun resolveNewFeedTypeWire(rawUrl: String, requestedFeedType: FeedType?)
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun reactivateArchivedFeedLocked(
     dao: RocheDao,
     existingLocal: FeedRow,
@@ -1510,7 +1497,6 @@ internal suspend fun setFeedFullContentPref(
         )
     }
 
-@Suppress("LongParameterList")
 private suspend fun updateFeedFlagPref(
     database: RocheDatabase,
     syncManager: SyncManager,

@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod")
-
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
@@ -58,7 +56,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass")
 class RocheRssWorkflowTest {
     @TempDir lateinit var tempDir: File
 
@@ -109,7 +106,7 @@ class RocheRssWorkflowTest {
             database
                 .dao()
                 .upsertItem(database.dao().getItemById("item-5")!!.copy(contentHtml = null))
-            batchRepo.hydrateItemContentIfNeeded("item-5")
+            batchRepo.inbox.hydrateItemContentIfNeeded("item-5")
             val hydrated = batchRepo.snapshot.first().entries.first { it.id == "item-5" }
             assertTrue(hydrated.contentHtml?.contains("<h2>Section 1</h2>") == true)
 
@@ -129,7 +126,7 @@ class RocheRssWorkflowTest {
 
             // 3. Batch archive updates Room entry_state to dismissed and marks dirty for peer sync
             val archivedCount =
-                batchRepo
+                batchRepo.inbox
                     .archiveBatchWithSnapshots(
                         entryIds = listOf("item-1", "item-2"),
                         allUnread = false,
@@ -143,12 +140,12 @@ class RocheRssWorkflowTest {
             assertTrue(afterBatch.getValue("item-2").isArchived)
 
             // 4. Offline exportOpml falls back to local OPML 2.0 XML generation
-            val exportedXml = batchRepo.exportOpml().getOrThrow()
+            val exportedXml = batchRepo.feeds.exportOpml().getOrThrow()
             assertTrue(exportedXml.contains("<opml version=\"2.0\">"))
             assertTrue(exportedXml.contains("arXiv cs.LG"))
 
             // 5. importOpml posts to server and triggers peer sync
-            assertEquals(3, batchRepo.importOpml("<opml version=\"2.0\"/>").getOrThrow())
+            assertEquals(3, batchRepo.feeds.importOpml("<opml version=\"2.0\"/>").getOrThrow())
             assertTrue(requests.contains("POST https://100.64.0.12:8080/api/v1/sync/peer"))
         }
 
@@ -332,7 +329,7 @@ class RocheRssWorkflowTest {
                     )
                     .copy(feedId = "feed-arxiv-cs-lg")
             database.dao().upsertItem(localEntity, markDirty = true)
-            assertEquals(1, batchRepo.archiveBatchWithSnapshots(listOf(localEntity.id)).size)
+            assertEquals(1, batchRepo.inbox.archiveBatchWithSnapshots(listOf(localEntity.id)).size)
             assertEquals(
                 "dismissed",
                 database.dao().getEntryStateById(localEntity.id)?.inboxState,
@@ -434,7 +431,7 @@ class RocheRssWorkflowTest {
             // 1. Offline from server: subscribe to an RSS feed on Android -> Android polls XML
             // directly!
             val subResult =
-                peerRepo
+                peerRepo.feeds
                     .discoverAndSubscribeFeed(
                         inputUrl = "https://blog.example.com/rss.xml",
                         titleOverride = null,
@@ -450,14 +447,14 @@ class RocheRssWorkflowTest {
             assertEquals("https://blog.example.com/images/diagram.png", post1.thumbnailUrl)
 
             // 2. Interact with Post 1 and delete Post 2 while offline
-            peerRepo.setReadState(post1.id, isRead = true)
-            peerRepo.toggleStar(post1.id)
-            peerRepo.toggleTagOnItem(post1.id, "distributed")
-            peerRepo.deleteItem(post2.id).throwIfFailure()
+            peerRepo.inbox.setReadState(post1.id, isRead = true)
+            peerRepo.inbox.toggleStar(post1.id)
+            peerRepo.inbox.toggleTagOnItem(post1.id, "distributed")
+            peerRepo.inbox.deleteItem(post2.id).throwIfFailure()
 
             // Re-polling while offline must NOT resurrect deleted Post 2 (tombstone suppression)
             val feedId = deterministicFeedId("https://blog.example.com/rss.xml")
-            peerRepo.refreshFeed(feedId).throwIfFailure()
+            peerRepo.feeds.refreshFeed(feedId).throwIfFailure()
             assertEquals(1, peerRepo.snapshot.first().entries.size)
 
             // 3. Connect to peer server: syncWithServer() exchanges state via /api/v1/sync/peer,
@@ -466,7 +463,7 @@ class RocheRssWorkflowTest {
             settings.update {
                 it.copy(serverUrl = "https://100.64.0.12:8080", bearerToken = "tok-peer")
             }
-            val totalCount = peerRepo.syncWithServer().getOrThrow()
+            val totalCount = peerRepo.sync.syncWithServer().getOrThrow()
             assertEquals(2, totalCount)
             assertEquals(2, peerSyncBodies.size)
             assertTrue(peerSyncBodies[0].contains("https://blog.example.com/post-1"))
@@ -509,7 +506,7 @@ class RocheRssWorkflowTest {
 
             // 1. Pre-poll sync omits weight so previously measured throughput is preserved,
             // then reports the smoothed per-feed EWMA weight on the follow-up round after polling
-            val bgSynced = peerRepo.runBackgroundPeerSyncAndPoll().getOrThrow()
+            val bgSynced = peerRepo.sync.runBackgroundPeerSyncAndPoll().getOrThrow()
             assertEquals(3, bgSynced)
             assertEquals(2, peerRepo.snapshot.first().activePeers.size)
             assertTrue(peerSyncBodies.first().contains(""""network_tier":"cellular""""))
@@ -532,19 +529,19 @@ class RocheRssWorkflowTest {
 
             // 2. When OFFLINE, background sync and manual on-device poll respect offline state
             currentTier = NetworkTier.OFFLINE
-            assertEquals(0, peerRepo.runBackgroundPeerSyncAndPoll().getOrThrow())
-            assertTrue(peerRepo.pollDueFeedsOnDeviceNow().isFailure)
+            assertEquals(0, peerRepo.sync.runBackgroundPeerSyncAndPoll().getOrThrow())
+            assertTrue(peerRepo.sync.pollDueFeedsOnDeviceNow().isFailure)
 
             // 3. When back on WIFI, manual on-device poll succeeds
             currentTier = NetworkTier.WIFI
-            assertEquals(0, peerRepo.pollDueFeedsOnDeviceNow().getOrThrow())
+            assertEquals(0, peerRepo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
 
             // 4. Subsequent peer sync sends since_seq cursor, omits unchanged items outbound,
             // and preserves unchanged local items + tags when server returns a delta entries
             // payload
             assertEquals("2", settings.settings.first().lastPeerSyncCursor)
             peerSyncBodies.clear()
-            val afterDeltaCount = peerRepo.syncWithServer().getOrThrow()
+            val afterDeltaCount = peerRepo.sync.syncWithServer().getOrThrow()
             assertEquals(3, afterDeltaCount)
             assertEquals(1, peerSyncBodies.size)
             assertTrue(
@@ -581,7 +578,7 @@ class RocheRssWorkflowTest {
                 transport = pagedTransport,
                 networkTierProvider = { NetworkTier.OFFLINE },
             )
-        val count = repo.syncWithServer().getOrThrow()
+        val count = repo.sync.syncWithServer().getOrThrow()
         assertEquals(2, count)
         assertEquals("20", settings.settings.first().lastPeerSyncCursor)
         assertEquals(3, peerSyncBodies.size)
@@ -609,20 +606,20 @@ class RocheRssWorkflowTest {
                 )
 
             // 1. Archive feed while offline -> marks feed_sources dirty locally
-            val (title, isArchived) = repo.toggleFeedArchive("feed-arxiv-cs-lg").getOrThrow()
+            val (title, isArchived) = repo.feeds.toggleFeedArchive("feed-arxiv-cs-lg").getOrThrow()
             assertEquals("arXiv cs.LG", title)
             assertTrue(isArchived)
             assertFalse(database.dao().getFeedById("feed-arxiv-cs-lg")!!.isActive)
             assertTrue(database.dao().getFeedSourceById("feed-arxiv-cs-lg")!!.isLocalDirty)
 
             // 2. Sync while server unreachable fails cleanly and preserves local archived state
-            assertTrue(repo.syncWithServer().isFailure)
+            assertTrue(repo.sync.syncWithServer().isFailure)
             assertFalse(database.dao().getFeedById("feed-arxiv-cs-lg")!!.isActive)
 
             // 3. Sync when back online pushes feed_source is_active:false with newer HLC
             // and preserves local archived state even if server returns stale HLC is_active:true
             failSync = false
-            repo.syncWithServer().throwIfFailure()
+            repo.sync.syncWithServer().throwIfFailure()
             assertEquals(1, peerSyncBodies.size)
             assertTrue(peerSyncBodies.single().contains(""""is_active":false"""))
             assertFalse(database.dao().getFeedById("feed-arxiv-cs-lg")!!.isActive)
@@ -633,7 +630,7 @@ class RocheRssWorkflowTest {
                 .dao()
                 .updateFeedActiveGraph("feed-arxiv-cs-lg", isActive = false, markDirty = false)
             val saved =
-                repo
+                repo.feeds
                     .discoverAndSubscribeFeed(
                         inputUrl = "https://export.arxiv.org/api/query?search_query=cat:cs.LG",
                         titleOverride = null,
@@ -722,7 +719,7 @@ class RocheRssWorkflowTest {
                         }
                     },
                 )
-            pollRepo
+            pollRepo.feeds
                 .discoverAndSubscribeFeed(
                     inputUrl = "https://essays.example.com/rss.xml",
                     titleOverride = null,
@@ -779,7 +776,7 @@ class RocheRssWorkflowTest {
                     networkTierProvider = { NetworkTier.OFFLINE },
                 )
 
-            val syncedCount = chunkRepo.syncWithServer().getOrThrow()
+            val syncedCount = chunkRepo.sync.syncWithServer().getOrThrow()
             assertEquals(20, syncedCount)
             assertTrue(receivedBodies.size >= 4)
             expectedUrls.forEach { url ->
@@ -820,7 +817,7 @@ class RocheRssWorkflowTest {
                         backgroundScope = bgScope,
                     )
 
-                wantRepo.addUrlToWantToRead(
+                wantRepo.feeds.addUrlToWantToRead(
                     inputUrl = "https://essays.example.com/storage",
                     titleOverride = null,
                     tagCsv = "databases",
@@ -828,7 +825,7 @@ class RocheRssWorkflowTest {
                 testScheduler.advanceUntilIdle()
 
                 val pdfBytes = "%PDF-1.7 sample paper".toByteArray()
-                wantRepo.addUrlToWantToRead(
+                wantRepo.feeds.addUrlToWantToRead(
                     inputUrl = "https://papers.example.com/lsm.pdf",
                     titleOverride = "LSM Paper",
                     forcedContentType = ContentType.PDF,
@@ -869,7 +866,7 @@ class RocheRssWorkflowTest {
 
                 // Unscoped Inbox filter excludes manual Want-to-Read items
                 val inboxVisible =
-                    RocheRepository.filterEntries(
+                    filterInboxEntries(
                         entries = snap.entries,
                         filter = com.grayvines.roche.model.InboxFilter.ALL,
                     )
@@ -907,8 +904,8 @@ class RocheRssWorkflowTest {
                 )
 
                 // Re-saving an existing URL preserves enriched contentHtml and Starred membership
-                wantRepo.toggleStar(enrichedArticle.id, targetFavorite = true)
-                wantRepo.addUrlToWantToRead(
+                wantRepo.inbox.toggleStar(enrichedArticle.id, targetFavorite = true)
+                wantRepo.feeds.addUrlToWantToRead(
                     inputUrl = "https://essays.example.com/storage",
                     titleOverride = null,
                     tagCsv = "consensus",
@@ -924,7 +921,7 @@ class RocheRssWorkflowTest {
 
                 // Archiving a non-feed Want-to-Read item removes it from want:read; restoring
                 // re-adds
-                wantRepo.setArchiveStateWithSnapshot(enrichedArticle.id, archived = true)
+                wantRepo.inbox.setArchiveStateWithSnapshot(enrichedArticle.id, archived = true)
                 val afterArchive =
                     wantRepo.snapshot.first { s ->
                         s.entries.first { it.id == enrichedArticle.id }.isArchived
@@ -935,7 +932,7 @@ class RocheRssWorkflowTest {
                         .first { it.slug == WANT_TO_READ_SLUG }
                         .entryCount,
                 )
-                wantRepo.setArchiveStateWithSnapshot(enrichedArticle.id, archived = false)
+                wantRepo.inbox.setArchiveStateWithSnapshot(enrichedArticle.id, archived = false)
                 val afterRestore =
                     wantRepo.snapshot.first { s ->
                         !s.entries.first { it.id == enrichedArticle.id }.isArchived
@@ -948,7 +945,7 @@ class RocheRssWorkflowTest {
                 )
 
                 // Local-only PDFs (localpdf://) never leak stubs or memberships to PeerSyncOut
-                wantRepo.addUrlToWantToRead(
+                wantRepo.feeds.addUrlToWantToRead(
                     inputUrl = "localpdf://12345678-1234-1234-1234-1234567890ab/private-doc.pdf",
                     titleOverride = "Private Local PDF",
                     forcedContentType = ContentType.PDF,
@@ -960,7 +957,7 @@ class RocheRssWorkflowTest {
                         .first { s -> s.entries.any { it.title == "Private Local PDF" } }
                         .entries
                         .first { it.title == "Private Local PDF" }
-                wantRepo.toggleStar(localPdfItem.id, targetFavorite = true)
+                wantRepo.inbox.toggleStar(localPdfItem.id, targetFavorite = true)
                 val outgoing =
                     buildTrackedPeerSyncRequest(
                         dao = database.dao(),
@@ -978,7 +975,7 @@ class RocheRssWorkflowTest {
 
                 // Standalone pull-to-refresh (blank serverUrl) succeeds cleanly without server
                 // error
-                assertTrue(wantRepo.syncWithServer().isSuccess)
+                assertTrue(wantRepo.sync.syncWithServer().isSuccess)
             } finally {
                 bgScope.coroutineContext[Job]?.cancelAndJoin()
             }
@@ -995,7 +992,10 @@ class RocheRssWorkflowTest {
                     database = database,
                     settings = settings,
                     transport = { request ->
-                        sawSyncActiveDuringFetch.compareAndSet(false, discRepo.isSyncActive.value)
+                        sawSyncActiveDuringFetch.compareAndSet(
+                            false,
+                            discRepo.sync.isSyncActive.value,
+                        )
                         when (request.url) {
                             "https://systems.example.com" -> {
                                 HttpResponse(
@@ -1026,9 +1026,9 @@ class RocheRssWorkflowTest {
                         }
                     },
                 )
-            val result = discRepo.discoverAndSubscribeFeed("systems.example.com").getOrThrow()
+            val result = discRepo.feeds.discoverAndSubscribeFeed("systems.example.com").getOrThrow()
             assertTrue(sawSyncActiveDuringFetch.get())
-            assertFalse(discRepo.isSyncActive.value)
+            assertFalse(discRepo.sync.isSyncActive.value)
             assertTrue(result.isFeed)
             assertEquals("Systems Notes", result.title)
             assertEquals(1, rssFetches)

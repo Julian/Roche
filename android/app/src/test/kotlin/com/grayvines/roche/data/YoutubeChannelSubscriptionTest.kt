@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -112,7 +110,8 @@ class YoutubeChannelSubscriptionTest {
             }
             try {
                 val repo = mockRepository(env.database, env.settings, transport = transport)
-                val sub = repo.discoverAndSubscribeFeed("@MainChannel", feedType = FeedType.YOUTUBE)
+                val sub =
+                    repo.feeds.discoverAndSubscribeFeed("@MainChannel", feedType = FeedType.YOUTUBE)
                 assertTrue(sub.isSuccess)
                 assertEquals(
                     YOUTUBE_CONSENT_COOKIE,
@@ -174,7 +173,7 @@ class YoutubeChannelSubscriptionTest {
                 val feedId = deterministicFeedId(oldFeedUrl)
                 dao.upsertFeed(FeedRow(feedId, "YT", oldFeedUrl, null, "youtube"))
 
-                val edited = repo.updateFeedUrl(feedId, "@NewHandle")
+                val edited = repo.feeds.updateFeedUrl(feedId, "@NewHandle")
                 assertTrue(edited.isSuccess)
                 assertEquals(
                     "https://www.youtube.com/feeds/videos.xml?channel_id=$CHAN_SECOND" to true,

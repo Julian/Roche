@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "MatchingDeclarationName")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.SCHEME_SPOTIFY
@@ -50,7 +48,6 @@ internal fun sortWantSummaries(summaries: List<CatalogListSummary>): List<Catalo
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
     )
 
-@Suppress("LongParameterList")
 internal fun collectSummaryBucket(
     spec: CollectionSpecEntity,
     role: CollectionRole,
@@ -239,7 +236,6 @@ internal fun toDiaryEntryItem(
     )
 }
 
-@Suppress("LongParameterList")
 internal fun toCollectionDrawSnapshot(
     spec: CollectionSpecEntity,
     specTitle: String,

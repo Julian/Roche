@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.catalog
 
 import androidx.compose.foundation.horizontalScroll

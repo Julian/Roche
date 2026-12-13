@@ -42,7 +42,6 @@ internal data class BoardsFeatureState(
     val retainedBoardReader: RetainedBoardReaderEntry? = null,
 )
 
-@Suppress("TooManyFunctions", "LongParameterList")
 internal class BoardsFeatureModel(
     private val scope: CoroutineScope,
     private val boardRepository: BoardRepository,

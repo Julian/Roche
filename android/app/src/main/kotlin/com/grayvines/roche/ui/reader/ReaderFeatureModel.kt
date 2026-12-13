@@ -27,7 +27,6 @@ internal data class ReaderFeatureState(
             }
 }
 
-@Suppress("TooManyFunctions")
 internal class ReaderFeatureModel(
     private val scope: CoroutineScope,
     private val inbox: InboxRepository,

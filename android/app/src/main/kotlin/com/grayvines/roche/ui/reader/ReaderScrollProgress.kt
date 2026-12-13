@@ -17,7 +17,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ReaderScrollProgressEffect(
     entry: InboxEntry,
     listState: LazyListState,
@@ -84,7 +83,6 @@ internal fun shouldRestoreReaderScroll(entry: InboxEntry): Boolean =
     !entry.isArchived &&
         entry.readProgress in READER_RESTORE_MIN_PROGRESS..READER_RESTORE_MAX_PROGRESS
 
-@Suppress("LongParameterList")
 private suspend fun syncReaderInitialOrFitScroll(
     entry: InboxEntry,
     listState: LazyListState,

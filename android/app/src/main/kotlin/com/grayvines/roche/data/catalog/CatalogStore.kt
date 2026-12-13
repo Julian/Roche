@@ -47,19 +47,14 @@ import kotlin.random.Random
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class CatalogStore(
+class CatalogStore
+internal constructor(
     private val dao: RocheDao,
-    internal val writeLock: DbWriteLock,
-    private val random: Random = Random.Default,
+    override val writeLock: DbWriteLock,
+    private val seeder: CatalogSeeder,
     private val mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
-) {
-    private val seeder =
-        CatalogSeeder(
-            dao = dao,
-            writeLock = writeLock,
-            localPeerIdProvider = ::resolveLocalPeerId,
-        )
+) : CatalogSyncPort {
     private val mutationMutex: DbWriteLock = writeLock
     private val snapshotCacheMutex = Mutex()
     internal val epScoreCache = EpScoreCache(writeLock = writeLock)
@@ -80,9 +75,28 @@ class CatalogStore(
     internal var catalogSnapshotCacheHits: Int = 0
         private set
 
+    constructor(
+        dao: RocheDao,
+        writeLock: DbWriteLock,
+        random: Random = Random.Default,
+        mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
+        localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
+    ) : this(
+        dao = dao,
+        writeLock = writeLock,
+        seeder =
+            CatalogSeeder(
+                dao = dao,
+                writeLock = writeLock,
+                localPeerIdProvider = { localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE } },
+                random = random,
+            ),
+        mutationNotifier = mutationNotifier,
+        localPeerIdProvider = localPeerIdProvider,
+    )
+
     suspend fun getSnapshot(): CatalogSnapshot = getOrBuildCatalogSnapshot()
 
-    @Suppress("LongParameterList")
     suspend fun loadDiaryPage(
         status: ConsumptionStatus? = null,
         year: String? = null,
@@ -108,7 +122,6 @@ class CatalogStore(
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun loadDiaryLogSlice(
         status: ConsumptionStatus? = null,
         year: String? = null,
@@ -156,7 +169,6 @@ class CatalogStore(
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun loadCollectionPage(
         collectionIdOrSlug: String,
         statusFilter: ListStatusFilter? = null,
@@ -274,7 +286,7 @@ class CatalogStore(
     internal suspend fun resolveLocalPeerId(): String =
         localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
 
-    suspend fun ensureSystemSeeded() = seeder.ensureSystemSeeded()
+    override suspend fun ensureSystemSeeded() = seeder.ensureSystemSeeded()
 
     suspend fun setCollectionGeneratorEnabled(
         collectionIdOrSlug: String,
@@ -1285,7 +1297,6 @@ class CatalogStore(
         return deleted
     }
 
-    @Suppress("LongParameterList")
     suspend fun selectNextRankCluster(
         collectionIdOrSlug: String,
         focusEntryId: String? = null,
@@ -1307,7 +1318,7 @@ class CatalogStore(
             forceRandomNext = forceRandomNext,
             maxK = maxK,
             excludedOpponentIds = excludedOpponentIds,
-            random = random,
+            random = seeder.random,
             minConfusability = minConfusability,
             unrestrictedRandomSeed = unrestrictedRandomSeed,
         )
@@ -1484,10 +1495,8 @@ class CatalogStore(
         return nextId
     }
 
-    internal suspend fun drawRandomRemainingId(collectionId: String): String? {
-        val remaining = dao.getEligibleDrawEntryIds(collectionId)
-        return if (remaining.isEmpty()) null else remaining[random.nextInt(remaining.size)]
-    }
+    override suspend fun drawRandomRemainingId(collectionId: String): String? =
+        seeder.drawRandomRemainingId(collectionId)
 
     internal suspend fun resolveCollectionSpec(idOrSlug: String): CollectionSpecEntity? {
         val clean = idOrSlug.trim()

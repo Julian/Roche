@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.core
 
 import java.io.ByteArrayOutputStream

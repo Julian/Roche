@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -90,7 +88,6 @@ internal fun canonicalizeFeedUrl(rawUrl: String): String {
 
 internal object LocalFeedPoller {
 
-    @Suppress("LongParameterList")
     suspend fun pollFeed(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -113,7 +110,6 @@ internal object LocalFeedPoller {
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun pollFeedInternal(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -181,7 +177,6 @@ internal object LocalFeedPoller {
         return Result.success(maxOf(upsertResult.newCount, eligibleCount))
     }
 
-    @Suppress("LongParameterList")
     private suspend fun fetchAndParseFeedBatch(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -224,7 +219,6 @@ internal object LocalFeedPoller {
             }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun enrichFullArticlesIfNeeded(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -255,7 +249,6 @@ internal object LocalFeedPoller {
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun enrichYoutubeDurationsIfNeeded(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -289,7 +282,6 @@ internal object LocalFeedPoller {
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun persistPolledBatchLocked(
         dao: RocheDao,
         writeLock: DbWriteLock,
@@ -334,7 +326,6 @@ internal object LocalFeedPoller {
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend fun recordPollFailure(
         dao: RocheDao,
         feed: FeedRow,
@@ -421,7 +412,6 @@ internal object LocalFeedPoller {
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun upsertPolledItems(
         dao: RocheDao,
         feed: FeedRow,
@@ -684,7 +674,6 @@ internal object LocalFeedPoller {
         )
     }
 
-    @Suppress("LongParameterList")
     private fun extractRssThumbnailUrl(
         item: Element,
         mediaGroup: Element?,

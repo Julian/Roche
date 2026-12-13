@@ -134,7 +134,6 @@ internal fun shouldAutoLoadMoreScroll(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun AutoLoadMoreEffect(
     listState: LazyListState,
     loadedCount: Int,
@@ -166,7 +165,6 @@ internal fun AutoLoadMoreEffect(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ScrollStateAutoLoadMoreEffect(
     scrollState: ScrollState,
     loadedCount: Int,

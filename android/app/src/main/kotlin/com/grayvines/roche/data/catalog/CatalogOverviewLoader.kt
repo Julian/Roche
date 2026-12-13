@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
@@ -239,7 +237,6 @@ private suspend fun loadPositiveComparedThumbnails(
     return result
 }
 
-@Suppress("LongParameterList")
 private suspend fun buildSingleOverviewSummary(
     ctx: OverviewLoadContext,
     spec: CollectionSpecEntity,
@@ -281,7 +278,6 @@ private suspend fun buildSingleOverviewSummary(
     return buildCustomDynamicSummary(ctx, spec, specTitle, role, isWant)
 }
 
-@Suppress("LongParameterList")
 private suspend fun buildManualOverviewSummary(
     ctx: OverviewLoadContext,
     spec: CollectionSpecEntity,
@@ -328,7 +324,6 @@ private suspend fun buildManualOverviewSummary(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun buildSimpleKindSummary(
     ctx: OverviewLoadContext,
     spec: CollectionSpecEntity,
@@ -567,7 +562,6 @@ private suspend fun buildOverviewGeneratorStates(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun loadActiveDrawSnapshot(
     dao: RocheDao,
     spec: CollectionSpecEntity,

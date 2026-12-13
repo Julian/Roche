@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -70,7 +68,6 @@ private const val ENTRY_JSON_BASE_BYTES = 512
 private const val BOARD_ITEM_JSON_BASE_BYTES = 256
 private const val UTF8_JSON_ESCAPE_FACTOR = 2
 
-@Suppress("LongParameterList")
 internal data class PeerSyncRequestConfig(
     val peerId: String,
     val deviceName: String,
@@ -94,7 +91,6 @@ internal data class SentBoardVersion(
     val lastPolledAt: String,
 )
 
-@Suppress("LongParameterList")
 internal data class TrackedOutgoingSyncBatch(
     val request: PeerSyncRequestDto,
     val sentEntryHlcById: Map<String, String> = emptyMap(),
@@ -115,7 +111,6 @@ internal data class TrackedOutgoingSyncBatch(
         get() = sentEntryHlcById.keys
 }
 
-@Suppress("LongParameterList")
 private data class OutgoingGraphSnapshot(
     val entries: List<EntryEntity>,
     val statesById: Map<String, EntryStateEntity>,
@@ -339,7 +334,6 @@ private suspend fun loadEntryContentsByIds(
     return result
 }
 
-@Suppress("LongParameterList")
 private fun partitionOutgoingEntries(
     eligibleEntries: List<EntryEntity>,
     snap: OutgoingGraphSnapshot,
@@ -545,7 +539,6 @@ private suspend fun loadFullCleanComparisons(
     return dirty + clean
 }
 
-@Suppress("LongParameterList")
 private suspend fun loadBoundedFullEntries(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
@@ -867,7 +860,6 @@ private fun collectReferencedIdsFromSlices(
     }
 }
 
-@Suppress("LongParameterList")
 private fun selectEligibleOutgoingEntries(
     snap: OutgoingGraphSnapshot,
     config: PeerSyncRequestConfig,
@@ -900,7 +892,6 @@ private fun selectEligibleOutgoingEntries(
                 .thenByDescending { snap.statesById[it.id]?.interactionUpdatedAt ?: it.updatedAt }
         )
 
-@Suppress("LongParameterList")
 private fun isEntryEligibleForPush(
     entry: EntryEntity,
     snap: OutgoingGraphSnapshot,
@@ -1309,7 +1300,6 @@ private fun toSyncBoardItemStateDto(state: BoardItemStateEntity): SyncBoardItemS
         hlc = state.hlc,
     )
 
-@Suppress("LongParameterList")
 private fun assembleTrackedBatch(
     config: PeerSyncRequestConfig,
     snap: OutgoingGraphSnapshot,

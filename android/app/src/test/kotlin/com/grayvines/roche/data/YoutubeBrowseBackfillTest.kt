@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
@@ -204,7 +202,11 @@ class YoutubeBrowseBackfillTest {
                 val hlcBefore = dao.getEntryById(existingId)!!.hlc
 
                 val result =
-                    repo.backfillYoutubeFeed(feedId = feedId, maxPages = 3, skipKnownPages = true)
+                    repo.feeds.backfillYoutubeFeed(
+                        feedId = feedId,
+                        maxPages = 3,
+                        skipKnownPages = true,
+                    )
                 assertEquals(2, result.pagesFetched)
                 assertEquals(1, result.inserted)
                 assertEquals(1, result.existing)
@@ -457,7 +459,7 @@ class YoutubeBrowseBackfillTest {
             val repo = mockRepository(env.database, env.settings, transport = transport)
             dao.upsertFeed(FeedRow(feedId, "Linear Algebra", feedUrl, null, "youtube"))
 
-            val result = repo.backfillYoutubeFeed(feedId = feedId, maxPages = 3)
+            val result = repo.feeds.backfillYoutubeFeed(feedId = feedId, maxPages = 3)
             assertEquals(1, result.pagesFetched)
             assertEquals(1, result.inserted)
             assertFalse(result.cursor.hasMore)

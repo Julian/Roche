@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -26,7 +24,7 @@ internal data class AudioQueueMutationResult(
     val queueEntryIds: List<String>,
 )
 
-internal suspend fun RocheDao.getAudioQueueEntryIds(): List<String> =
+internal suspend fun CollectionDao.getAudioQueueEntryIds(): List<String> =
     getCollectionMemberships(UP_NEXT_COLLECTION_ID).map { it.entryId }
 
 internal suspend fun RocheDao.ensureUpNextSpecExists() {

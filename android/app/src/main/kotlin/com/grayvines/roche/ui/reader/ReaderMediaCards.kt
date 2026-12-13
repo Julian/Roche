@@ -1,4 +1,4 @@
-@file:Suppress("MatchingDeclarationName", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.reader
 
@@ -76,7 +76,6 @@ internal fun youtubeFallbackThumbnailUrl(url: String): String? =
         ?.let { videoId -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ReaderVideoHeroCard(
     entry: InboxEntry,
     onWatchExternal: (String) -> Unit,
@@ -229,7 +228,6 @@ private fun VideoHeroPlaceholderBackdrop() {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Suppress("LongParameterList")
 @Composable
 private fun VideoHeroActionRow(
     entry: InboxEntry,
@@ -386,7 +384,6 @@ internal fun ReaderUncachedPdfCard(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ReaderAudioPlayerCard(
     entry: InboxEntry,
     playerState: PodcastPlayerState?,
@@ -429,7 +426,6 @@ internal fun ReaderAudioPlayerCard(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun ReaderAudioPrimaryRow(
     heading: String,
     subtitle: String,

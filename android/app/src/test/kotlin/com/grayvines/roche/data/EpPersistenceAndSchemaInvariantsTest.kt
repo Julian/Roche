@@ -1,5 +1,3 @@
-@file:Suppress("MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import androidx.room3.Room

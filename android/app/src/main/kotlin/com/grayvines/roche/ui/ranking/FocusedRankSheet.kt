@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.ranking
 
 import androidx.compose.foundation.ScrollState
@@ -320,7 +318,6 @@ private fun RankInlineNoticeBanner(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun ClusterRankBoardScrollArea(
     session: ActiveRankSessionUiState,

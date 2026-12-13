@@ -138,7 +138,6 @@ internal fun resolveInboxEntryOpenAction(
         { onOpenReader(entry.id) }
     }
 
-@Suppress("LongParameterList")
 internal fun resolveCatalogEntryOpenAction(
     entryId: String,
     externalUrl: String?,
@@ -184,7 +183,6 @@ internal fun resolveCatalogEntryOpenAction(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildCatalogVideoOpenCallback(
     entryId: String,
     targetUrl: String,

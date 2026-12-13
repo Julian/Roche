@@ -176,7 +176,6 @@ private sealed interface DiscographyTile {
     data class External(val item: DiscographyAlbumItem) : DiscographyTile
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun ArtistDiscographySection(
     artistName: String,

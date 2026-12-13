@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "LongMethod", "MagicNumber", "LargeClass")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
@@ -324,42 +322,42 @@ class RocheCatalogAndSyncTest {
             )
 
             // 1. Podcast playback reaching >= 0.98 auto-Finishes episode + parent podcast
-            repository.updateReadProgress("ep-1", 0.99)
+            repository.inbox.updateReadProgress("ep-1", 0.99)
             assertTrue(dao.getConsumptionLogsForEntry("ep-1").isNotEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("feed-pod").isNotEmpty())
 
             // 2. Article scrolled to 0.92 stays New; scrolling to >= 0.98 auto-Finishes article +
             // parent publication
-            repository.updateReadProgress("art-read", 0.92, fromAudioPlayback = false)
+            repository.inbox.updateReadProgress("art-read", 0.92, fromAudioPlayback = false)
             assertTrue(dao.getConsumptionLogsForEntry("art-read").isEmpty())
-            repository.updateReadProgress("art-read", 0.98, fromAudioPlayback = false)
+            repository.inbox.updateReadProgress("art-read", 0.98, fromAudioPlayback = false)
             assertTrue(dao.getConsumptionLogsForEntry("art-read").isNotEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("feed-blog").isNotEmpty())
             assertTrue(dao.getItemStateById("art-read")!!.isFinished)
 
             // 3. Dismissing (even at 95% progress) and batch Dismiss NEVER log consumption
-            repository.setArchiveStateWithSnapshot("art-skimmed", archived = true)
-            repository.archiveBatchWithSnapshots(entryIds = listOf("art-bulk"))
+            repository.inbox.setArchiveStateWithSnapshot("art-skimmed", archived = true)
+            repository.inbox.archiveBatchWithSnapshots(entryIds = listOf("art-bulk"))
             assertTrue(dao.getConsumptionLogsForEntry("art-skimmed").isEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("art-bulk").isEmpty())
 
             // 4. Video progress & Dismiss NEVER auto-Finish; explicit finish & unfinish toggle
             // cleanly with tombstones
-            repository.updateReadProgress("vid-1", 1.0, fromAudioPlayback = false)
+            repository.inbox.updateReadProgress("vid-1", 1.0, fromAudioPlayback = false)
             assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
-            repository.setArchiveStateWithSnapshot("vid-1", archived = true)
+            repository.inbox.setArchiveStateWithSnapshot("vid-1", archived = true)
             assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
-            repository.markFeedItemFinished("vid-1")
+            repository.inbox.markFeedItemFinished("vid-1")
             assertTrue(dao.getConsumptionLogsForEntry("vid-1").isNotEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("feed-yt").isNotEmpty())
-            assertTrue(repository.unfinishFeedItem("vid-1"))
+            assertTrue(repository.inbox.unfinishFeedItem("vid-1"))
             assertTrue(dao.getConsumptionLogsForEntry("vid-1").isEmpty())
             assertTrue(dao.getAllTombstones().any { it.entityType == "consumption_log" })
             assertTrue(dao.getItemStateById("vid-1")!!.status == "unread")
 
             // 5. Deleting an inbox item or feed NEVER erases consumed history
-            repository.deleteItem("art-read")
-            repository.deleteFeed("feed-pod")
+            repository.inbox.deleteItem("art-read")
+            repository.feeds.deleteFeed("feed-pod")
             assertTrue(dao.getConsumptionLogsForEntry("art-read").isNotEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("ep-1").isNotEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("feed-pod").isNotEmpty())
@@ -689,7 +687,7 @@ class RocheCatalogAndSyncTest {
                         }
                     },
                 )
-            upgradedRepo.syncWithServer().throwIfFailure()
+            upgradedRepo.sync.syncWithServer().throwIfFailure()
             assertFalse(syncBodies.single().contains("since_seq"))
             assertEquals("7", settings.settings.first().lastPeerSyncCursor)
         }

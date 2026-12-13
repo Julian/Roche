@@ -11,7 +11,6 @@ import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
 
-@Suppress("LongParameterList")
 internal class QueueFeatureModel(
     private val inbox: InboxRepository,
     private val audioQueue: AudioQueueStore,

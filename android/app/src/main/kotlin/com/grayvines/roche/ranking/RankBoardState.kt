@@ -13,7 +13,6 @@ data class RankClusterCandidate(
     val musicLaunchSnapshot: CollectionDrawSnapshot? = null,
 )
 
-@Suppress("DataClassContainsFunctions", "TooManyFunctions")
 internal data class RankBoardState(
     val buckets: List<List<RankClusterCandidate>>,
     val excluded: List<RankClusterCandidate> = emptyList(),

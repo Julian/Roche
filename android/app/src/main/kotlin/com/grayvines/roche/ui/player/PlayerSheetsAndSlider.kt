@@ -1,4 +1,4 @@
-@file:Suppress("LongMethod", "CognitiveComplexMethod", "MagicNumber", "TooManyFunctions")
+@file:Suppress("LongMethod", "CognitiveComplexMethod", "MagicNumber")
 
 package com.grayvines.roche.ui.player
 
@@ -489,7 +489,6 @@ private fun PlayerChapterRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun PlayerUpNextTabBody(
     entries: List<InboxEntry>,
     listState: LazyListState,

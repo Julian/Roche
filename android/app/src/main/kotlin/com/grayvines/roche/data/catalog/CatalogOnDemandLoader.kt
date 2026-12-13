@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
@@ -29,7 +27,6 @@ internal const val DEFAULT_COLLECTION_PAGE_SIZE = 100
 internal const val SMALL_COLLECTION_IN_MEMORY_LIMIT = 500
 internal const val LARGE_RANK_UNCOMPARED_SAMPLE_SIZE = 64
 
-@Suppress("LongParameterList")
 internal suspend fun loadCollectionPageFromDao(
     dao: RocheDao,
     spec: CollectionSpecEntity,
@@ -200,7 +197,6 @@ private suspend fun resolveSmallStatusConfig(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun loadSmallCollectionPage(
     dao: RocheDao,
     spec: CollectionSpecEntity,
@@ -490,7 +486,6 @@ internal val WANT_ADDED_AT_DESC_COMPARATOR: Comparator<RankedCatalogEntry> =
     compareByDescending<RankedCatalogEntry> { it.addedAt.orEmpty() }
         .thenByDescending { it.entry.id }
 
-@Suppress("LongParameterList")
 internal suspend fun selectNextRankClusterFromDao(
     dao: RocheDao,
     spec: CollectionSpecEntity,
@@ -544,7 +539,6 @@ internal suspend fun selectNextRankClusterFromDao(
     )
 }
 
-@Suppress("LongParameterList")
 private fun pickClusterCandidates(
     members: List<RankedCatalogEntry>,
     resolvedFocus: String?,
@@ -653,7 +647,6 @@ internal suspend fun resolveCollectionMemberCount(
     return loadCustomDynamicEntries(dao, spec).size
 }
 
-@Suppress("LongParameterList")
 internal suspend fun resolveEntrySettlementFromDao(
     dao: RocheDao,
     entryId: String,
@@ -681,7 +674,6 @@ internal suspend fun resolveEntrySettlementFromDao(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun resolveSmallListSettlement(
     dao: RocheDao,
     entryId: String,
@@ -745,7 +737,6 @@ internal suspend fun loadCatalogEntryFromDao(
     return raw.toCatalogEntryItem(idents)
 }
 
-@Suppress("LongParameterList")
 internal suspend fun loadEntryDetailFromDao(
     dao: RocheDao,
     entryId: String,
@@ -807,7 +798,6 @@ internal suspend fun loadEntryDetailFromDao(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun loadAppearancesForEntry(
     dao: RocheDao,
     entry: CatalogEntryItem,
@@ -834,7 +824,6 @@ private suspend fun loadAppearancesForEntry(
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
         )
 
-@Suppress("LongParameterList")
 private suspend fun resolveAppearanceForSpec(
     dao: RocheDao,
     spec: CollectionSpecEntity,

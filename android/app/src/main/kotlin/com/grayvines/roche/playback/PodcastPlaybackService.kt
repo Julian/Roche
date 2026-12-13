@@ -179,7 +179,6 @@ internal fun resolveSafeServiceMediaItems(
 }
 
 @OptIn(UnstableApi::class)
-@Suppress("TooManyFunctions")
 internal class RocheSessionForwardingPlayer(
     player: Player,
     private val hasNextProvider: () -> Boolean,

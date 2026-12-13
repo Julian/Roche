@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.deterministicItemId
@@ -90,7 +88,7 @@ class BoardFeedSyncTest {
                 "https://news.ycombinator.com/item?id=7001",
                 readerEntry.discussions.first().url,
             )
-            val loadedEntry = repo.loadInboxEntry(deepId)
+            val loadedEntry = repo.inbox.loadInboxEntry(deepId)
             assertNotNull(loadedEntry)
             assertEquals(
                 "Hacker News (142 comments)",
@@ -115,7 +113,7 @@ class BoardFeedSyncTest {
                         .createBoard(BoardAdapterType.HACKER_NEWS, "https://news.ycombinator.com/")
                         .getOrThrow()
 
-                repo.setArchiveStateWithSnapshot(deepId, archived = true)
+                repo.inbox.setArchiveStateWithSnapshot(deepId, archived = true)
                 val dismissed1 =
                     repo.snapshot.first().boardItems[board.id].orEmpty().first {
                         it.externalId == "7001"
@@ -123,7 +121,7 @@ class BoardFeedSyncTest {
                 assertTrue(dismissed1.isDismissedInFeed)
                 assertTrue(dismissed1.isDismissed)
 
-                assertTrue(repo.undismissBoardItem(board.id, "7001"))
+                assertTrue(repo.boards.undismissBoardItem(board.id, "7001"))
                 assertEquals(
                     ItemStatus.UNREAD,
                     repo.snapshot.first().entries.first { it.id == deepId }.status,
@@ -135,7 +133,7 @@ class BoardFeedSyncTest {
                     repo.snapshot.first().entries.first { it.id == deepId }.status,
                 )
 
-                repo.setArchiveStateWithSnapshot(deepId, archived = false)
+                repo.inbox.setArchiveStateWithSnapshot(deepId, archived = false)
                 assertNull(dao.getBoardItemState(board.id, "7001")?.dismissedAt)
                 assertFalse(
                     repo.snapshot
@@ -171,7 +169,7 @@ class BoardFeedSyncTest {
                         .getOrThrow()
                 assertTrue(repo.boards.dismissBoardItem(board.id, "7001"))
 
-                repo
+                repo.feeds
                     .discoverAndSubscribeFeed(TEST_FEED_URL, titleOverride = "Example Blog")
                     .throwIfFailure()
                 val snap = repo.snapshot.first()
@@ -223,7 +221,7 @@ class BoardFeedSyncTest {
             ),
             markDirty = false,
         )
-        assertNotNull(repo.markFeedItemFinished(doneId))
+        assertNotNull(repo.inbox.markFeedItemFinished(doneId))
         return deepId to doneId
     }
 

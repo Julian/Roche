@@ -1,5 +1,3 @@
-@file:Suppress("MagicNumber")
-
 package com.grayvines.roche.playback.cast
 
 import android.os.Build

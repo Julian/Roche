@@ -1,4 +1,4 @@
-@file:Suppress("MagicNumber", "TooManyFunctions")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ranking
 
@@ -291,7 +291,6 @@ object EpRankingEngine {
 
     fun codyErfc(x: Double): Double = EpGaussianMath.codyErfc(x)
 
-    @Suppress("LongParameterList")
     fun selectCluster(
         scores: Map<String, Score>,
         itemIds: List<String>,
@@ -310,7 +309,6 @@ object EpRankingEngine {
             )
             .orderedIds
 
-    @Suppress("LongParameterList")
     fun selectClusterPrioritized(
         scores: Map<String, Score>,
         itemIds: List<String>,
@@ -372,7 +370,6 @@ object EpRankingEngine {
         return itemIds.filter { it in poolSet }
     }
 
-    @Suppress("LongParameterList")
     private fun pickSeedCandidate(
         candidates: List<String>,
         scores: Map<String, Score>,

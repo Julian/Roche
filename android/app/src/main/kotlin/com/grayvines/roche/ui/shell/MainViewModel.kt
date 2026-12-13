@@ -38,7 +38,6 @@ import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureState
-import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,7 +50,6 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-@Suppress("TooManyFunctions", "LongParameterList")
 class MainViewModel
 internal constructor(
     internal val repository: RocheRepository,
@@ -84,8 +82,8 @@ internal constructor(
 
     internal val transientState =
         MutableStateFlow(
-            restoredNavState?.toInitialTransientUiState(repository.currentNetworkTier())
-                ?: TransientUiState(localNetworkTier = repository.currentNetworkTier())
+            restoredNavState?.toInitialTransientUiState(repository.sync.currentNetworkTier())
+                ?: TransientUiState(localNetworkTier = repository.sync.currentNetworkTier())
         )
 
     private val uiErrorListener: (String) -> Unit = { message -> showStatusMessage(message) }
@@ -116,7 +114,6 @@ internal constructor(
             replay = 1,
         )
 
-    private val settingsFeature = SettingsFeatureModel(settingsRepository)
     private val inboxFeedsFeature =
         InboxFeedsFeatureModel(
             scope = viewModelScope,
@@ -214,8 +211,7 @@ internal constructor(
                 scope = viewModelScope,
                 sharedSnapshotFlow = sharedSnapshotFlow,
                 latestSnapshot = { repository.latestSnapshot },
-                latestSettings = { settingsRepository.latestSettings },
-                settingsFeature = settingsFeature,
+                settingsRepository = settingsRepository,
                 navBackStack = navController.backStack,
                 transientState = transientState,
                 inboxFeedsFeature = inboxFeedsFeature,
@@ -246,18 +242,16 @@ internal constructor(
     val settingsState: StateFlow<SettingsUiState> = sliceStore.settingsState
     val modalState: StateFlow<ModalUiState> = sliceStore.modalState
 
-    private val delegateHost = MainViewModelHost(this)
     private val inboxReaderDelegate =
         MainInboxReaderDelegate(
-            host = delegateHost,
+            host = this,
             queueFeature = queueFeature,
             readerFeature = readerFeature,
             searchFeature = searchFeature,
             boardsFeature = boardsFeature,
         )
-    private val syncFeedDelegate = MainSyncFeedDelegate(delegateHost)
-    private val catalogActionsDelegate =
-        MainCatalogActionsDelegate(delegateHost, rankSessionFeature)
+    private val syncFeedDelegate = MainSyncFeedDelegate(this)
+    private val catalogActionsDelegate = MainCatalogActionsDelegate(this, rankSessionFeature)
 
     init {
         savedStateHandle?.setSavedStateProvider(SAVED_NAV_STATE_KEY) {
@@ -359,7 +353,7 @@ internal constructor(
         }
     }
 
-    internal suspend fun readSavedBearerToken(): String = settingsFeature.readSavedBearerToken()
+    internal suspend fun readSavedBearerToken(): String = settingsRepository.readBearerToken()
 
     internal suspend fun awaitBackgroundUiWorkForTest() {
         searchFeature.awaitSearchForTest()
@@ -481,7 +475,7 @@ internal constructor(
 
     private fun launchReaderOpenSideEffects(entryId: String) {
         readerFeature.hydrateEntryIfNeeded(entryId)
-        viewModelScope.launch { repository.setReadState(entryId, true) }
+        viewModelScope.launch { repository.inbox.setReadState(entryId, true) }
     }
 
     private fun restoreNavigationSideEffects(restored: SavedNavigationUiState) {
@@ -597,7 +591,7 @@ internal constructor(
         }
     }
 
-    internal suspend fun exportOpmlXml(): Result<String> = repository.exportOpml()
+    internal suspend fun exportOpmlXml(): Result<String> = repository.feeds.exportOpml()
 
     internal suspend fun performImportOpml(opmlXml: String) {
         syncFeedDelegate.performImportOpml(opmlXml)
@@ -632,8 +626,26 @@ internal constructor(
     }
 
     internal fun refreshLocalNetworkTier() {
-        val tier = repository.currentNetworkTier()
+        val tier = repository.sync.currentNetworkTier()
         transientState.update { it.copy(localNetworkTier = tier) }
+    }
+
+    internal fun currentTransientState(): TransientUiState = transientState.value
+
+    internal fun updateTransient(transform: (TransientUiState) -> TransientUiState) {
+        transientState.update(transform)
+    }
+
+    internal suspend fun awaitInitialLoad() {
+        shellState.first { !it.isInitialLoading }
+    }
+
+    internal suspend fun syncActiveFeedPlayback(feedId: String, settings: PodcastFeedSettings) {
+        playbackOrchestrator.syncActiveFeedPlaybackSettings(
+            playerController = playerController,
+            feedId = feedId,
+            settings = settings,
+        )
     }
 
     internal fun tryAcquireSyncLock(): Boolean {
@@ -682,75 +694,5 @@ internal constructor(
 
     internal companion object {
         internal const val SAVED_NAV_STATE_KEY = "roche_saved_navigation_state"
-    }
-}
-
-@Suppress("TooManyFunctions")
-private class MainViewModelHost(private val vm: MainViewModel) : InboxReaderHost, SyncFeedHost {
-    override val repository: RocheRepository
-        get() = vm.repository
-
-    override val settingsRepository: SettingsRepository
-        get() = vm.settingsRepository
-
-    override val navController: RocheNavController
-        get() = vm.navController
-
-    override val playerController: PodcastPlayerController
-        get() = vm.playerController
-
-    override val playbackOrchestrator: PodcastPlaybackOrchestrator
-        get() = vm.playbackOrchestrator
-
-    override fun currentTransientState(): TransientUiState = vm.transientState.value
-
-    override fun updateTransient(transform: (TransientUiState) -> TransientUiState) {
-        vm.transientState.update(transform)
-    }
-
-    override fun showStatusMessage(message: String) {
-        vm.showStatusMessage(message)
-    }
-
-    override fun showUndoAction(event: UndoActionEvent) {
-        vm.showUndoAction(event)
-    }
-
-    override suspend fun latestEntries(): List<InboxEntry> = vm.latestEntries()
-
-    override suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
-        vm.cleanupRemovedEntries(removedIds)
-    }
-
-    override fun refreshOfflineSizes() {
-        vm.refreshOfflineSizes()
-    }
-
-    override fun tryAcquireSyncLock(): Boolean = vm.tryAcquireSyncLock()
-
-    override fun isManualRefreshing(): Boolean = vm.isManualRefreshing()
-
-    override fun setManualRefreshing(refreshing: Boolean) {
-        vm.setManualRefreshing(refreshing)
-    }
-
-    override suspend fun awaitSyncFinished() {
-        vm.awaitSyncFinished()
-    }
-
-    override fun refreshLocalNetworkTier() {
-        vm.refreshLocalNetworkTier()
-    }
-
-    override suspend fun awaitInitialLoad() {
-        vm.shellState.first { !it.isInitialLoading }
-    }
-
-    override suspend fun syncActiveFeedPlayback(feedId: String, settings: PodcastFeedSettings) {
-        vm.playbackOrchestrator.syncActiveFeedPlaybackSettings(
-            playerController = vm.playerController,
-            feedId = feedId,
-            settings = settings,
-        )
     }
 }

@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
@@ -78,7 +76,7 @@ class YoutubeQueueAndUiRoutingTest {
                 val repo = env.repository
                 val dao = env.database.dao()
                 val saved =
-                    repo.addUrlToWantToRead(
+                    repo.feeds.addUrlToWantToRead(
                         inputUrl = "https://youtu.be/dQw4w9WgXcQ?si=track",
                         titleOverride = "Queued Talk",
                     )

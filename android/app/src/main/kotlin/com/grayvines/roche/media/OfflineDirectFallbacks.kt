@@ -62,7 +62,6 @@ internal suspend fun hydrateArticleHtmlOnDevice(
     )
 }
 
-@Suppress("LongParameterList")
 internal suspend fun fetchFullArticleOnDevice(
     dao: RocheDao,
     writeLock: DbWriteLock,
@@ -222,7 +221,6 @@ internal fun isStreamedPdfValid(targetFile: File): Boolean {
         .getOrDefault(false)
 }
 
-@Suppress("LongParameterList")
 private suspend fun persistOnDeviceHydratedArticle(
     dao: RocheDao,
     writeLock: DbWriteLock,

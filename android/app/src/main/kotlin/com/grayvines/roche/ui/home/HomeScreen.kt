@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.home
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -128,7 +126,6 @@ private fun HomeTopHeaderBar(onAction: (MainAction) -> Unit) {
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun HomeScrollableGrid(
     state: HomeUiState,
     scrollState: ScrollState,
@@ -196,7 +193,6 @@ internal fun HomeScrollableGrid(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun HomeBottomWidgetsSection(
     state: HomeUiState,
     activeDraws: List<CollectionGeneratorState>,
@@ -250,7 +246,6 @@ private fun HomeBottomWidgetsSection(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun HomeContinueWidget(
     items: List<InProgressItem>,
     totalInProgressCount: Int,
@@ -294,7 +289,6 @@ internal fun HomeContinueWidget(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun HomeInboxWidget(
     state: HomeUiState,
     maxItems: Int,
@@ -546,7 +540,6 @@ private fun HomeInboxPreviewRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun HomeWantQueueWidget(
     state: HomeUiState,
     maxItems: Int,
@@ -607,7 +600,6 @@ internal fun HomeWantQueueWidget(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun HomeWantQueueCardBody(
     previewItems: List<RankedCatalogEntry>,
     totalCount: Int,

@@ -123,7 +123,7 @@ class DbWriteLockAndTxTest {
                 val api = tailnetServerApi { HttpResponse(200, "{}") }
 
                 assertThrows(IllegalArgumentException::class.java) {
-                    RocheRepository(
+                    RocheRepository.create(
                         database = env.database,
                         serverApi = api,
                         settings = env.settings,

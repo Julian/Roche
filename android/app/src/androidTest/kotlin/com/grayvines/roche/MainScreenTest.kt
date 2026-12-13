@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod")
-
 package com.grayvines.roche
 
 import androidx.compose.foundation.layout.Box

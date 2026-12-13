@@ -109,10 +109,13 @@ class CatalogScaleAndOnDemandTest {
             val songsId = songsSpec.collectionId
 
             val snap = env.repository.snapshot.first()
-            val txAfterSnap = env.repository.unifiedSnapshotLoader.unifiedTxCount
+            val txAfterSnap = env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
             assertTrue(txAfterSnap >= 1)
             env.repository.snapshot.first()
-            assertEquals(txAfterSnap, env.repository.unifiedSnapshotLoader.unifiedTxCount)
+            assertEquals(
+                txAfterSnap,
+                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
+            )
             val songsSummary = snap.catalog.lists.first { it.collectionId == songsId }
             assertEquals(620, songsSummary.entryCount)
             assertTrue(songsSummary.previewThumbnails.size <= 4)
@@ -469,7 +472,8 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(story.isStarred)
             val inbox = viewModel.inboxState.first { articleId in it.entryById }
             assertEquals(2026, inbox.entryById[articleId]?.releaseYear)
-            val txBeforeOnDemand = env.repository.unifiedSnapshotLoader.unifiedTxCount
+            val txBeforeOnDemand =
+                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
 
             viewModel.dispatch(MainAction.OpenCatalogDetailSheet(albumId))
             val albumDetail =
@@ -498,7 +502,10 @@ class CatalogScaleAndOnDemandTest {
             val searchRes = env.repository.inbox.searchWorkspace("Radiohead")
             assertTrue(searchRes.matchedCatalogEntries.any { it.entry.id == albumId })
             assertTrue(searchRes.catalogTotalCount >= 2)
-            assertEquals(txBeforeOnDemand, env.repository.unifiedSnapshotLoader.unifiedTxCount)
+            assertEquals(
+                txBeforeOnDemand,
+                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
+            )
 
             boardsJob.cancel()
             inboxJob.cancel()

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.catalog
 
 import androidx.compose.foundation.Canvas
@@ -407,7 +405,6 @@ private fun ListKindFilterStrip(
     HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun RankedDetailBody(
     activeList: CatalogListSummary,
@@ -500,7 +497,6 @@ private fun RankedDetailEmptyState(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun RankedDetailLazyColumn(
     activeList: CatalogListSummary,
@@ -609,7 +605,6 @@ private fun RankedDetailEmptyCard(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun RankedLazyCardRowItem(
     item: RankedCatalogEntry,

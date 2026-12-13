@@ -1,4 +1,4 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "CognitiveComplexMethod", "MagicNumber")
+@file:Suppress("LongMethod", "CognitiveComplexMethod", "MagicNumber")
 
 package com.grayvines.roche.ui.player
 
@@ -447,7 +447,6 @@ private fun PlayerConfirmDownloadDialog(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun FullscreenPlayerTopBar(
     entry: InboxEntry,
@@ -616,7 +615,6 @@ private fun PlayerSleepTimerMenuButton(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun PlayerOverflowMenuButton(
     entry: InboxEntry,

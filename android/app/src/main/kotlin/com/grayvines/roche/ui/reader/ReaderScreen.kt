@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.reader
 
 import androidx.compose.foundation.background
@@ -219,7 +217,6 @@ private fun rememberAutoFinishSuppression(
 }
 
 @Composable
-@Suppress("LongParameterList")
 fun ReaderView(
     entry: InboxEntry,
     onAction: (MainAction) -> Unit,
@@ -320,7 +317,6 @@ private fun ReaderActiveLightbox(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildReaderArticleCallbacks(
     entry: InboxEntry,
     listState: LazyListState,
@@ -388,7 +384,6 @@ private fun buildReaderArticleCallbacks(
     )
 
 @Composable
-@Suppress("LongParameterList")
 private fun ReaderViewScaffold(
     entry: InboxEntry,
     backLabel: String,
@@ -485,7 +480,6 @@ private fun ReaderViewToolbar(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.readerViewBodyItems(
     entry: InboxEntry,
     content: ReaderContentBundle,
@@ -593,7 +587,6 @@ private fun LazyListScope.readerFooterItem(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.readerPreBodyItems(
     entry: InboxEntry,
     isLocalPdf: Boolean,
@@ -682,7 +675,6 @@ private fun ReaderAudioBarSlot(
 private fun Modifier.readerProsePadding(hasPdfPages: Boolean, maxWidth: Dp): Modifier =
     if (hasPdfPages && maxWidth < 500.dp) this.padding(horizontal = 10.dp) else this
 
-@Suppress("LongParameterList")
 private fun LazyListScope.readerArticleBodyContentItems(
     entry: InboxEntry,
     parsedState: ParsedArticleBlocksState,
@@ -846,7 +838,6 @@ internal fun resolveReaderEndCardModel(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun ReaderEndCard(
     entry: InboxEntry,
@@ -881,7 +872,6 @@ private fun ReaderEndCard(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Suppress("LongParameterList")
 @Composable
 private fun ReaderEndCardActionsRow(
     presentation: ReaderEndCardPresentation,

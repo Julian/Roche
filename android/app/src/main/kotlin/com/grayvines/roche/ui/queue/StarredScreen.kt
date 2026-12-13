@@ -152,7 +152,6 @@ private fun dispatchStarredChipAction(chip: StarredFilterChipSpec, onAction: (Ma
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
@@ -267,7 +266,7 @@ private fun StarredTypeFilterStrip(
     }
 }
 
-@Suppress("LongMethod", "LongParameterList")
+@Suppress("LongMethod")
 @Composable
 private fun StarredEntriesList(
     rows: List<StarredDisplayRow>,

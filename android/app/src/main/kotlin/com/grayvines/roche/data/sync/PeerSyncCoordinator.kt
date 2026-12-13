@@ -5,7 +5,7 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.LocalBoardPoller
 import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
-import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
@@ -73,14 +73,13 @@ internal data class SyncCycleOutcome(
     val caughtUp: Boolean = true,
 )
 
-@Suppress("LongParameterList")
 internal class PeerSyncCoordinator(
     private val dao: RocheDao,
     private val serverApi: RocheServerApi,
     private val writeLock: DbWriteLock,
     private val publicWebFetcher: PublicWebFetcher = PublicWebFetcher(),
     private val networkTier: NetworkTier = NetworkTier.WIFI,
-    private val catalogStore: CatalogStore? = null,
+    private val catalogStore: CatalogSyncPort? = null,
     private val onPeersUpdated: (List<PeerNodeDto>) -> Unit = {},
     private val onSyncCursorUpdated: suspend (String) -> Unit = {},
 ) {
@@ -171,7 +170,6 @@ internal class PeerSyncCoordinator(
         val collectionMembershipsDigest: String? = null,
     )
 
-    @Suppress("LongParameterList")
     private suspend fun runFullSyncCycle(
         currentSettings: Settings,
         weightOverride: Double?,
@@ -229,7 +227,6 @@ internal class PeerSyncCoordinator(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun finishSyncCycle(
         workingSettings: Settings,
         initialRound: SinglePeerSyncResult,
@@ -405,7 +402,6 @@ internal class PeerSyncCoordinator(
         return response
     }
 
-    @Suppress("LongParameterList")
     private class OverflowDrainState(
         var settings: Settings,
         val alreadySentIds: MutableSet<String>,
@@ -568,7 +564,6 @@ internal class PeerSyncCoordinator(
         return state.updateAfterRound(nextRound, prevCount, prevMaxPayloadBytes, prevMaxEntries)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun executeSinglePeerSyncRound(
         currentSettings: Settings,
         weightOverride: Double? = null,
@@ -762,7 +757,6 @@ internal fun foldThroughputSamplesIntoEwma(
     return weight
 }
 
-@Suppress("LongParameterList")
 internal suspend fun pollCooperativeFeedsOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -796,7 +790,6 @@ internal suspend fun pollCooperativeFeedsOnDevice(
         },
     )
 
-@Suppress("LongParameterList")
 internal suspend fun pollCooperativeBoardsOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -832,7 +825,6 @@ internal suspend fun pollCooperativeBoardsOnDevice(
         },
     )
 
-@Suppress("LongParameterList")
 private suspend fun <T> pollCooperativeEntities(
     dao: RocheDao,
     localPeerId: String,
@@ -937,7 +929,6 @@ internal fun compute413RetryPayloadBudget(currentBudget: Int, serverMaxBytes: Lo
 internal fun isOversizedResponseError(error: Throwable): Boolean =
     error is ResponseTooLargeException
 
-@Suppress("LongParameterList")
 internal suspend fun runPostDrainReconcile(
     dao: RocheDao,
     writeLock: DbWriteLock,

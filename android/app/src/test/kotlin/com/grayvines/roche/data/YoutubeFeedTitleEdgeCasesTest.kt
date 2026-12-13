@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -126,7 +124,7 @@ class YoutubeFeedTitleEdgeCasesTest {
                         settings = env.settings,
                         transport = transport,
                     )
-                val result = repo.backfillYoutubeFeed(feedId, maxPages = 2)
+                val result = repo.feeds.backfillYoutubeFeed(feedId, maxPages = 2)
                 assertEquals(2, result.pagesFetched)
                 assertEquals(2, result.inserted)
                 val items = dao.getItemsForFeed(feedId, YT_OLD_URL).associateBy { it.title }

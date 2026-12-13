@@ -1,4 +1,4 @@
-@file:Suppress("MatchingDeclarationName", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.reader
 
@@ -79,7 +79,6 @@ internal data class LightboxZoomTransform(
         get() = scale > DOUBLE_TAP_RESET_THRESHOLD
 }
 
-@Suppress("LongParameterList")
 internal fun applyLightboxGesture(
     current: LightboxZoomTransform,
     zoomChange: Float,

@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.playback.cast
 
 import org.junit.jupiter.api.Assertions.assertEquals

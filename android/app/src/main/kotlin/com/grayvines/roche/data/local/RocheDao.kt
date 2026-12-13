@@ -1,11 +1,12 @@
 package com.grayvines.roche.data.local
 
 /**
- * Composite view uniting the 7 focused domain DAOs ([InboxDao], [FeedDao], [CatalogEntryDao],
- * [CollectionDao], [DiaryDao], [SyncDao], and [BoardDao]) for cross-table workflows. Implemented
- * via Kotlin interface delegation in [RocheDatabase.dao] so Room only generates code for the 7
- * focused DAOs once. Prefer injecting the narrowest domain DAO directly whenever a collaborator
- * operates on a single domain.
+ * Composite view uniting the 8 focused domain DAOs ([InboxDao], [FeedDao], [CatalogEntryDao],
+ * [CollectionDao], [DiaryDao], [SyncDao], [BoardDao], and [ListStatusDao]) for cross-table
+ * workflows and repositories. Implemented via Kotlin interface delegation in [RocheDatabase.dao] so
+ * Room generates code for each domain DAO once. Single-domain helpers (e.g. `CatalogDiaryLoader`,
+ * `PersistedHlcClock`, `MergeRedirectIndex`, `EpComponentPersistence`) accept the narrow domain DAO
+ * directly.
  */
 interface RocheDao :
     InboxDao, FeedDao, CatalogEntryDao, CollectionDao, DiaryDao, SyncDao, BoardDao, ListStatusDao

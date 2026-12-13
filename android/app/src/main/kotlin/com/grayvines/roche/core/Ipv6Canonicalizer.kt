@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.core
 
 private const val IPV6_GROUP_COUNT = 8

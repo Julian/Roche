@@ -108,7 +108,6 @@ private fun formatMinutesAndHours(totalSeconds: Long): String {
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun AudioUpNextEpisodeRow(
     position: Int,
     entry: InboxEntry,
@@ -176,7 +175,6 @@ internal fun AudioUpNextEpisodeRow(
     }
 }
 
-@Suppress("LongParameterList")
 private fun Modifier.audioUpNextRowModifier(
     entryId: String,
     isActive: Boolean,
@@ -327,7 +325,6 @@ private fun AudioUpNextRowOverflowMenu(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildAudioUpNextA11yActions(
     canMoveUp: Boolean,
     canMoveDown: Boolean,

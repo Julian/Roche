@@ -1,5 +1,3 @@
-@file:Suppress("MagicNumber")
-
 package com.grayvines.roche.ranking
 
 import com.grayvines.roche.data.catalog.EP_CACHE_BLOB_VERSION

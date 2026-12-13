@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
@@ -193,7 +191,6 @@ private fun boardExistingTelemetry(existing: BoardEntity): PollTelemetrySnapshot
         consecutiveFailures = existing.consecutiveFailures,
     )
 
-@Suppress("LongParameterList")
 private fun buildMergedBoardEntity(
     targetId: String,
     adapterType: String,
@@ -232,7 +229,6 @@ private fun buildMergedBoardEntity(
         )
     }
 
-@Suppress("LongParameterList")
 private fun buildNewBoardEntity(
     targetId: String,
     adapterType: String,
@@ -276,7 +272,6 @@ private fun buildNewBoardEntity(
     )
 }
 
-@Suppress("LongParameterList")
 private fun mergeExistingBoardEntity(
     existing: BoardEntity,
     adapterType: String,
@@ -424,7 +419,6 @@ private suspend fun mergeBoardItemStatesInTx(
     }
 }
 
-@Suppress("LongParameterList")
 private fun resolveMergedIncomingState(
     txCtx: SyncTransactionContext,
     dto: SyncBoardItemStateDto,
@@ -528,7 +522,6 @@ internal fun resolveMergedBoardItemState(
     }
 }
 
-@Suppress("LongParameterList")
 private fun mergeSingleBoardItemState(
     boardId: String,
     externalId: String,

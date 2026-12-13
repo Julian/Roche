@@ -26,7 +26,6 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import java.time.ZoneOffset
 
-@Suppress("LongParameterList")
 @Composable
 internal fun GenericCatalogDetailBody(
     model: CatalogDetailModel,
@@ -66,7 +65,6 @@ internal fun GenericCatalogDetailBody(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun GenericCatalogDetailSections(
     model: CatalogDetailModel,

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.settings
 
 import android.view.WindowManager
@@ -317,7 +315,6 @@ private fun DisconnectServerConfirmDialog(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ServerPageScrollBody(
     state: SettingsUiState,
     isConfigured: Boolean,
@@ -573,7 +570,6 @@ internal fun buildPeerMeshHealthSummary(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ServerConnectionStatusCard(
     state: SettingsUiState,
     serverUrl: String,
@@ -774,7 +770,6 @@ private fun ServerConnectionActionRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ServerPairingCard(
     serverUrl: String,
     pairingCode: String,
@@ -863,7 +858,6 @@ private fun PairingCodeInputField(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun ServerManualCredentialsCard(
     serverUrl: String,
     bearerToken: String,

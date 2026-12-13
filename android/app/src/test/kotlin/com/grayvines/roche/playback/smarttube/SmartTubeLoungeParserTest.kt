@@ -1,5 +1,3 @@
-@file:Suppress("MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.playback.smarttube
 
 import com.grayvines.roche.data.remote.HttpRequest

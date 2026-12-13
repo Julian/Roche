@@ -14,7 +14,6 @@ sealed interface VideoLaunchEffect {
     data class OpenExternalUrl(val url: String) : VideoLaunchEffect
 }
 
-@Suppress("TooManyFunctions")
 internal class MainCastDelegate(
     private val castSessionManager: CastSessionManager?,
     private val smartTubeController: SmartTubeController?,

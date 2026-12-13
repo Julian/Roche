@@ -313,7 +313,7 @@ class CatalogEpCacheTest {
         }
 
         // Interacting with a stateless reader item persists entry_state cleanly
-        repository.updateReadProgress(
+        repository.inbox.updateReadProgress(
             itemId = STATELESS_ART_ID,
             progress = PROGRESS_HALF,
             syncRemote = false,
@@ -341,7 +341,7 @@ class CatalogEpCacheTest {
             assertEquals(expectedBase.feeds, snap1.feeds)
             assertEquals(expectedBase.tags, snap1.tags)
 
-            val loader = repository.unifiedSnapshotLoader
+            val loader = repository.snapshotStream.unifiedSnapshotLoader
             val inboxRebuilds1 = loader.inboxProjectionRebuilds
             val txCount1 = loader.unifiedTxCount
 
@@ -356,7 +356,7 @@ class CatalogEpCacheTest {
             val catalogBuildsBeforeState = catalog.catalogSnapshotBuilds
             val epGlobalBeforeState = catalog.epCacheStats.globalRecomputes
             val targetItemId = snap2.entries.first().id
-            repository.updateReadProgress(
+            repository.inbox.updateReadProgress(
                 itemId = targetItemId,
                 progress = PROGRESS_SAMPLE,
                 syncRemote = false,
@@ -378,7 +378,6 @@ class CatalogEpCacheTest {
         }
 }
 
-@Suppress("LongParameterList")
 internal data class EpCacheFixture(
     val movie1: String,
     val movie2: String,
