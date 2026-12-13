@@ -24,6 +24,7 @@ import {
   releaseTypeSortRank,
   safeHttpHref,
   safeLocalReturnTo,
+  safePublicHttpHref,
   statusBadgeClass,
   stripMathDelimiters,
 } from './format';
@@ -72,6 +73,61 @@ describe('format utilities', () => {
     expect(safeHttpHref('https://roche.local/items/1')).toBeNull();
     expect(safeHttpHref('https://sub.roche.local/items/1')).toBeNull();
     expect(safeHttpHref(null)).toBeNull();
+  });
+
+  it('enforces SSRF-safe public HTTP(S) URLs in safePublicHttpHref', () => {
+    // Public domains, IPv4, and IPv6 pass
+    expect(safePublicHttpHref('https://cdn.example.com/episodes/ep1.mp4')).toBe(
+      'https://cdn.example.com/episodes/ep1.mp4',
+    );
+    expect(safePublicHttpHref('http://93.184.216.34/video.mp4')).toBe(
+      'http://93.184.216.34/video.mp4',
+    );
+    expect(safePublicHttpHref('http://172.15.0.1/video.mp4')).toBe('http://172.15.0.1/video.mp4');
+    expect(safePublicHttpHref('http://172.32.0.1/video.mp4')).toBe('http://172.32.0.1/video.mp4');
+    expect(safePublicHttpHref('http://100.63.0.1/video.mp4')).toBe('http://100.63.0.1/video.mp4');
+    expect(safePublicHttpHref('https://[2001:4860:4860::8888]/video.mp4')).toBe(
+      'https://[2001:4860:4860::8888]/video.mp4',
+    );
+
+    // Non-HTTP(S) schemes & credentialed URLs rejected
+    expect(safePublicHttpHref('javascript:alert(1)')).toBeNull();
+    expect(safePublicHttpHref('file:///etc/passwd')).toBeNull();
+    expect(safePublicHttpHref('https://user:pass@cdn.example.com/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://user@cdn.example.com/ep.mp4')).toBeNull();
+
+    // Loopback, unspecified, RFC1918, link-local, CGNAT, ULA, IPv4-mapped IPv6 rejected
+    expect(safePublicHttpHref('http://localhost:8080/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://127.0.0.1/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://127.42.0.1/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://0.0.0.0/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[::1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[::]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[0:0:0:0:0:0:0:1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://10.0.0.5/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://172.16.0.1/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://172.31.255.254/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://192.168.1.10/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(safePublicHttpHref('http://100.64.0.1/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://100.127.255.254/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[fe80::1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[fc00::1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[fd12:3456::1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[::ffff:127.0.0.1]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[::ffff:8.8.8.8]/ep.mp4')).toBeNull();
+
+    // Internal suffixes and single-label hosts rejected
+    expect(safePublicHttpHref('http://nas.local/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://app.localhost/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://svc.internal/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://nas.lan/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://nas.home/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://nas.home.arpa/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://box.tail1234.ts.net/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://intranet/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref(null)).toBeNull();
+    expect(safePublicHttpHref(undefined)).toBeNull();
   });
 
   it('detects dynamic collections via server dynamic_collection_ids or rule_json', () => {

@@ -67,6 +67,7 @@ import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.updateFeedActiveGraph
 import com.grayvines.roche.data.local.updateFeedFullContentGraph
 import com.grayvines.roche.data.local.updateFeedIncludeShortsGraph
+import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
 import com.grayvines.roche.data.local.updateFeedTitleGraph
 import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.updateFeedUrlGraph
@@ -84,7 +85,10 @@ import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.inferContentType
+import com.grayvines.roche.model.normalized
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -132,21 +136,37 @@ internal constructor(
         }
     }
 
-    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) {
-        database.writeLock.withLock {
-            dao.updateFeedAutoDownload(feedId = feedId, enabled = enabled)
-        }
-        if (enabled) {
-            offlineCacheManager.autoDownloadNewEpisodes()
-        }
-    }
+    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) =
+        setFeedAutoDownloadPref(
+            database = database,
+            syncManager = syncManager,
+            mutationNotifier = mutationNotifier,
+            offlineCacheManager = offlineCacheManager,
+            feedId = feedId,
+            enabled = enabled,
+        )
 
-    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) {
-        val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
-        database.writeLock.withLock {
-            dao.updateFeedPlaybackSpeed(feedId = feedId, speed = clamped)
-        }
-    }
+    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) =
+        setFeedPlaybackSpeedPref(
+            database = database,
+            syncManager = syncManager,
+            mutationNotifier = mutationNotifier,
+            feedId = feedId,
+            speed = speed,
+        )
+
+    suspend fun updatePodcastFeedSettings(
+        feedId: String,
+        settings: PodcastFeedSettings,
+    ): Result<PodcastFeedSettings> =
+        updatePodcastFeedSettingsPref(
+            database = database,
+            syncManager = syncManager,
+            mutationNotifier = mutationNotifier,
+            offlineCacheManager = offlineCacheManager,
+            feedId = feedId,
+            settings = settings,
+        )
 
     suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
         setFeedIncludeShortsPref(database, syncManager, mutationNotifier, feedId, includeShorts)
@@ -179,34 +199,12 @@ internal constructor(
     internal suspend fun exportOpml(): Result<String> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
-                val currentSettings = settings.settings.first()
-                val endpoint =
-                    if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
-                        syncManager.resolveAuthorizedServer(currentSettings)
-                    } else {
-                        null
-                    }
-                if (endpoint != null) {
-                    runSuspendCatching {
-                        serverApi.exportOpml(
-                            serverUrl = endpoint.serverUrl,
-                            token = endpoint.bearerToken,
-                        )
-                    }
-                        .onFailure { err ->
-                            RocheLog.warn(
-                                FEED_LOG_TAG,
-                                "Server OPML export failed; falling back to local",
-                                err,
-                            )
-                            if (isServerUnreachableFailure(err)) {
-                                syncManager.recordServerTransportFailure()
-                            }
-                        }
-                        .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
-                } else {
-                    buildLocalOpmlXml(dao.getAllFeeds())
-                }
+                exportOpmlCore(
+                    dao = dao,
+                    settings = settings,
+                    syncManager = syncManager,
+                    serverApi = serverApi,
+                )
             }
         }
 
@@ -711,6 +709,150 @@ internal constructor(
         return dao.getFeedById(subscribedEntity.id)?.title ?: subscribedEntity.title
     }
 }
+
+internal suspend fun exportOpmlCore(
+    dao: RocheDao,
+    settings: SettingsRepository,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+): String {
+    val currentSettings = settings.settings.first()
+    val endpoint =
+        if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
+            syncManager.resolveAuthorizedServer(currentSettings)
+        } else {
+            null
+        }
+    return if (endpoint != null) {
+        runSuspendCatching {
+            serverApi.exportOpml(
+                serverUrl = endpoint.serverUrl,
+                token = endpoint.bearerToken,
+            )
+        }
+            .onFailure { err ->
+                RocheLog.warn(
+                    FEED_LOG_TAG,
+                    "Server OPML export failed; falling back to local",
+                    err,
+                )
+                if (isServerUnreachableFailure(err)) {
+                    syncManager.recordServerTransportFailure()
+                }
+            }
+            .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
+    } else {
+        buildLocalOpmlXml(dao.getAllFeeds())
+    }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun setFeedAutoDownloadPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    offlineCacheManager: OfflineCacheManager,
+    feedId: String,
+    enabled: Boolean,
+) {
+    val dao = database.dao()
+    val nodeId = syncManager.currentLocalPeerId()
+    val changed = database.inWriteTx {
+        val existing = dao.getFeedSourceById(feedId)
+        if (existing == null) {
+            false
+        } else {
+            dao.updateFeedPodcastSettingsGraph(
+                feedId = feedId,
+                settings = existing.toPodcastFeedSettings().copy(autoDownloadEpisodes = enabled),
+                markDirty = isSyncablePublicUrl(existing.feedUrl),
+                nodeId = nodeId,
+            )
+        }
+    }
+    if (changed) {
+        mutationNotifier.notifyLocalMutation()
+    }
+    if (enabled) {
+        offlineCacheManager.autoDownloadNewEpisodes()
+    }
+}
+
+internal suspend fun setFeedPlaybackSpeedPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    feedId: String,
+    speed: Float?,
+) {
+    val dao = database.dao()
+    val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
+    val nodeId = syncManager.currentLocalPeerId()
+    val changed = database.inWriteTx {
+        val existing = dao.getFeedSourceById(feedId)
+        if (existing == null) {
+            false
+        } else {
+            dao.updateFeedPodcastSettingsGraph(
+                feedId = feedId,
+                settings = existing.toPodcastFeedSettings().copy(customPlaybackSpeed = clamped),
+                markDirty = isSyncablePublicUrl(existing.feedUrl),
+                nodeId = nodeId,
+            )
+        }
+    }
+    if (changed) {
+        mutationNotifier.notifyLocalMutation()
+    }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun updatePodcastFeedSettingsPref(
+    database: RocheDatabase,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    offlineCacheManager: OfflineCacheManager,
+    feedId: String,
+    settings: PodcastFeedSettings,
+): Result<PodcastFeedSettings> = runSuspendCatching {
+    val dao = database.dao()
+    val normalized = settings.normalized()
+    val nodeId = syncManager.currentLocalPeerId()
+    val (changed, autoDownloadEnabled) =
+        database.inWriteTx {
+            val existing = dao.getFeedSourceById(feedId) ?: missingFeedError(feedId)
+            val wasAutoDownload = existing.autoDownloadEpisodes
+            val didChange =
+                dao.updateFeedPodcastSettingsGraph(
+                    feedId = feedId,
+                    settings = normalized,
+                    markDirty = isSyncablePublicUrl(existing.feedUrl),
+                    nodeId = nodeId,
+                )
+            didChange to (normalized.autoDownloadEpisodes && !wasAutoDownload)
+        }
+    if (changed) {
+        mutationNotifier.notifyLocalMutation()
+    }
+    if (autoDownloadEnabled) {
+        offlineCacheManager.autoDownloadNewEpisodes()
+    }
+    normalized
+}
+
+internal fun com.grayvines.roche.data.local.FeedSourceEntity.toPodcastFeedSettings():
+    PodcastFeedSettings =
+    PodcastFeedSettings(
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = customPlaybackSpeed,
+        skipIntroSecs = skipIntroSecs,
+        skipEndingSecs = skipEndingSecs,
+        skipSilence = skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
+        includeFilter = includeFilter,
+        excludeFilter = excludeFilter,
+        minDurationSecs = minDurationSecs,
+    )
 
 private const val FEED_LOG_TAG = "FeedRepository"
 private const val HTTP_NOT_FOUND = 404

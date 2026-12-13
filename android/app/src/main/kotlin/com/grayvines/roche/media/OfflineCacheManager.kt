@@ -746,6 +746,7 @@ internal fun mergeHydratedItemDetail(local: InboxItemRow, detail: RemoteItemDto)
     val mergedAudioUrl =
         detail.audioUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: local.audioUrl.takeIf { !authoritativeDetail || isAudio }
+    val mergedVideoUrl = detail.videoUrl?.trim()?.takeIf { it.isNotEmpty() } ?: local.videoUrl
     val hasMergedAudio = isAudio || !mergedAudioUrl.isNullOrBlank()
     val mergedDuration =
         detail.duration.nonBlankOr(if (hadAudio && !hasMergedAudio) null else local.duration)
@@ -763,6 +764,7 @@ internal fun mergeHydratedItemDetail(local: InboxItemRow, detail: RemoteItemDto)
         duration = mergedDuration,
         thumbnailUrl = detail.thumbnailUrl.nonBlankOr(local.thumbnailUrl),
         audioUrl = mergedAudioUrl,
+        videoUrl = mergedVideoUrl,
     )
 }
 

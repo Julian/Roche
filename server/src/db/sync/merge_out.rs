@@ -19,12 +19,15 @@ use super::{
         SyncFeedSource,
     },
 };
-use crate::db::{
-    CollectionRole, ContentType, DbResult as Result, EntryIdentifier, EntryKind, FeedType,
-    InboxState,
-    query_util::{
-        SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
+use crate::{
+    db::{
+        CollectionRole, ContentType, DbResult as Result, EntryIdentifier, EntryKind, FeedType,
+        InboxState,
+        query_util::{
+            SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
+        },
     },
+    domain::NewEpisodesAction,
 };
 
 macro_rules! sync_entry_columns {
@@ -88,6 +91,7 @@ struct RawSyncContentRow {
     content_html: Option<String>,
     content_type: ContentType,
     audio_url: Option<String>,
+    video_url: Option<String>,
     duration: Option<i64>,
 }
 
@@ -111,6 +115,7 @@ struct RawSyncSpecRow {
 }
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 struct RawSyncFeedSourceRow {
     collection_id: String,
     feed_url: String,
@@ -121,6 +126,15 @@ struct RawSyncFeedSourceRow {
     is_active: bool,
     include_shorts: bool,
     fetch_full_content: bool,
+    auto_download_episodes: bool,
+    custom_playback_speed: Option<f64>,
+    skip_intro_secs: i64,
+    skip_ending_secs: i64,
+    skip_silence: Option<bool>,
+    new_episodes_action: NewEpisodesAction,
+    include_filter: String,
+    exclude_filter: String,
+    min_duration_secs: Option<i64>,
     last_polled_at: Option<DateTime<Utc>>,
     last_polled_by: Option<String>,
     last_error: Option<String>,
@@ -1097,6 +1111,12 @@ async fn load_entry_content_map(
                 (SELECT m.remote_url FROM entry_media m
                  WHERE m.entry_id = ec.entry_id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
                  ORDER BY m.created_at DESC LIMIT 1) AS audio_url,
+                (SELECT m.remote_url FROM entry_media m
+                 WHERE m.entry_id = ec.entry_id
+                   AND m.media_type = 'video'
+                   AND m.remote_url IS NOT NULL
+                   AND m.id LIKE 'enclosure:%'
+                 ORDER BY m.created_at DESC LIMIT 1) AS video_url,
                 (SELECT m.duration FROM entry_media m
                  WHERE m.entry_id = ec.entry_id AND m.duration IS NOT NULL
                  ORDER BY m.created_at DESC LIMIT 1) AS duration
@@ -1122,6 +1142,7 @@ async fn load_entry_content_map(
                     content_type: row.content_type,
                     content_html: bounded_html,
                     audio_url: row.audio_url,
+                    video_url: row.video_url,
                     duration: row.duration,
                 },
             )
@@ -1194,8 +1215,10 @@ async fn load_feed_source_map(
         conn,
         ids,
         "SELECT collection_id, feed_url, source_type, feed_title, language,
-                poll_interval, is_active, include_shorts, fetch_full_content, last_polled_at,
-                last_polled_by, last_error, last_error_by, consecutive_failures, hlc
+                poll_interval, is_active, include_shorts, fetch_full_content,
+                auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
+                skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
+                last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc
          FROM feed_sources WHERE collection_id IN (",
         ")",
     )
@@ -1216,6 +1239,15 @@ async fn load_feed_source_map(
                     is_active: row.is_active,
                     include_shorts: row.include_shorts,
                     fetch_full_content: row.fetch_full_content,
+                    auto_download_episodes: Some(row.auto_download_episodes),
+                    custom_playback_speed: row.custom_playback_speed,
+                    skip_intro_secs: Some(row.skip_intro_secs),
+                    skip_ending_secs: Some(row.skip_ending_secs),
+                    skip_silence: row.skip_silence,
+                    new_episodes_action: Some(row.new_episodes_action),
+                    include_filter: Some(row.include_filter),
+                    exclude_filter: Some(row.exclude_filter),
+                    min_duration_secs: row.min_duration_secs,
                     last_polled_at: row.last_polled_at,
                     last_polled_by: row.last_polled_by,
                     last_error: row.last_error,

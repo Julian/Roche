@@ -604,6 +604,8 @@ impl SyncRepo<'_> {
             if config_newer { fs.include_shorts } else { existing.include_shorts };
         let target_fetch_full_content =
             if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
+        let apply_podcast_settings = config_newer && fs.has_podcast_settings();
+        let incoming_podcast_settings = fs.sanitized_podcast_settings();
         let raw_incoming_feed_title =
             fs.feed_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let title_healed_from_older = !config_newer
@@ -652,6 +654,15 @@ impl SyncRepo<'_> {
                  is_active = ?,
                  include_shorts = ?,
                  fetch_full_content = ?,
+                 auto_download_episodes = CASE WHEN ? THEN ? ELSE auto_download_episodes END,
+                 custom_playback_speed = CASE WHEN ? THEN ? ELSE custom_playback_speed END,
+                 skip_intro_secs = CASE WHEN ? THEN ? ELSE skip_intro_secs END,
+                 skip_ending_secs = CASE WHEN ? THEN ? ELSE skip_ending_secs END,
+                 skip_silence = CASE WHEN ? THEN ? ELSE skip_silence END,
+                 new_episodes_action = CASE WHEN ? THEN ? ELSE new_episodes_action END,
+                 include_filter = CASE WHEN ? THEN ? ELSE include_filter END,
+                 exclude_filter = CASE WHEN ? THEN ? ELSE exclude_filter END,
+                 min_duration_secs = CASE WHEN ? THEN ? ELSE min_duration_secs END,
                  last_polled_at = CASE WHEN ? THEN NULL ELSE last_polled_at END,
                  last_polled_by = CASE WHEN ? THEN NULL ELSE last_polled_by END,
                  last_error = CASE WHEN ? THEN NULL ELSE last_error END,
@@ -671,6 +682,24 @@ impl SyncRepo<'_> {
         .bind(target_active)
         .bind(target_include_shorts)
         .bind(target_fetch_full_content)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.auto_download_episodes)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.custom_playback_speed)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.skip_intro_secs)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.skip_ending_secs)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.skip_silence)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.new_episodes_action)
+        .bind(apply_podcast_settings)
+        .bind(&incoming_podcast_settings.include_filter)
+        .bind(apply_podcast_settings)
+        .bind(&incoming_podcast_settings.exclude_filter)
+        .bind(apply_podcast_settings)
+        .bind(incoming_podcast_settings.min_duration_secs)
         .bind(clear_stale_polled)
         .bind(clear_stale_polled)
         .bind(clear_stale_errors)
@@ -829,6 +858,7 @@ impl SyncRepo<'_> {
                 is_active: fs.is_active,
                 include_shorts: fs.include_shorts,
                 fetch_full_content: fs.fetch_full_content,
+                podcast_settings: fs.sanitized_podcast_settings(),
                 last_polled: clamped_polled_at,
                 last_polled_by: fields.clean_polled_by,
                 last_error: fields.clean_err,
@@ -1086,12 +1116,13 @@ impl SyncRepo<'_> {
             entry_hlc: &entry_hlc,
             now: ctx.now,
         };
+        let work_idents = build_work_identifiers_in_tx(tx.conn(), prep, &ctx.id_resolver).await?;
         let Some((target_id, was_created_new, incoming_won_entry_hlc)) =
             Self::upsert_or_merge_work_entry_in_tx(
                 tx,
                 prep,
                 &target,
-                build_work_identifiers(prep),
+                work_idents,
                 det_inbox_id,
                 is_active_inbox,
             )
@@ -1292,9 +1323,12 @@ impl SyncRepo<'_> {
             return Ok(ItemTombstoneAction::Allow);
         }
         // Suppress item resurrection; if pure reader item with no catalog metadata, skip entirely
-        if rec.identifiers.iter().all(|id| matches!(id.scheme.as_str(), "url" | "arxiv"))
+        if rec
+            .identifiers
+            .iter()
+            .all(|id| matches!(id.scheme.as_str(), "url" | "arxiv" | "feed_guid"))
             && rec.release_year.is_none()
-            && rec.metadata.is_none()
+            && has_only_inbox_metadata(rec.metadata.as_ref())
         {
             Ok(ItemTombstoneAction::SkipEntry)
         } else {
@@ -1367,6 +1401,7 @@ impl SyncRepo<'_> {
         Ok(created_id)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn merge_entry_content_in_tx(
         tx: &mut SqliteConnection,
         target_id: &str,
@@ -1375,7 +1410,11 @@ impl SyncRepo<'_> {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let rec = &prep.record;
-        if rec.content.is_none() && prep.clean_html.is_none() && prep.clean_audio_url.is_none() {
+        if rec.content.is_none()
+            && prep.clean_html.is_none()
+            && prep.clean_audio_url.is_none()
+            && prep.clean_video_url.is_none()
+        {
             return Ok(());
         }
 
@@ -1421,6 +1460,13 @@ impl SyncRepo<'_> {
             .await?;
         }
 
+        let meta_file_size = rec
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("enclosure_file_size"))
+            .and_then(serde_json::Value::as_i64)
+            .filter(|&s| s > 0);
+        let safe_created = clamp_incoming_timestamp(rec.created_at.unwrap_or(now), now);
         let has_incoming_audio = prep.clean_audio_url.is_some()
             || (merged_ct == ContentType::Audio && prep.clean_duration.is_some());
         let should_write_audio = has_incoming_audio
@@ -1428,21 +1474,23 @@ impl SyncRepo<'_> {
                 || incoming_won_entry_hlc
                 || merged_ct == ContentType::Audio);
         if should_write_audio {
-            let safe_created = clamp_incoming_timestamp(rec.created_at.unwrap_or(now), now);
+            let audio_size = prep.clean_audio_url.is_some().then_some(meta_file_size).flatten();
             if incoming_won_entry_hlc && prep.clean_audio_url.is_some() {
-                MediaRepo::upsert_audio_enclosure_overwrite_in_tx(
+                MediaRepo::upsert_audio_enclosure_overwrite_with_size_in_tx(
                     tx,
                     target_id,
                     prep.clean_audio_url.as_deref(),
+                    audio_size,
                     prep.clean_duration,
                     safe_created,
                 )
                 .await?;
             } else {
-                MediaRepo::upsert_audio_enclosure_in_tx(
+                MediaRepo::upsert_audio_enclosure_with_size_in_tx(
                     tx,
                     target_id,
                     prep.clean_audio_url.as_deref(),
+                    audio_size,
                     prep.clean_duration,
                     safe_created,
                 )
@@ -1461,10 +1509,44 @@ impl SyncRepo<'_> {
             .execute(&mut *tx)
             .await?;
         }
-        if merged_ct == ContentType::Video
+
+        if let Some(ref vid_url) = prep.clean_video_url {
+            let video_size = prep.clean_audio_url.is_none().then_some(meta_file_size).flatten();
+            if incoming_won_entry_hlc {
+                MediaRepo::upsert_video_enclosure_overwrite_in_tx(
+                    tx,
+                    target_id,
+                    Some(vid_url.as_str()),
+                    video_size,
+                    prep.clean_duration,
+                    safe_created,
+                )
+                .await?;
+            } else {
+                MediaRepo::upsert_video_enclosure_in_tx(
+                    tx,
+                    target_id,
+                    Some(vid_url.as_str()),
+                    video_size,
+                    prep.clean_duration,
+                    safe_created,
+                )
+                .await?;
+            }
+        } else if incoming_won_entry_hlc
+            && rec.content.is_some()
+            && !matches!(merged_ct, ContentType::Video | ContentType::Audio)
+        {
+            sqlx::query(
+                "DELETE FROM entry_media
+                 WHERE entry_id = ? AND media_type = 'video' AND local_path IS NULL AND id LIKE 'enclosure:%'",
+            )
+            .bind(target_id)
+            .execute(&mut *tx)
+            .await?;
+        } else if merged_ct == ContentType::Video
             && let Some(dur) = prep.clean_duration
         {
-            let safe_created = clamp_incoming_timestamp(rec.created_at.unwrap_or(now), now);
             MediaRepo::upsert_video_metadata_in_tx(
                 tx,
                 target_id,
@@ -1717,13 +1799,16 @@ fn build_inserted_item_candidate(
         PollItemCandidate {
             title: final_title.to_owned(),
             url: parsed_u.clone(),
+            guid: None,
             creators: rec.creators.clone(),
             published_at: rec.published_at,
             summary: prep.clean_summary.clone().unwrap_or_default(),
             content_html: prep.clean_html.clone(),
             thumbnail_url: prep.clean_thumb.clone(),
             audio_url: prep.clean_audio_url.clone(),
+            video_url: prep.clean_video_url.clone(),
             duration: prep.clean_duration,
+            podcast_meta: None,
             content_type: prep.resolved_content_type,
         },
     ))
@@ -1920,7 +2005,34 @@ const fn resolve_work_target_kind(prep: &PreparedSyncEntry) -> EntryKind {
     prep.record.kind
 }
 
-fn build_work_identifiers(prep: &PreparedSyncEntry) -> Vec<EntryIdentifier> {
+fn has_only_inbox_metadata(meta: Option<&serde_json::Value>) -> bool {
+    let Some(val) = meta else {
+        return true;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    obj.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "chapters"
+                | "podcastindex_chapter_url"
+                | "podcastindex_transcript_url"
+                | "podcastindex_transcript_type"
+                | "enclosure_mime_type"
+                | "enclosure_file_size"
+                | "video_url"
+                | "played_duration_ms"
+                | "discussions"
+        )
+    })
+}
+
+async fn build_work_identifiers_in_tx(
+    tx: &mut SqliteConnection,
+    prep: &PreparedSyncEntry,
+    id_resolver: &super::IdResolver,
+) -> Result<Vec<EntryIdentifier>> {
     let mut idents: Vec<EntryIdentifier> = prep
         .record
         .identifiers
@@ -1933,6 +2045,21 @@ fn build_work_identifiers(prep: &PreparedSyncEntry) -> Vec<EntryIdentifier> {
         })
         .cloned()
         .collect();
+    for ident in &mut idents {
+        if crate::db::normalize_identifier_scheme(&ident.scheme)
+            == roche_core::identity::SCHEME_FEED_GUID
+            && let Some((raw_feed_id, raw_guid)) = ident.value.split_once(':')
+        {
+            let mapped = id_resolver.mapped(raw_feed_id);
+            let live_feed_id = id_resolver
+                .resolve_live_in_tx(&mut *tx, mapped)
+                .await?
+                .unwrap_or_else(|| mapped.to_owned());
+            if live_feed_id != raw_feed_id {
+                ident.value = format!("{live_feed_id}:{raw_guid}");
+            }
+        }
+    }
     if let Some(ref c_url) = prep.canon_url
         && !idents.iter().any(|i| crate::db::normalize_identifier_scheme(&i.scheme) == "url")
     {
@@ -1949,5 +2076,5 @@ fn build_work_identifiers(prep: &PreparedSyncEntry) -> Vec<EntryIdentifier> {
     {
         idents.push(EntryIdentifier { scheme: "arxiv".to_owned(), value: aid.clone() });
     }
-    idents
+    Ok(idents)
 }

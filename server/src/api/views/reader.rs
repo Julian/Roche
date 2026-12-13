@@ -18,6 +18,7 @@ use crate::{
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
     db::{Feed, Item, LiveBoardDiscussion, canonicalize_sync_url},
     domain::{EntryTriageState, MediaType},
+    feeds::{PodcastChapter, extract_podcast_metadata_from_value},
     service::{ItemDetail, RocheService},
     web::links::sanitize_non_local_href,
 };
@@ -51,6 +52,12 @@ pub(in crate::api) struct ItemReaderPayload {
     pdf_media_id: Option<String>,
     video_media_id: Option<String>,
     audio_media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    chapters: Vec<PodcastChapter>,
     pdf_mode: Option<&'static str>,
     pdf_unextracted: bool,
     discussions: Vec<ReaderDiscussionLink>,
@@ -191,6 +198,20 @@ async fn build_item_reader_payload(
         .unwrap_or_default();
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
 
+    let mut metadata = detail.metadata.clone();
+    if let Some(ref mut meta) = metadata {
+        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+    }
+    let podcast_meta = extract_podcast_metadata_from_value(metadata.as_ref());
+    let video_url = detail
+        .item
+        .video_url
+        .as_deref()
+        .and_then(|u| roche_core::url_guard::parse_public_url(u.trim()).ok())
+        .map(String::from)
+        .or(podcast_meta.video_url);
+    let chapters = podcast_meta.chapters;
+
     Ok(ItemReaderPayload {
         detail,
         feed,
@@ -207,6 +228,9 @@ async fn build_item_reader_payload(
         pdf_media_id,
         video_media_id,
         audio_media_id,
+        video_url,
+        metadata,
+        chapters,
         pdf_mode,
         pdf_unextracted,
         discussions,

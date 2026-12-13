@@ -9,6 +9,8 @@ import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.inferContentTypeWireValue
 import com.grayvines.roche.core.isDirectAudioUrl
+import com.grayvines.roche.core.isDirectVideoUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.data.local.EntryContentEntity
@@ -26,8 +28,10 @@ import com.grayvines.roche.data.local.entryKindForItemWire
 
 internal const val FLAG_REPAIRED_IMPLICIT_PODCASTS = "repaired_implicit_podcasts_v1"
 internal const val FLAG_DECOUPLED_RSS_AUDIO_ENTRIES = "decoupled_rss_audio_entries_v1"
+internal const val FLAG_MIGRATED_PODCAST_PREFS_HLC = "migrated_podcast_feed_settings_hlc_v1"
 
 private const val CONTENT_TYPE_AUDIO = "audio"
+private const val CONTENT_TYPE_VIDEO = "video"
 private const val CONTENT_TYPE_ARTICLE = "article"
 private const val FEED_TYPE_RSS = "rss"
 private const val PODCAST_MAJORITY_DENOMINATOR = 2
@@ -102,22 +106,49 @@ private suspend fun repairSingleAudioContent(
         content.audioUrl?.trim()?.takeIf {
             it.isNotEmpty() && !isBogusWebpageAudioUrl(it, entry.url, content.duration)
         }
+    val cleanedVideo =
+        content.videoUrl?.trim()?.takeIf {
+            it.isNotEmpty() && !isBogusWebpageVideoUrl(it, entry.url, content.duration)
+        }
     val audioCleared = cleanedAudio == null && !content.audioUrl.isNullOrBlank()
-    if (isAudioContentType(content.contentType) && cleanedAudio == null) {
-        val cleanUrl = entry.url?.trim()?.takeIf { it.isNotEmpty() }
-        val inferred =
-            if (cleanUrl != null) inferContentTypeWireValue(cleanUrl) else CONTENT_TYPE_ARTICLE
-        if (inferred != CONTENT_TYPE_AUDIO) {
-            applyEntryReclassification(dao, entry, content, inferred, nowIso, nodeId)
-            return true
+    val needsAudioTypeRepair = isAudioContentType(content.contentType) && cleanedAudio == null
+    return when {
+        needsAudioTypeRepair && cleanedVideo != null -> {
+            dao.upsertEntryContent(content.copy(contentType = CONTENT_TYPE_VIDEO, audioUrl = null))
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+            false
+        }
+        needsAudioTypeRepair -> {
+            reclassifyNonAudioEntry(dao, entry, content, nowIso, nodeId)
+        }
+        audioCleared -> {
+            dao.upsertEntryContent(content.copy(audioUrl = null))
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+            false
+        }
+        else -> {
+            false
         }
     }
-    if (audioCleared) {
-        dao.upsertEntryContent(content.copy(audioUrl = null))
-        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-        dao.upsertEntry(entry.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+}
+
+private suspend fun reclassifyNonAudioEntry(
+    dao: RocheDao,
+    entry: EntryEntity,
+    content: EntryContentEntity,
+    nowIso: String,
+    nodeId: String,
+): Boolean {
+    val cleanUrl = entry.url?.trim()?.takeIf { it.isNotEmpty() }
+    val inferred =
+        if (cleanUrl != null) inferContentTypeWireValue(cleanUrl) else CONTENT_TYPE_ARTICLE
+    val reverted = inferred != CONTENT_TYPE_AUDIO
+    if (reverted) {
+        applyEntryReclassification(dao, entry, content, inferred, nowIso, nodeId)
     }
-    return false
+    return reverted
 }
 
 @Suppress("LongParameterList")
@@ -268,6 +299,18 @@ private fun isBogusWebpageAudioUrl(
         !isDirectAudioUrl(cleanAudio)
 }
 
+private fun isBogusWebpageVideoUrl(
+    videoUrl: String?,
+    entryUrl: String?,
+    duration: String?,
+): Boolean {
+    if (parseDurationToSecondsLong(duration) != null) return false
+    val cleanVideo = videoUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val cleanEntry = entryUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return canonicalizeSyncUrl(cleanVideo) == canonicalizeSyncUrl(cleanEntry) &&
+        !isDirectVideoUrl(cleanVideo)
+}
+
 private fun hasRealAudioContent(
     entry: EntryEntity?,
     preview: EntryContentPreviewRow?,
@@ -277,7 +320,13 @@ private fun hasRealAudioContent(
         preview.audioUrl?.trim()?.let {
             it.isNotEmpty() && !isBogusWebpageAudioUrl(it, entry.url, preview.duration)
         } == true
-    return hasAudioUrl || isAudioContentType(preview.contentType)
+    val hasVideoUrl =
+        preview.videoUrl?.trim()?.let {
+            it.isNotEmpty() && !isBogusWebpageVideoUrl(it, entry.url, preview.duration)
+        } == true
+    val isPodcastVideo =
+        preview.contentType.equals(CONTENT_TYPE_VIDEO, ignoreCase = true) && hasVideoUrl
+    return hasAudioUrl || hasVideoUrl || isPodcastVideo || isAudioContentType(preview.contentType)
 }
 
 internal suspend fun decoupleRssAudioEntriesInTx(dao: RocheDao, nowIso: String, nodeId: String) {
@@ -340,4 +389,23 @@ private suspend fun decoupleSingleRssAudioItem(
     dao.upsertEntry(
         entry.copy(kind = targetKind, updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
     )
+}
+
+/**
+ * One-time post-v20→v21 startup step: pre-M1 Android saved `autoDownloadEpisodes` and
+ * `customPlaybackSpeed` locally without bumping `feed_sources.hlc` or `isLocalDirty`. Ticks HLC and
+ * marks such public feed rows dirty so local podcast prefs sync upward instead of being wiped by
+ * server defaults on the first M1 sync.
+ */
+internal suspend fun migrateLegacyPodcastPrefsInTx(dao: RocheDao, nodeId: String) {
+    val feedSources = dao.getAllFeedSources()
+    if (feedSources.isEmpty()) return
+    advanceLocalHlcWatermarkInTx(dao, emptyList(), feedSources)
+    for (source in feedSources) {
+        val hasLegacyLocalPref = source.autoDownloadEpisodes || source.customPlaybackSpeed != null
+        if (hasLegacyLocalPref && !source.isLocalDirty && isSyncablePublicUrl(source.feedUrl)) {
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.upsertFeedSource(source.copy(hlc = hlc, isLocalDirty = true))
+        }
+    }
 }

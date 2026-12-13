@@ -5,6 +5,7 @@ package com.grayvines.roche.data.local
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.ENTRY_KIND_COLLECTION
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
+import com.grayvines.roche.core.ENTRY_KIND_VIDEO
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
@@ -45,11 +46,13 @@ import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
+import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
@@ -57,6 +60,13 @@ import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.normalized
+import com.grayvines.roche.model.sanitizePodcastFilter
+import com.grayvines.roche.model.sanitizePodcastMinDuration
+import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
+import com.grayvines.roche.model.sanitizePodcastSkipSeconds
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
 internal const val MAX_SQLITE_SUMMARY_CHARS = 16_384
@@ -450,7 +460,14 @@ private fun buildUpsertFeedSource(
         consecutiveFailures =
             normalizeConsecutiveFailures(feed.lastError, feed.consecutiveFailures),
         autoDownloadEpisodes = feed.autoDownloadEpisodes,
-        customPlaybackSpeed = feed.customPlaybackSpeed,
+        customPlaybackSpeed = sanitizePodcastPlaybackSpeed(feed.customPlaybackSpeed),
+        skipIntroSecs = sanitizePodcastSkipSeconds(feed.skipIntroSecs),
+        skipEndingSecs = sanitizePodcastSkipSeconds(feed.skipEndingSecs),
+        skipSilence = feed.skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(feed.newEpisodesAction).wireValue,
+        includeFilter = sanitizePodcastFilter(feed.includeFilter),
+        excludeFilter = sanitizePodcastFilter(feed.excludeFilter),
+        minDurationSecs = sanitizePodcastMinDuration(feed.minDurationSecs),
         hlc = effectiveHlc,
         isLocalDirty = markDirty || feed.isLocalDirty || existingSource?.isLocalDirty == true,
         includeShorts = feed.includeShorts,
@@ -537,6 +554,7 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
             contentText = bounded.contentText,
             contentHtml = bounded.contentHtml,
             audioUrl = bounded.audioUrl,
+            videoUrl = bounded.videoUrl,
             duration = bounded.duration,
             thumbnailMediaId = bounded.thumbnailMediaId,
             fallbackFeedTitle = if (hasKnownFeed) null else bounded.feedTitle,
@@ -605,7 +623,11 @@ private fun buildUpsertInboxEntry(
         releaseYear = existingEntry?.releaseYear ?: extractYearPrefix(bounded.publishedAt),
         summary = bounded.summary,
         thumbnailUrl = bounded.thumbnailUrl ?: existingEntry?.thumbnailUrl,
-        metadataJson = existingEntry?.metadataJson ?: "{}",
+        metadataJson =
+            resolveUpsertInboxMetadataJson(
+                existingJson = existingEntry?.metadataJson,
+                incomingJson = bounded.metadataJson,
+            ),
         mergedIntoId = existingEntry?.mergedIntoId,
         createdAt = existingEntry?.createdAt ?: bounded.createdAt,
         updatedAt = if (markDirty) nowUtcIso() else existingEntry?.updatedAt ?: effectiveTs,
@@ -614,13 +636,26 @@ private fun buildUpsertInboxEntry(
     )
 }
 
+private fun resolveUpsertInboxMetadataJson(existingJson: String?, incomingJson: String): String =
+    when {
+        incomingJson.isBlank() || incomingJson == "{}" -> existingJson?.ifBlank { "{}" } ?: "{}"
+        existingJson.isNullOrBlank() || existingJson == "{}" -> incomingJson
+        else ->
+            mergeEntryMetadataJson(
+                existingJson = existingJson,
+                incomingMeta = parseMetadataJsonObject(incomingJson),
+                incomingWins = true,
+            )
+    }
+
 private fun resolveUpsertInboxEntryKind(
     bounded: InboxItemRow,
     existingEntry: EntryEntity?,
     isPodcastFeed: Boolean,
 ): String {
-    val hasAudio =
+    val hasPodcastMedia =
         !bounded.audioUrl.isNullOrBlank() ||
+            !bounded.videoUrl.isNullOrBlank() ||
             bounded.contentType.equals(CONTENT_TYPE_AUDIO, ignoreCase = true)
     return when {
         existingEntry == null ->
@@ -628,9 +663,11 @@ private fun resolveUpsertInboxEntryKind(
                 contentType = bounded.contentType,
                 audioUrl = bounded.audioUrl,
                 isPodcastFeed = isPodcastFeed,
+                videoUrl = bounded.videoUrl,
             )
-        existingEntry.kind == DEFAULT_ENTRY_KIND && isPodcastFeed && hasAudio ->
-            ENTRY_KIND_PODCAST_EPISODE
+        (existingEntry.kind == DEFAULT_ENTRY_KIND || existingEntry.kind == ENTRY_KIND_VIDEO) &&
+            isPodcastFeed &&
+            hasPodcastMedia -> ENTRY_KIND_PODCAST_EPISODE
         else -> existingEntry.kind
     }
 }
@@ -1729,6 +1766,44 @@ internal suspend fun RocheDao.updateFeedFullContentGraph(
     }
 }
 
+internal suspend fun RocheDao.updateFeedPodcastSettingsGraph(
+    feedId: String,
+    settings: PodcastFeedSettings,
+    markDirty: Boolean = true,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null) {
+        false
+    } else {
+        val clean = settings.normalized()
+        val updated =
+            source.copy(
+                autoDownloadEpisodes = clean.autoDownloadEpisodes,
+                customPlaybackSpeed = clean.customPlaybackSpeed,
+                skipIntroSecs = clean.skipIntroSecs,
+                skipEndingSecs = clean.skipEndingSecs,
+                skipSilence = clean.skipSilence,
+                newEpisodesAction = clean.newEpisodesAction.wireValue,
+                includeFilter = clean.includeFilter,
+                excludeFilter = clean.excludeFilter,
+                minDurationSecs = clean.minDurationSecs,
+            )
+        if (updated == source) {
+            false
+        } else {
+            val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+            upsertFeedSource(
+                updated.copy(
+                    hlc = hlc,
+                    isLocalDirty = markDirty || source.isLocalDirty,
+                )
+            )
+            true
+        }
+    }
+}
+
 internal suspend fun RocheDao.updateFeedActiveGraph(
     feedId: String,
     isActive: Boolean,
@@ -1902,9 +1977,15 @@ private suspend fun RocheDao.resolveFeedItemTypeTarget(
     otherPodcastIds: Set<String>,
 ): Pair<String, String>? =
     if (targetFeedType == FEED_TYPE_PODCAST) {
-        val promotableKind =
+        val hasVideo = !content.videoUrl.isNullOrBlank()
+        val audioPromotable =
             entry.kind == DEFAULT_ENTRY_KIND || entry.kind == ENTRY_KIND_PODCAST_EPISODE
-        if (hasAudio && promotableKind) CONTENT_TYPE_AUDIO to ENTRY_KIND_PODCAST_EPISODE else null
+        val videoPromotable = audioPromotable || entry.kind == ENTRY_KIND_VIDEO
+        when {
+            hasAudio && audioPromotable -> CONTENT_TYPE_AUDIO to ENTRY_KIND_PODCAST_EPISODE
+            hasVideo && videoPromotable -> CONTENT_TYPE_VIDEO to ENTRY_KIND_PODCAST_EPISODE
+            else -> null
+        }
     } else {
         resolveDemotedFeedItemTarget(entry, content, hasAudio, otherPodcastIds)
     }
@@ -2134,6 +2215,7 @@ internal suspend fun RocheDao.deleteFeedPreservingHistory(
 }
 
 private const val CONTENT_TYPE_AUDIO = "audio"
+private const val CONTENT_TYPE_VIDEO = "video"
 private const val FEED_TYPE_RSS = "rss"
 private const val FEED_TYPE_PODCAST = "podcast"
 

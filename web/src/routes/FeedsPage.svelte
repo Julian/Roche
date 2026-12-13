@@ -18,7 +18,16 @@
     isYouTubeChannelInput,
     type FeedBackfillCursor,
   } from '../lib/utils/video';
+  import {
+    buildPodcastCreatePayload,
+    buildPodcastUpdatePayload,
+    createDefaultPodcastSettingsDraft,
+    getPodcastFeedBadges,
+    podcastSettingsDraftFromFeed,
+    type PodcastSettingsDraft,
+  } from '../lib/utils/podcastSettings';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import PodcastFeedSettingsFields from '../components/PodcastFeedSettingsFields.svelte';
 
   let feeds = $state<Feed[]>([]);
   let loading = $state(true);
@@ -36,6 +45,7 @@
   let subTitle = $state('');
   let subIncludeShorts = $state(false);
   let subFetchFullContent = $state(false);
+  let subPodcast = $state<PodcastSettingsDraft>(createDefaultPodcastSettingsDraft());
   let subBusy = $state(false);
 
   // OPML import
@@ -49,13 +59,15 @@
       {
         url: string;
         title: string;
-        poll_interval: string;
+        poll_interval: string | number | null;
         feed_type: FeedType;
         include_shorts: boolean;
         fetch_full_content: boolean;
+        podcast: PodcastSettingsDraft;
       }
     >
   >({});
+  let openEditIds = $state<Set<string>>(new Set());
   let busyIds = $state<Set<string>>(new Set());
   let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
   let backfillBusyIds = $state<Set<string>>(new Set());
@@ -100,7 +112,20 @@
     router.replaceSearch(sp);
   }
 
-  async function loadFeeds(): Promise<void> {
+  function handleEditDetailsToggle(feedId: string, isOpen: boolean): void {
+    const next = new Set(openEditIds);
+    if (isOpen) {
+      next.add(feedId);
+    } else {
+      next.delete(feedId);
+    }
+    openEditIds = next;
+  }
+
+  async function loadFeeds(opts?: {
+    preserveOpenDrafts?: boolean;
+    forceRefreshDraftId?: string;
+  }): Promise<void> {
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -112,14 +137,25 @@
       feeds = res.feeds;
       const drafts: typeof editDrafts = {};
       for (const f of res.feeds) {
-        drafts[f.id] = {
-          url: f.url,
-          title: f.title ?? '',
-          poll_interval: String(f.poll_interval),
-          feed_type: f.feed_type,
-          include_shorts: Boolean(f.include_shorts),
-          fetch_full_content: Boolean(f.fetch_full_content),
-        };
+        const existing = editDrafts[f.id];
+        if (
+          opts?.preserveOpenDrafts &&
+          openEditIds.has(f.id) &&
+          f.id !== opts.forceRefreshDraftId &&
+          existing
+        ) {
+          drafts[f.id] = existing;
+        } else {
+          drafts[f.id] = {
+            url: f.url,
+            title: f.title ?? '',
+            poll_interval: String(f.poll_interval),
+            feed_type: f.feed_type,
+            include_shorts: Boolean(f.include_shorts),
+            fetch_full_content: Boolean(f.fetch_full_content),
+            podcast: podcastSettingsDraftFromFeed(f),
+          };
+        }
       }
       editDrafts = drafts;
     } catch (err) {
@@ -149,7 +185,7 @@
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds();
-    const unsub = refresh.onRefreshComplete(() => void loadFeeds());
+    const unsub = refresh.onRefreshComplete(() => void loadFeeds({ preserveOpenDrafts: true }));
     return () => {
       unsub();
       loadController?.abort();
@@ -181,6 +217,8 @@
       payload.include_shorts = subIncludeShorts;
     } else if (effectiveType === 'rss') {
       payload.fetch_full_content = subFetchFullContent;
+    } else if (effectiveType === 'podcast') {
+      Object.assign(payload, buildPodcastCreatePayload(subPodcast));
     }
     subBusy = true;
     try {
@@ -189,6 +227,7 @@
       subTitle = '';
       subIncludeShorts = false;
       subFetchFullContent = false;
+      subPodcast = createDefaultPodcastSettingsDraft();
       subType = 'rss';
       subTypeTouched = false;
       toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
@@ -210,11 +249,12 @@
     if (!draft) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
-      const pollInt = Number.parseInt(draft.poll_interval, 10);
+      const pollInt = Number.parseInt(String(draft.poll_interval ?? ''), 10);
       const normalizedUrl = normalizeUrlInput(draft.url);
       const urlChanged = normalizedUrl !== feed.url;
       const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
       const isRss = draft.feed_type === 'rss';
+      const isPodcast = draft.feed_type === 'podcast';
       const payload: UpdateFeedRequest = {
         url: urlChanged ? normalizedUrl : undefined,
         title: draft.title.trim() || undefined,
@@ -226,6 +266,7 @@
           : feed.fetch_full_content
             ? false
             : undefined,
+        ...(isPodcast ? buildPodcastUpdatePayload(draft.podcast) : {}),
       };
       const updated = await api.patch<Feed>(
         `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
@@ -255,7 +296,7 @@
           : 'Updated feed',
       );
       if (shouldRefresh) refresh.startPolling();
-      await loadFeeds();
+      await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: feed.id });
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
         isError: true,
@@ -511,6 +552,11 @@
                   {:else if feed.fetch_full_content}
                     <span class="badge">Full articles</span>
                   {/if}
+                  {#if feed.feed_type === 'podcast'}
+                    {#each getPodcastFeedBadges(feed) as pBadge (pBadge)}
+                      <span class="badge">{pBadge}</span>
+                    {/each}
+                  {/if}
                   {#if !feed.is_active}
                     <span class="badge badge-dismissed">Paused</span>
                   {/if}
@@ -559,7 +605,13 @@
             </div>
 
             {#if draft}
-              <details class="feed-edit-details">
+              <details
+                class="feed-edit-details"
+                open={openEditIds.has(feed.id)}
+                ontoggle={(e) =>
+                  handleEditDetailsToggle(feed.id, (e.currentTarget as HTMLDetailsElement).open)
+                }
+              >
                 <summary>Details &amp; Edit</summary>
                 <form class="rail-form mt-sm" onsubmit={(e) => void handleSaveFeed(e, feed)}>
                   <div class="field">
@@ -635,6 +687,11 @@
                         Fetch full articles from original web pages
                       </label>
                     </div>
+                  {:else if draft.feed_type === 'podcast'}
+                    <PodcastFeedSettingsFields
+                      idPrefix={`feed-${feed.id}`}
+                      bind:draft={draft.podcast}
+                    />
                   {/if}
                   <div class="flex-row flex-center">
                     <button
@@ -729,6 +786,17 @@
             />
             <label for="sub-fetch-full-content">Fetch full articles from original web pages</label>
           </div>
+        {:else if subType === 'podcast'}
+          <details class="editorial-panel rail-editorial-panel">
+            <summary>Podcast Settings (optional)</summary>
+            <div class="mt-sm">
+              <PodcastFeedSettingsFields
+                idPrefix="sub-podcast"
+                bind:draft={subPodcast}
+                compact
+              />
+            </div>
+          </details>
         {/if}
         <div class="field">
           <label for="sub-title">Title (optional)</label>
@@ -923,6 +991,14 @@
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--ink-soft);
+  }
+
+  @media (pointer: coarse) {
+    .feed-edit-details summary,
+    :global(details.editorial-panel > summary) {
+      padding-block: 0.65rem;
+      line-height: 1.5;
+    }
   }
 
   .health-stats {

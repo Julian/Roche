@@ -20,10 +20,12 @@ pub struct ItemDeleteOutcome {
 }
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 struct ExistingItemStateRow {
     kind: EntryKind,
     content_type: ContentType,
     has_audio_media: bool,
+    has_video_media: bool,
     inbox_state: InboxState,
     is_favorite: bool,
     in_want_to_read: bool,
@@ -55,35 +57,47 @@ use crate::{
 ///
 /// Rules:
 /// - Must reach `progress >= READER_AUTO_READ_THRESHOLD` (`0.98`).
-/// - **Videos** NEVER auto-finish (explicit Finish only).
-/// - **Podcast episodes** and audio-only items auto-finish on audio playback (`Audio` or `None`),
-///   never from scrolling show notes (`Reader`).
+/// - Plain **Videos** (`EntryKind::Video`) NEVER auto-finish (explicit Finish only).
+/// - **Podcast episodes** auto-finish on audio playback (`Audio`), video enclosure playback
+///   (`Video`), or untagged (`None`) when playable media exists, never from scrolling show notes
+///   (`Reader`).
 /// - **Articles / Papers** auto-finish on reader scroll (`Reader` / `None`) or audio playback (`Audio` when playable).
 /// - **Dismiss** never calls this — dismissing an item never logs `'consumed'`.
 pub(super) fn should_auto_finish_from_progress(
     entry_kind: EntryKind,
     content_type: ContentType,
     has_audio_media: bool,
+    has_video_media: bool,
     progress: f64,
     progress_source: Option<ProgressSource>,
 ) -> bool {
     if !progress.is_finite() || progress < READER_AUTO_READ_THRESHOLD {
         return false;
     }
-    if entry_kind == EntryKind::Video || content_type == ContentType::Video {
+    if entry_kind == EntryKind::Video {
         return false;
     }
     let is_audio_only = content_type == ContentType::Audio;
     let has_audio = is_audio_only || has_audio_media;
+    let has_video = content_type == ContentType::Video || has_video_media;
     match entry_kind {
-        EntryKind::PodcastEpisode => {
-            has_audio && !matches!(progress_source, Some(ProgressSource::Reader))
-        }
-        EntryKind::Article | EntryKind::Paper => match progress_source {
+        EntryKind::PodcastEpisode => match progress_source {
+            Some(ProgressSource::Reader) => false,
             Some(ProgressSource::Audio) => has_audio,
-            Some(ProgressSource::Reader) => !is_audio_only,
-            None => !is_audio_only || has_audio,
+            Some(ProgressSource::Video) => has_video,
+            None => has_audio || has_video,
         },
+        EntryKind::Article | EntryKind::Paper => {
+            if content_type == ContentType::Video {
+                return false;
+            }
+            match progress_source {
+                Some(ProgressSource::Audio) => has_audio,
+                Some(ProgressSource::Video) => false,
+                Some(ProgressSource::Reader) => !is_audio_only,
+                None => !is_audio_only || has_audio,
+            }
+        }
         _ => false,
     }
 }
@@ -200,6 +214,7 @@ impl ItemRepo<'_> {
             content_html: None,
             thumbnail_url: None,
             audio_url: None,
+            video_url: None,
             content_type: new_item.content_type,
             status: ItemStatus::Unread,
             inbox_state: InboxState::Unread,
@@ -840,6 +855,13 @@ impl ItemRepo<'_> {
                           AND m_aud.media_type = 'audio'
                           AND (m_aud.remote_url IS NOT NULL OR m_aud.local_path IS NOT NULL)
                     ) AS has_audio_media,
+                    EXISTS (
+                        SELECT 1 FROM entry_media m_vid
+                        WHERE m_vid.entry_id = i.id
+                          AND m_vid.media_type = 'video'
+                          AND m_vid.id LIKE 'enclosure:%'
+                          AND (m_vid.remote_url IS NOT NULL OR m_vid.local_path IS NOT NULL)
+                    ) AS has_video_media,
                     COALESCE(es.inbox_state, 'none') AS inbox_state,
                     EXISTS (
                         SELECT 1 FROM collection_entries ce_fav
@@ -872,6 +894,7 @@ impl ItemRepo<'_> {
             kind: entry_kind,
             content_type,
             has_audio_media,
+            has_video_media,
             inbox_state: cur_inbox,
             is_favorite: current_favorite,
             in_want_to_read: current_in_wtr,
@@ -897,6 +920,7 @@ impl ItemRepo<'_> {
                     entry_kind,
                     content_type,
                     has_audio_media,
+                    has_video_media,
                     p,
                     progress_source,
                 )

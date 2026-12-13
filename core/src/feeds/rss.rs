@@ -4,14 +4,15 @@ use url::Url;
 
 use super::{
     MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp,
+    podcast::{PodcastChapter, PodcastEpisodeMeta, normalize_podcast_chapters},
     rss_supplemental::{
-        SupplementalEntryMeta, SupplementalIndex, extract_supplemental_xml_metadata,
-        normalize_entry_id, resolve_supp_link,
+        SupplementalEnclosure, SupplementalEntryMeta, SupplementalIndex,
+        extract_supplemental_xml_metadata, normalize_entry_id, resolve_supp_link,
     },
     select_entry_link,
 };
 use crate::{
-    media_urls::is_direct_audio_url,
+    media_urls::{is_direct_audio_url, is_direct_video_url},
     url_guard::{
         is_non_thumbnail_url, parse_public_url, resolve_and_validate_thumbnail_url,
         validate_public_url,
@@ -27,15 +28,71 @@ pub struct RssFeed {
 
 #[derive(Debug, Clone)]
 pub struct RssItem {
+    pub guid: Option<String>,
     pub title: String,
     pub link: Option<Url>,
     pub description: String,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
     pub audio_url: Option<Url>,
+    pub video_url: Option<Url>,
+    pub enclosure_mime_type: Option<String>,
+    pub enclosure_file_size: Option<i64>,
     pub duration: Option<i64>,
+    pub chapters: Vec<PodcastChapter>,
+    pub podcastindex_chapter_url: Option<String>,
+    pub podcastindex_transcript_url: Option<String>,
+    pub podcastindex_transcript_type: Option<String>,
     pub authors: Vec<String>,
     pub pub_date: Option<DateTime<Utc>>,
+}
+
+impl RssItem {
+    #[must_use]
+    pub fn podcast_episode_meta(&self) -> PodcastEpisodeMeta {
+        PodcastEpisodeMeta {
+            chapters: self.chapters.clone(),
+            podcastindex_chapter_url: self.podcastindex_chapter_url.clone(),
+            podcastindex_transcript_url: self.podcastindex_transcript_url.clone(),
+            podcastindex_transcript_type: self.podcastindex_transcript_type.clone(),
+            enclosure_mime_type: self.enclosure_mime_type.clone(),
+            enclosure_file_size: self.enclosure_file_size,
+            video_url: self.video_url.as_ref().map(|u| u.as_str().to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ExtractedEnclosure {
+    url: Url,
+    mime_type: Option<String>,
+    file_size: Option<i64>,
+    duration: Option<i64>,
+}
+
+fn merge_enclosure(
+    primary: Option<ExtractedEnclosure>,
+    supp: Option<&SupplementalEnclosure>,
+) -> Option<ExtractedEnclosure> {
+    match (primary, supp) {
+        (Some(mut enc), Some(s)) => {
+            if enc.mime_type.is_none() {
+                enc.mime_type.clone_from(&s.mime_type);
+            }
+            if enc.file_size.is_none() {
+                enc.file_size = s.file_size;
+            }
+            Some(enc)
+        }
+        (Some(enc), None) => Some(enc),
+        (None, Some(s)) => Some(ExtractedEnclosure {
+            url: s.url.clone(),
+            mime_type: s.mime_type.clone(),
+            file_size: s.file_size,
+            duration: None,
+        }),
+        (None, None) => None,
+    }
 }
 
 pub struct RssParser;
@@ -44,9 +101,8 @@ impl RssParser {
     pub fn parse(content: &str) -> Result<(RssFeed, Vec<RssItem>)> {
         let mut feed = feed_rs::parser::parse(content.as_bytes())?;
         feed.entries.truncate(MAX_PARSED_FEED_ENTRIES);
-        let mut supplemental = extract_supplemental_xml_metadata(content);
-
         let feed_base_url = select_entry_link(&feed.links);
+        let mut supplemental = extract_supplemental_xml_metadata(content, feed_base_url.as_ref());
         for supp_entry in &mut supplemental.entries {
             supp_entry.entry_link = supp_entry
                 .entry_link
@@ -86,49 +142,90 @@ impl RssParser {
                 let primary_link = select_entry_link(&entry.links);
                 let norm_entry_link = primary_link.as_ref().map(Url::as_str);
                 let supp = supp_index.match_entry(idx, norm_entry_id.as_deref(), norm_entry_link);
-                let pub_date = extract_entry_timestamp(&entry);
-                let (media_audio_url, media_duration) = Self::extract_entry_audio(&entry);
-                let audio_url =
-                    media_audio_url.or_else(|| supp.and_then(|s| s.enclosure_url.clone()));
-                let duration = media_duration.or_else(|| supp.and_then(|s| s.duration_secs));
-                let link = primary_link
-                    .or_else(|| parse_public_url(&entry.id).ok())
-                    .or_else(|| audio_url.clone());
-                let base_for_thumb = link.as_ref().or(feed_base_url.as_ref());
-                let thumbnail_url = Self::extract_entry_thumbnail_url(&entry, base_for_thumb)
-                    .or_else(|| {
-                        supp.and_then(|s| s.itunes_image_url.as_deref())
-                            .and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_for_thumb))
-                    })
-                    .or_else(|| audio_url.is_some().then(|| feed_fallback_thumb.clone()).flatten());
-                let title = entry.title.map_or_default(|t| t.content);
-                let body = entry.content.and_then(|c| c.body);
-                let summary = entry.summary.map(|s| s.content);
-                let description = summary.clone().or_else(|| body.clone()).unwrap_or_default();
-                let content_html = body.or(summary);
-
-                let authors = Self::extract_entry_authors(
-                    entry.authors,
+                Self::build_rss_item(
+                    entry,
+                    primary_link,
                     supp,
-                    audio_url.is_some(),
+                    feed_base_url.as_ref(),
+                    feed_fallback_thumb.as_deref(),
                     supplemental.feed_author.as_deref(),
-                );
-
-                RssItem {
-                    title,
-                    link,
-                    description,
-                    content_html,
-                    thumbnail_url,
-                    audio_url,
-                    duration,
-                    authors,
-                    pub_date,
-                }
+                )
             })
             .collect();
 
         Ok((parsed_feed, items))
+    }
+
+    fn build_rss_item(
+        entry: feed_rs::model::Entry,
+        primary_link: Option<Url>,
+        supp: Option<&SupplementalEntryMeta>,
+        feed_base_url: Option<&Url>,
+        feed_fallback_thumb: Option<&str>,
+        feed_author: Option<&str>,
+    ) -> RssItem {
+        let pub_date = extract_entry_timestamp(&entry);
+        let (media_audio, media_video) = Self::extract_entry_media(&entry);
+        let resolved_audio =
+            merge_enclosure(media_audio, supp.and_then(|s| s.audio_enclosure.as_ref()));
+        let resolved_video =
+            merge_enclosure(media_video, supp.and_then(|s| s.video_enclosure.as_ref()));
+        let primary_enclosure = resolved_audio.as_ref().or(resolved_video.as_ref());
+        let enclosure_mime_type = primary_enclosure.and_then(|e| e.mime_type.clone());
+        let enclosure_file_size = primary_enclosure.and_then(|e| e.file_size);
+        let duration = primary_enclosure
+            .and_then(|e| e.duration)
+            .or_else(|| resolved_video.as_ref().and_then(|e| e.duration))
+            .or_else(|| supp.and_then(|s| s.duration_secs));
+        let audio_url = resolved_audio.map(|e| e.url);
+        let video_url = resolved_video.map(|e| e.url);
+        let has_media_enclosure = audio_url.is_some() || video_url.is_some();
+        let link = primary_link
+            .or_else(|| parse_public_url(&entry.id).ok())
+            .or_else(|| audio_url.clone())
+            .or_else(|| video_url.clone());
+        let base_for_thumb = link.as_ref().or(feed_base_url);
+        let thumbnail_url = Self::extract_entry_thumbnail_url(&entry, base_for_thumb)
+            .or_else(|| {
+                supp.and_then(|s| s.itunes_image_url.as_deref())
+                    .and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_for_thumb))
+            })
+            .or_else(|| {
+                has_media_enclosure.then(|| feed_fallback_thumb.map(str::to_owned)).flatten()
+            });
+        let title = entry.title.map_or_default(|t| t.content);
+        let body = entry.content.and_then(|c| c.body);
+        let summary = entry.summary.map(|s| s.content);
+        let description = summary.clone().or_else(|| body.clone()).unwrap_or_default();
+        let content_html = body.or(summary);
+        let guid = supp.and_then(|s| s.entry_id.clone());
+        let chapters = supp.map_or_default(|s| normalize_podcast_chapters(s.chapters.clone()));
+        let podcastindex_chapter_url = supp.and_then(|s| s.podcastindex_chapter_url.clone());
+        let podcastindex_transcript_url = supp.and_then(|s| s.podcastindex_transcript_url.clone());
+        let podcastindex_transcript_type =
+            supp.and_then(|s| s.podcastindex_transcript_type.clone());
+        let authors =
+            Self::extract_entry_authors(entry.authors, supp, has_media_enclosure, feed_author);
+
+        RssItem {
+            guid,
+            title,
+            link,
+            description,
+            content_html,
+            thumbnail_url,
+            audio_url,
+            video_url,
+            enclosure_mime_type,
+            enclosure_file_size,
+            duration,
+            chapters,
+            podcastindex_chapter_url,
+            podcastindex_transcript_url,
+            podcastindex_transcript_type,
+            authors,
+            pub_date,
+        }
     }
 
     fn extract_entry_authors(
@@ -156,9 +253,11 @@ impl RssParser {
         authors
     }
 
-    fn extract_entry_audio(entry: &feed_rs::model::Entry) -> (Option<Url>, Option<i64>) {
-        let mut found_url: Option<Url> = None;
-        let mut found_duration: Option<i64> = None;
+    fn extract_entry_media(
+        entry: &feed_rs::model::Entry,
+    ) -> (Option<ExtractedEnclosure>, Option<ExtractedEnclosure>) {
+        let mut found_audio: Option<ExtractedEnclosure> = None;
+        let mut found_video: Option<ExtractedEnclosure> = None;
 
         for media in &entry.media {
             let media_level_secs = media
@@ -166,44 +265,86 @@ impl RssParser {
                 .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(0))
                 .filter(|&s| s > 0);
             for content in &media.content {
+                let Some(ref url) = content.url else {
+                    continue;
+                };
+                if validate_public_url(url).is_err() {
+                    continue;
+                }
+                let mime_str = content
+                    .content_type
+                    .as_ref()
+                    .map(|m| m.to_string().to_ascii_lowercase())
+                    .filter(|m| !m.is_empty() && m.len() <= 128);
                 let is_audio_mime = content
                     .content_type
                     .as_ref()
                     .is_some_and(|mime| mime.ty().as_str().eq_ignore_ascii_case("audio"));
-                if found_url.is_none()
-                    && let Some(ref url) = content.url
-                    && (is_audio_mime || is_direct_audio_url(url))
-                    && validate_public_url(url).is_ok()
-                {
-                    found_url = Some(url.clone());
-                    found_duration = content
-                        .duration
-                        .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(0))
-                        .filter(|&s| s > 0)
-                        .or(media_level_secs);
+                let is_video_mime = content
+                    .content_type
+                    .as_ref()
+                    .is_some_and(|mime| mime.ty().as_str().eq_ignore_ascii_case("video"));
+                let file_size = content.size.and_then(|s| i64::try_from(s).ok()).filter(|&n| n > 0);
+                let duration = content
+                    .duration
+                    .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(0))
+                    .filter(|&s| s > 0)
+                    .or(media_level_secs);
+                if found_audio.is_none() && (is_audio_mime || is_direct_audio_url(url)) {
+                    found_audio = Some(ExtractedEnclosure {
+                        url: url.clone(),
+                        mime_type: mime_str,
+                        file_size,
+                        duration,
+                    });
+                } else if found_video.is_none() && (is_video_mime || is_direct_video_url(url)) {
+                    found_video = Some(ExtractedEnclosure {
+                        url: url.clone(),
+                        mime_type: mime_str,
+                        file_size,
+                        duration,
+                    });
                 }
             }
         }
 
-        if found_url.is_none() {
+        if found_audio.is_none() || found_video.is_none() {
             for link in &entry.links {
                 let is_enclosure =
                     link.rel.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("enclosure"));
-                let is_audio_mime = link
+                if !is_enclosure {
+                    continue;
+                }
+                let Ok(parsed) = parse_public_url(&link.href) else {
+                    continue;
+                };
+                let mime_str = link
                     .media_type
                     .as_deref()
-                    .is_some_and(|mt| mt.trim().to_ascii_lowercase().starts_with("audio/"));
-                if is_enclosure
-                    && let Ok(parsed) = parse_public_url(&link.href)
-                    && (is_audio_mime || is_direct_audio_url(&parsed))
-                {
-                    found_url = Some(parsed);
-                    break;
+                    .map(|mt| mt.trim().to_ascii_lowercase())
+                    .filter(|m| !m.is_empty() && m.len() <= 128);
+                let file_size = link.length.and_then(|s| i64::try_from(s).ok()).filter(|&n| n > 0);
+                let is_audio_mime = mime_str.as_deref().is_some_and(|mt| mt.starts_with("audio/"));
+                let is_video_mime = mime_str.as_deref().is_some_and(|mt| mt.starts_with("video/"));
+                if found_audio.is_none() && (is_audio_mime || is_direct_audio_url(&parsed)) {
+                    found_audio = Some(ExtractedEnclosure {
+                        url: parsed,
+                        mime_type: mime_str,
+                        file_size,
+                        duration: None,
+                    });
+                } else if found_video.is_none() && (is_video_mime || is_direct_video_url(&parsed)) {
+                    found_video = Some(ExtractedEnclosure {
+                        url: parsed,
+                        mime_type: mime_str,
+                        file_size,
+                        duration: None,
+                    });
                 }
             }
         }
 
-        (found_url, found_duration)
+        (found_audio, found_video)
     }
 
     #[must_use]
@@ -509,5 +650,143 @@ mod tests {
         let (_feed, items) = RssParser::parse(&xml).unwrap();
         assert_eq!(items.len(), MAX_PARSED_FEED_ENTRIES);
         assert_eq!(items[0].title, "Item 0");
+        assert_eq!(items[0].guid.as_deref(), Some("g-0"));
+    }
+
+    #[test]
+    fn test_parse_podcast_guid_psc_chapters_podcast20_and_video_enclosures() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:psc="http://podlove.org/simple-chapters"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0">
+        <channel>
+            <title>Deep Tech Video Pod</title>
+            <link>https://pod.example.com</link>
+            <itunes:author>Show Hosts</itunes:author>
+            <itunes:image href="https://cdn.example.com/show.jpg"/>
+            <item>
+                <title>Episode With Chapters And Transcript</title>
+                <guid isPermaLink="false">Ep-Guid-CaseSensitive-01</guid>
+                <link>https://pod.example.com/ep/1</link>
+                <enclosure url="https://cdn.example.com/ep1.mp3" length="98765432" type="audio/mpeg"/>
+                <itunes:duration>01:00:00</itunes:duration>
+                <psc:chapters version="1.2">
+                    <psc:chapter start="00:15:30.500" title="Second Part" href="https://pod.example.com/notes#2" image="https://cdn.example.com/ch2.png"/>
+                    <psc:chapter start="00:00:00" title="Intro" href="http://127.0.0.1/blocked" image="http://192.168.1.1/blocked.png"/>
+                </psc:chapters>
+                <podcast:chapters url="https://cdn.example.com/ep1-chapters.json" type="application/json+chapters"/>
+                <podcast:transcript url="https://cdn.example.com/ep1.txt" type="text/plain"/>
+                <podcast:transcript url="https://cdn.example.com/ep1.vtt" type="text/vtt"/>
+                <podcast:transcript url="http://127.0.0.1/evil.vtt" type="text/vtt"/>
+            </item>
+            <item>
+                <title>Video Episode Without Guid</title>
+                <enclosure url="https://cdn.example.com/ep2.mp4" length="250000000" type="video/mp4"/>
+                <itunes:duration>32:10</itunes:duration>
+            </item>
+        </channel>
+        </rss>"#;
+
+        let (_feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(items.len(), 2);
+
+        // Item 0: explicit GUID, audio enclosure size/mime, sorted Podlove chapters, Podcasting 2.0 tags
+        assert_eq!(items[0].guid.as_deref(), Some("Ep-Guid-CaseSensitive-01"));
+        assert_eq!(
+            items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep1.mp3")
+        );
+        assert!(items[0].video_url.is_none());
+        assert_eq!(items[0].enclosure_mime_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(items[0].enclosure_file_size, Some(98_765_432));
+        assert_eq!(items[0].chapters.len(), 2);
+        assert_eq!(items[0].chapters[0].title, "Intro");
+        assert_eq!(items[0].chapters[0].start_ms, 0);
+        assert!(items[0].chapters[0].link.is_none(), "SSRF chapter href must be dropped");
+        assert!(items[0].chapters[0].image_url.is_none(), "SSRF chapter image must be dropped");
+        assert_eq!(items[0].chapters[1].title, "Second Part");
+        assert_eq!(items[0].chapters[1].start_ms, 930_500);
+        assert_eq!(items[0].chapters[1].link.as_deref(), Some("https://pod.example.com/notes#2"));
+        assert_eq!(
+            items[0].chapters[1].image_url.as_deref(),
+            Some("https://cdn.example.com/ch2.png")
+        );
+        assert_eq!(
+            items[0].podcastindex_chapter_url.as_deref(),
+            Some("https://cdn.example.com/ep1-chapters.json")
+        );
+        assert_eq!(
+            items[0].podcastindex_transcript_url.as_deref(),
+            Some("https://cdn.example.com/ep1.vtt")
+        );
+        assert_eq!(items[0].podcastindex_transcript_type.as_deref(), Some("text/vtt"));
+
+        // Item 1: missing XML <guid> -> None (NOT feed-rs synthesized MD5), video enclosure captured
+        assert_eq!(items[1].guid, None);
+        assert!(items[1].audio_url.is_none());
+        assert_eq!(
+            items[1].video_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep2.mp4")
+        );
+        assert_eq!(
+            items[1].link.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep2.mp4")
+        );
+        assert_eq!(items[1].enclosure_mime_type.as_deref(), Some("video/mp4"));
+        assert_eq!(items[1].enclosure_file_size, Some(250_000_000));
+        assert_eq!(items[1].duration, Some(32 * 60 + 10));
+        assert_eq!(items[1].thumbnail_url.as_deref(), Some("https://cdn.example.com/show.jpg"));
+        assert_eq!(items[1].authors, vec!["Show Hosts"]);
+    }
+
+    #[test]
+    fn test_parse_media_content_video_and_relative_podcast_urls() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:media="http://search.yahoo.com/mrss/"
+             xmlns:psc="http://podlove.org/simple-chapters"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0">
+        <channel>
+            <title>Relative Media Pod</title>
+            <link>https://show.example.com/podcast/</link>
+            <item>
+                <title>Relative Episode</title>
+                <guid>rel-ep-1</guid>
+                <link>https://show.example.com/podcast/ep1</link>
+                <media:content url="/streams/ep1-hd" medium="video" fileSize="777000" />
+                <psc:chapters version="1.2">
+                    <psc:chapter start="00:00:00" title="Start" href="/notes/start" image="/img/start.png" />
+                </psc:chapters>
+                <podcast:chapters url="/chapters/ep1.json" type="application/json+chapters" />
+                <podcast:transcript url="/transcripts/ep1.vtt" type="text/vtt" />
+            </item>
+        </channel>
+        </rss>"#;
+
+        let (_feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].video_url.as_ref().map(Url::as_str),
+            Some("https://show.example.com/streams/ep1-hd")
+        );
+        assert_eq!(items[0].enclosure_file_size, Some(777_000));
+        assert_eq!(
+            items[0].podcastindex_chapter_url.as_deref(),
+            Some("https://show.example.com/chapters/ep1.json")
+        );
+        assert_eq!(
+            items[0].podcastindex_transcript_url.as_deref(),
+            Some("https://show.example.com/transcripts/ep1.vtt")
+        );
+        assert_eq!(items[0].chapters.len(), 1);
+        assert_eq!(
+            items[0].chapters[0].link.as_deref(),
+            Some("https://show.example.com/notes/start")
+        );
+        assert_eq!(
+            items[0].chapters[0].image_url.as_deref(),
+            Some("https://show.example.com/img/start.png")
+        );
     }
 }

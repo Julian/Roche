@@ -6,6 +6,7 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
+import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.STARRED_SLUG
@@ -47,6 +48,7 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.tagNaturalKey
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.chooseDeterministicEntryId
@@ -88,13 +90,43 @@ import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncEntryStateDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
+import com.grayvines.roche.data.remote.hasPodcastSettings
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.sanitizePodcastFilter
+import com.grayvines.roche.model.sanitizePodcastMinDuration
+import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
+import com.grayvines.roche.model.sanitizePodcastSkipSeconds
+import com.grayvines.roche.playback.PODCAST_META_KEY_CHAPTERS
+import com.grayvines.roche.playback.PODCAST_META_KEY_CHAPTER_URL
+import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_FILE_SIZE
+import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_MIME_TYPE
+import com.grayvines.roche.playback.PODCAST_META_KEY_PLAYED_DURATION_MS
+import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_TYPE
+import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_URL
+import com.grayvines.roche.playback.PODCAST_META_KEY_VIDEO_URL
+import com.grayvines.roche.playback.sanitizePodcastMetadataObject
 import java.util.Locale
 import java.util.UUID
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+
+private val INBOX_ONLY_METADATA_KEYS =
+    setOf(
+        PODCAST_META_KEY_CHAPTERS,
+        PODCAST_META_KEY_CHAPTER_URL,
+        PODCAST_META_KEY_TRANSCRIPT_URL,
+        PODCAST_META_KEY_TRANSCRIPT_TYPE,
+        PODCAST_META_KEY_ENCLOSURE_MIME_TYPE,
+        PODCAST_META_KEY_ENCLOSURE_FILE_SIZE,
+        PODCAST_META_KEY_VIDEO_URL,
+        PODCAST_META_KEY_PLAYED_DURATION_MS,
+        "discussions",
+    )
 
 @Suppress("LongParameterList")
 internal suspend fun reconcilePeerSyncResponse(
@@ -1127,6 +1159,7 @@ private suspend fun mergeSingleIncomingEntry(
             resolvedKind = resolvedKind,
             cleanTitle = cleanTitle,
             feedSourceIdByCanonUrl = ctx.txCtx.feedIdByCanonUrl(),
+            idRemap = ctx.idRemap,
         )
     val rawId = rec.id.trim()
     if (rawId.isNotEmpty() && rawId != targetId) {
@@ -1223,6 +1256,7 @@ private suspend fun mergeIncomingEntrySubtables(
         rec = rec,
         existingUrl = existingEntry?.url,
         editAuthority = editAuthority,
+        idRemap = ctx.idRemap,
     )
 }
 
@@ -1332,13 +1366,17 @@ private suspend fun isPureInboxRecord(
     incomingCatalogReferencedIds: Set<String>,
 ): Boolean =
     rec.releaseYear == null &&
-        rec.metadata == null &&
+        hasOnlyInboxMetadata(rec.metadata) &&
         rec.identifiers.all {
             val scheme = normalizeIdentifierScheme(it.scheme)
-            scheme == "url" || scheme == "arxiv"
+            scheme == "url" || scheme == "arxiv" || scheme == SCHEME_FEED_GUID
         } &&
         rawId !in incomingCatalogReferencedIds &&
         (rawId.isEmpty() || !dao.entryHasCatalogHistory(rawId))
+
+private fun hasOnlyInboxMetadata(metadata: JsonElement?): Boolean =
+    metadata == null ||
+        metadata is JsonObject && metadata.keys.all { it in INBOX_ONLY_METADATA_KEYS }
 
 private suspend fun isSuppressedByTombstone(
     rec: SyncEntryRecordDto,
@@ -1382,18 +1420,20 @@ private suspend fun isSuppressedByTagTombstone(
     return txCtx.isSuppressedByTombstone(TOMBSTONE_ENTITY_TAG, tagNaturalKey(rec.title), entryHlc)
 }
 
+@Suppress("LongParameterList")
 private suspend fun resolveIncomingTargetEntryId(
     dao: RocheDao,
     rec: SyncEntryRecordDto,
     resolvedKind: EntryKind,
     cleanTitle: String,
     feedSourceIdByCanonUrl: Map<String, String>,
+    idRemap: Map<String, String> = emptyMap(),
 ): String {
     val rawId = rec.id.trim()
     val existingById = rawId.takeIf { it.isNotEmpty() && dao.getEntryById(it) != null }
     return existingById
         ?: matchFeedOrSpecOwnerId(dao, rec, rawId, cleanTitle, feedSourceIdByCanonUrl)
-        ?: matchIdentifierOwnerId(dao, rec.identifiers, resolvedKind)
+        ?: matchIdentifierOwnerId(dao, rec.identifiers, resolvedKind, idRemap)
         ?: matchCanonicalUrlOwnerId(dao, rec.url, resolvedKind)
         ?: rawId.ifEmpty {
             chooseDeterministicEntryId(
@@ -1439,9 +1479,10 @@ private suspend fun matchIdentifierOwnerId(
     dao: RocheDao,
     identifiers: List<EntryIdentifierDto>,
     resolvedKind: EntryKind,
+    idRemap: Map<String, String>,
 ): String? {
     for (ident in identifiers) {
-        val matched = matchSingleIdentifierOwner(dao, ident, resolvedKind)
+        val matched = matchSingleIdentifierOwner(dao, ident, resolvedKind, idRemap)
         if (matched != null) return matched
     }
     return null
@@ -1451,9 +1492,11 @@ private suspend fun matchSingleIdentifierOwner(
     dao: RocheDao,
     ident: EntryIdentifierDto,
     resolvedKind: EntryKind,
+    idRemap: Map<String, String>,
 ): String? {
     val s = normalizeIdentifierScheme(ident.scheme)
-    val v = normalizeIdentifierValue(resolvedKind, s, ident.value)
+    val rawVal = normalizeIdentifierValue(resolvedKind, s, ident.value)
+    val v = if (s == SCHEME_FEED_GUID) remapFeedGuidValue(rawVal, idRemap) else rawVal
     if (s.isEmpty() || v.isEmpty()) return null
     val owner = dao.getEntryIdByIdentifier(s, v)
     val resolved = owner?.let { followMergedIdInDao(dao, it) ?: it }
@@ -1464,6 +1507,12 @@ private suspend fun matchSingleIdentifierOwner(
                     EntryKind.fromWireValue(it.kind) == resolvedKind
                 } != false)
     return resolved.takeIf { compatible }
+}
+
+internal fun remapFeedGuidValue(rawValue: String, idRemap: Map<String, String>): String {
+    val sepIdx = if (idRemap.isEmpty()) -1 else rawValue.indexOf(':')
+    val remapped = if (sepIdx > 0) idRemap[rawValue.substring(0, sepIdx)] else null
+    return if (remapped != null) "$remapped${rawValue.substring(sepIdx)}" else rawValue
 }
 
 private suspend fun matchCanonicalUrlOwnerId(
@@ -1515,10 +1564,11 @@ private fun buildMergedEntryEntity(
     val incomingWins = resolveEntryIncomingWins(editAuthority, entryHlc, existing)
     val richerSummary =
         pickRicherString(existing?.summary, rec.summary)?.take(MAX_SQLITE_SUMMARY_CHARS)
+    val sanitizedIncomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject)
     val mergedMetadataJson =
         mergeEntryMetadataJson(
             existingJson = existing?.metadataJson ?: "{}",
-            incomingMeta = rec.metadata as? JsonObject,
+            incomingMeta = sanitizedIncomingMeta,
             incomingWins = incomingWins,
         )
     return when {
@@ -2082,8 +2132,15 @@ private fun buildNewFeedSourceEntity(
         lastError = telemetry.lastError,
         lastErrorBy = telemetry.lastErrorBy,
         consecutiveFailures = telemetry.consecutiveFailures,
-        autoDownloadEpisodes = false,
-        customPlaybackSpeed = null,
+        autoDownloadEpisodes = fsDto.autoDownloadEpisodes ?: false,
+        customPlaybackSpeed = sanitizePodcastPlaybackSpeed(fsDto.customPlaybackSpeed),
+        skipIntroSecs = sanitizePodcastSkipSeconds(fsDto.skipIntroSecs ?: 0),
+        skipEndingSecs = sanitizePodcastSkipSeconds(fsDto.skipEndingSecs ?: 0),
+        skipSilence = fsDto.skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(fsDto.newEpisodesAction).wireValue,
+        includeFilter = sanitizePodcastFilter(fsDto.includeFilter),
+        excludeFilter = sanitizePodcastFilter(fsDto.excludeFilter),
+        minDurationSecs = sanitizePodcastMinDuration(fsDto.minDurationSecs),
         hlc = fsHlc,
         isLocalDirty = false,
         includeShorts = fsDto.includeShorts,
@@ -2158,6 +2215,7 @@ private fun assembleMergedFeedSource(
             urlChanged = urlChanged,
             configWins = configWins,
         )
+    val podcastSettings = resolveMergedPodcastSettings(existing, fsDto, configWins)
     return FeedSourceEntity(
         collectionId = targetId,
         feedUrl = resolvedFeedUrl,
@@ -2172,8 +2230,15 @@ private fun assembleMergedFeedSource(
         lastError = telemetry.lastError,
         lastErrorBy = telemetry.lastErrorBy,
         consecutiveFailures = telemetry.consecutiveFailures,
-        autoDownloadEpisodes = existing.autoDownloadEpisodes,
-        customPlaybackSpeed = existing.customPlaybackSpeed,
+        autoDownloadEpisodes = podcastSettings.autoDownloadEpisodes,
+        customPlaybackSpeed = podcastSettings.customPlaybackSpeed,
+        skipIntroSecs = podcastSettings.skipIntroSecs,
+        skipEndingSecs = podcastSettings.skipEndingSecs,
+        skipSilence = podcastSettings.skipSilence,
+        newEpisodesAction = podcastSettings.newEpisodesAction.wireValue,
+        includeFilter = podcastSettings.includeFilter,
+        excludeFilter = podcastSettings.excludeFilter,
+        minDurationSecs = podcastSettings.minDurationSecs,
         hlc = if (deferredUrlCollision) existing.hlc else maxHlc(fsHlc, existing.hlc),
         isLocalDirty =
             if (deferredUrlCollision) {
@@ -2185,6 +2250,37 @@ private fun assembleMergedFeedSource(
         fetchFullContent = if (configWins) fsDto.fetchFullContent else existing.fetchFullContent,
     )
 }
+
+private fun resolveMergedPodcastSettings(
+    existing: FeedSourceEntity,
+    fsDto: SyncFeedSourceDto,
+    configWins: Boolean,
+): PodcastFeedSettings =
+    if (configWins && fsDto.hasPodcastSettings()) {
+        PodcastFeedSettings(
+            autoDownloadEpisodes = fsDto.autoDownloadEpisodes ?: false,
+            customPlaybackSpeed = sanitizePodcastPlaybackSpeed(fsDto.customPlaybackSpeed),
+            skipIntroSecs = sanitizePodcastSkipSeconds(fsDto.skipIntroSecs ?: 0),
+            skipEndingSecs = sanitizePodcastSkipSeconds(fsDto.skipEndingSecs ?: 0),
+            skipSilence = fsDto.skipSilence,
+            newEpisodesAction = NewEpisodesAction.fromWireValue(fsDto.newEpisodesAction),
+            includeFilter = sanitizePodcastFilter(fsDto.includeFilter),
+            excludeFilter = sanitizePodcastFilter(fsDto.excludeFilter),
+            minDurationSecs = sanitizePodcastMinDuration(fsDto.minDurationSecs),
+        )
+    } else {
+        PodcastFeedSettings(
+            autoDownloadEpisodes = existing.autoDownloadEpisodes,
+            customPlaybackSpeed = existing.customPlaybackSpeed,
+            skipIntroSecs = existing.skipIntroSecs,
+            skipEndingSecs = existing.skipEndingSecs,
+            skipSilence = existing.skipSilence,
+            newEpisodesAction = NewEpisodesAction.fromWireValue(existing.newEpisodesAction),
+            includeFilter = existing.includeFilter,
+            excludeFilter = existing.excludeFilter,
+            minDurationSecs = existing.minDurationSecs,
+        )
+    }
 
 private fun cleanNonUrlFeedTitle(
     rawTitle: String?,
@@ -2295,34 +2391,19 @@ private suspend fun mergeEntryContentRowInDao(
     val richerHtml =
         pickRicherString(existingContent?.contentHtml, contentDto?.contentHtml)
             ?.take(MAX_SQLITE_HTML_CHARS)
-    val mergedAudio = resolveMergedAudioUrl(existingContent, contentDto, entryIncomingWins)
     val rawType = resolveMergedContentType(existingContent, contentDto, entryIncomingWins)
-    val hasMergedAudio = !mergedAudio.isNullOrBlank() || isAudioContentWire(rawType)
-    val hadExistingAudio =
-        isAudioContentWire(existingContent?.contentType) ||
-            !existingContent?.audioUrl.isNullOrBlank()
-    val lostAudio = entryIncomingWins && contentDto != null && hadExistingAudio && !hasMergedAudio
-    val canUseIncomingDuration =
-        existingContent == null ||
-            entryIncomingWins ||
-            parseDurationToSecondsLong(existingContent.duration) == null
-    val effectiveWireDuration =
-        contentDto
-            ?.duration
-            ?.takeIf {
-                canUseIncomingDuration &&
-                    (hasMergedAudio ||
-                        rawType.equals(ContentType.VIDEO.wireValue, ignoreCase = true))
-            }
-            ?.let(::formatDurationSecondsLabel)
+    val mergedAudio = resolveMergedAudioUrl(existingContent, contentDto, entryIncomingWins)
+    val mergedVideo = resolveMergedVideoUrl(existingContent, contentDto, rawType, entryIncomingWins)
     val mergedDuration =
-        resolveSyncedContentDuration(
-            contentType = rawType,
-            wireDuration = effectiveWireDuration,
-            existingDuration = if (lostAudio) null else existingContent?.duration,
+        resolveMergedMediaDuration(
+            existingContent = existingContent,
+            contentDto = contentDto,
+            rawType = rawType,
+            mergedAudio = mergedAudio,
+            mergedVideo = mergedVideo,
             summary = summary,
-            contentText = existingContent?.contentText,
-            contentHtml = richerHtml,
+            richerHtml = richerHtml,
+            entryIncomingWins = entryIncomingWins,
         )
     dao.upsertEntryContent(
         EntryContentEntity(
@@ -2331,11 +2412,72 @@ private suspend fun mergeEntryContentRowInDao(
             contentText = existingContent?.contentText,
             contentHtml = richerHtml,
             audioUrl = mergedAudio,
+            videoUrl = mergedVideo,
             duration = mergedDuration,
             thumbnailMediaId = existingContent?.thumbnailMediaId,
             fallbackFeedTitle = existingContent?.fallbackFeedTitle,
         )
     )
+}
+
+@Suppress("LongParameterList")
+private fun resolveMergedMediaDuration(
+    existingContent: EntryContentEntity?,
+    contentDto: SyncEntryContentDto?,
+    rawType: String,
+    mergedAudio: String?,
+    mergedVideo: String?,
+    summary: String?,
+    richerHtml: String?,
+    entryIncomingWins: Boolean,
+): String? {
+    val hasMedia =
+        !mergedAudio.isNullOrBlank() ||
+            isAudioContentWire(rawType) ||
+            !mergedVideo.isNullOrBlank() ||
+            rawType.equals(ContentType.VIDEO.wireValue, ignoreCase = true)
+    val hadExistingAudio =
+        isAudioContentWire(existingContent?.contentType) ||
+            !existingContent?.audioUrl.isNullOrBlank()
+    val lostAudio = entryIncomingWins && contentDto != null && hadExistingAudio && !hasMedia
+    val canUseIncoming =
+        existingContent == null ||
+            entryIncomingWins ||
+            parseDurationToSecondsLong(existingContent.duration) == null
+    val effectiveWireDuration =
+        contentDto
+            ?.duration
+            ?.takeIf { canUseIncoming && hasMedia }
+            ?.let(::formatDurationSecondsLabel)
+    return resolveSyncedContentDuration(
+        contentType = rawType,
+        wireDuration = effectiveWireDuration,
+        existingDuration = if (lostAudio) null else existingContent?.duration,
+        summary = summary,
+        contentText = existingContent?.contentText,
+        contentHtml = richerHtml,
+    )
+}
+
+private fun resolveMergedVideoUrl(
+    existingContent: EntryContentEntity?,
+    contentDto: SyncEntryContentDto?,
+    mergedContentType: String,
+    entryIncomingWins: Boolean,
+): String? {
+    if (contentDto == null) return existingContent?.videoUrl
+    val incomingVideo = sanitizePublicHttpUrl(contentDto.videoUrl)
+    val existingVideo = existingContent?.videoUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val preserveLegacyVideo =
+        contentDto.videoUrl == null &&
+            mergedContentType.equals(ContentType.VIDEO.wireValue, ignoreCase = true) &&
+            existingVideo != null
+    return when {
+        preserveLegacyVideo -> existingVideo
+        existingContent == null || entryIncomingWins -> incomingVideo
+        existingVideo != null -> existingVideo
+        else -> incomingVideo
+    }
 }
 
 private fun isAudioContentWire(raw: String?): Boolean =
@@ -2581,6 +2723,7 @@ private suspend fun mergeIncomingIdentifiersInDao(
     rec: SyncEntryRecordDto,
     existingUrl: String?,
     editAuthority: EditMergeAuthority,
+    idRemap: Map<String, String> = emptyMap(),
 ) {
     val identOwner = mergedInto?.takeIf { dao.getEntryById(it) != null } ?: targetId
     val cleanUrl = rec.url?.trim()?.takeIf { it.isNotEmpty() }
@@ -2596,6 +2739,7 @@ private suspend fun mergeIncomingIdentifiersInDao(
             cleanUrl,
             editAuthority,
             isPlainEntry,
+            idRemap,
         )
     if (rows.isNotEmpty()) {
         dao.insertEntryIdentifiersIgnore(rows.distinctBy { it.scheme to it.value })
@@ -2624,12 +2768,13 @@ private fun collectIncomingIdentRows(
     cleanUrl: String?,
     editAuthority: EditMergeAuthority,
     isPlainEntry: Boolean,
+    idRemap: Map<String, String>,
 ): List<EntryIdentifierEntity> = buildList {
     val protectEdited =
         editAuthority == EditMergeAuthority.EXISTING_EDIT ||
             editAuthority == EditMergeAuthority.EQUAL_EDIT
     for (ident in rec.identifiers) {
-        toValidIncomingIdentRow(identOwner, resolvedKind, ident, protectEdited)?.let(::add)
+        toValidIncomingIdentRow(identOwner, resolvedKind, ident, protectEdited, idRemap)?.let(::add)
     }
     if (!protectEdited && isPlainEntry && cleanUrl != null) {
         appendUrlDerivedIdents(
@@ -2646,6 +2791,7 @@ private fun toValidIncomingIdentRow(
     resolvedKind: EntryKind,
     ident: EntryIdentifierDto,
     protectEdited: Boolean,
+    idRemap: Map<String, String>,
 ): EntryIdentifierEntity? {
     val scheme = normalizeIdentifierScheme(ident.scheme)
     val blocked =
@@ -2653,7 +2799,9 @@ private fun toValidIncomingIdentRow(
             scheme in RESERVED_SYNC_IDENT_SCHEMES ||
             protectEdited && scheme in EDITABLE_IDENT_SCHEMES
     if (blocked) return null
-    val value = normalizeIdentifierValue(resolvedKind, scheme, ident.value)
+    val normalized = normalizeIdentifierValue(resolvedKind, scheme, ident.value)
+    val value =
+        if (scheme == SCHEME_FEED_GUID) remapFeedGuidValue(normalized, idRemap) else normalized
     return value.takeIf { it.isNotEmpty() }?.let { EntryIdentifierEntity(scheme, it, identOwner) }
 }
 

@@ -426,6 +426,18 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
                 no_include_shorts: true,
                 fetch_full_content: false,
                 no_fetch_full_content: false,
+                playback_speed: None,
+                clear_playback_speed: false,
+                auto_download: false,
+                no_auto_download: false,
+                skip_intro: None,
+                skip_ending: None,
+                skip_silence: None,
+                new_episodes_action: None,
+                include_filter: None,
+                exclude_filter: None,
+                min_duration: None,
+                clear_min_duration: false,
                 poll: false,
                 json: false,
             }),
@@ -586,6 +598,18 @@ async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: false,
+            playback_speed: None,
+            clear_playback_speed: false,
+            auto_download: false,
+            no_auto_download: false,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: false,
             poll: false,
             json: true,
         },
@@ -1140,6 +1164,18 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             no_include_shorts: false,
             fetch_full_content: false,
             no_fetch_full_content: true,
+            playback_speed: None,
+            clear_playback_speed: false,
+            auto_download: false,
+            no_auto_download: false,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: false,
             poll: false,
             json: true,
         },
@@ -1163,6 +1199,18 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
             no_include_shorts: false,
             fetch_full_content: true,
             no_fetch_full_content: false,
+            playback_speed: None,
+            clear_playback_speed: false,
+            auto_download: false,
+            no_auto_download: false,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: false,
             poll: false,
             json: true,
         },
@@ -1170,4 +1218,253 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
     .await
     .unwrap();
     assert!(db.feeds().get(&feed.id).await.unwrap().unwrap().fetch_full_content);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
+    use crate::{
+        cli::args::{CliNewEpisodesAction, CliSkipSilence},
+        config::NetworkMode,
+        domain::{FeedType, NewEpisodesAction},
+        ingest::OfflineFeedFetcher,
+        service::RocheService,
+    };
+
+    // 1. Parse all podcast settings flags and verify conflict guards
+    let parsed = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "update",
+        "pod-id",
+        "--playback-speed",
+        "1.5",
+        "--auto-download",
+        "--skip-intro",
+        "15",
+        "--skip-ending",
+        "30",
+        "--skip-silence",
+        "on",
+        "--new-episodes-action",
+        "queue_top",
+        "--include-filter",
+        "systems",
+        "--exclude-filter",
+        "trailer",
+        "--min-duration",
+        "600",
+    ])
+    .unwrap();
+    assert_eq!(
+        parsed.command,
+        Some(Command::Feeds {
+            action: Some(FeedCommand::Update {
+                target: "pod-id".to_owned(),
+                url: None,
+                title: None,
+                feed_type: None,
+                poll_interval: None,
+                active: false,
+                pause: false,
+                include_shorts: false,
+                no_include_shorts: false,
+                fetch_full_content: false,
+                no_fetch_full_content: false,
+                playback_speed: Some(1.5),
+                clear_playback_speed: false,
+                auto_download: true,
+                no_auto_download: false,
+                skip_intro: Some(15),
+                skip_ending: Some(30),
+                skip_silence: Some(CliSkipSilence::On),
+                new_episodes_action: Some(CliNewEpisodesAction::QueueTop),
+                include_filter: Some("systems".to_owned()),
+                exclude_filter: Some("trailer".to_owned()),
+                min_duration: Some(600),
+                clear_min_duration: false,
+                poll: false,
+                json: false,
+            }),
+        })
+    );
+
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "x",
+            "--playback-speed",
+            "1.5",
+            "--clear-playback-speed",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "x",
+            "--auto-download",
+            "--no-auto-download",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "feeds",
+            "update",
+            "x",
+            "--min-duration",
+            "60",
+            "--clear-min-duration",
+        ])
+        .is_err()
+    );
+
+    // 2. End-to-end execution: set then clear nullable podcast settings
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Podcast,
+            &url::Url::parse("https://pod.example.com/rss.xml").unwrap(),
+            Some("Pod CLI"),
+            None,
+        )
+        .await
+        .unwrap();
+    let service = RocheService::new(db.clone(), OfflineFeedFetcher, Config::default());
+
+    let Some(Command::Feeds { action: Some(set_action) }) = parsed.command else {
+        panic!("expected feeds update command");
+    };
+    let FeedCommand::Update {
+        playback_speed,
+        auto_download,
+        skip_intro,
+        skip_ending,
+        skip_silence,
+        new_episodes_action,
+        include_filter,
+        exclude_filter,
+        min_duration,
+        ..
+    } = set_action
+    else {
+        panic!("expected update variant");
+    };
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: false,
+            playback_speed,
+            clear_playback_speed: false,
+            auto_download,
+            no_auto_download: false,
+            skip_intro,
+            skip_ending,
+            skip_silence,
+            new_episodes_action,
+            include_filter,
+            exclude_filter,
+            min_duration,
+            clear_min_duration: false,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let after_set = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert!(after_set.podcast_settings.auto_download_episodes);
+    assert_eq!(after_set.podcast_settings.custom_playback_speed, Some(1.5));
+    assert_eq!(after_set.podcast_settings.skip_intro_secs, 15);
+    assert_eq!(after_set.podcast_settings.skip_ending_secs, 30);
+    assert_eq!(after_set.podcast_settings.skip_silence, Some(true));
+    assert_eq!(after_set.podcast_settings.new_episodes_action, NewEpisodesAction::QueueTop);
+    assert_eq!(after_set.podcast_settings.include_filter, "systems");
+    assert_eq!(after_set.podcast_settings.exclude_filter, "trailer");
+    assert_eq!(after_set.podcast_settings.min_duration_secs, Some(600));
+    assert_eq!(
+        feeds::format_podcast_settings_summary(&after_set.podcast_settings),
+        "speed=1.5x, auto_dl=on, skip=15s/30s, silence=on, new=queue_top, min=600s, filtered"
+    );
+
+    // Clear nullable fields & disable auto_download
+    feeds::run_feeds_action_with_service(
+        &service,
+        NetworkMode::Offline,
+        FeedCommand::Update {
+            target: feed.id.clone(),
+            url: None,
+            title: None,
+            feed_type: None,
+            poll_interval: None,
+            active: false,
+            pause: false,
+            include_shorts: false,
+            no_include_shorts: false,
+            fetch_full_content: false,
+            no_fetch_full_content: false,
+            playback_speed: None,
+            clear_playback_speed: true,
+            auto_download: false,
+            no_auto_download: true,
+            skip_intro: None,
+            skip_ending: None,
+            skip_silence: Some(CliSkipSilence::Inherit),
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration: None,
+            clear_min_duration: true,
+            poll: false,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let after_clear = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert!(!after_clear.podcast_settings.auto_download_episodes);
+    assert_eq!(after_clear.podcast_settings.custom_playback_speed, None);
+    assert_eq!(after_clear.podcast_settings.skip_silence, None);
+    assert_eq!(after_clear.podcast_settings.min_duration_secs, None);
+    assert_eq!(after_clear.podcast_settings.skip_intro_secs, 15);
+
+    // --skip-silence default alias and --min-duration 0 clear cleanly
+    let parsed_alias = Cli::try_parse_from([
+        "roche",
+        "feeds",
+        "update",
+        &feed.id,
+        "--skip-silence",
+        "default",
+        "--min-duration",
+        "0",
+    ])
+    .unwrap();
+    let Some(Command::Feeds { action: Some(alias_cmd) }) = parsed_alias.command else {
+        panic!("expected Feeds Update command");
+    };
+    feeds::run_feeds_action_with_service(&service, NetworkMode::Offline, alias_cmd).await.unwrap();
+    let after_zero = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_zero.podcast_settings.skip_silence, None);
+    assert_eq!(after_zero.podcast_settings.min_duration_secs, None);
 }

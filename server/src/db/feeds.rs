@@ -4,17 +4,21 @@ use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
 
 use super::{
-    ActivityAction, ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind,
-    FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
+    ActivityAction, ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result,
+    EntryKind, FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
     sync::{
-        MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, canonicalize_sync_url, deterministic_feed_id,
-        deterministic_item_id, feed_natural_key, item_natural_key, normalize_consecutive_failures,
+        MAX_CONSECUTIVE_FAILURES, SCHEME_FEED_GUID, SERVER_PEER_ID, canonicalize_sync_url,
+        deterministic_feed_id, deterministic_item_id, feed_guid_identifier_value, feed_natural_key,
+        item_natural_key, normalize_consecutive_failures,
     },
 };
 use crate::{
-    domain::OpmlOutline,
-    feeds::{is_placeholder_feed_title, is_url_placeholder_feed_title},
+    domain::{NewEpisodesAction, OpmlOutline, PodcastFeedSettings, PodcastFeedSettingsPatch},
+    feeds::{
+        PodcastEpisodeMeta, backfill_podcast_metadata_json, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, merge_podcast_metadata_json,
+    },
     util::{
         clock::now_utc,
         media_urls::{extract_arxiv_id, extract_youtube_channel_id},
@@ -48,6 +52,8 @@ pub struct Feed {
     pub include_shorts: bool,
     #[serde(default)]
     pub fetch_full_content: bool,
+    #[serde(flatten)]
+    pub podcast_settings: PodcastFeedSettings,
     pub created_at: DateTime<Utc>,
     pub unread_count: i64,
 }
@@ -71,6 +77,15 @@ macro_rules! feed_select_sql {
        fs.is_active,
        fs.include_shorts,
        fs.fetch_full_content,
+       fs.auto_download_episodes,
+       fs.custom_playback_speed,
+       fs.skip_intro_secs,
+       fs.skip_ending_secs,
+       fs.skip_silence,
+       fs.new_episodes_action,
+       fs.include_filter,
+       fs.exclude_filter,
+       fs.min_duration_secs,
        e.created_at,
        (SELECT COUNT(*)
         FROM collection_entries ce
@@ -107,6 +122,15 @@ const FEED_SELECT_ALL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.is_active,
        fs.include_shorts,
        fs.fetch_full_content,
+       fs.auto_download_episodes,
+       fs.custom_playback_speed,
+       fs.skip_intro_secs,
+       fs.skip_ending_secs,
+       fs.skip_silence,
+       fs.new_episodes_action,
+       fs.include_filter,
+       fs.exclude_filter,
+       fs.min_duration_secs,
        e.created_at,
        COALESCE(uc.unread_count, 0) AS unread_count
 FROM feed_sources fs
@@ -142,6 +166,15 @@ const FEED_SELECT_ACTIVE_POLL_SQL: &str = "SELECT fs.collection_id AS id,
        fs.is_active,
        fs.include_shorts,
        fs.fetch_full_content,
+       fs.auto_download_episodes,
+       fs.custom_playback_speed,
+       fs.skip_intro_secs,
+       fs.skip_ending_secs,
+       fs.skip_silence,
+       fs.new_episodes_action,
+       fs.include_filter,
+       fs.exclude_filter,
+       fs.min_duration_secs,
        e.created_at,
        0 AS unread_count
 FROM feed_sources fs
@@ -149,6 +182,7 @@ JOIN entries e ON e.id = fs.collection_id
 WHERE fs.is_active = 1";
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 struct RawFeedRow {
     id: String,
     feed_type: FeedType,
@@ -166,6 +200,15 @@ struct RawFeedRow {
     is_active: bool,
     include_shorts: bool,
     fetch_full_content: bool,
+    auto_download_episodes: bool,
+    custom_playback_speed: Option<f64>,
+    skip_intro_secs: i64,
+    skip_ending_secs: i64,
+    skip_silence: Option<bool>,
+    new_episodes_action: NewEpisodesAction,
+    include_filter: String,
+    exclude_filter: String,
+    min_duration_secs: Option<i64>,
     created_at: DateTime<Utc>,
     unread_count: i64,
 }
@@ -197,6 +240,17 @@ impl TryFrom<RawFeedRow> for Feed {
             is_active: raw.is_active,
             include_shorts: raw.include_shorts,
             fetch_full_content: raw.fetch_full_content,
+            podcast_settings: PodcastFeedSettings {
+                auto_download_episodes: raw.auto_download_episodes,
+                custom_playback_speed: raw.custom_playback_speed,
+                skip_intro_secs: raw.skip_intro_secs,
+                skip_ending_secs: raw.skip_ending_secs,
+                skip_silence: raw.skip_silence,
+                new_episodes_action: raw.new_episodes_action,
+                include_filter: raw.include_filter,
+                exclude_filter: raw.exclude_filter,
+                min_duration_secs: raw.min_duration_secs,
+            },
             created_at: raw.created_at,
             unread_count: raw.unread_count,
         })
@@ -207,13 +261,16 @@ impl TryFrom<RawFeedRow> for Feed {
 pub struct PollItemCandidate {
     pub title: String,
     pub url: Url,
+    pub guid: Option<String>,
     pub creators: Vec<String>,
     pub published_at: Option<DateTime<Utc>>,
     pub summary: String,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
     pub audio_url: Option<String>,
+    pub video_url: Option<String>,
     pub duration: Option<i64>,
+    pub podcast_meta: Option<PodcastEpisodeMeta>,
     pub content_type: ContentType,
 }
 
@@ -298,6 +355,7 @@ pub(super) struct NewFeedRow<'a> {
     pub is_active: bool,
     pub include_shorts: bool,
     pub fetch_full_content: bool,
+    pub podcast_settings: PodcastFeedSettings,
     pub last_polled: Option<DateTime<Utc>>,
     pub last_polled_by: Option<&'a str>,
     pub last_error: Option<&'a str>,
@@ -354,6 +412,50 @@ impl<'a> FeedRepo<'a> {
         self.create_with_interval(feed_type, url, title, description, 30).await
     }
 
+    async fn apply_podcast_settings_patch_in_tx(
+        conn: &mut SqliteConnection,
+        feed_id: &str,
+        patch: &PodcastFeedSettingsPatch,
+        feed_hlc: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let (speed_set, speed_val) =
+            patch.custom_playback_speed.map_or((false, None), |v| (true, v));
+        let (silence_set, silence_val) = patch.skip_silence.map_or((false, None), |v| (true, v));
+        let (min_dur_set, min_dur_val) =
+            patch.min_duration_secs.map_or((false, None), |v| (true, v));
+        sqlx::query(
+            "UPDATE feed_sources
+             SET auto_download_episodes = COALESCE(?, auto_download_episodes),
+                 custom_playback_speed = CASE WHEN ? THEN ? ELSE custom_playback_speed END,
+                 skip_intro_secs = COALESCE(?, skip_intro_secs),
+                 skip_ending_secs = COALESCE(?, skip_ending_secs),
+                 skip_silence = CASE WHEN ? THEN ? ELSE skip_silence END,
+                 new_episodes_action = COALESCE(?, new_episodes_action),
+                 include_filter = COALESCE(?, include_filter),
+                 exclude_filter = COALESCE(?, exclude_filter),
+                 min_duration_secs = CASE WHEN ? THEN ? ELSE min_duration_secs END,
+                 hlc = ?
+             WHERE collection_id = ?",
+        )
+        .bind(patch.auto_download_episodes)
+        .bind(speed_set)
+        .bind(speed_val)
+        .bind(patch.skip_intro_secs)
+        .bind(patch.skip_ending_secs)
+        .bind(silence_set)
+        .bind(silence_val)
+        .bind(patch.new_episodes_action)
+        .bind(patch.include_filter.as_deref())
+        .bind(patch.exclude_filter.as_deref())
+        .bind(min_dur_set)
+        .bind(min_dur_val)
+        .bind(feed_hlc)
+        .bind(feed_id)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
@@ -365,6 +467,7 @@ impl<'a> FeedRepo<'a> {
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
         thumbnail_url: Option<&str>,
+        podcast_settings: Option<&PodcastFeedSettingsPatch>,
         prefer_incoming_title: bool,
         now: DateTime<Utc>,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
@@ -431,6 +534,13 @@ impl<'a> FeedRepo<'a> {
         .bind(&existing_id)
         .execute(tx.conn())
         .await?;
+
+        if let Some(patch) = podcast_settings
+            && !patch.is_empty()
+        {
+            Self::apply_podcast_settings_patch_in_tx(tx.conn(), &existing_id, patch, &feed_hlc)
+                .await?;
+        }
 
         let entry_hlc = tx.next_hlc().await?;
         if prefer_incoming_title {
@@ -520,11 +630,12 @@ impl<'a> FeedRepo<'a> {
             false,
             false,
             None,
+            None,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub async fn create_with_options(
         &self,
         feed_type: FeedType,
@@ -535,6 +646,7 @@ impl<'a> FeedRepo<'a> {
         include_shorts: bool,
         fetch_full_content: bool,
         thumbnail_url: Option<&str>,
+        podcast_settings: Option<&PodcastFeedSettingsPatch>,
     ) -> Result<Feed> {
         let url_str = url.as_str();
         let clean_title = title
@@ -558,6 +670,7 @@ impl<'a> FeedRepo<'a> {
             Some(include_shorts),
             Some(fetch_full_content),
             thumbnail_url,
+            podcast_settings,
             true,
             now,
         )
@@ -591,6 +704,11 @@ impl<'a> FeedRepo<'a> {
                 .await?;
         let id = if det_id_taken.is_some() { uuid::Uuid::new_v4().to_string() } else { id };
 
+        let resolved_podcast_settings = podcast_settings
+            .map_or_else(PodcastFeedSettings::default, |p| {
+                p.apply_to(PodcastFeedSettings::default())
+            });
+
         Self::insert_feed_in_tx(
             &mut tx,
             &NewFeedRow {
@@ -605,6 +723,7 @@ impl<'a> FeedRepo<'a> {
                 is_active: true,
                 include_shorts,
                 fetch_full_content,
+                podcast_settings: resolved_podcast_settings.clone(),
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -639,11 +758,13 @@ impl<'a> FeedRepo<'a> {
             is_active: true,
             include_shorts,
             fetch_full_content,
+            podcast_settings: resolved_podcast_settings,
             created_at: now,
             unread_count: 0,
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn insert_feed_in_tx(
         tx: &mut WriteTx<'_>,
         row: &NewFeedRow<'_>,
@@ -713,9 +834,11 @@ impl<'a> FeedRepo<'a> {
         sqlx::query(
             "INSERT OR IGNORE INTO feed_sources
              (collection_id, feed_url, source_type, feed_title, language, poll_interval,
-              is_active, include_shorts, fetch_full_content, last_polled_at, last_polled_by,
-              last_error, last_error_by, consecutive_failures, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              is_active, include_shorts, fetch_full_content,
+              auto_download_episodes, custom_playback_speed, skip_intro_secs, skip_ending_secs,
+              skip_silence, new_episodes_action, include_filter, exclude_filter, min_duration_secs,
+              last_polled_at, last_polled_by, last_error, last_error_by, consecutive_failures, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.feed_url)
@@ -726,6 +849,15 @@ impl<'a> FeedRepo<'a> {
         .bind(row.is_active)
         .bind(row.include_shorts)
         .bind(row.fetch_full_content)
+        .bind(row.podcast_settings.auto_download_episodes)
+        .bind(row.podcast_settings.custom_playback_speed)
+        .bind(row.podcast_settings.skip_intro_secs)
+        .bind(row.podcast_settings.skip_ending_secs)
+        .bind(row.podcast_settings.skip_silence)
+        .bind(row.podcast_settings.new_episodes_action)
+        .bind(&row.podcast_settings.include_filter)
+        .bind(&row.podcast_settings.exclude_filter)
+        .bind(row.podcast_settings.min_duration_secs)
         .bind(row.last_polled)
         .bind(row.last_polled_by)
         .bind(row.last_error)
@@ -799,6 +931,7 @@ impl<'a> FeedRepo<'a> {
             None,
             None,
             None,
+            None,
             false,
             now,
         )
@@ -842,6 +975,7 @@ impl<'a> FeedRepo<'a> {
                 is_active: true,
                 include_shorts: false,
                 fetch_full_content: false,
+                podcast_settings: PodcastFeedSettings::default(),
                 last_polled: None,
                 last_polled_by: None,
                 last_error: None,
@@ -872,6 +1006,7 @@ impl<'a> FeedRepo<'a> {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            podcast_settings: PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
         }))
@@ -920,6 +1055,7 @@ impl<'a> FeedRepo<'a> {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -936,8 +1072,10 @@ impl<'a> FeedRepo<'a> {
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
         thumbnail_url: Option<&str>,
+        podcast_settings: Option<&PodcastFeedSettingsPatch>,
     ) -> Result<bool> {
         let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
+        let has_podcast_patch = podcast_settings.is_some_and(|p| !p.is_empty());
         if title.is_none()
             && poll_interval.is_none()
             && is_active.is_none()
@@ -946,6 +1084,7 @@ impl<'a> FeedRepo<'a> {
             && include_shorts.is_none()
             && fetch_full_content.is_none()
             && clean_thumb.is_none()
+            && !has_podcast_patch
         {
             return Ok(self.get(id).await?.is_some());
         }
@@ -1264,6 +1403,12 @@ impl<'a> FeedRepo<'a> {
             Self::reclassify_feed_items_for_type_change_in_tx(&mut tx, id, new_type, now).await?;
             mutated = true;
         }
+        if let Some(patch) = podcast_settings
+            && !patch.is_empty()
+        {
+            Self::apply_podcast_settings_patch_in_tx(tx.conn(), id, patch, &feed_hlc).await?;
+            mutated = true;
+        }
         if !mutated {
             return Ok(true);
         }
@@ -1448,38 +1593,75 @@ impl<'a> FeedRepo<'a> {
         feed_id: &str,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let rows: Vec<(String, EntryKind, ContentType)> = sqlx::query_as(
-            "SELECT DISTINCT e.id, e.kind, ec.content_type
+        let rows: Vec<(String, EntryKind, ContentType, bool, bool)> = sqlx::query_as(
+            "SELECT DISTINCT
+                 e.id,
+                 e.kind,
+                 ec.content_type,
+                 (ec.content_type = 'audio'
+                     OR EXISTS (
+                         SELECT 1 FROM entry_media em
+                         WHERE em.entry_id = e.id
+                           AND em.media_type = 'audio'
+                           AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
+                     )) AS has_audio,
+                 EXISTS (
+                     SELECT 1 FROM entry_media em
+                     WHERE em.entry_id = e.id
+                       AND em.media_type = 'video'
+                       AND em.id LIKE 'enclosure:%'
+                       AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
+                 ) AS has_video_enclosure
              FROM collection_entries ce
              JOIN entries e ON e.id = ce.entry_id
              JOIN entry_content ec ON ec.entry_id = e.id
              WHERE ce.collection_id = ?
                AND e.merged_into_id IS NULL
-               AND e.kind IN ('article', 'podcast_episode')
-               AND (ec.content_type = 'audio'
-                    OR EXISTS (
-                        SELECT 1 FROM entry_media em
-                        WHERE em.entry_id = e.id
-                          AND em.media_type = 'audio'
-                          AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
-                    ))
-               AND (e.kind = 'article' OR ec.content_type != 'audio')",
+               AND (
+                   (e.kind IN ('article', 'podcast_episode')
+                    AND (ec.content_type = 'audio'
+                         OR EXISTS (
+                             SELECT 1 FROM entry_media em
+                             WHERE em.entry_id = e.id
+                               AND em.media_type = 'audio'
+                               AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
+                         )))
+                   OR (e.kind IN ('article', 'video', 'podcast_episode')
+                       AND EXISTS (
+                           SELECT 1 FROM entry_media em
+                           WHERE em.entry_id = e.id
+                             AND em.media_type = 'video'
+                             AND em.id LIKE 'enclosure:%'
+                             AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
+                       ))
+               )",
         )
         .bind(feed_id)
         .fetch_all(tx.conn())
         .await?;
-        for (entry_id, existing_kind, existing_ct) in rows {
-            if existing_ct != ContentType::Audio {
-                sqlx::query("UPDATE entry_content SET content_type = 'audio' WHERE entry_id = ?")
-                    .bind(&entry_id)
-                    .execute(tx.conn())
-                    .await?;
-            }
-            let target_kind = if existing_kind == EntryKind::Article {
+        for (entry_id, existing_kind, existing_ct, has_audio, has_video_enclosure) in rows {
+            let target_ct = if has_audio && existing_kind != EntryKind::Video {
+                ContentType::Audio
+            } else if has_video_enclosure {
+                ContentType::Video
+            } else {
+                continue;
+            };
+            let target_kind = if matches!(existing_kind, EntryKind::Article | EntryKind::Video) {
                 EntryKind::PodcastEpisode
             } else {
                 existing_kind
             };
+            if existing_ct == target_ct && existing_kind == target_kind {
+                continue;
+            }
+            if existing_ct != target_ct {
+                sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
+                    .bind(target_ct)
+                    .bind(&entry_id)
+                    .execute(tx.conn())
+                    .await?;
+            }
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
                 .bind(target_kind)
@@ -1817,11 +1999,33 @@ impl<'a> FeedRepo<'a> {
             let canon_url = canonicalize_sync_url(item_url_str);
             let url_match_key = roche_core::identity::canonicalize_url_match_key(item_url_str);
             let arxiv_id = extract_arxiv_id(item_url_str);
+            let feed_guid_val =
+                item.guid.as_deref().and_then(|g| feed_guid_identifier_value(feed_id, g));
             let clean_duration = item.duration.filter(|&d| d > 0);
+            let enclosure_file_size =
+                item.podcast_meta.as_ref().and_then(|m| m.enclosure_file_size).filter(|&s| s > 0);
 
-            if let Some(existing_id) =
-                resolve_dedup_entry_id(tx.conn(), &det_id, &canon_url, arxiv_id.as_deref()).await?
-            {
+            let matched_by_guid_id = if let Some(ref fg) = feed_guid_val {
+                if let Some(raw_id) =
+                    entries_core::find_entry_id_by_identifier_in_tx(tx.conn(), SCHEME_FEED_GUID, fg)
+                        .await?
+                {
+                    CatalogRepo::follow_merged_id_in_tx(tx.conn(), &raw_id).await?
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let existing_id = match matched_by_guid_id {
+                Some(id) => Some(id),
+                None => {
+                    resolve_dedup_entry_id(tx.conn(), &det_id, &canon_url, arxiv_id.as_deref())
+                        .await?
+                }
+            };
+
+            if let Some(existing_id) = existing_id {
                 let snapshot: Option<ExistingPollItemSnapshot> = sqlx::query_as(
                     "SELECT es.inbox_state AS inbox_state,
                             EXISTS (
@@ -1945,22 +2149,50 @@ impl<'a> FeedRepo<'a> {
                         arxiv_id.as_deref(),
                     )
                     .await?;
+                    if let Some(ref fg) = feed_guid_val {
+                        entries_core::upsert_entry_identifier_in_tx(
+                            tx.conn(),
+                            &existing_id,
+                            SCHEME_FEED_GUID,
+                            fg,
+                        )
+                        .await?;
+                    }
 
-                    MediaRepo::upsert_audio_enclosure_in_tx(
+                    let audio_size =
+                        item.audio_url.is_some().then_some(enclosure_file_size).flatten();
+                    let video_size = (item.audio_url.is_none() && item.video_url.is_some())
+                        .then_some(enclosure_file_size)
+                        .flatten();
+                    MediaRepo::upsert_audio_enclosure_with_size_in_tx(
                         tx.conn(),
                         &existing_id,
                         item.audio_url.as_deref(),
+                        audio_size,
                         clean_duration,
                         now,
                     )
                     .await?;
+                    if item.video_url.is_some() {
+                        MediaRepo::upsert_video_enclosure_in_tx(
+                            tx.conn(),
+                            &existing_id,
+                            item.video_url.as_deref(),
+                            video_size,
+                            clean_duration,
+                            now,
+                        )
+                        .await?;
+                    }
 
                     Self::backfill_existing_poll_item_in_tx(
                         &mut tx,
                         &existing_id,
                         parent_feed_type,
                         item,
+                        feed_guid_val.as_deref(),
                         clean_duration,
+                        enclosure_file_size,
                         now,
                         None,
                     )
@@ -2016,12 +2248,23 @@ impl<'a> FeedRepo<'a> {
                         arxiv_id.as_deref(),
                     )
                     .await?;
+                    if let Some(ref fg) = feed_guid_val {
+                        entries_core::upsert_entry_identifier_in_tx(
+                            tx.conn(),
+                            &existing_id,
+                            SCHEME_FEED_GUID,
+                            fg,
+                        )
+                        .await?;
+                    }
                     Self::backfill_existing_poll_item_in_tx(
                         &mut tx,
                         &existing_id,
                         parent_feed_type,
                         item,
+                        feed_guid_val.as_deref(),
                         clean_duration,
+                        enclosure_file_size,
                         now,
                         snapshot.as_ref(),
                     )
@@ -2040,22 +2283,35 @@ impl<'a> FeedRepo<'a> {
                         &existing_id,
                         parent_feed_type,
                         item,
+                        feed_guid_val.as_deref(),
                         clean_duration,
+                        enclosure_file_size,
                         now,
                         snapshot.as_ref(),
                     )
                     .await?;
                 }
             } else {
-                let resolved_ct =
-                    if parent_feed_type == Some(FeedType::Podcast) && item.audio_url.is_some() {
-                        ContentType::Audio
-                    } else {
-                        item.content_type
-                    };
-                let entry_kind = EntryKind::for_feed_item(parent_feed_type, resolved_ct);
+                let has_podcast_audio =
+                    parent_feed_type == Some(FeedType::Podcast) && item.audio_url.is_some();
+                let has_podcast_video = parent_feed_type == Some(FeedType::Podcast)
+                    && item.audio_url.is_none()
+                    && item.video_url.is_some();
+                let resolved_ct = if has_podcast_audio {
+                    ContentType::Audio
+                } else if has_podcast_video {
+                    ContentType::Video
+                } else {
+                    item.content_type
+                };
+                let entry_kind = if has_podcast_video {
+                    EntryKind::PodcastEpisode
+                } else {
+                    EntryKind::for_feed_item(parent_feed_type, resolved_ct)
+                };
                 let creators_json = crate::db::serialize_creators_json(&item.creators)
                     .unwrap_or_else(|| "[]".to_owned());
+                let initial_meta_json = Self::build_initial_poll_metadata_json(item);
 
                 let inserted_entry = entries_core::insert_entry_row_or_ignore_in_tx(
                     &mut tx,
@@ -2066,6 +2322,7 @@ impl<'a> FeedRepo<'a> {
                         release_year: item.published_at.map(|dt| dt.year()),
                         summary: Some(item.summary.as_str()),
                         thumbnail_url: item_thumb,
+                        metadata_json: &initial_meta_json,
                         ..EntryInsertParams::minimal(&det_id, entry_kind, &item.title, now, now)
                     },
                 )
@@ -2100,6 +2357,15 @@ impl<'a> FeedRepo<'a> {
                         arxiv_id.as_deref(),
                     )
                     .await?;
+                    if let Some(ref fg) = feed_guid_val {
+                        entries_core::upsert_entry_identifier_in_tx(
+                            tx.conn(),
+                            &det_id,
+                            SCHEME_FEED_GUID,
+                            fg,
+                        )
+                        .await?;
+                    }
 
                     let ce_hlc = tx.next_hlc().await?;
                     sqlx::query(
@@ -2113,14 +2379,31 @@ impl<'a> FeedRepo<'a> {
                     .execute(tx.conn())
                     .await?;
 
-                    MediaRepo::upsert_audio_enclosure_in_tx(
+                    let audio_size =
+                        item.audio_url.is_some().then_some(enclosure_file_size).flatten();
+                    let video_size = (item.audio_url.is_none() && item.video_url.is_some())
+                        .then_some(enclosure_file_size)
+                        .flatten();
+                    MediaRepo::upsert_audio_enclosure_with_size_in_tx(
                         tx.conn(),
                         &det_id,
                         item.audio_url.as_deref(),
+                        audio_size,
                         clean_duration,
                         now,
                     )
                     .await?;
+                    if item.video_url.is_some() {
+                        MediaRepo::upsert_video_enclosure_in_tx(
+                            tx.conn(),
+                            &det_id,
+                            item.video_url.as_deref(),
+                            video_size,
+                            clean_duration,
+                            now,
+                        )
+                        .await?;
+                    }
 
                     SyncRepo::record_activity(
                         tx.conn(),
@@ -2374,20 +2657,69 @@ impl<'a> FeedRepo<'a> {
         Ok(found.is_some())
     }
 
+    fn effective_podcast_meta(item: &PollItemCandidate) -> Option<PodcastEpisodeMeta> {
+        let mut meta = item.podcast_meta.clone().unwrap_or_default();
+        if meta.video_url.is_none() {
+            meta.video_url.clone_from(&item.video_url);
+        }
+        (!meta.is_empty()).then_some(meta)
+    }
+
+    fn build_initial_poll_metadata_json(item: &PollItemCandidate) -> String {
+        Self::effective_podcast_meta(item)
+            .and_then(|meta| merge_podcast_metadata_json(None, &meta))
+            .map_or_else(|| "{}".to_owned(), |v| v.to_string())
+    }
+
+    async fn maybe_update_entry_url_on_dai_rotation_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        old_enclosure_url: &str,
+        new_enclosure_url: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let current_url: Option<String> =
+            sqlx::query_scalar("SELECT url FROM entries WHERE id = ?")
+                .bind(entry_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        if let Some(ref cur) = current_url
+            && canonicalize_sync_url(cur) == canonicalize_sync_url(old_enclosure_url)
+        {
+            let next_match_key =
+                roche_core::identity::canonicalize_url_match_key(new_enclosure_url);
+            sqlx::query("UPDATE entries SET url = ?, url_match_key = ? WHERE id = ?")
+                .bind(new_enclosure_url)
+                .bind(next_match_key.as_deref())
+                .bind(entry_id)
+                .execute(&mut *conn)
+                .await?;
+            let new_canon = canonicalize_sync_url(new_enclosure_url);
+            entries_core::upsert_entry_identifier_in_tx(conn, entry_id, "url", &new_canon).await?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn backfill_existing_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         existing_id: &str,
         parent_feed_type: Option<FeedType>,
         item: &PollItemCandidate,
+        feed_guid_val: Option<&str>,
         clean_duration: Option<i64>,
+        enclosure_file_size: Option<i64>,
         now: DateTime<Utc>,
         snapshot: Option<&ExistingPollItemSnapshot>,
     ) -> std::result::Result<(), sqlx::Error> {
+        let podcast_meta = Self::effective_podcast_meta(item);
         if item.audio_url.is_none()
+            && item.video_url.is_none()
             && clean_duration.is_none()
             && item.thumbnail_url.is_none()
             && item.creators.is_empty()
+            && feed_guid_val.is_none()
+            && podcast_meta.is_none()
             && item.content_html.as_deref().is_none_or(|h| h.trim().is_empty())
         {
             return Ok(());
@@ -2395,17 +2727,28 @@ impl<'a> FeedRepo<'a> {
 
         let new_creators_json = crate::db::serialize_creators_json(&item.creators);
         let thumb_ref = item.thumbnail_url.as_deref();
-        let podcast_audio_ref = if parent_feed_type == Some(FeedType::Podcast) {
-            item.audio_url.as_deref()
-        } else {
-            None
-        };
+        let is_podcast_feed = parent_feed_type == Some(FeedType::Podcast);
+        let podcast_audio_ref = is_podcast_feed.then_some(item.audio_url.as_deref()).flatten();
+        let podcast_video_ref = (is_podcast_feed && item.audio_url.is_none())
+            .then_some(item.video_url.as_deref())
+            .flatten();
+        let promote_to_podcast = podcast_audio_ref.is_some() || podcast_video_ref.is_some();
 
         let mut changed = false;
+        if let Some(fg) = feed_guid_val {
+            changed |= entries_core::upsert_entry_identifier_changed_in_tx(
+                tx.conn(),
+                existing_id,
+                SCHEME_FEED_GUID,
+                fg,
+            )
+            .await?;
+        }
+
         let needs_entry_meta_backfill = snapshot.is_none_or(|s| {
             (thumb_ref.is_some() && !s.has_thumb)
                 || (new_creators_json.is_some() && !s.has_creators)
-                || (podcast_audio_ref.is_some() && s.kind == EntryKind::Article)
+                || (promote_to_podcast && s.kind == EntryKind::Article)
         });
         let entry_hlc_bumped = if needs_entry_meta_backfill {
             entries_core::backfill_entry_metadata_in_tx(
@@ -2414,7 +2757,8 @@ impl<'a> FeedRepo<'a> {
                 &EntryMetadataBackfill {
                     creators_json: new_creators_json,
                     thumbnail_url: thumb_ref,
-                    promote_article_to_kind: podcast_audio_ref.map(|_| EntryKind::PodcastEpisode),
+                    promote_article_to_kind: promote_to_podcast
+                        .then_some(EntryKind::PodcastEpisode),
                     respect_user_edits: true,
                     ..EntryMetadataBackfill::default()
                 },
@@ -2440,18 +2784,79 @@ impl<'a> FeedRepo<'a> {
             if ct_res.rows_affected() > 0 {
                 changed = true;
             }
+        } else if podcast_video_ref.is_some()
+            && snapshot.is_none_or(|s| s.content_type != Some(ContentType::Video))
+        {
+            let ct_res = sqlx::query(
+                "UPDATE entry_content
+                 SET content_type = 'video'
+                 WHERE entry_id = ? AND content_type != 'video'",
+            )
+            .bind(existing_id)
+            .execute(tx.conn())
+            .await?;
+            if ct_res.rows_affected() > 0 {
+                changed = true;
+            }
         }
+
+        let audio_size = item.audio_url.is_some().then_some(enclosure_file_size).flatten();
+        let video_size = (item.audio_url.is_none() && item.video_url.is_some())
+            .then_some(enclosure_file_size)
+            .flatten();
 
         if item.audio_url.is_some() || clean_duration.is_some() {
             let enclosure_updated = Self::backfill_poll_audio_enclosure_in_tx(
                 tx.conn(),
                 existing_id,
+                is_podcast_feed,
                 item.audio_url.as_deref(),
+                audio_size,
                 clean_duration,
                 now,
             )
             .await?;
             changed |= enclosure_updated;
+        }
+
+        let mut rotated_video_url: Option<&str> = None;
+        if item.video_url.is_some() {
+            let (video_updated, rotated) = Self::backfill_poll_video_enclosure_in_tx(
+                tx.conn(),
+                existing_id,
+                is_podcast_feed,
+                item.video_url.as_deref(),
+                video_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            if rotated {
+                rotated_video_url = item.video_url.as_deref();
+            }
+            changed |= video_updated;
+        }
+
+        if podcast_meta.is_some() || rotated_video_url.is_some() {
+            let current_meta_json: Option<String> =
+                sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                    .bind(existing_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
+            if let Some(cur_json) = current_meta_json {
+                let empty_meta = PodcastEpisodeMeta::default();
+                let meta_ref = podcast_meta.as_ref().unwrap_or(&empty_meta);
+                if let Some(updated_json) =
+                    backfill_podcast_metadata_json(&cur_json, meta_ref, rotated_video_url)
+                {
+                    sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+                        .bind(&updated_json)
+                        .bind(existing_id)
+                        .execute(tx.conn())
+                        .await?;
+                    changed = true;
+                }
+            }
         }
 
         if let Some(incoming_html) = item.content_html.as_deref().filter(|h| !h.trim().is_empty()) {
@@ -2461,12 +2866,13 @@ impl<'a> FeedRepo<'a> {
                 s.content_trimmed_bytes.is_some_and(|b| b > 0 && incoming_trimmed_len <= b)
             });
             if !skip_html_fetch {
-                let resolved_ct =
-                    if parent_feed_type == Some(FeedType::Podcast) && item.audio_url.is_some() {
-                        ContentType::Audio
-                    } else {
-                        item.content_type
-                    };
+                let resolved_ct = if podcast_audio_ref.is_some() {
+                    ContentType::Audio
+                } else if podcast_video_ref.is_some() {
+                    ContentType::Video
+                } else {
+                    item.content_type
+                };
                 let html_updated = Self::backfill_poll_html_content_in_tx(
                     tx.conn(),
                     existing_id,
@@ -2528,38 +2934,132 @@ impl<'a> FeedRepo<'a> {
     async fn backfill_poll_audio_enclosure_in_tx(
         conn: &mut SqliteConnection,
         existing_id: &str,
+        allow_dai_rotation: bool,
         audio_url: Option<&str>,
+        file_size: Option<i64>,
         clean_duration: Option<i64>,
         now: DateTime<Utc>,
     ) -> std::result::Result<bool, sqlx::Error> {
-        let before_enclosure = sqlx::query!(
-            "SELECT remote_url, duration FROM entry_media
+        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT remote_url, file_size, duration FROM entry_media
              WHERE entry_id = ? AND local_path IS NULL AND media_type = 'audio'
              LIMIT 1",
-            existing_id,
         )
+        .bind(existing_id)
         .fetch_optional(&mut *conn)
         .await?;
 
+        if let Some((Some(old_url), _, _)) = &before_enclosure
+            && allow_dai_rotation
+            && let Some(new_url) = audio_url.map(str::trim).filter(|s| !s.is_empty())
+            && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
+        {
+            MediaRepo::upsert_audio_enclosure_overwrite_with_size_in_tx(
+                &mut *conn,
+                existing_id,
+                Some(new_url),
+                file_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            Self::maybe_update_entry_url_on_dai_rotation_in_tx(
+                &mut *conn,
+                existing_id,
+                old_url,
+                new_url,
+            )
+            .await?;
+            return Ok(true);
+        }
+
         let needs_enclosure_update = match before_enclosure {
             None => true,
-            Some(row) => {
-                (row.remote_url.is_none() && audio_url.is_some())
-                    || (row.duration.is_none() && clean_duration.is_some())
+            Some((cur_url, cur_size, cur_dur)) => {
+                (cur_url.is_none() && audio_url.is_some())
+                    || (cur_size.is_none() && file_size.is_some())
+                    || (cur_dur.is_none() && clean_duration.is_some())
             }
         };
         if !needs_enclosure_update {
             return Ok(false);
         }
-        MediaRepo::upsert_audio_enclosure_in_tx(
+        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
             &mut *conn,
             existing_id,
             audio_url,
+            file_size,
             clean_duration,
             now,
         )
         .await?;
         Ok(true)
+    }
+
+    async fn backfill_poll_video_enclosure_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        allow_dai_rotation: bool,
+        video_url: Option<&str>,
+        file_size: Option<i64>,
+        clean_duration: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<(bool, bool), sqlx::Error> {
+        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT remote_url, file_size, duration FROM entry_media
+             WHERE entry_id = ? AND local_path IS NULL AND media_type = 'video'
+               AND id LIKE 'enclosure:%'
+             LIMIT 1",
+        )
+        .bind(existing_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+
+        if let Some((Some(old_url), _, _)) = &before_enclosure
+            && allow_dai_rotation
+            && let Some(new_url) = video_url.map(str::trim).filter(|s| !s.is_empty())
+            && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
+        {
+            MediaRepo::upsert_video_enclosure_overwrite_in_tx(
+                &mut *conn,
+                existing_id,
+                Some(new_url),
+                file_size,
+                clean_duration,
+                now,
+            )
+            .await?;
+            Self::maybe_update_entry_url_on_dai_rotation_in_tx(
+                &mut *conn,
+                existing_id,
+                old_url,
+                new_url,
+            )
+            .await?;
+            return Ok((true, true));
+        }
+
+        let needs_enclosure_update = match before_enclosure {
+            None => true,
+            Some((cur_url, cur_size, cur_dur)) => {
+                (cur_url.is_none() && video_url.is_some())
+                    || (cur_size.is_none() && file_size.is_some())
+                    || (cur_dur.is_none() && clean_duration.is_some())
+            }
+        };
+        if !needs_enclosure_update {
+            return Ok((false, false));
+        }
+        MediaRepo::upsert_video_enclosure_in_tx(
+            &mut *conn,
+            existing_id,
+            video_url,
+            file_size,
+            clean_duration,
+            now,
+        )
+        .await?;
+        Ok((true, false))
     }
 
     pub async fn mark_error(&self, id: &str, error: &str) -> Result<()> {
@@ -2836,25 +3336,31 @@ mod tests {
                 PollItemCandidate {
                     title: "Written Essay".to_owned(),
                     url: Url::parse("https://blog.example.com/p/essay").unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Text".to_owned(),
                     content_html: Some("<p>Text</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 PollItemCandidate {
                     title: "Audio Discussion".to_owned(),
                     url: Url::parse("https://blog.example.com/p/audio").unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Audio".to_owned(),
                     content_html: Some("<p>Audio</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: Some("https://cdn.example.com/discussion.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(900),
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
             ],
@@ -2889,37 +3395,46 @@ mod tests {
                 PollItemCandidate {
                     title: "Plain Text".to_owned(),
                     url: Url::parse("https://hybrid.example.com/text").unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Text".to_owned(),
                     content_html: Some("<p>Text</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 PollItemCandidate {
                     title: "Narrated Essay".to_owned(),
                     url: Url::parse("https://hybrid.example.com/audio-post").unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Narrated".to_owned(),
                     content_html: Some("<p>Narrated</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: Some("https://cdn.hybrid.example.com/post.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(1200),
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 PollItemCandidate {
                     title: "Video With Audio Track".to_owned(),
                     url: Url::parse("https://youtube.com/watch?v=abc123def45").unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Video".to_owned(),
                     content_html: Some("<p>Video</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: Some("https://cdn.hybrid.example.com/video-audio.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(600),
+                    podcast_meta: None,
                     content_type: ContentType::Video,
                 },
             ],
@@ -2989,13 +3504,16 @@ mod tests {
             items: vec![PollItemCandidate {
                 title: "Essay".to_owned(),
                 url: item_url.clone(),
+                guid: None,
                 creators: vec!["Author".to_owned()],
                 published_at: None,
                 summary: "Summary".to_owned(),
                 content_html: Some("<p>Body</p>".to_owned()),
                 thumbnail_url: Some("https://backfill.example.com/thumb.jpg".to_owned()),
                 audio_url: None,
+                video_url: None,
                 duration: None,
+                podcast_meta: None,
                 content_type: ContentType::Article,
             }],
         };
@@ -3014,13 +3532,16 @@ mod tests {
             items: vec![PollItemCandidate {
                 title: "Essay".to_owned(),
                 url: item_url,
+                guid: None,
                 creators: vec!["Author".to_owned()],
                 published_at: None,
                 summary: "Summary".to_owned(),
                 content_html: Some("<p>Body</p>".to_owned()),
                 thumbnail_url: Some("https://backfill.example.com/thumb.jpg".to_owned()),
                 audio_url: Some("https://cdn.backfill.example.com/post-1.mp3".to_owned()),
+                video_url: None,
                 duration: Some(1500),
+                podcast_meta: None,
                 content_type: ContentType::Article,
             }],
         };
@@ -3044,6 +3565,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_blocks_conflicts()
      {
         let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -3062,25 +3584,31 @@ mod tests {
                 PollItemCandidate {
                     title: "Post 1".to_owned(),
                     url: post1_url,
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Summary 1".to_owned(),
                     content_html: None,
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 PollItemCandidate {
                     title: "Post 2".to_owned(),
                     url: post2_url,
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Summary 2".to_owned(),
                     content_html: None,
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
             ],
@@ -3174,13 +3702,16 @@ mod tests {
             items: vec![PollItemCandidate {
                 title: "Post".to_owned(),
                 url: post_url.clone(),
+                guid: None,
                 creators: Vec::new(),
                 published_at: None,
                 summary: String::new(),
                 content_html: Some("\u{00A0}\u{00A0}\u{00A0}\u{00A0}\u{00A0}".to_owned()),
                 thumbnail_url: None,
                 audio_url: None,
+                video_url: None,
                 duration: None,
+                podcast_meta: None,
                 content_type: ContentType::Article,
             }],
         };
@@ -3195,13 +3726,16 @@ mod tests {
             items: vec![PollItemCandidate {
                 title: "Post".to_owned(),
                 url: post_url,
+                guid: None,
                 creators: Vec::new(),
                 published_at: None,
                 summary: String::new(),
                 content_html: Some("<p>hi</p>".to_owned()),
                 thumbnail_url: None,
                 audio_url: None,
+                video_url: None,
                 duration: None,
+                podcast_meta: None,
                 content_type: ContentType::Article,
             }],
         };
@@ -3300,13 +3834,16 @@ mod tests {
                         "https://www.blog.example.com/posts/finished-on-hn/?utm_source=rss",
                     )
                     .unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Full RSS summary".to_owned(),
                     content_html: Some("<p>RSS body</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 PollItemCandidate {
@@ -3315,13 +3852,16 @@ mod tests {
                         "https://blog.example.com/posts/dismissed-on-hn?utm_medium=feed",
                     )
                     .unwrap(),
+                    guid: None,
                     creators: Vec::new(),
                     published_at: None,
                     summary: "Dismissed summary".to_owned(),
                     content_html: None,
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
             ],
@@ -3387,13 +3927,16 @@ mod tests {
                 title: "Manually Saved".to_owned(),
                 url: Url::parse("https://www.blog.example.com/posts/manual-saved/?utm_source=rss")
                     .unwrap(),
+                guid: None,
                 creators: Vec::new(),
                 published_at: None,
                 summary: "Summary".to_owned(),
                 content_html: None,
                 thumbnail_url: None,
                 audio_url: None,
+                video_url: None,
                 duration: None,
+                podcast_meta: None,
                 content_type: ContentType::Article,
             }],
         };
@@ -3431,6 +3974,7 @@ mod tests {
                 false,
                 false,
                 Some(avatar_a),
+                None,
             )
             .await
             .unwrap();
@@ -3460,6 +4004,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3485,6 +4030,7 @@ mod tests {
                 None,
                 None,
                 Some(&playlist_url),
+                None,
                 None,
                 None,
                 None,
@@ -3825,5 +4371,245 @@ mod tests {
         assert_eq!(reactivated.id, archived.id);
         assert!(reactivated.is_active);
         assert_eq!(reactivated.title.as_deref(), Some("CGP Grey"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosure_preservation()
+     {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://dai.example.com/podcast.xml").unwrap();
+        let feed =
+            db.feeds().create(FeedType::Podcast, &feed_url, Some("DAI Show"), None).await.unwrap();
+
+        // 1. Initial poll with 2 episodes: one with webpage permalink, one linkless (entry.url == enclosure URL)
+        let perm_url = Url::parse("https://dai.example.com/episodes/42").unwrap();
+        let old_perm_audio = "https://cdn.dai.example.com/v1/tokenA/ep42.mp3";
+        let old_linkless_audio = "https://cdn.dai.example.com/v1/tokenA/ep43.mp3";
+        let batch1 = PollBatch {
+            title: Some("DAI Show".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                PollItemCandidate {
+                    title: "Episode 42".to_owned(),
+                    url: perm_url.clone(),
+                    guid: Some("Ep-GUID-42".to_owned()),
+                    creators: vec!["Host".to_owned()],
+                    published_at: None,
+                    summary: "Summary 42".to_owned(),
+                    content_html: Some("<p>Notes 42</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: Some(old_perm_audio.to_owned()),
+                    video_url: None,
+                    duration: Some(1800),
+                    podcast_meta: None,
+                    content_type: ContentType::Audio,
+                },
+                PollItemCandidate {
+                    title: "Episode 43 Linkless".to_owned(),
+                    url: Url::parse(old_linkless_audio).unwrap(),
+                    guid: Some("Ep-GUID-43".to_owned()),
+                    creators: vec!["Host".to_owned()],
+                    published_at: None,
+                    summary: "Summary 43".to_owned(),
+                    content_html: Some("<p>Notes 43</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: Some(old_linkless_audio.to_owned()),
+                    video_url: None,
+                    duration: Some(900),
+                    podcast_meta: None,
+                    content_type: ContentType::Audio,
+                },
+            ],
+        };
+        let inserted = db.feeds().record_poll_batch(&feed.id, &batch1).await.unwrap();
+        assert_eq!(inserted.len(), 2);
+        let ep42_id = inserted[0].0.clone();
+        let ep43_id = inserted[1].0.clone();
+
+        // Record user playback progress + stamp edited_hlc on ep42 to verify preservation on DAI rotation
+        db.items()
+            .update(&ep42_id, None, None, Some(0.45), crate::db::ReadAtPatch::Unchanged)
+            .await
+            .unwrap();
+        let read_ts = chrono::Utc::now();
+        db.items()
+            .update(
+                &ep43_id,
+                Some(roche_core::domain::ItemStatus::Archived),
+                None,
+                Some(1.0),
+                crate::db::ReadAtPatch::MarkRead(read_ts),
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE entries SET metadata_json = '{\"edited_hlc\":\"001700000000001-0001-peer\"}' WHERE id = ?",
+        )
+        .bind(&ep42_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let hlc_before_42: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+            .bind(&ep42_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+        // 2. Subsequent poll rotates both enclosure URLs (DAI) + backfills chapters & transcript
+        let new_perm_audio = "https://cdn.dai.example.com/v2/tokenB/ep42.mp3";
+        let new_linkless_audio = "https://cdn.dai.example.com/v2/tokenB/ep43.mp3";
+        let batch2 = PollBatch {
+            title: Some("DAI Show".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                PollItemCandidate {
+                    title: "Episode 42".to_owned(),
+                    url: perm_url.clone(),
+                    guid: Some("Ep-GUID-42".to_owned()),
+                    creators: vec!["Host".to_owned()],
+                    published_at: None,
+                    summary: "Summary 42".to_owned(),
+                    content_html: Some("<p>Notes 42</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: Some(new_perm_audio.to_owned()),
+                    video_url: None,
+                    duration: Some(1800),
+                    podcast_meta: Some(crate::feeds::PodcastEpisodeMeta {
+                        chapters: vec![crate::feeds::PodcastChapter {
+                            title: "Opening".to_owned(),
+                            start_ms: 0,
+                            link: None,
+                            image_url: None,
+                        }],
+                        podcastindex_transcript_url: Some(
+                            "https://cdn.dai.example.com/ep42.vtt".to_owned(),
+                        ),
+                        podcastindex_transcript_type: Some("text/vtt".to_owned()),
+                        enclosure_mime_type: Some("audio/mpeg".to_owned()),
+                        enclosure_file_size: Some(44_000_000),
+                        ..Default::default()
+                    }),
+                    content_type: ContentType::Audio,
+                },
+                PollItemCandidate {
+                    title: "Episode 43 Linkless".to_owned(),
+                    url: Url::parse(new_linkless_audio).unwrap(),
+                    guid: Some("Ep-GUID-43".to_owned()),
+                    creators: vec!["Host".to_owned()],
+                    published_at: None,
+                    summary: "Summary 43".to_owned(),
+                    content_html: Some("<p>Notes 43</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: Some(new_linkless_audio.to_owned()),
+                    video_url: None,
+                    duration: Some(900),
+                    podcast_meta: None,
+                    content_type: ContentType::Audio,
+                },
+            ],
+        };
+        let reinserted = db.feeds().record_poll_batch(&feed.id, &batch2).await.unwrap();
+        assert!(reinserted.is_empty(), "DAI rotation must never duplicate episodes");
+        assert_eq!(db.items().list(None, Some(&feed.id), None).await.unwrap().len(), 2);
+
+        // Permalink episode: audio_url updated, entries.url kept as webpage permalink, progress & edited_hlc preserved
+        let ep42 = db.items().get(&ep42_id).await.unwrap().unwrap();
+        assert_eq!(ep42.audio_url.as_deref(), Some(new_perm_audio));
+        assert_eq!(ep42.url, perm_url);
+        assert!((ep42.read_progress - 0.45).abs() < 1e-6);
+        let meta42 = db.items().get_metadata(&ep42_id).await.unwrap().unwrap();
+        assert_eq!(meta42["edited_hlc"], "001700000000001-0001-peer");
+        assert_eq!(meta42["chapters"][0]["title"], "Opening");
+        assert_eq!(meta42["enclosure_file_size"], 44_000_000);
+        let hlc_after_42: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+            .bind(&ep42_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(hlc_after_42 > hlc_before_42);
+
+        // Linkless episode: BOTH audio_url and entries.url updated, read_at preserved
+        let ep43 = db.items().get(&ep43_id).await.unwrap().unwrap();
+        assert_eq!(ep43.audio_url.as_deref(), Some(new_linkless_audio));
+        assert_eq!(ep43.url.as_str(), new_linkless_audio);
+        assert!(ep43.read_at.is_some());
+
+        // 3. Video podcast feed ingestion + startup maintenance must NOT revert video podcast feed to RSS
+        let vid_feed_url = Url::parse("https://vidpod.example.com/rss.xml").unwrap();
+        let vid_feed = db
+            .feeds()
+            .create(FeedType::Podcast, &vid_feed_url, Some("Video Pod"), None)
+            .await
+            .unwrap();
+        let vid_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel>
+            <title>Video Pod</title>
+            <item>
+                <title>Video Ep 1</title>
+                <guid>vid-ep-1</guid>
+                <link>https://vidpod.example.com/ep/1</link>
+                <enclosure url="https://cdn.vidpod.example.com/ep1.mp4" length="300000000" type="video/mp4"/>
+                <itunes:duration>01:05:00</itunes:duration>
+            </item>
+        </channel>
+        </rss>"#;
+        let vid_batch =
+            crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, vid_xml).unwrap();
+        let vid_inserted = db.feeds().record_poll_batch(&vid_feed.id, &vid_batch).await.unwrap();
+        assert_eq!(vid_inserted.len(), 1);
+        let vid_ep_id = &vid_inserted[0].0;
+
+        let vid_item = db.items().get(vid_ep_id).await.unwrap().unwrap();
+        assert_eq!(vid_item.entry_kind, EntryKind::PodcastEpisode);
+        assert_eq!(vid_item.content_type, ContentType::Video);
+        assert_eq!(vid_item.video_url.as_deref(), Some("https://cdn.vidpod.example.com/ep1.mp4"));
+        assert_eq!(vid_item.duration, Some(3900));
+
+        // Running podcast misclassification repair must keep video podcast feed + episode intact!
+        db.repair_implicit_podcast_misclassifications().await.unwrap();
+        assert_eq!(
+            db.feeds().get(&vid_feed.id).await.unwrap().unwrap().feed_type,
+            FeedType::Podcast
+        );
+        let vid_item_after = db.items().get(vid_ep_id).await.unwrap().unwrap();
+        assert_eq!(vid_item_after.entry_kind, EntryKind::PodcastEpisode);
+        assert_eq!(vid_item_after.content_type, ContentType::Video);
+
+        // 4. [B6] Podcast -> RSS demotes video podcast episode; RSS -> Podcast promotes it back
+        assert!(
+            db.feeds()
+                .update(&vid_feed.id, None, None, None, Some(FeedType::Rss), None)
+                .await
+                .unwrap()
+        );
+        let demoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
+        assert_eq!(demoted.entry_kind, EntryKind::Article);
+        assert_eq!(demoted.content_type, ContentType::Article);
+
+        assert!(
+            db.feeds()
+                .update(&vid_feed.id, None, None, None, Some(FeedType::Podcast), None)
+                .await
+                .unwrap()
+        );
+        let repromoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
+        assert_eq!(repromoted.entry_kind, EntryKind::PodcastEpisode);
+        assert_eq!(repromoted.content_type, ContentType::Video);
+
+        // 5. [B6] Orphan-audio repair preserves PodcastEpisode & reclassifies to Video when direct video enclosure exists
+        sqlx::query("UPDATE entry_content SET content_type = 'audio' WHERE entry_id = ?")
+            .bind(vid_ep_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db.repair_implicit_podcast_misclassifications().await.unwrap();
+        let repaired = db.items().get(vid_ep_id).await.unwrap().unwrap();
+        assert_eq!(repaired.entry_kind, EntryKind::PodcastEpisode);
+        assert_eq!(repaired.content_type, ContentType::Video);
     }
 }

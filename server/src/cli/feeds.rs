@@ -9,7 +9,7 @@ use super::args::FeedCommand;
 use crate::{
     config::{Config, NetworkMode},
     db::Feed,
-    domain::FeedType,
+    domain::{FeedType, NewEpisodesAction, PodcastFeedSettingsPatch},
     service::{
         AppError, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
         FeedService, RocheService,
@@ -108,6 +108,7 @@ pub(super) async fn run_feeds_cmd(cfg: &Config, action: Option<FeedCommand>) -> 
     run_feeds_action_with_service(&service, cfg.server.network_mode, action).await
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) async fn run_feeds_action_with_service(
     service: &RocheService,
     network_mode: NetworkMode,
@@ -157,6 +158,18 @@ pub(super) async fn run_feeds_action_with_service(
             no_include_shorts,
             fetch_full_content,
             no_fetch_full_content,
+            playback_speed,
+            clear_playback_speed,
+            auto_download,
+            no_auto_download,
+            skip_intro,
+            skip_ending,
+            skip_silence,
+            new_episodes_action,
+            include_filter,
+            exclude_filter,
+            min_duration,
+            clear_min_duration,
             poll,
             json,
         } => {
@@ -169,6 +182,28 @@ pub(super) async fn run_feeds_action_with_service(
             let full_content_patch = fetch_full_content
                 .then_some(true)
                 .or_else(|| no_fetch_full_content.then_some(false));
+            let podcast_patch = PodcastFeedSettingsPatch {
+                auto_download_episodes: auto_download
+                    .then_some(true)
+                    .or_else(|| no_auto_download.then_some(false)),
+                custom_playback_speed: if clear_playback_speed {
+                    Some(None)
+                } else {
+                    playback_speed.map(Some)
+                },
+                skip_intro_secs: skip_intro,
+                skip_ending_secs: skip_ending,
+                skip_silence: skip_silence.map(Option::<bool>::from),
+                new_episodes_action: new_episodes_action.map(NewEpisodesAction::from),
+                include_filter,
+                exclude_filter,
+                min_duration_secs: if clear_min_duration || min_duration == Some(0) {
+                    Some(None)
+                } else {
+                    min_duration.map(Some)
+                },
+            };
+            let podcast_settings = (!podcast_patch.is_empty()).then_some(podcast_patch);
             run_feeds_update(
                 service,
                 &target,
@@ -180,6 +215,7 @@ pub(super) async fn run_feeds_action_with_service(
                     is_active,
                     include_shorts: shorts_patch,
                     fetch_full_content: full_content_patch,
+                    podcast_settings,
                     poll,
                     json,
                 },
@@ -221,6 +257,7 @@ struct FeedUpdateParams<'a> {
     is_active: Option<bool>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    podcast_settings: Option<PodcastFeedSettingsPatch>,
     poll: bool,
     json: bool,
 }
@@ -293,8 +330,14 @@ async fn run_feeds_list(
         } else {
             ""
         };
+        let podcast_summary = if feed.feed_type == FeedType::Podcast {
+            let s = format_podcast_settings_summary(&feed.podcast_settings);
+            if s.is_empty() { String::new() } else { format!("\t{s}") }
+        } else {
+            String::new()
+        };
         println!(
-            "{}\t[{}]\t{status}\tunread={}{shorts}{full}\t{title}\t{url}",
+            "{}\t[{}]\t{status}\tunread={}{shorts}{full}{podcast_summary}\t{title}\t{url}",
             feed.id,
             feed_type_label(feed.feed_type),
             feed.unread_count,
@@ -341,6 +384,7 @@ async fn add_single_feed_source(
             opts.description,
             opts.include_shorts,
             opts.fetch_full_content,
+            None,
         )
         .await
     {
@@ -476,9 +520,10 @@ async fn run_feeds_update(
         && params.is_active.is_none()
         && params.include_shorts.is_none()
         && params.fetch_full_content.is_none()
+        && params.podcast_settings.is_none()
     {
         anyhow::bail!(
-            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, --include-shorts/--no-include-shorts, or --fetch-full-content/--no-fetch-full-content)"
+            "Specify at least one field to update (--url, --title, --type, --poll-interval, --active/--pause, --include-shorts/--no-include-shorts, --fetch-full-content/--no-fetch-full-content, or podcast settings flags)"
         );
     }
 
@@ -494,6 +539,7 @@ async fn run_feeds_update(
             params.url,
             params.include_shorts,
             params.fetch_full_content,
+            params.podcast_settings,
         )
         .await?;
 
@@ -527,14 +573,48 @@ async fn run_feeds_update(
         } else {
             ""
         };
+        let podcast_summary = if updated.feed_type == FeedType::Podcast {
+            let s = format_podcast_settings_summary(&updated.podcast_settings);
+            if s.is_empty() { String::new() } else { format!(", {s}") }
+        } else {
+            String::new()
+        };
         println!(
-            "Updated [{}] ({status}{shorts}{full}): {display} ({}) [id={}]",
+            "Updated [{}] ({status}{shorts}{full}{podcast_summary}): {display} ({}) [id={}]",
             feed_type_label(updated.feed_type),
             sanitize_terminal_text(updated.url.as_str()),
             updated.id
         );
     }
     Ok(())
+}
+
+pub(super) fn format_podcast_settings_summary(
+    settings: &roche_core::domain::PodcastFeedSettings,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(speed) = settings.custom_playback_speed {
+        parts.push(format!("speed={speed}x"));
+    }
+    if settings.auto_download_episodes {
+        parts.push("auto_dl=on".to_owned());
+    }
+    if settings.skip_intro_secs > 0 || settings.skip_ending_secs > 0 {
+        parts.push(format!("skip={}s/{}s", settings.skip_intro_secs, settings.skip_ending_secs));
+    }
+    if let Some(silence) = settings.skip_silence {
+        parts.push(if silence { "silence=on".to_owned() } else { "silence=off".to_owned() });
+    }
+    if settings.new_episodes_action != NewEpisodesAction::Inbox {
+        parts.push(format!("new={}", settings.new_episodes_action.as_str()));
+    }
+    if let Some(min_secs) = settings.min_duration_secs {
+        parts.push(format!("min={min_secs}s"));
+    }
+    if !settings.include_filter.is_empty() || !settings.exclude_filter.is_empty() {
+        parts.push("filtered".to_owned());
+    }
+    parts.join(", ")
 }
 
 async fn run_feeds_refresh(

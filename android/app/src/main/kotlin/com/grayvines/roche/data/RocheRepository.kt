@@ -43,6 +43,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.TagItem
 import java.io.File
 import java.io.InputStream
@@ -316,6 +317,12 @@ internal constructor(
 
     suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) =
         feeds.setFeedPlaybackSpeed(feedId = feedId, speed = speed)
+
+    suspend fun updatePodcastFeedSettings(
+        feedId: String,
+        settings: PodcastFeedSettings,
+    ): Result<PodcastFeedSettings> =
+        feeds.updatePodcastFeedSettings(feedId = feedId, settings = settings)
 
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
         inbox.resolveAudioPlaybackSource(entry)

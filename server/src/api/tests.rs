@@ -3897,3 +3897,357 @@ async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
     assert_eq!(collections[0]["collection_id"].as_str().unwrap(), list.id);
     assert_eq!(collections[0]["entry_ids"], serde_json::json!([album.id]));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader_metadata() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    // 1. POST /api/v1/feeds with podcast settings returns flat JSON fields
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/feeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "url": "https://pod.example.com/feed.xml",
+                        "feed_type": "podcast",
+                        "title": "Systems Podcast",
+                        "auto_download_episodes": true,
+                        "custom_playback_speed": 1.5,
+                        "skip_intro_secs": 20,
+                        "skip_ending_secs": 35,
+                        "skip_silence": true,
+                        "new_episodes_action": "queue_top",
+                        "include_filter": "  rust  ",
+                        "exclude_filter": "  teaser  ",
+                        "min_duration_secs": 300
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: serde_json::Value =
+        serde_json::from_slice(&to_bytes(create_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let feed_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["auto_download_episodes"], true);
+    assert_eq!(created["custom_playback_speed"], 1.5);
+    assert_eq!(created["skip_intro_secs"], 20);
+    assert_eq!(created["skip_ending_secs"], 35);
+    assert_eq!(created["skip_silence"], true);
+    assert_eq!(created["new_episodes_action"], "queue_top");
+    assert_eq!(created["include_filter"], "rust");
+    assert_eq!(created["exclude_filter"], "teaser");
+    assert_eq!(created["min_duration_secs"], 300);
+
+    // 2. PATCH /api/v1/feeds/{id} clears nullable fields via explicit `null` while keeping omitted fields
+    let patch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{feed_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "custom_playback_speed": null,
+                        "skip_silence": null,
+                        "min_duration_secs": null,
+                        "new_episodes_action": "queue_bottom"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patched: serde_json::Value =
+        serde_json::from_slice(&to_bytes(patch_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(patched["custom_playback_speed"].is_null());
+    assert!(patched["skip_silence"].is_null());
+    assert!(patched["min_duration_secs"].is_null());
+    assert_eq!(patched["new_episodes_action"], "queue_bottom");
+    // Omitted fields must remain intact
+    assert_eq!(patched["auto_download_episodes"], true);
+    assert_eq!(patched["skip_intro_secs"], 20);
+    assert_eq!(patched["skip_ending_secs"], 35);
+    assert_eq!(patched["include_filter"], "rust");
+
+    // 3. Out-of-range settings return 400 Bad Request ProblemJson
+    for bad_body in [
+        serde_json::json!({"custom_playback_speed": 0.4}),
+        serde_json::json!({"custom_playback_speed": 3.6}),
+        serde_json::json!({"skip_intro_secs": -1}),
+        serde_json::json!({"skip_ending_secs": 3601}),
+        serde_json::json!({"min_duration_secs": -10}),
+        serde_json::json!({"min_duration_secs": 86401}),
+        serde_json::json!({"include_filter": "x".repeat(1025)}),
+    ] {
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/feeds/{feed_id}"))
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(bad_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for payload {bad_body}"
+        );
+    }
+
+    // 4. Video podcast episode with Podlove chapters + Podcasting 2.0 metadata exposed in ItemDetail & ReaderView
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+         xmlns:psc="http://podlove.org/simple-chapters"
+         xmlns:podcast="https://podcastindex.org/namespace/1.0">
+    <channel>
+        <title>Systems Podcast</title>
+        <item>
+            <title>Video Deep Dive</title>
+            <guid>ep-video-1</guid>
+            <link>https://pod.example.com/ep/video-1</link>
+            <enclosure url="https://cdn.example.com/video-1.mp4" length="123456789" type="video/mp4"/>
+            <itunes:duration>45:00</itunes:duration>
+            <psc:chapters version="1.2">
+                <psc:chapter start="00:00:00" title="Intro"/>
+                <psc:chapter start="00:10:00" title="Kernel Internals" href="https://pod.example.com/kernel"/>
+            </psc:chapters>
+            <podcast:transcript url="https://cdn.example.com/video-1.vtt" type="text/vtt"/>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, xml)
+            .unwrap();
+    let inserted = db.feeds().record_poll_batch(&feed_id, &batch).await.unwrap();
+    let item_id = &inserted[0].0;
+
+    let item_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{item_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(item_resp.status(), StatusCode::OK);
+    let item_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(item_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(item_json["entry_kind"], "podcast_episode");
+    assert_eq!(item_json["content_type"], "video");
+    assert_eq!(item_json["video_url"], "https://cdn.example.com/video-1.mp4");
+    assert_eq!(item_json["metadata"]["enclosure_file_size"], 123_456_789);
+    assert_eq!(item_json["metadata"]["enclosure_mime_type"], "video/mp4");
+    assert_eq!(
+        item_json["metadata"]["podcastindex_transcript_url"],
+        "https://cdn.example.com/video-1.vtt"
+    );
+    assert_eq!(item_json["metadata"]["chapters"].as_array().unwrap().len(), 2);
+
+    let reader_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{item_id}/reader"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader_resp.status(), StatusCode::OK);
+    let reader_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(reader_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(reader_json["video_url"], "https://cdn.example.com/video-1.mp4");
+    assert_eq!(reader_json["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(reader_json["chapters"][1]["title"], "Kernel Internals");
+    assert_eq!(reader_json["chapters"][1]["start_ms"], 600_000);
+    assert_eq!(reader_json["metadata"]["enclosure_file_size"], 123_456_789);
+
+    // [B7] PATCH min_duration_secs = 0 clears it to null
+    let zero_dur_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/feeds/{feed_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::json!({"min_duration_secs": 0}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(zero_dur_resp.status(), StatusCode::OK);
+    let zero_dur_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(zero_dur_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(zero_dur_json["min_duration_secs"].is_null());
+
+    // [B1] Legacy unsafe video_url in DB is stripped from ItemReaderPayload
+    sqlx::query(
+        "UPDATE entry_media SET remote_url = 'http://127.0.0.1/evil.mp4' WHERE entry_id = ? AND media_type = 'video'",
+    )
+    .bind(item_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET metadata_json = '{\"video_url\":\"http://127.0.0.1/evil.mp4\"}' WHERE id = ?")
+        .bind(item_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let safe_reader_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{item_id}/reader"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(safe_reader_resp.status(), StatusCode::OK);
+    let safe_reader_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(safe_reader_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(safe_reader_json.get("video_url").is_none());
+    assert!(safe_reader_json["metadata"].get("video_url").is_none());
+}
+
+#[tokio::test]
+async fn test_api_patch_item_progress_source_video_auto_finish_rules() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    // 1. Video podcast episode: progress_source="video" persists progress and auto-finishes >= 0.98
+    let pod_url = Url::parse("https://vidpod-prog.example.com/feed.xml").unwrap();
+    let pod_feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Podcast, &pod_url, Some("Video Pod"), None)
+        .await
+        .unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Video Pod</title>
+        <item>
+            <title>Video Ep</title>
+            <guid>vid-prog-1</guid>
+            <link>https://vidpod-prog.example.com/ep/1</link>
+            <enclosure url="https://cdn.vidpod-prog.example.com/ep1.mp4" length="9000000" type="video/mp4"/>
+            <itunes:duration>10:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, xml)
+            .unwrap();
+    let ep_id = db.feeds().record_poll_batch(&pod_feed.id, &batch).await.unwrap()[0].0.clone();
+
+    let mid_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/items/{ep_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "read_progress": 0.42,
+                        "progress_source": "video"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mid_resp.status(), StatusCode::OK);
+    let partial_ep = db.items().get(&ep_id).await.unwrap().unwrap();
+    assert!((partial_ep.read_progress - 0.42).abs() < 1e-6);
+    assert!(!partial_ep.is_finished);
+
+    let done_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/items/{ep_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "read_progress": 0.99,
+                        "progress_source": "video"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done_resp.status(), StatusCode::OK);
+    let ep_done = db.items().get(&ep_id).await.unwrap().unwrap();
+    assert!(ep_done.is_finished, "video podcast episode should auto-finish at >= 0.98");
+
+    // 2. Plain EntryKind::Video (YouTube): progress_source="video" persists progress but stays explicit-finish
+    let yt_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+    let yt_item = db.items().save_manual_with_tags(&yt_url, "Plain Video", &[]).await.unwrap().0;
+    let yt_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/items/{}", yt_item.id))
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "read_progress": 1.0,
+                        "progress_source": "video"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(yt_resp.status(), StatusCode::OK);
+    let yt_after = db.items().get(&yt_item.id).await.unwrap().unwrap();
+    assert!((yt_after.read_progress - 1.0).abs() < 1e-6);
+    assert!(!yt_after.is_finished, "plain Video must stay explicit-finish even on video progress");
+}

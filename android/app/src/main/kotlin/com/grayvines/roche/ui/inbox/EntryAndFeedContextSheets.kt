@@ -59,7 +59,6 @@ import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
-import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
@@ -793,46 +792,6 @@ internal fun FeedTypeSelectorSection(
             )
         }
     }
-}
-
-@Composable
-internal fun FeedPodcastSettingsSection(
-    feed: FeedItem,
-    onAction: (MainAction) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val isPodcast =
-        feed.feedType == FeedType.PODCAST ||
-            feed.autoDownloadEpisodes ||
-            feed.customPlaybackSpeed != null
-    if (!isPodcast) return
-
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-    SettingToggleRow(
-        title = "Always download new episodes of this podcast",
-        subtitle = "Automatically cache new episodes from ${feed.title} on this device",
-        checked = feed.autoDownloadEpisodes,
-        onCheckedChange = { enabled ->
-            onAction(MainAction.SetFeedAutoDownload(feedId = feed.id, enabled = enabled))
-        },
-    )
-    Text(
-        text = "PODCAST PLAYBACK SPEED OVERRIDE",
-        color = colors.textMuted,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 10.sp,
-    )
-    PodcastSpeedStrip(
-        selectedSpeed = feed.customPlaybackSpeed,
-        includeDefaultChip = true,
-        onSelectDefault = {
-            onAction(MainAction.SetFeedPlaybackSpeed(feedId = feed.id, speed = null))
-        },
-        onSelectSpeed = { preset ->
-            onAction(MainAction.SetFeedPlaybackSpeed(feedId = feed.id, speed = preset))
-        },
-    )
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable

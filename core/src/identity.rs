@@ -289,9 +289,31 @@ pub fn deterministic_title_entry_id(kind: &str, title: &str) -> String {
     deterministic_entity_uuid("entry_title", &key)
 }
 
+/// `entry_identifiers.scheme` for feed-scoped item `<guid>` / `<id>` / `rdf:about` identity.
+pub const SCHEME_FEED_GUID: &str = "feed_guid";
+/// Maximum allowed byte length for a raw feed item `<guid>` / `<id>`.
+pub const MAX_FEED_GUID_LEN: usize = 512;
+
+/// Formats a canonical feed-scoped `<guid>` identifier value (`"{feed_id}:{guid}"`, preserving
+/// case). Returns `None` when either input trims to empty or `raw_guid` exceeds 512 bytes.
+#[must_use]
+pub fn feed_guid_identifier_value(feed_id: &str, raw_guid: &str) -> Option<String> {
+    let clean_feed = feed_id.trim();
+    let clean_guid = raw_guid.trim();
+    if clean_feed.is_empty() || clean_guid.is_empty() || clean_guid.len() > MAX_FEED_GUID_LEN {
+        return None;
+    }
+    Some(format!("{clean_feed}:{clean_guid}"))
+}
+
 #[must_use]
 pub fn deterministic_enclosure_media_id(entry_id: &str) -> String {
     format!("enclosure:{}", entry_id.trim())
+}
+
+#[must_use]
+pub fn deterministic_video_enclosure_media_id(entry_id: &str) -> String {
+    format!("enclosure:video:{}", entry_id.trim())
 }
 
 #[must_use]
@@ -526,5 +548,30 @@ mod tests {
             canonicalize_url_match_key("https://www.youtube.com//shorts/dQw4w9WgXcQ").as_deref(),
             Some("https://youtube.com//shorts/dQw4w9WgXcQ")
         );
+    }
+
+    #[test]
+    fn test_feed_guid_identifier_value_and_non_clickable_link() {
+        assert_eq!(
+            feed_guid_identifier_value(" feed-123 ", " Ep-ABC-42 ").as_deref(),
+            Some("feed-123:Ep-ABC-42")
+        );
+        assert_eq!(feed_guid_identifier_value("", "ep-1"), None);
+        assert_eq!(feed_guid_identifier_value("   ", "ep-1"), None);
+        assert_eq!(feed_guid_identifier_value("feed-1", ""), None);
+        assert_eq!(feed_guid_identifier_value("feed-1", "   "), None);
+        assert_eq!(
+            feed_guid_identifier_value("feed-1", &"g".repeat(MAX_FEED_GUID_LEN)).as_deref(),
+            Some(format!("feed-1:{}", "g".repeat(MAX_FEED_GUID_LEN)).as_str())
+        );
+        assert_eq!(feed_guid_identifier_value("feed-1", &"g".repeat(MAX_FEED_GUID_LEN + 1)), None);
+        assert!(
+            crate::external_links::external_identifier_url(
+                SCHEME_FEED_GUID,
+                "feed-1:https://example.com/ep1"
+            )
+            .is_none()
+        );
+        assert_eq!(deterministic_video_enclosure_media_id("entry-1"), "enclosure:video:entry-1");
     }
 }

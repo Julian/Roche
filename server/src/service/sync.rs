@@ -268,18 +268,29 @@ fn sanitize_sync_entry_urls(
         }
     }
 
-    if let Some(ref mut ct) = entry.content
-        && ct.audio_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|u| {
+    if let Some(ref mut ct) = entry.content {
+        if ct.audio_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|u| {
             !Url::parse(u).is_ok_and(|parsed| {
                 is_valid_sync_item_url(&parsed) && validate_public_url(&parsed).is_ok()
             })
-        })
-    {
-        tracing::warn!(
-            id = %entry.id,
-            "Clearing invalid or disallowed audio_url on synced entry in peer_sync"
-        );
-        ct.audio_url = None;
+        }) {
+            tracing::warn!(
+                id = %entry.id,
+                "Clearing invalid or disallowed audio_url on synced entry in peer_sync"
+            );
+            ct.audio_url = None;
+        }
+        if ct.video_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|u| {
+            !Url::parse(u).is_ok_and(|parsed| {
+                is_valid_sync_item_url(&parsed) && validate_public_url(&parsed).is_ok()
+            })
+        }) {
+            tracing::warn!(
+                id = %entry.id,
+                "Clearing invalid or disallowed video_url on synced entry in peer_sync"
+            );
+            ct.video_url = None;
+        }
     }
 
     if entry.thumbnail_url.as_deref().is_some_and(|u| u.trim().len() > MAX_SYNC_URL_LEN) {
@@ -288,6 +299,10 @@ fn sanitize_sync_entry_urls(
             "Clearing oversized thumbnail_url on synced entry in peer_sync"
         );
         entry.thumbnail_url = None;
+    }
+
+    if let Some(ref mut meta) = entry.metadata {
+        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
     }
     true
 }
@@ -453,6 +468,7 @@ mod tests {
                         .to_owned(),
                 ),
                 audio_url: None,
+                video_url: None,
                 duration: None,
             }),
             state: None,

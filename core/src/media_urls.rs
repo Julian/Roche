@@ -315,6 +315,17 @@ pub fn is_direct_audio_url(url: &Url) -> bool {
     })
 }
 
+#[must_use]
+pub fn is_direct_video_url(url: &Url) -> bool {
+    let raw_path = url.path();
+    Path::new(raw_path).extension().is_some_and(|ext| {
+        matches!(
+            ext.to_str().unwrap_or("").to_ascii_lowercase().as_str(),
+            "mp4" | "m4v" | "webm" | "mov"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +421,27 @@ mod tests {
         assert!(!is_valid_youtube_handle("@bad/handle"));
         assert!(!is_valid_youtube_handle("@bad?x=1"));
         assert!(!is_valid_youtube_handle("@bad#frag"));
+    }
+
+    #[test]
+    fn test_is_direct_video_url() {
+        for raw in [
+            "https://cdn.example.com/episodes/ep1.mp4",
+            "https://cdn.example.com/episodes/ep1.M4V?token=abc",
+            "https://cdn.example.com/episodes/ep1.webm",
+            "https://cdn.example.com/episodes/ep1.MOV",
+        ] {
+            let parsed = Url::parse(raw).expect("valid url");
+            assert!(is_direct_video_url(&parsed), "expected direct video url: {raw}");
+        }
+        for raw in [
+            "https://cdn.example.com/episodes/ep1.mp3",
+            "https://cdn.example.com/episodes/ep1.m4a",
+            "https://cdn.example.com/episodes/ep1.html",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            let parsed = Url::parse(raw).expect("valid url");
+            assert!(!is_direct_video_url(&parsed), "unexpected direct video url: {raw}");
+        }
     }
 }

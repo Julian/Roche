@@ -13,7 +13,11 @@ use crate::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,
         InboxState, PollItemCandidate,
     },
-    util::media_urls::{extract_arxiv_id, is_direct_audio_url},
+    domain::{NewEpisodesAction, PodcastFeedSettings},
+    util::{
+        media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
+        url_guard::{parse_public_url, validate_public_url},
+    },
 };
 
 pub const MAX_PEER_SYNC_PAGE_CHANGES: usize = 2_000;
@@ -34,7 +38,7 @@ fn default_empty_json_object() -> String {
     "{}".to_owned()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SyncEntryContent {
     #[serde(default)]
     pub content_type: ContentType,
@@ -42,6 +46,8 @@ pub struct SyncEntryContent {
     pub content_html: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
 }
@@ -97,6 +103,24 @@ pub struct SyncFeedSource {
     #[serde(default)]
     pub fetch_full_content: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_download_episodes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_playback_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_intro_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_ending_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_silence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_episodes_action: Option<NewEpisodesAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_duration_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_polled_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_polled_by: Option<String>,
@@ -108,6 +132,69 @@ pub struct SyncFeedSource {
     pub consecutive_failures: i64,
     #[serde(default)]
     pub hlc: String,
+}
+
+impl Default for SyncFeedSource {
+    fn default() -> Self {
+        Self {
+            feed_url: String::new(),
+            source_type: FeedType::default(),
+            feed_title: None,
+            language: None,
+            poll_interval: default_poll_interval(),
+            is_active: default_true(),
+            include_shorts: false,
+            fetch_full_content: false,
+            auto_download_episodes: None,
+            custom_playback_speed: None,
+            skip_intro_secs: None,
+            skip_ending_secs: None,
+            skip_silence: None,
+            new_episodes_action: None,
+            include_filter: None,
+            exclude_filter: None,
+            min_duration_secs: None,
+            last_polled_at: None,
+            last_polled_by: None,
+            last_error: None,
+            last_error_by: None,
+            consecutive_failures: 0,
+            hlc: String::new(),
+        }
+    }
+}
+
+impl SyncFeedSource {
+    /// Returns `true` if the peer included any podcast settings field (distinguishing M1+ peers,
+    /// which always emit non-nullable defaults, from legacy pre-M1 peers that omit all 9 fields).
+    #[must_use]
+    pub const fn has_podcast_settings(&self) -> bool {
+        self.auto_download_episodes.is_some()
+            || self.custom_playback_speed.is_some()
+            || self.skip_intro_secs.is_some()
+            || self.skip_ending_secs.is_some()
+            || self.skip_silence.is_some()
+            || self.new_episodes_action.is_some()
+            || self.include_filter.is_some()
+            || self.exclude_filter.is_some()
+            || self.min_duration_secs.is_some()
+    }
+
+    #[must_use]
+    pub fn sanitized_podcast_settings(&self) -> PodcastFeedSettings {
+        PodcastFeedSettings {
+            auto_download_episodes: self.auto_download_episodes.unwrap_or(false),
+            custom_playback_speed: self.custom_playback_speed,
+            skip_intro_secs: self.skip_intro_secs.unwrap_or(0),
+            skip_ending_secs: self.skip_ending_secs.unwrap_or(0),
+            skip_silence: self.skip_silence,
+            new_episodes_action: self.new_episodes_action.unwrap_or_default(),
+            include_filter: self.include_filter.clone().unwrap_or_default(),
+            exclude_filter: self.exclude_filter.clone().unwrap_or_default(),
+            min_duration_secs: self.min_duration_secs,
+        }
+        .sanitize_for_sync()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +460,7 @@ pub struct PreparedSyncEntry {
     pub clean_html: Option<String>,
     pub clean_thumb: Option<String>,
     pub clean_audio_url: Option<String>,
+    pub clean_video_url: Option<String>,
     pub clean_duration: Option<i64>,
     pub resolved_content_type: ContentType,
 }
@@ -380,12 +468,15 @@ pub struct PreparedSyncEntry {
 impl PreparedSyncEntry {
     #[must_use]
     pub fn from_sanitized_fields(
-        rec: SyncEntryRecord,
+        mut rec: SyncEntryRecord,
         parsed_url: Option<Url>,
         clean_html: Option<String>,
         clean_summary: Option<String>,
         clean_thumb: Option<String>,
     ) -> Self {
+        if let Some(ref mut meta) = rec.metadata {
+            roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+        }
         let canon_url = rec
             .url
             .as_deref()
@@ -415,6 +506,25 @@ impl PreparedSyncEntry {
                     .map(|u| u.as_str().to_owned())
             });
 
+        let clean_video_url = rec
+            .content
+            .as_ref()
+            .and_then(|c| c.video_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|u| parse_public_url(u).ok())
+            .map(String::from)
+            .or_else(|| {
+                parsed_url
+                    .as_ref()
+                    .filter(|u| {
+                        base_content_type == ContentType::Video
+                            && is_direct_video_url(u)
+                            && validate_public_url(u).is_ok()
+                    })
+                    .map(|u| u.as_str().to_owned())
+            });
+
         let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
         let resolved_content_type = base_content_type;
 
@@ -427,6 +537,7 @@ impl PreparedSyncEntry {
             clean_html,
             clean_thumb,
             clean_audio_url,
+            clean_video_url,
             clean_duration,
             resolved_content_type,
         }

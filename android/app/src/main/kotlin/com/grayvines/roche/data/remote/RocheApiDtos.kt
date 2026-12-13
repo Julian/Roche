@@ -119,6 +119,7 @@ data class RemoteItemDto(
     val feedUrl: String? = null,
     val interactionUpdatedAt: String? = null,
     val audioUrl: String? = null,
+    val videoUrl: String? = null,
 )
 
 @Serializable

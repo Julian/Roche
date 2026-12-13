@@ -17,6 +17,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.TagItem
 
 internal fun groupSortedTagNamesByItemId(
@@ -115,6 +116,13 @@ internal fun buildSnapshot(
                     isActive = feed.isActive,
                     autoDownloadEpisodes = feed.autoDownloadEpisodes,
                     customPlaybackSpeed = feed.customPlaybackSpeed,
+                    skipIntroSecs = feed.skipIntroSecs,
+                    skipEndingSecs = feed.skipEndingSecs,
+                    skipSilence = feed.skipSilence,
+                    newEpisodesAction = NewEpisodesAction.fromWireValue(feed.newEpisodesAction),
+                    includeFilter = feed.includeFilter,
+                    excludeFilter = feed.excludeFilter,
+                    minDurationSecs = feed.minDurationSecs,
                     includeShorts = feed.includeShorts,
                     fetchFullContent = feed.fetchFullContent,
                     thumbnailUrl = feed.thumbnailUrl,
@@ -178,9 +186,11 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         readAt = entity.readAt,
         thumbnailUrl = entity.thumbnailUrl,
         audioUrl = entity.audioUrl,
+        videoUrl = entity.videoUrl,
         inFeedInbox = entity.feedId != null && !entity.inboxState.equals("none", ignoreCase = true),
         entryKind = EntryKind.fromWireValue(entity.entryKind),
         isFinished = entity.isFinished,
+        metadataJson = entity.metadataJson,
         discussions = extractDiscussionsForEntry(entity.metadataJson, entity.hackerNewsId),
         releaseYear = entity.releaseYear,
         interactionUpdatedAt = entity.interactionUpdatedAt,
