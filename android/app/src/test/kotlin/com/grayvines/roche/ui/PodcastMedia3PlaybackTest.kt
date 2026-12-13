@@ -15,6 +15,9 @@ import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpRequest
 import com.grayvines.roche.data.remote.HttpResponse
+import com.grayvines.roche.data.remote.PublicPinnedDns
+import com.grayvines.roche.data.remote.PublicUrlValidator
+import com.grayvines.roche.data.remote.flattenOkHttpHeaders
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.tailnetNetworkTierProvider
 import com.grayvines.roche.model.ContentType
@@ -29,27 +32,20 @@ import com.grayvines.roche.playback.Media3SessionClient
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.PodcastPlayerState
-import com.grayvines.roche.playback.SafeRedirectHttpDataSource
+import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.formatAdjustedRemaining
 import com.grayvines.roche.playback.isAllowedServiceMediaUri
 import com.grayvines.roche.playback.isPlayerCmdAllowedForCaller
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
-import com.grayvines.roche.playback.resolveSafeHttpPlaybackUrl
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiState
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.playerDrawerTab
 import com.grayvines.roche.ui.shell.reduceUiAction
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
 import java.lang.reflect.Proxy
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
@@ -72,6 +68,13 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -145,30 +148,19 @@ class PodcastMedia3PlaybackTest {
             isSafeAudioPlaybackSource(validAudioFile.toURI().toString(), listOf(allowedCache))
         )
 
-        assertFalse(isSafeAudioPlaybackSource("", listOf(allowedCache)))
-        assertFalse(isSafeAudioPlaybackSource("javascript:alert(1)", listOf(allowedCache)))
-        assertFalse(
-            isSafeAudioPlaybackSource(
+        val allowedDirs = listOf(allowedCache)
+        listOf(
+                "",
+                "javascript:alert(1)",
                 "content://com.grayvines.roche.provider/db",
-                listOf(allowedCache),
-            )
-        )
-        assertFalse(isSafeAudioPlaybackSource(secretFile.absolutePath, listOf(allowedCache)))
-        assertFalse(
-            isSafeAudioPlaybackSource(
+                secretFile.absolutePath,
                 File(allowedCache, "../shared_prefs/auth.xml").path,
-                listOf(allowedCache),
-            )
-        )
-        assertFalse(isSafeAudioPlaybackSource("http://127.0.0.1/ep.mp3", listOf(allowedCache)))
-        assertFalse(isSafeAudioPlaybackSource("http://localhost/ep.mp3", listOf(allowedCache)))
-        assertFalse(isSafeAudioPlaybackSource("http://10.0.0.5/ep.mp3", listOf(allowedCache)))
-        assertFalse(
-            isSafeAudioPlaybackSource(
+                "http://127.0.0.1/ep.mp3",
+                "http://localhost/ep.mp3",
+                "http://10.0.0.5/ep.mp3",
                 "http://169.254.169.254/latest/meta-data",
-                listOf(allowedCache),
             )
-        )
+            .forEach { blocked -> assertFalse(isSafeAudioPlaybackSource(blocked, allowedDirs)) }
 
         val publicAddr =
             java.net.InetAddress.getByAddress("cdn.example.com", byteArrayOf(93, -72, -40, 34))
@@ -176,17 +168,20 @@ class PodcastMedia3PlaybackTest {
             java.net.InetAddress.getByAddress("rebind.example.com", byteArrayOf(127, 0, 0, 1))
         assertEquals(
             "https://cdn.example.com/ep1.mp3",
-            resolveSafeHttpPlaybackUrl(
-                rawUrl = "http://cdn.example.com/ep1.mp3",
-                resolveAddresses = { arrayOf(publicAddr) },
-                isCleartextPermitted = { false },
-            ),
+            PublicUrlValidator.resolvePublicTarget(
+                    rawUrl = "http://cdn.example.com/ep1.mp3",
+                    resolveAddresses = { arrayOf(publicAddr) },
+                    isCleartextPermitted = { false },
+                    upgradeCleartext = true,
+                )
+                .canonicalUrl,
         )
         val rebindErr = runCatching {
-            resolveSafeHttpPlaybackUrl(
+            PublicUrlValidator.resolvePublicTarget(
                 rawUrl = "https://rebind.example.com/ep1.mp3",
                 resolveAddresses = { arrayOf(loopbackAddr) },
                 isCleartextPermitted = { false },
+                upgradeCleartext = true,
             )
         }
             .exceptionOrNull()
@@ -194,13 +189,13 @@ class PodcastMedia3PlaybackTest {
     }
 
     @Test
-    fun `SafeRedirectHttpDataSource upgrades http redirect hops blocks DNS rebinding and blocks private IP SSRF`() {
+    fun `Audio OkHttp client upgrades http redirect hops blocks DNS rebinding and blocks private IP SSRF`() {
         verifySafeRedirectUpgradeAndRebind()
         verifyBlockedPrivateRedirectHop()
     }
 
     @Test
-    internal fun `SafeRedirectHttpDataSource strips cross-origin auth headers rewrites 303 to GET and sanitizes spaces`() {
+    internal fun `Audio OkHttp client strips cross-origin auth headers rewrites 303 to GET and sanitizes spaces`() {
         verifyCrossOriginRedirectStripsSensitiveHeaders()
         verifySeeOtherRewriteAndSpaceSanitization()
     }
@@ -1137,44 +1132,22 @@ private class FakeSessionClientFuture : ListenableFuture<Media3SessionClient> {
     override fun addListener(listener: Runnable, executor: Executor) = Unit
 }
 
-private class TestAudioHttpURLConnection(
-    url: URL,
-    private val code: Int,
-    private val headers: Map<String, List<String>> = emptyMap(),
-) : HttpURLConnection(url) {
-    val capturedRequestHeaders = LinkedHashMap<String, String>()
-
-    override fun setRequestProperty(key: String?, value: String?) {
-        if (key != null && value != null) {
-            capturedRequestHeaders[key] = value
-        }
-        super.setRequestProperty(key, value)
-    }
-
-    override fun connect() {
-        connected = true
-    }
-
-    override fun disconnect() = Unit
-
-    override fun usingProxy(): Boolean = false
-
-    override fun getResponseCode(): Int = code
-
-    override fun getResponseMessage(): String = "OK"
-
-    override fun getHeaderField(name: String?): String? =
-        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
-
-    override fun getHeaderFields(): MutableMap<String, MutableList<String>> =
-        headers.mapValues { it.value.toMutableList() }.toMutableMap()
-
-    override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-
-    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+private fun audioTestResponse(
+    request: Request,
+    code: Int,
+    headers: Map<String, String> = emptyMap(),
+): Response {
+    val builder =
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("OK")
+            .body(ByteArray(0).toResponseBody())
+    headers.forEach { (k, v) -> builder.header(k, v) }
+    return builder.build()
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun verifySafeRedirectUpgradeAndRebind() {
     val publicAddr =
         java.net.InetAddress.getByAddress("cdn.example.com", byteArrayOf(93, -72, -40, 34))
@@ -1182,207 +1155,217 @@ private fun verifySafeRedirectUpgradeAndRebind() {
         java.net.InetAddress.getByAddress("cdn.example.com", byteArrayOf(127, 0, 0, 1))
     var cdnReboundToLoopback = false
     val connectedUrls = mutableListOf<String>()
-    val dataSource =
-        SafeRedirectHttpDataSource(
-            openConnection = { url ->
-                val urlStr = url.toString()
-                connectedUrls += urlStr
-                if (urlStr == "https://pod.example.com/track/ep1.mp3") {
-                    TestAudioHttpURLConnection(
-                        url = url,
-                        code = 302,
-                        headers =
-                            mapOf("Location" to listOf("http://cdn.example.com/media/ep1.mp3")),
-                    )
+    val dns =
+        PublicPinnedDns(
+            resolveAddresses = { host ->
+                if (host == "cdn.example.com" && cdnReboundToLoopback) {
+                    arrayOf(loopbackAddr)
                 } else {
-                    TestAudioHttpURLConnection(url = url, code = 200)
+                    arrayOf(publicAddr)
                 }
-            },
-            validateUrl = { url ->
-                resolveSafeHttpPlaybackUrl(
-                    rawUrl = url,
-                    resolveAddresses = { host ->
-                        if (host == "cdn.example.com" && cdnReboundToLoopback) {
-                            arrayOf(loopbackAddr)
-                        } else {
-                            arrayOf(publicAddr)
-                        }
-                    },
-                    isCleartextPermitted = { false },
-                )
-            },
+            }
         )
-    val (_, resolved) = dataSource.openValidatedUrl("http://pod.example.com/track/ep1.mp3")
-    assertEquals("https://cdn.example.com/media/ep1.mp3", resolved)
+    val audioClient =
+        createAudioOkHttpClient(
+            baseClient =
+                OkHttpClient.Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        dns.lookup(req.url.host)
+                        val urlStr = req.url.toString()
+                        connectedUrls += urlStr
+                        if (urlStr == "https://pod.example.com/track/ep1.mp3") {
+                            audioTestResponse(
+                                req,
+                                302,
+                                mapOf("Location" to "http://cdn.example.com/media/ep1.mp3"),
+                            )
+                        } else {
+                            audioTestResponse(req, 200)
+                        }
+                    }
+                    .build(),
+            dns = dns,
+            isCleartextPermitted = { false },
+        )
+
+    val startReq = Request.Builder().url("http://pod.example.com/track/ep1.mp3").build()
+    val finalUrl = audioClient.newCall(startReq).execute().use { it.request.url.toString() }
+    assertEquals("https://cdn.example.com/media/ep1.mp3", finalUrl)
     assertEquals(
-        listOf(
-            "https://pod.example.com/track/ep1.mp3",
-            "https://cdn.example.com/media/ep1.mp3",
-        ),
+        listOf("https://pod.example.com/track/ep1.mp3", "https://cdn.example.com/media/ep1.mp3"),
         connectedUrls,
     )
 
     cdnReboundToLoopback = true
     connectedUrls.clear()
     val rebindErr = runCatching {
-        dataSource.openValidatedUrl("http://pod.example.com/track/ep1.mp3")
+        audioClient.newCall(startReq).execute().close()
     }
         .exceptionOrNull()
     assertTrue(rebindErr is java.io.IOException)
     assertEquals(listOf("https://pod.example.com/track/ep1.mp3"), connectedUrls)
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun verifyBlockedPrivateRedirectHop() {
     val publicAddr =
         java.net.InetAddress.getByAddress("pod.example.com", byteArrayOf(93, -72, -40, 34))
     val privateAddr =
         java.net.InetAddress.getByAddress("lan.internal.test", byteArrayOf(10, 0, 0, 5))
     val connectedUrls = mutableListOf<String>()
-    val dataSource =
-        SafeRedirectHttpDataSource(
-            openConnection = { url ->
-                val urlStr = url.toString()
-                connectedUrls += urlStr
-                if (urlStr == "https://pod.example.com/evil.mp3") {
-                    TestAudioHttpURLConnection(
-                        url = url,
-                        code = 302,
-                        headers = mapOf("Location" to listOf("https://lan.internal.test/admin")),
-                    )
+    val dns =
+        PublicPinnedDns(
+            resolveAddresses = { host ->
+                if (host.contains("lan.internal")) {
+                    arrayOf(privateAddr)
                 } else {
-                    error("Should never connect to private redirect target: $urlStr")
+                    arrayOf(publicAddr)
                 }
-            },
-            validateUrl = { url ->
-                resolveSafeHttpPlaybackUrl(
-                    rawUrl = url,
-                    resolveAddresses = { host ->
-                        if (host.contains("lan.internal")) {
-                            arrayOf(privateAddr)
-                        } else {
-                            arrayOf(publicAddr)
-                        }
-                    },
-                    isCleartextPermitted = { false },
-                )
-            },
+            }
         )
+    val base =
+        OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    dns.lookup(req.url.host)
+                    val urlStr = req.url.toString()
+                    connectedUrls += urlStr
+                    if (urlStr == "https://pod.example.com/evil.mp3") {
+                        audioTestResponse(
+                            request = req,
+                            code = 302,
+                            headers = mapOf("Location" to "https://lan.internal.test/admin"),
+                        )
+                    } else {
+                        error("Should never connect to private redirect target: $urlStr")
+                    }
+                }
+            )
+            .build()
+    val audioClient =
+        createAudioOkHttpClient(baseClient = base, dns = dns, isCleartextPermitted = { false })
+
     val ssrfErr = runCatching {
-        dataSource.openValidatedUrl("https://pod.example.com/evil.mp3")
+        audioClient
+            .newCall(Request.Builder().url("https://pod.example.com/evil.mp3").build())
+            .execute()
+            .close()
     }
         .exceptionOrNull()
     assertTrue(ssrfErr is java.io.IOException)
     assertEquals(listOf("https://pod.example.com/evil.mp3"), connectedUrls)
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun verifyCrossOriginRedirectStripsSensitiveHeaders() {
-    val connections = mutableListOf<TestAudioHttpURLConnection>()
-    val dataSource =
-        SafeRedirectHttpDataSource(
-            openConnection = { url ->
-                val conn =
-                    when (url.toString()) {
+    val capturedHeaders = mutableListOf<Map<String, String>>()
+    val base =
+        OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    capturedHeaders += flattenOkHttpHeaders(req.headers)
+                    when (req.url.toString()) {
                         "https://pod.example.com/start.mp3" ->
-                            TestAudioHttpURLConnection(
-                                url = url,
+                            audioTestResponse(
+                                request = req,
                                 code = 302,
-                                headers = mapOf("Location" to listOf("/same-origin.mp3")),
+                                headers = mapOf("Location" to "/same-origin.mp3"),
                             )
                         "https://pod.example.com/same-origin.mp3" ->
-                            TestAudioHttpURLConnection(
-                                url = url,
+                            audioTestResponse(
+                                request = req,
                                 code = 302,
-                                headers =
-                                    mapOf("Location" to listOf("https://cdn.other.example/ep.mp3")),
+                                headers = mapOf("Location" to "https://cdn.other.example/ep.mp3"),
                             )
-                        else -> TestAudioHttpURLConnection(url = url, code = 200)
+                        else -> audioTestResponse(request = req, code = 200)
                     }
-                connections += conn
-                conn
-            },
-            validateUrl = { it },
-        )
+                }
+            )
+            .build()
+    val audioClient = createAudioOkHttpClient(baseClient = base, isCleartextPermitted = { false })
 
-    val (_, finalUrl) =
-        dataSource.openValidatedUrl(
-            rawUrl = "https://pod.example.com/start.mp3",
-            requestHeaders =
-                mapOf(
-                    "Authorization" to "Bearer secret-tok",
-                    "Cookie" to "sid=abc",
-                    "Proxy-Authorization" to "Basic xyz",
-                    "X-Trace" to "trace-1",
-                ),
-        )
+    val request =
+        Request.Builder()
+            .url("https://pod.example.com/start.mp3")
+            .header("Authorization", "Bearer secret-tok")
+            .header("Cookie", "sid=abc")
+            .header("Proxy-Authorization", "Basic xyz")
+            .header("X-Trace", "trace-1")
+            .build()
+    val finalUrl = audioClient.newCall(request).execute().use { it.request.url.toString() }
     assertEquals("https://cdn.other.example/ep.mp3", finalUrl)
-    assertEquals(3, connections.size)
+    assertEquals(3, capturedHeaders.size)
 
-    val sameOriginHeaders = connections[1].capturedRequestHeaders
+    val sameOriginHeaders = capturedHeaders[1]
     assertEquals("Bearer secret-tok", sameOriginHeaders["Authorization"])
     assertEquals("sid=abc", sameOriginHeaders["Cookie"])
     assertEquals("Basic xyz", sameOriginHeaders["Proxy-Authorization"])
     assertEquals("trace-1", sameOriginHeaders["X-Trace"])
 
-    val crossOriginHeaders = connections[2].capturedRequestHeaders
+    val crossOriginHeaders = capturedHeaders[2]
     assertFalse(crossOriginHeaders.containsKey("Authorization"))
     assertFalse(crossOriginHeaders.containsKey("Cookie"))
     assertFalse(crossOriginHeaders.containsKey("Proxy-Authorization"))
     assertEquals("trace-1", crossOriginHeaders["X-Trace"])
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun verifySeeOtherRewriteAndSpaceSanitization() {
-    val connections = mutableListOf<TestAudioHttpURLConnection>()
-    val dataSource =
-        SafeRedirectHttpDataSource(
-            openConnection = { url ->
-                val conn =
-                    if (url.toString() == "https://pod.example.com/upload") {
-                        TestAudioHttpURLConnection(
-                            url = url,
+    val capturedRequests = mutableListOf<Request>()
+    val base =
+        OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    capturedRequests += req
+                    if (req.url.toString() == "https://pod.example.com/upload") {
+                        audioTestResponse(
+                            request = req,
                             code = 303,
-                            headers = mapOf("Location" to listOf("/my podcast ep 1.mp3")),
+                            headers = mapOf("Location" to "/my podcast ep 1.mp3"),
                         )
                     } else {
-                        TestAudioHttpURLConnection(url = url, code = 200)
+                        audioTestResponse(request = req, code = 200)
                     }
-                connections += conn
-                conn
-            },
-            validateUrl = { it },
-        )
+                }
+            )
+            .build()
+    val audioClient = createAudioOkHttpClient(baseClient = base, isCleartextPermitted = { false })
 
-    val (_, resolved) =
-        dataSource.openValidatedUrl(
-            rawUrl = "https://pod.example.com/upload",
-            httpMethod = "PUT",
-            httpBody = "payload".toByteArray(),
-            requestHeaders =
-                mapOf(
-                    "Content-Type" to "audio/mpeg",
-                    "Content-Length" to "7",
-                    "Authorization" to "Bearer same-origin",
-                ),
-        )
+    val putRequest =
+        Request.Builder()
+            .url("https://pod.example.com/upload")
+            .put("payload".toByteArray().toRequestBody(contentType = null))
+            .header("Content-Type", "audio/mpeg")
+            .header("Content-Length", "7")
+            .header("Authorization", "Bearer same-origin")
+            .build()
+    val resolved = audioClient.newCall(putRequest).execute().use { it.request.url.toString() }
     assertEquals("https://pod.example.com/my%20podcast%20ep%201.mp3", resolved)
-    assertEquals(2, connections.size)
-    assertEquals("PUT", connections[0].requestMethod)
-    assertEquals("GET", connections[1].requestMethod)
-    assertFalse(connections[1].capturedRequestHeaders.containsKey("Content-Type"))
-    assertFalse(connections[1].capturedRequestHeaders.containsKey("Content-Length"))
-    assertEquals("Bearer same-origin", connections[1].capturedRequestHeaders["Authorization"])
+    assertEquals(2, capturedRequests.size)
+    assertEquals("PUT", capturedRequests[0].method)
+    assertEquals("GET", capturedRequests[1].method)
+    assertEquals(null, capturedRequests[1].body)
+    assertEquals(null, capturedRequests[1].header("Content-Type"))
+    assertEquals(null, capturedRequests[1].header("Content-Length"))
+    assertEquals("Bearer same-origin", capturedRequests[1].header("Authorization"))
 
     val directUrls = mutableListOf<String>()
-    val spaceSource =
-        SafeRedirectHttpDataSource(
-            openConnection = { url ->
-                directUrls += url.toString()
-                TestAudioHttpURLConnection(url = url, code = 200)
-            },
-            validateUrl = { it },
-        )
-    spaceSource.openValidatedUrl("https://cdn.example.com/episode 42 final.mp3")
+    val spaceBase =
+        OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    directUrls += req.url.toString()
+                    audioTestResponse(request = req, code = 200)
+                }
+            )
+            .build()
+    val spaceClient =
+        createAudioOkHttpClient(baseClient = spaceBase, isCleartextPermitted = { false })
+    spaceClient
+        .newCall(Request.Builder().url("https://cdn.example.com/episode 42 final.mp3").build())
+        .execute()
+        .close()
     assertEquals(listOf("https://cdn.example.com/episode%2042%20final.mp3"), directUrls)
 }

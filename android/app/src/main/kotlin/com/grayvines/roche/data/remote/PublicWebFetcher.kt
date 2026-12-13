@@ -17,8 +17,9 @@ import kotlinx.coroutines.withContext
  * Dedicated client for all untrusted public-internet requests (RSS/Atom feeds, article HTML,
  * external thumbnails/favicons, podcast enclosures, and public catalog metadata).
  *
- * Uses [PinnedPublicHttpTransport] by default so every hop validates DNS and pins the socket
- * directly to the validated public IP without ever sharing the Tailnet server [HttpEngine] path.
+ * Uses [PinnedPublicHttpTransport] (OkHttp with [PublicPinnedDns] and
+ * [PublicUrlRedirectInterceptor]) by default so every hop validates DNS and pins the socket
+ * directly to validated public IPs without ever sharing the Tailnet server [HttpEngine] path.
  */
 class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpTransport()) {
     internal suspend fun fetchFeedXml(feedUrl: String): Result<String> = runSuspendCatching {

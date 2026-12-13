@@ -22,6 +22,7 @@ import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.VpnTransportCheck
+import com.grayvines.roche.data.remote.createPublicOkHttpClient
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
@@ -47,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 class AppGraph(context: Context) : AutoCloseable {
     internal val appContext = context.applicationContext
@@ -78,8 +80,12 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
+    private val publicHttpClientDelegate = lazy { createPublicOkHttpClient() }
+
+    internal val publicHttpClient: OkHttpClient by publicHttpClientDelegate
+
     val publicWebFetcher: PublicWebFetcher by lazy {
-        PublicWebFetcher(transport = PinnedPublicHttpTransport())
+        PublicWebFetcher(transport = PinnedPublicHttpTransport(client = publicHttpClient))
     }
 
     val offlineCacheDir: File by lazy { File(appContext.filesDir, "offline_media") }
@@ -263,7 +269,14 @@ class AppGraph(context: Context) : AutoCloseable {
         SmartTubeController(
             scope = appScope,
             store = smartTubeDevicesStore,
-            client = SmartTubeLoungeClient(transport = PinnedPublicHttpTransport(maxRedirects = 0)),
+            client =
+                SmartTubeLoungeClient(
+                    transport =
+                        PinnedPublicHttpTransport(
+                            client = publicHttpClient,
+                            maxRedirects = 0,
+                        )
+                ),
             onSaveVideoProgress = { entryId, progress ->
                 repository.updateReadProgress(
                     itemId = entryId,
@@ -276,7 +289,7 @@ class AppGraph(context: Context) : AutoCloseable {
 
     @OptIn(UnstableApi::class)
     fun createAudioDataSourceFactory(): DataSource.Factory =
-        createAudioDataSourceFactory(appContext)
+        createAudioDataSourceFactory(appContext, baseClient = publicHttpClient)
 
     private fun isServerEndpointReachable(serverUrl: String): Boolean =
         PublicUrlValidator.isServerEndpointAllowed(
@@ -303,6 +316,13 @@ class AppGraph(context: Context) : AutoCloseable {
         appScope.cancel()
         if (httpTransportDelegate.isInitialized()) {
             runCatchingIgnoring { httpTransport.close() }
+        }
+        if (publicHttpClientDelegate.isInitialized()) {
+            runCatchingIgnoring {
+                publicHttpClient.dispatcher.cancelAll()
+                publicHttpClient.dispatcher.executorService.shutdown()
+                publicHttpClient.connectionPool.evictAll()
+            }
         }
         if (networkTierProviderDelegate.isInitialized()) {
             runCatchingIgnoring { networkTierProviderDelegate.value.close() }

@@ -265,10 +265,12 @@ private fun isIpv4TestNet2Or3OrBenchmark(first: Int, second: Int, third: Int): B
 private fun isValidIpv6LiteralSyntax(unbracketed: String): Boolean =
     IPV6_LITERAL_CHARS_REGEX.matches(unbracketed)
 
-private fun isPublicIpv6Literal(bracketedHost: String): Boolean = runCatching {
-    isPublicInetAddress(InetAddress.getByName(bracketedHost))
+private fun isPublicIpv6Literal(bracketedHost: String): Boolean {
+    val unbracketed = bracketedHost.trim('[', ']')
+    if (!isValidIpv6LiteralSyntax(unbracketed)) return false
+    return runCatching { isPublicInetAddress(InetAddress.getByName(bracketedHost)) }
+        .getOrDefault(false)
 }
-    .getOrDefault(false)
 
 private fun ipv6Segment(bytes: ByteArray, index: Int): Int {
     val byteOffset = index * 2
