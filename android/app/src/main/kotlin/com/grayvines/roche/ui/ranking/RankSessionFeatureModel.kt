@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-@Suppress("TooManyFunctions")
 internal class RankSessionFeatureModel(
     private val catalog: CatalogStore,
     private val settingsRepository: SettingsRepository,

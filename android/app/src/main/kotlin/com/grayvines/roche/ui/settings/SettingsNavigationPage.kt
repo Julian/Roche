@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber", "MatchingDeclarationName")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.settings
 

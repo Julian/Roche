@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.nowUtcIso
@@ -60,11 +58,11 @@ class FullArticleTeaserUndoTest {
                         transport = fullArticleTransport(setOf(url1, url2)),
                     )
 
-                val res1 = repo.fetchFullArticleContent(id1) { false }.getOrThrow()
+                val res1 = repo.inbox.fetchFullArticleContent(id1) { false }.getOrThrow()
                 assertFalse(res1.second)
                 assertEquals(0.0, dao.getEntryStateById(id1)!!.progress)
 
-                val res2 = repo.fetchFullArticleContent(id2) { true }.getOrThrow()
+                val res2 = repo.inbox.fetchFullArticleContent(id2) { true }.getOrThrow()
                 assertTrue(res2.second)
                 val state2 = dao.getItemStateById(id2)!!
                 assertFalse(state2.isFinished)
@@ -149,19 +147,23 @@ class FullArticleTeaserUndoTest {
                         transport = fullArticleTransport(setOf(annotatedUrl, oldUrl, priorUrl)),
                     )
 
-                assertFalse(repo.fetchFullArticleContent(annotatedId) { true }.getOrThrow().second)
+                assertFalse(
+                    repo.inbox.fetchFullArticleContent(annotatedId) { true }.getOrThrow().second
+                )
                 assertEquals(1, dao.getConsumptionLogsForEntry(annotatedId).size)
                 assertEquals("Great notes", dao.getConsumptionLogsForEntry(annotatedId)[0].notes)
                 assertTrue(dao.getItemStateById(annotatedId)!!.isFinished)
 
-                assertFalse(repo.fetchFullArticleContent(oldId) { true }.getOrThrow().second)
+                assertFalse(repo.inbox.fetchFullArticleContent(oldId) { true }.getOrThrow().second)
                 assertEquals(1, dao.getConsumptionLogsForEntry(oldId).size)
                 assertTrue(dao.getItemStateById(oldId)!!.isFinished)
 
-                assertFalse(repo.fetchFullArticleContent(priorId) { false }.getOrThrow().second)
+                assertFalse(
+                    repo.inbox.fetchFullArticleContent(priorId) { false }.getOrThrow().second
+                )
                 assertTrue(dao.getItemStateById(priorId)!!.isFinished)
 
-                assertTrue(repo.fetchFullArticleContent(failingId) { true }.isFailure)
+                assertTrue(repo.inbox.fetchFullArticleContent(failingId) { true }.isFailure)
                 assertTrue(dao.getItemStateById(failingId)!!.isFinished)
             } finally {
                 env.close()

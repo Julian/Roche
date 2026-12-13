@@ -49,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-@Suppress("LongParameterList", "TooManyFunctions")
 class BoardRepository
 internal constructor(
     private val database: RocheDatabase,
@@ -386,7 +385,6 @@ internal constructor(
             }
         }
 
-    @Suppress("LongParameterList")
     suspend fun promoteBoardItem(
         boardId: String,
         externalId: String,

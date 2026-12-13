@@ -3,7 +3,11 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.parseIsoEpochSecs
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
+import com.grayvines.roche.data.remote.PublicUrlValidator
 import java.time.Instant
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal const val PEER_LEASE_TTL_MINUTES = 120L
 private const val SECONDS_PER_MINUTE = 60L
@@ -48,6 +52,59 @@ internal class ServerSyncBackoff(private val clockMs: () -> Long = System::curre
     }
 
     fun failureCount(): Int = synchronized(lock) { consecutiveFailures }
+}
+
+/**
+ * Leaf connectivity state shared across [com.grayvines.roche.data.SyncManager],
+ * [com.grayvines.roche.media.OfflineCacheManager], and [com.grayvines.roche.media.ThumbnailLoader]
+ * without circular references.
+ */
+internal class ServerConnectivityState(
+    private val isVpnActive: () -> Boolean = { false },
+    clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val backoff = ServerSyncBackoff(clockMs)
+    private val _activePeers = MutableStateFlow<List<PeerNodeDto>>(emptyList())
+    val activePeers: StateFlow<List<PeerNodeDto>> = _activePeers.asStateFlow()
+    @Volatile private var authBlocked: Boolean = false
+
+    fun isServerInBackoff(): Boolean = backoff.isInBackoff() || authBlocked
+
+    fun isServerEndpointReachable(serverUrl: String): Boolean =
+        PublicUrlValidator.isServerEndpointAllowed(
+            rawServerUrl = serverUrl,
+            isVpnActive = isVpnActive,
+        ) && !isServerInBackoff()
+
+    fun recordTransportFailure() {
+        _activePeers.value = emptyList()
+        backoff.recordFailure()
+    }
+
+    fun resetBackoff() {
+        backoff.reset()
+    }
+
+    fun setAuthBlocked(blocked: Boolean) {
+        authBlocked = blocked
+        if (blocked) {
+            _activePeers.value = emptyList()
+        }
+    }
+
+    fun clearServerState() {
+        backoff.reset()
+        authBlocked = false
+        _activePeers.value = emptyList()
+    }
+
+    fun setActivePeers(peers: List<PeerNodeDto>) {
+        _activePeers.value = peers
+    }
+
+    fun clearActivePeers() {
+        _activePeers.value = emptyList()
+    }
 }
 
 internal fun filterFreshActivePeers(

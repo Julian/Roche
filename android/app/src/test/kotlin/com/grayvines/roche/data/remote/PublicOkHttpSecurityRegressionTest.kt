@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
-
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.isPublicHost

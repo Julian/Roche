@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl

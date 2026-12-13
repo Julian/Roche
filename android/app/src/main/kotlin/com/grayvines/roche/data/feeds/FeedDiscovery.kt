@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -359,7 +357,6 @@ private fun buildOriginFallbackFeedUrls(baseUrl: String): List<String> {
     return COMMON_FEED_PATHS.map { path -> "$origin$path" }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun enrichWantToReadItemOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -426,7 +423,6 @@ internal suspend fun enrichWantToReadItemOnDevice(
     }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun enrichDocumentEntryOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -470,7 +466,6 @@ internal suspend fun enrichDocumentEntryOnDevice(
         )
 }
 
-@Suppress("LongParameterList")
 private suspend fun enrichDocumentFromStoredIdents(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -519,7 +514,6 @@ private suspend fun enrichDocumentFromStoredIdents(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun enrichPdfItemOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -568,7 +562,6 @@ private suspend fun enrichPdfItemOnDevice(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun enrichHtmlItemOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -617,7 +610,6 @@ private suspend fun enrichHtmlItemOnDevice(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun enrichVideoMetadataOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -659,7 +651,6 @@ private suspend fun enrichVideoMetadataOnDevice(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun enrichArxivItemOnDevice(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,

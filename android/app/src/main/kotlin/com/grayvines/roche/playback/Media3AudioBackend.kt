@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.playback
 
 import android.content.ComponentName
@@ -168,7 +166,6 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
     }
 }
 
-@Suppress("LongParameterList")
 class Media3AudioBackend
 internal constructor(
     private val appContext: Context?,

@@ -65,7 +65,6 @@ private fun dispatchOverlayNavigation(
     }
 }
 
-@Suppress("LongParameterList")
 internal fun dispatchFeatureUiTransition(
     action: MainAction.Ui,
     boardsFeature: BoardsFeatureModel,

@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.diary
 
@@ -260,7 +260,6 @@ private fun DiaryYearDropdownButton(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun DiaryStatusFilterStrip(
     selectedStatus: ConsumptionStatus?,
@@ -406,7 +405,6 @@ private fun DiaryEmptyBody(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun DiaryDaysList(
     state: DiaryScreenUiState,
@@ -679,7 +677,6 @@ private fun DeleteDiaryConfirmDialog(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun EditDiaryDialogFields(
     title: String,

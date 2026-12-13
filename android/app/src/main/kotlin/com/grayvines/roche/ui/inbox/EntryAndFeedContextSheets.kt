@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.inbox
 
 import android.content.ClipData
@@ -78,7 +76,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("LongParameterList")
 @Composable
 fun EntryContextBottomSheet(
     entry: InboxEntry,
@@ -194,7 +191,6 @@ internal fun ContextSheetTagsEditor(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun ContextSheetActionsList(
     entry: InboxEntry,
@@ -339,7 +335,6 @@ private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildEntryPrimaryActions(
     entry: InboxEntry,
     isPlayableAudio: Boolean,
@@ -413,7 +408,6 @@ private fun MutableList<RocheSheetActionSpec>.addAudioUpNextSheetActions(
     }
 }
 
-@Suppress("LongParameterList")
 private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
     entry: InboxEntry,
     isPlayableAudio: Boolean,
@@ -936,7 +930,6 @@ internal fun FeedContextActionsList(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildFeedPrimaryActions(
     feed: FeedItem,
     isBackfilling: Boolean,
@@ -1003,7 +996,6 @@ private fun buildFeedPrimaryActions(
     )
 }
 
-@Suppress("LongParameterList")
 private fun buildYoutubeBackfillFeedAction(
     feed: FeedItem,
     isBackfilling: Boolean,
@@ -1250,7 +1242,7 @@ private fun resolveInitialAddMode(initialUrl: String, defaultMode: AddSheetMode)
 private fun resolveInitialAddFeedType(initialUrl: String): FeedType =
     if (isYoutubeChannelOrFeed(initialUrl)) FeedType.YOUTUBE else FeedType.RSS
 
-@Suppress("LongParameterList", "LongMethod")
+@Suppress("LongMethod")
 @Composable
 private fun AddSheetFormBody(
     mode: AddSheetMode,

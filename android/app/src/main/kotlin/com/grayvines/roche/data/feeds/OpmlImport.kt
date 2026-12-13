@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName", "TooManyFunctions")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.SplitHierarchicalUrl

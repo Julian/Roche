@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.ranking
 
 import androidx.compose.foundation.background

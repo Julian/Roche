@@ -161,7 +161,6 @@ internal fun ReaderPlainParagraph(paragraph: String) {
     )
 }
 
-@Suppress("LongParameterList")
 internal fun LazyListScope.readerHtmlBlockItems(
     blocks: List<ArticleBlock>,
     keyPrefix: String,

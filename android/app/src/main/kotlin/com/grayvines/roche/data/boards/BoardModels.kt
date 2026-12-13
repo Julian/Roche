@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.DiscussionLink
@@ -158,7 +156,6 @@ enum class HackerNewsSection(
     }
 }
 
-@Suppress("LongParameterList")
 data class BoardPollCandidate(
     val externalId: String,
     val rank: Int,
@@ -182,7 +179,6 @@ data class BoardPollBatch(
     val fetchedAtIso: String = nowUtcIso(),
 )
 
-@Suppress("LongParameterList")
 data class BoardSummary(
     val id: String,
     val adapterType: BoardAdapterType,
@@ -227,7 +223,6 @@ fun BoardSummary.isCrossPeerRescueError(localPeerId: String): Boolean =
         !lastErrorBy.isNullOrBlank() &&
         lastErrorBy != localPeerId
 
-@Suppress("LongParameterList")
 data class BoardItemView(
     val boardId: String,
     val externalId: String,
@@ -290,7 +285,6 @@ data class BoardPageResult(
     val hasMore: Boolean,
 )
 
-@Suppress("LongParameterList")
 data class BoardReaderContent(
     val boardId: String,
     val externalId: String,

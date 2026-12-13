@@ -157,7 +157,6 @@ private data class BoardHtmlFetchResult(
     val fetchError: String? = null,
 )
 
-@Suppress("LongParameterList")
 internal suspend fun loadBoardItemReaderContent(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,

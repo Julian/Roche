@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -64,7 +62,6 @@ private val TRANSCRIPT_MIME_PREFERENCE =
         "text/html",
     )
 
-@Suppress("LongParameterList")
 internal fun resolveCandidateMedia(
     element: Element,
     mediaGroup: Element?,

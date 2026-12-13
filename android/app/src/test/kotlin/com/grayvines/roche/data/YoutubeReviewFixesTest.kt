@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
@@ -265,7 +263,7 @@ class YoutubeReviewFixesTest {
             try {
                 val repo = mockRepository(env.database, env.settings, transport = transport)
                 val badSub =
-                    repo.discoverAndSubscribeFeed(
+                    repo.feeds.discoverAndSubscribeFeed(
                         inputUrl = "https://blog.example.com/feed.xml",
                         feedType = FeedType.YOUTUBE,
                     )

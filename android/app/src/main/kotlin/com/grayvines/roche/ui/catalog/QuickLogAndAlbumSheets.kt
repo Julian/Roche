@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.catalog
 
 import androidx.compose.foundation.horizontalScroll
@@ -153,7 +151,6 @@ private fun DrawNoteSheetFooter(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("LongParameterList")
 @Composable
 internal fun QuickLogBottomSheet(
     defaultToWant: Boolean,
@@ -186,7 +183,7 @@ private const val DEFAULT_LIST_LABEL = "List"
 private fun formatAddToListLabel(targetCollectionTitle: String?): String =
     "Add to ${targetCollectionTitle ?: DEFAULT_LIST_LABEL}"
 
-@Suppress("LongMethod", "LongParameterList")
+@Suppress("LongMethod")
 @Composable
 private fun QuickLogSheetBody(
     defaultToWant: Boolean,
@@ -290,7 +287,6 @@ private fun QuickLogSheetBody(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildQuickLogAction(
     kind: EntryKind,
     title: String,
@@ -318,7 +314,6 @@ private fun buildQuickLogAction(
         existingEntryId = existingEntryId,
     )
 
-@Suppress("LongParameterList")
 @Composable
 private fun QuickLogSelectorsSection(
     addToListOnly: Boolean,
@@ -450,7 +445,6 @@ internal fun creatorFieldLabelForKind(kind: EntryKind): String =
         else -> "Creator"
     }
 
-@Suppress("LongParameterList")
 @Composable
 private fun QuickLogMetadataFields(
     selectedKind: EntryKind,
@@ -492,7 +486,6 @@ private fun QuickLogMetadataFields(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun QuickLogDiaryOptions(
     notes: String,

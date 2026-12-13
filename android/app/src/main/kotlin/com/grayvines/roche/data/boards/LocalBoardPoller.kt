@@ -23,7 +23,6 @@ import kotlinx.coroutines.withContext
 private const val MAX_BOARD_ERROR_CHARS = 240
 
 internal object LocalBoardPoller {
-    @Suppress("LongParameterList")
     suspend fun pollBoard(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
@@ -45,7 +44,6 @@ internal object LocalBoardPoller {
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun pollBoardInternal(
         dao: RocheDao,
         adapterRegistry: BoardAdapterRegistry,
@@ -97,7 +95,6 @@ internal object LocalBoardPoller {
         return Result.success(storedCount)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun persistPolledSnapshotLocked(
         dao: RocheDao,
         writeLock: DbWriteLock,
@@ -153,7 +150,6 @@ internal object LocalBoardPoller {
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend fun recordBoardPollFailure(
         dao: RocheDao,
         boardId: String,

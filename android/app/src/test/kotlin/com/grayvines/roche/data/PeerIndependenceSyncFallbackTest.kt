@@ -247,7 +247,7 @@ class PeerIndependenceSyncFallbackTest {
             try {
                 seedPairedSettings(env.settings)
 
-                assertTrue(repo.syncWithServer().isSuccess)
+                assertTrue(repo.sync.syncWithServer().isSuccess)
                 assertTrue(repo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
 
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
@@ -257,8 +257,8 @@ class PeerIndependenceSyncFallbackTest {
                 assertTrue(outcome503 is SyncFallbackOutcome.ServerUnreachablePolledLocally)
                 val local503 = outcome503 as SyncFallbackOutcome.ServerUnreachablePolledLocally
                 assertEquals(1, local503.polledSourceCount)
-                assertNotNull(repo.syncStatus.value.lastError)
-                assertFalse(repo.syncStatus.value.isAuthError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
@@ -272,8 +272,8 @@ class PeerIndependenceSyncFallbackTest {
                 assertTrue(outcomeIo is SyncFallbackOutcome.ServerUnreachablePolledLocally)
                 val localIo = outcomeIo as SyncFallbackOutcome.ServerUnreachablePolledLocally
                 assertEquals(1, localIo.polledSourceCount)
-                assertNotNull(repo.syncStatus.value.lastError)
-                assertFalse(repo.syncStatus.value.isAuthError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_TWO_URL }
                 )
@@ -308,8 +308,8 @@ class PeerIndependenceSyncFallbackTest {
                 val fallback = outcome as SyncFallbackOutcome.ServerUnreachablePolledLocally
                 assertEquals(1, fallback.polledSourceCount)
                 assertFalse(repo.sync.isServerInBackoff())
-                assertFalse(repo.syncStatus.value.isAuthError)
-                assertNotNull(repo.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
@@ -321,7 +321,7 @@ class PeerIndependenceSyncFallbackTest {
                 awaitBackgroundScopeIdle(bgJob)
 
                 assertEquals(1, serverCalls.get())
-                assertNull(repo.syncStatus.value.lastError)
+                assertNull(repo.sync.syncStatus.value.lastError)
                 assertTrue(repo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
             } finally {
                 bgJob.cancelAndJoin()
@@ -356,7 +356,7 @@ class PeerIndependenceSyncFallbackTest {
                 val auth401 = repo.sync.syncWithLocalFallback()
                 assertTrue(auth401.isFailure)
                 assertEquals(0, rssCalls.get())
-                assertTrue(repo.syncStatus.value.isAuthError)
+                assertTrue(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(repo.sync.isServerInBackoff())
                 assertEquals(1, serverCalls.get())
 
@@ -364,16 +364,16 @@ class PeerIndependenceSyncFallbackTest {
                 awaitBackgroundScopeIdle(bgJob)
                 assertEquals(1, serverCalls.get())
 
-                val pairResult = repo.pairWithCode(SERVER_URL, "123456", "Pixel Test")
+                val pairResult = repo.sync.pairWithCode(SERVER_URL, "123456", "Pixel Test")
                 assertTrue(pairResult.isSuccess)
-                assertFalse(repo.syncStatus.value.isAuthError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
                 assertFalse(repo.sync.isServerInBackoff())
 
                 serverMode.set(ServerBehavior.HttpError(HTTP_FORBIDDEN, FORBIDDEN_BODY))
                 val auth403 = repo.sync.syncWithLocalFallback()
                 assertTrue(auth403.isFailure)
                 assertEquals(0, rssCalls.get())
-                assertTrue(repo.syncStatus.value.isAuthError)
+                assertTrue(repo.sync.syncStatus.value.isAuthError)
                 assertTrue(repo.sync.isServerInBackoff())
             } finally {
                 bgJob.cancelAndJoin()
@@ -406,7 +406,7 @@ class PeerIndependenceSyncFallbackTest {
                 awaitBackgroundScopeIdle(bgJob)
                 assertEquals(1, serverCalls.get())
                 assertTrue(repo.sync.isServerInBackoff())
-                assertNotNull(repo.syncStatus.value.lastError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
 
                 nowMs += BACKOFF_STEP_1_MS - 1L
                 repo.sync.notifyLocalMutation()
@@ -430,7 +430,7 @@ class PeerIndependenceSyncFallbackTest {
                     repo.sync.syncWithLocalFallback(forceServerAttempt = true).getOrThrow()
                 assertTrue(recovered is SyncFallbackOutcome.SyncedWithServer)
                 assertEquals(EXPECTED_THREE_ATTEMPTS, serverCalls.get())
-                assertNull(repo.syncStatus.value.lastError)
+                assertNull(repo.sync.syncStatus.value.lastError)
                 assertFalse(repo.sync.isServerInBackoff())
             } finally {
                 bgJob.cancelAndJoin()
@@ -463,7 +463,7 @@ class PeerIndependenceSyncFallbackTest {
 
                 seedPairedSettings(env.settings)
 
-                assertTrue(repo.refreshFeed(FEED_ONE_ID).isSuccess)
+                assertTrue(repo.feeds.refreshFeed(FEED_ONE_ID).isSuccess)
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
                 )
@@ -501,13 +501,13 @@ class PeerIndependenceSyncFallbackTest {
             val repo = createPeerTestRepository(env = env, serverBehavior = serverMode::get)
             try {
                 seedPairedSettings(env.settings)
-                assertTrue(repo.syncWithServer().isSuccess)
+                assertTrue(repo.sync.syncWithServer().isSuccess)
                 assertTrue(repo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
 
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
                 serverMode.set(ServerBehavior.ThrowIo("Server unreachable"))
 
-                val polled = repo.runBackgroundPeerSyncAndPoll().getOrThrow()
+                val polled = repo.sync.runBackgroundPeerSyncAndPoll().getOrThrow()
                 assertEquals(1, polled)
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 assertTrue(repo.sync.isServerInBackoff())
@@ -537,22 +537,22 @@ class PeerIndependenceSyncFallbackTest {
                 )
             try {
                 seedPairedSettings(env.settings)
-                assertTrue(repo.syncWithServer().isSuccess)
+                assertTrue(repo.sync.syncWithServer().isSuccess)
                 assertTrue(repo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
 
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
-                assertEquals(0, repo.pollDueFeedsOnDeviceNow().getOrThrow())
+                assertEquals(0, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
 
                 nowMs += STALE_PEER_ADVANCE_MS
                 serverMode.set(ServerBehavior.HttpError(HTTP_SERVICE_UNAVAILABLE, UNAVAILABLE_BODY))
-                assertEquals(1, repo.pollDueFeedsOnDeviceNow().getOrThrow())
+                assertEquals(1, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
                 )
                 assertTrue(repo.sync.isServerInBackoff())
 
                 seedDueFeed(env.database.dao(), FEED_TWO_ID, FEED_TWO_URL)
-                assertEquals(1, repo.pollDueFeedsOnDeviceNow().getOrThrow())
+                assertEquals(1, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_TWO_URL }
                 )
@@ -598,8 +598,8 @@ class PeerIndependenceSyncFallbackTest {
                             state.allEntries.any { it.url == ARTICLE_ONE_URL }
                     }
                 assertTrue(withEntries.allEntries.any { it.url == ARTICLE_ONE_URL })
-                assertNotNull(repo.syncStatus.value.lastError)
-                assertFalse(repo.syncStatus.value.isAuthError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
 
                 feedsJob.cancel()
                 shellJob.cancel()
@@ -629,7 +629,6 @@ internal sealed interface ServerBehavior {
     data class ThrowIo(val message: String) : ServerBehavior
 }
 
-@Suppress("LongParameterList")
 internal fun createPeerTestRepository(
     env: TestRocheEnv,
     vpnActive: () -> Boolean = { true },
@@ -654,7 +653,7 @@ internal fun createPeerTestRepository(
 
             override fun isVpnTransportActive(): Boolean = vpnActive()
         }
-    return RocheRepository(
+    return RocheRepository.create(
         database = env.database,
         serverApi = RocheServerApi(vpnCheck = VpnTransportCheck(vpnActive), transport = transport),
         settings = env.settings,

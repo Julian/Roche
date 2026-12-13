@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.deterministicItemId
@@ -73,7 +71,7 @@ internal class InboxEntryCache {
     }
 }
 
-@Suppress("LongMethod", "LongParameterList")
+@Suppress("LongMethod")
 internal fun buildSnapshot(
     items: List<InboxItemRow>,
     feeds: List<FeedRow>,

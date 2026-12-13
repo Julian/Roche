@@ -1,4 +1,4 @@
-@file:Suppress("MatchingDeclarationName", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.reader
 

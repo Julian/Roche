@@ -38,7 +38,6 @@ data class SyncCollectionSpecDto(
 )
 
 @Serializable
-@Suppress("LongParameterList")
 data class SyncFeedSourceDto(
     @SerialName("feed_url") val feedUrl: String,
     @SerialName("source_type") val sourceType: String = "rss",
@@ -77,7 +76,6 @@ internal fun SyncFeedSourceDto.hasPodcastSettings(): Boolean =
         minDurationSecs != null
 
 @Serializable
-@Suppress("LongParameterList")
 data class SyncEntryRecordDto(
     val id: String = "",
     val kind: String,

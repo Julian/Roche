@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.coreJson
@@ -161,15 +159,15 @@ class PodcastSettingsAndVideoSyncTest {
                 )
             )
 
-            repo.setFeedAutoDownload("pod-repo", true)
+            repo.feeds.setFeedAutoDownload("pod-repo", true)
             assertTrue(dao.getFeedSourceById("pod-repo")!!.autoDownloadEpisodes)
             assertTrue(dao.getFeedSourceById("pod-repo")!!.isLocalDirty)
 
-            repo.setFeedPlaybackSpeed("pod-repo", 2.0f)
+            repo.feeds.setFeedPlaybackSpeed("pod-repo", 2.0f)
             assertEquals(2.0f, dao.getFeedSourceById("pod-repo")!!.customPlaybackSpeed)
 
             val updated =
-                repo
+                repo.feeds
                     .updatePodcastFeedSettings(
                         "pod-repo",
                         PodcastFeedSettings(

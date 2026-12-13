@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.coreJson
@@ -134,7 +132,6 @@ internal fun WireItemDto.resolveWireItemTags(): List<String> {
 @Serializable
 internal data class MediaEnvelopeWireResponse(val media: List<RemoteMediaDto> = emptyList())
 
-@Suppress("LongParameterList")
 @Serializable
 internal data class ProblemDetailsWireResponse(
     val type: String? = null,
@@ -146,7 +143,6 @@ internal data class ProblemDetailsWireResponse(
     val candidates: List<String>? = null,
 )
 
-@Suppress("LongParameterList")
 internal data class ParsedProblemDetails(
     val problemType: String,
     val title: String,

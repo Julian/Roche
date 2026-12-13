@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod")
-
 package com.grayvines.roche.data.settings
 
 import android.content.pm.verify.domain.DomainVerificationUserState

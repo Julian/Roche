@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "LargeClass")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -734,7 +732,6 @@ class PodcastClassificationAndRepairTest {
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun seedPodcastFeedFixture(
         dao: RocheDao,
         id: String,
@@ -772,7 +769,6 @@ class PodcastClassificationAndRepairTest {
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun seedAudioItemFixture(
         dao: RocheDao,
         feedId: String,

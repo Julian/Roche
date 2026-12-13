@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -192,7 +190,6 @@ internal fun effectivePeerWeight(
 
 private val HRW_SCORE_EPSILON: Double = Math.ulp(1.0)
 
-@Suppress("LongParameterList")
 internal fun selectFeedPoller(
     activePeers: List<PeerNodeDto>,
     feedUrl: String,
@@ -237,7 +234,6 @@ internal fun selectFeedPoller(
     return bestPeer
 }
 
-@Suppress("LongParameterList")
 private fun scorePeerForFeed(
     peer: PeerNodeDto,
     feedUrl: String,

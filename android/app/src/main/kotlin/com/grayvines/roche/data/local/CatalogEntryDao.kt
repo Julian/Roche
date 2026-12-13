@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "StringLiteralDuplication")
-
 package com.grayvines.roche.data.local
 
 import androidx.room3.Dao

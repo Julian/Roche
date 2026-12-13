@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.local
 
 import androidx.room3.Dao
@@ -58,7 +56,6 @@ interface BoardDao {
         expectedLastPolledAt: String,
     )
 
-    @Suppress("FunctionNameMaxLength")
     @Query(
         "UPDATE boards SET isSnapshotDirty = 0 " +
             "WHERE id = :id AND snapshotHlc = :expectedSnapshotHlc"
@@ -90,7 +87,6 @@ interface BoardDao {
     )
     suspend fun getActiveHnBoardItemsByIds(externalIds: List<String>): List<BoardItemEntity>
 
-    @Suppress("FunctionNameMaxLength")
     @Query(
         "SELECT EXISTS (" +
             "SELECT 1 FROM board_items bi " +
@@ -103,7 +99,6 @@ interface BoardDao {
     )
     suspend fun isUrlMatchKeyDismissedOnActiveBoard(matchKey: String): Boolean
 
-    @Suppress("FunctionNameMaxLength")
     @Query(
         "SELECT bis.* FROM board_item_states bis " +
             "INNER JOIN board_items bi " +
@@ -113,7 +108,6 @@ interface BoardDao {
     )
     suspend fun getDismissedBoardStatesByUrlMatchKey(matchKey: String): List<BoardItemStateEntity>
 
-    @Suppress("FunctionNameMaxLength")
     @Query(
         "SELECT bis.* FROM board_item_states bis " +
             "INNER JOIN board_items bi " +
@@ -173,7 +167,6 @@ interface BoardDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBoardItemStates(states: List<BoardItemStateEntity>)
 
-    @Suppress("FunctionNameMaxLength")
     @Query(
         "UPDATE board_item_states SET isLocalDirty = 0 " +
             "WHERE boardId = :boardId AND externalId = :externalId AND hlc = :expectedHlc"

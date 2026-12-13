@@ -56,7 +56,6 @@ internal object CastHandoffLogic {
  * overwriting the user's saved speed when Cast clamps speeds above `2.0x`.
  */
 @OptIn(UnstableApi::class)
-@Suppress("LongParameterList", "TooManyFunctions")
 internal class CastPlaybackBridge(
     context: Context,
     private val exoPlayer: ExoPlayer,

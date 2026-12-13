@@ -306,11 +306,11 @@ class MediaAndPlaybackCleanupTest {
             )
             dao.upsertItem(audioTestItem("ep-1", feedId = "pod-feed-1"))
             env.repository.prewarm()
-            val txAfterPrewarm = env.repository.unifiedSnapshotLoader.unifiedTxCount
+            val txAfterPrewarm = env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount
 
             // Mutate DB directly after prewarm so latestSnapshot lags behind SQLite.
-            env.repository.setFeedPlaybackSpeed("pod-feed-1", null)
-            env.repository.updateReadProgress("ep-1", progress = 0.5, syncRemote = false)
+            env.repository.feeds.setFeedPlaybackSpeed("pod-feed-1", null)
+            env.repository.inbox.updateReadProgress("ep-1", progress = 0.5, syncRemote = false)
             dao.upsertItem(audioTestItem("ep-2", feedId = null))
             env.repository.audioQueue.enqueue("ep-1")
             env.repository.audioQueue.enqueue("ep-2")
@@ -328,7 +328,7 @@ class MediaAndPlaybackCleanupTest {
             orchestrator.performSetPlaybackSpeed(controller, 2.0f, applyToCurrentPodcast = true)
             assertEquals(
                 2.0f,
-                env.repository.loadFeedPlaybackTarget("pod-feed-1")?.customPlaybackSpeed,
+                env.repository.feeds.loadFeedPlaybackTarget("pod-feed-1")?.customPlaybackSpeed,
             )
 
             // Removing the feed source makes speed updates fall back to defaultPlaybackSpeed.
@@ -338,7 +338,10 @@ class MediaAndPlaybackCleanupTest {
 
             assertTrue(orchestrator.performSkipToNextQueuedAudio(controller))
             assertEquals("ep-2", controller.state.value.currentEntryId)
-            assertEquals(txAfterPrewarm, env.repository.unifiedSnapshotLoader.unifiedTxCount)
+            assertEquals(
+                txAfterPrewarm,
+                env.repository.snapshotStream.unifiedSnapshotLoader.unifiedTxCount,
+            )
 
             val releasesBefore = backend.releaseCalls.get()
             controller.clearStateAfterExternalStop()
@@ -368,7 +371,7 @@ class MediaAndPlaybackCleanupTest {
             )
         val controller = PodcastPlayerController(scope = backgroundScope, backend = backend)
         env.database.dao().upsertItem(audioTestItem("ep-detach"))
-        val entry = checkNotNull(env.repository.loadInboxEntry("ep-detach"))
+        val entry = checkNotNull(env.repository.inbox.loadInboxEntry("ep-detach"))
 
         controller.playEntry(entry, "https://cdn.example.com/ep-detach.mp3", 1.0f, false)
         assertTrue(backend.activeLoadId != 0L)

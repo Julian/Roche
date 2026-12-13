@@ -1,4 +1,4 @@
-@file:Suppress("MagicNumber", "TooManyFunctions")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.home
 
@@ -65,7 +65,6 @@ import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
-@Suppress("LongParameterList")
 internal fun InProgressRowDispatcher(
     item: InProgressItem,
     readableIds: Set<String>,
@@ -135,7 +134,6 @@ private fun InProgressReaderRowForItem(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun InProgressStartedRowForItem(
     item: DiaryEntryItem,
     readableIds: Set<String>,
@@ -198,7 +196,6 @@ private fun DiaryEntryItem.toCatalogEntryStub(): CatalogEntryItem =
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-@Suppress("LongParameterList")
 internal fun InProgressReaderRow(
     entry: InboxEntry,
     isPlayingAudio: Boolean,
@@ -294,7 +291,6 @@ private fun InProgressReaderMetaColumn(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun InProgressReaderActions(
     entry: InboxEntry,
     isPlayingAudio: Boolean,
@@ -336,7 +332,6 @@ private fun InProgressReaderActions(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun InProgressReaderOverflowMenu(
     entry: InboxEntry,
     menuExpanded: Boolean,
@@ -394,7 +389,6 @@ private fun InProgressReaderOverflowMenu(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun InProgressStartedCatalogRow(
     item: DiaryEntryItem,
     onOpen: () -> Unit,
@@ -494,7 +488,6 @@ private fun StartedCatalogSubtitleDetails(item: DiaryEntryItem) {
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun StartedCatalogOverflowMenu(
     entryId: String,
     title: String,

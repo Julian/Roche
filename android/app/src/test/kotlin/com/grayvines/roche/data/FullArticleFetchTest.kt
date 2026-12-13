@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -378,7 +376,6 @@ private fun htmlTransport(pages: Map<String, String>): HttpTransport = HttpTrans
     }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun seedArticleEntry(
     dao: RocheDao,
     itemId: String,

@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.boards
 
@@ -124,7 +124,6 @@ fun AddBoardBottomSheet(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun AddBoardSheetForm(
     selectedSection: HackerNewsSection,
@@ -450,7 +449,6 @@ private fun BoardHealthCard(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun EditBoardConfigFields(
     titleDraft: String,

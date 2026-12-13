@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.queue
 
 import androidx.compose.foundation.horizontalScroll
@@ -366,7 +364,6 @@ private fun WantQueueInlineFilterBar(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun UnifiedQueuePane(
     state: QueueUiState,
     queues: List<CatalogListSummary>,
@@ -490,7 +487,6 @@ private fun buildInProgressBadgeMap(inProgress: List<InProgressItem>): Map<Strin
     }
 
 @Composable
-@Suppress("LongParameterList")
 private fun UnifiedQueueLazyList(
     state: QueueUiState,
     listState: LazyListState,
@@ -572,7 +568,6 @@ private fun UnifiedQueueLazyList(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.unifiedQueueBodyItems(
     state: QueueUiState,
     inProgress: List<InProgressItem>,
@@ -636,7 +631,6 @@ private fun LazyListScope.unifiedQueueBodyItems(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.inProgressQueueItems(
     inProgress: List<InProgressItem>,
     readableIds: Set<String>,
@@ -677,7 +671,6 @@ private fun LazyListScope.inProgressQueueItems(
     item(key = "queue_in_progress_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.activeWantQueueItems(
     activeQueue: CatalogListSummary,
     totalLoadedCount: Int,
@@ -735,7 +728,6 @@ private fun LazyListScope.activeWantQueueItems(
     )
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.activeWantQueueBody(
     activeQueue: CatalogListSummary,
     totalLoadedCount: Int,
@@ -945,7 +937,6 @@ private fun WantQueueEmptySection(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun WantQueueLazyRowItem(
     item: RankedCatalogEntry,
@@ -1094,7 +1085,6 @@ private fun WantQueueAddButton(queue: CatalogListSummary, onAction: (MainAction)
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun WantQueueRow(
     item: RankedCatalogEntry,
     displayRank: Int,
@@ -1183,7 +1173,6 @@ private fun WantQueueRowSubtitle(inProgressBadge: String?, meta: String) {
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun WantQueueRowOverflowMenu(
     entryId: String,
     title: String,

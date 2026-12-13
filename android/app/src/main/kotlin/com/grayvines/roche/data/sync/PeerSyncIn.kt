@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -50,7 +48,7 @@ import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.tagNaturalKey
-import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.catalog.chooseDeterministicEntryId
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
 import com.grayvines.roche.data.feeds.pickRicherString
@@ -129,14 +127,13 @@ private val INBOX_ONLY_METADATA_KEYS =
         "discussions",
     )
 
-@Suppress("LongParameterList")
 internal suspend fun reconcilePeerSyncResponse(
     dao: RocheDao,
     response: PeerSyncResponseDto,
     writeLock: DbWriteLock,
     localPeerId: String = DEFAULT_LOCAL_HLC_NODE,
     sentBatch: TrackedOutgoingSyncBatch = TrackedOutgoingSyncBatch(PeerSyncRequestDto(peerId = "")),
-    catalogStore: CatalogStore? = null,
+    catalogStore: CatalogSyncPort? = null,
 ): Map<String, String> {
     require(catalogStore == null || catalogStore.writeLock === writeLock) {
         "CatalogStore must share writeLock"
@@ -505,7 +502,6 @@ private suspend fun applyGraphTombstonesInTx(
     return finalizeDeferredEntryDeletes(txCtx, deferred.entryDeletes)
 }
 
-@Suppress("LongParameterList")
 private suspend fun applyFeedTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
@@ -537,7 +533,6 @@ private suspend fun applyFeedTombstone(
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_FEED, canonKey, deletedAt, tombHlc)
 }
 
-@Suppress("LongParameterList")
 private suspend fun applyItemTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
@@ -695,7 +690,6 @@ private suspend fun isProtectedTombstoneTarget(dao: RocheDao, entryId: String): 
     return spec != null && (spec.isDynamic || spec.role in PROTECTED_TOMBSTONE_ROLES)
 }
 
-@Suppress("LongParameterList")
 private suspend fun applyEntryTombstone(
     txCtx: SyncTransactionContext,
     cache: TombstoneBatchCache,
@@ -806,7 +800,6 @@ private data class MergedIncomingEntriesResult(
     val idRemap: Map<String, String> = emptyMap(),
 )
 
-@Suppress("LongParameterList")
 private data class IncomingEntriesMergeCtx(
     val txCtx: SyncTransactionContext,
     val itemDetIdToNatKey: MutableMap<String, String>,
@@ -1212,7 +1205,6 @@ private fun resolveEntryIncomingWins(
         editAuthority != EditMergeAuthority.EXISTING_EDIT &&
             shouldIncomingWinHlc(entryHlc, existingEntry?.hlc, existingEntry?.isLocalDirty == true)
 
-@Suppress("LongParameterList")
 private suspend fun mergeIncomingEntrySubtables(
     dao: RocheDao,
     targetId: String,
@@ -1422,7 +1414,6 @@ private suspend fun isSuppressedByTagTombstone(
     return txCtx.isSuppressedByTombstone(TOMBSTONE_ENTITY_TAG, tagNaturalKey(rec.title), entryHlc)
 }
 
-@Suppress("LongParameterList")
 private suspend fun resolveIncomingTargetEntryId(
     dao: RocheDao,
     rec: SyncEntryRecordDto,
@@ -1551,7 +1542,6 @@ private fun resolveEditMergeAuthority(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildMergedEntryEntity(
     rec: SyncEntryRecordDto,
     targetId: String,
@@ -1619,7 +1609,6 @@ private fun buildMergedEntryEntity(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildIncomingEditedEntryEntity(
     rec: SyncEntryRecordDto,
     targetId: String,
@@ -1664,7 +1653,6 @@ private fun buildIncomingEditedEntryEntity(
     )
 }
 
-@Suppress("LongParameterList")
 private fun mergePassiveEntryFields(
     existing: EntryEntity,
     rec: SyncEntryRecordDto,
@@ -1723,7 +1711,6 @@ private fun resolveUneditedMergedTitle(
     return if (existingIsPlaceholder && !incomingIsPlaceholder) incomingTitle else existingTitle
 }
 
-@Suppress("LongParameterList")
 private fun buildWinningEntryEntity(
     rec: SyncEntryRecordDto,
     targetId: String,
@@ -1830,7 +1817,6 @@ private suspend fun mergeIncomingSpecInDao(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun insertIncomingSpecIdentifier(
     dao: RocheDao,
     targetId: String,
@@ -1879,7 +1865,6 @@ private data class FeedSourceMergeResult(
     val configWins: Boolean,
 )
 
-@Suppress("LongParameterList")
 private suspend fun mergeIncomingFeedSourceInDao(
     dao: RocheDao,
     targetId: String,
@@ -1933,7 +1918,6 @@ private suspend fun ensureFeedCollectionSpec(txCtx: SyncTransactionContext, targ
     txCtx.onSpecUpserted(spec)
 }
 
-@Suppress("LongParameterList")
 private suspend fun updateFeedUrlIndexesAfterMerge(
     dao: RocheDao,
     targetId: String,
@@ -1991,7 +1975,6 @@ private fun canAcceptSyncedFeedUrl(
     return indexedOwner == null || indexedOwner == targetId
 }
 
-@Suppress("LongParameterList")
 private suspend fun syncFeedEntryAfterSourceMerge(
     dao: RocheDao,
     targetId: String,
@@ -2150,7 +2133,6 @@ private fun buildNewFeedSourceEntity(
     )
 }
 
-@Suppress("LongParameterList")
 private fun buildMergedFeedSourceEntity(
     targetId: String,
     fsDto: SyncFeedSourceDto,
@@ -2191,7 +2173,6 @@ private fun buildMergedFeedSourceEntity(
     return FeedSourceMergeResult(merged, deferredUrlCollision, configWins)
 }
 
-@Suppress("LongParameterList")
 private fun assembleMergedFeedSource(
     targetId: String,
     existing: FeedSourceEntity,
@@ -2295,7 +2276,6 @@ private fun cleanNonUrlFeedTitle(
             !isUrlPlaceholderFeedTitle(it, secondaryUrl)
     }
 
-@Suppress("LongParameterList")
 private fun resolveMergedFeedSourceTitle(
     existingTitle: String?,
     incomingTitle: String?,
@@ -2353,7 +2333,6 @@ private fun resolveMergedFeedSourceType(
         existing.sourceType
     }
 
-@Suppress("LongParameterList")
 private suspend fun mergeContentAndStateInDao(
     txCtx: SyncTransactionContext,
     targetId: String,
@@ -2422,7 +2401,6 @@ private suspend fun mergeEntryContentRowInDao(
     )
 }
 
-@Suppress("LongParameterList")
 private fun resolveMergedMediaDuration(
     existingContent: EntryContentEntity?,
     contentDto: SyncEntryContentDto?,
@@ -2517,7 +2495,6 @@ private fun resolveMergedContentType(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun mergeEntryStateRowInDao(
     txCtx: SyncTransactionContext,
     targetId: String,
@@ -2572,7 +2549,6 @@ private suspend fun mergeEntryStateRowInDao(
     dao.upsertEntryState(nextState)
 }
 
-@Suppress("LongParameterList")
 private fun buildIncomingEntryState(
     targetId: String,
     existingState: EntryStateEntity?,
@@ -2607,7 +2583,6 @@ private fun buildIncomingEntryState(
     )
 }
 
-@Suppress("LongParameterList")
 private fun mergeEqualHlcEntryState(
     targetId: String,
     existingState: EntryStateEntity,
@@ -2678,7 +2653,6 @@ internal fun joinInboxState(a: String, b: String): String =
         else -> INBOX_STATE_NONE
     }
 
-@Suppress("LongParameterList")
 private fun resolveStateReadAt(
     inboxState: String,
     primaryReadAt: String?,
@@ -2697,7 +2671,6 @@ private fun resolveStateReadAt(
         primaryReadAt?.takeIf { it.isNotBlank() }
     }
 
-@Suppress("LongParameterList")
 private fun resolveSyncedContentDuration(
     contentType: String,
     wireDuration: String?,
@@ -2716,7 +2689,6 @@ private fun resolveSyncedContentDuration(
         fallbackTextSource = contentText ?: contentHtml ?: summary.orEmpty(),
     )
 
-@Suppress("LongParameterList")
 private suspend fun mergeIncomingIdentifiersInDao(
     dao: RocheDao,
     targetId: String,
@@ -2762,7 +2734,6 @@ private suspend fun clearEditedIdentifiersInDao(
     }
 }
 
-@Suppress("LongParameterList")
 private fun collectIncomingIdentRows(
     identOwner: String,
     resolvedKind: EntryKind,

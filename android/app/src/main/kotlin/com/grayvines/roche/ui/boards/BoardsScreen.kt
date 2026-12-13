@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.boards
 
@@ -540,7 +540,6 @@ private fun BoardsStoryLazyColumn(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.boardStoryListItems(
     boardId: String,
     items: List<BoardItemView>,

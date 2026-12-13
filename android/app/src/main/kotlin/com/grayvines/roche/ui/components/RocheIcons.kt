@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.components
 
@@ -47,7 +47,6 @@ fun BottomTabIcon(
     }
 }
 
-@Suppress("LongParameterList")
 private fun DrawScope.drawBottomTabGlyph(
     tab: AppTab,
     pathA: Path,
@@ -554,7 +553,6 @@ fun DismissIcon(
     }
 }
 
-@Suppress("LongParameterList")
 private fun DrawScope.drawArrowTray(
     trayPath: Path,
     chevronPath: Path,

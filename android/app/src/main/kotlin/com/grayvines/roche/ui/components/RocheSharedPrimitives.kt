@@ -1,4 +1,4 @@
-@file:Suppress("MatchingDeclarationName", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.components
 
@@ -139,7 +139,6 @@ internal fun RocheSegmentedTrack(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun RocheSegmentedOption(
     label: String,
     selected: Boolean,

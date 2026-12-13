@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -397,7 +395,6 @@ class BoardAttributionAndQueueSortTest {
             ),
         )
 
-    @Suppress("LongParameterList")
     private fun rankedWantFixture(
         id: String,
         kind: EntryKind,

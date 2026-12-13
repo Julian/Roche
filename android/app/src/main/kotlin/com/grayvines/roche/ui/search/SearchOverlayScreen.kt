@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.search
 
@@ -327,7 +327,6 @@ internal fun SearchScopeFilterStrip(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun SearchResultsBody(
     results: List<InboxEntry>,
     catalogMatches: List<CatalogSearchEntryMatch>,
@@ -386,7 +385,6 @@ internal fun SearchResultsBody(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun SearchResultsList(
     results: List<InboxEntry>,
     catalogMatches: List<CatalogSearchEntryMatch>,
@@ -467,7 +465,6 @@ private fun resolveCatalogEndIndex(
     return offset + catalogSize - 1
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.searchInboxMatchItems(
     results: List<InboxEntry>,
     showHeader: Boolean,
@@ -732,7 +729,6 @@ private fun SearchCatalogAutoLoadEffect(
     }
 }
 
-@Suppress("LongParameterList")
 private fun LazyListScope.searchCatalogMatchItems(
     matches: List<CatalogSearchEntryMatch>,
     totalCount: Int,
@@ -846,7 +842,6 @@ private fun SearchSectionLabelRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun SearchInboxMatchRow(
     entry: InboxEntry,
     state: SearchUiState,

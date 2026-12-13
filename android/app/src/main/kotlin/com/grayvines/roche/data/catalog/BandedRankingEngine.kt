@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
@@ -82,7 +80,6 @@ internal interface BandedSourceAdapter {
     ): List<EntryEntity>
 }
 
-@Suppress("LongParameterList")
 internal class DynamicKindBandedSource(
     private val dao: RocheDao,
     collectionId: String,
@@ -324,7 +321,6 @@ internal class DynamicKindBandedSource(
     }
 }
 
-@Suppress("LongParameterList")
 internal class ManualCollectionBandedSource(
     private val dao: RocheDao,
     spec: CollectionSpecEntity,
@@ -547,7 +543,6 @@ internal class ManualCollectionBandedSource(
     }
 }
 
-@Suppress("DataClassContainsFunctions")
 internal data class BandedRankingContext(
     val collectionId: String,
     val totalCount: Int,
@@ -856,7 +851,6 @@ internal class BandedRankingEngine(
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun buildTierOnlyPage(
         ctx: BandedRankingContext,
         effectiveStatus: ListStatusFilter,
@@ -898,7 +892,6 @@ internal class BandedRankingEngine(
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun loadZeroBandPage(
         ctx: BandedRankingContext,
         effectiveStatus: ListStatusFilter,
@@ -969,7 +962,6 @@ internal class BandedRankingEngine(
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun fetchFourBandSlices(
         zeroStatus: ListStatusFilter,
         comparedJson: String?,
@@ -1232,7 +1224,6 @@ internal fun takeRankedWindow(
     return source.subList(startOffset, startOffset + takeCount)
 }
 
-@Suppress("LongParameterList")
 internal fun buildFourBandResult(
     ctx: BandedRankingContext,
     hydratedCompared: Map<String, CatalogEntryItem>,
@@ -1318,7 +1309,6 @@ internal fun resolveEffectiveComparedJson(
         else -> null
     }
 
-@Suppress("LongParameterList")
 internal fun buildCollectionPageResult(
     ctx: BandedRankingContext,
     desc: BandedSourceDescriptor,

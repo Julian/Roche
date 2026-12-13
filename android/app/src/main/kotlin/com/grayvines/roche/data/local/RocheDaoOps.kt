@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -397,7 +395,6 @@ private fun resolveUpsertFeedTitle(feed: FeedRow, existingSource: FeedSourceEnti
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.resolveFeedEffectiveHlc(
     feed: FeedRow,
     existingSource: FeedSourceEntity?,
@@ -415,7 +412,6 @@ private suspend fun RocheDao.resolveFeedEffectiveHlc(
                 ?: HlcTimestamp.fromIsoOrEpoch(nowIso, nodeId).encode()
         }
 
-@Suppress("LongParameterList")
 private fun buildUpsertFeedEntry(
     feed: FeedRow,
     existingEntry: EntryEntity?,
@@ -587,7 +583,6 @@ private suspend fun RocheDao.writeSingleInboxItemInTx(
     syncInboxItemLinksInTx(bounded, effectiveTs, hlc, markDirty)
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.resolveInboxItemEffectiveHlc(
     existingEntry: EntryEntity?,
     existingState: EntryStateEntity?,
@@ -605,7 +600,6 @@ private suspend fun RocheDao.resolveInboxItemEffectiveHlc(
                 ?: HlcTimestamp.fromIsoOrEpoch(effectiveTs, nodeId).encode()
         }
 
-@Suppress("LongParameterList")
 private fun buildUpsertInboxEntry(
     bounded: InboxItemRow,
     existingEntry: EntryEntity?,
@@ -865,7 +859,6 @@ internal data class DocumentEnrichmentPatch(
     val nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 )
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.enrichEntryMetadataIfPresent(
     itemId: String,
     title: String?,
@@ -937,7 +930,6 @@ private suspend fun RocheDao.applyDocumentEnrichmentInTx(
     return true
 }
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.saveFetchedArticleInTx(
     entryId: String,
     bodyHtml: String,
@@ -1192,7 +1184,6 @@ internal suspend fun RocheDao.setItemStatusAndReadAt(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.applyItemStatusAndReadAtInTx(
     itemId: String,
     existing: EntryStateEntity,
@@ -1236,7 +1227,6 @@ private suspend fun RocheDao.applyItemStatusAndReadAtInTx(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.syncStatusSideEffectsInTx(
     itemId: String,
     previousInboxState: String,
@@ -1475,7 +1465,6 @@ internal suspend fun RocheDao.copyItemTombstonesForFeedUrl(
     return migrated
 }
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.updateFeedUrlGraph(
     feedId: String,
     newFeedUrl: String,
@@ -1487,7 +1476,6 @@ internal suspend fun RocheDao.updateFeedUrlGraph(
     applyFeedUrlUpdateInTx(feedId, newFeedUrl, markDirty, nodeId, thumbnailUrl, discoveredTitle)
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.applyFeedUrlUpdateInTx(
     feedId: String,
     newFeedUrl: String,
@@ -1567,7 +1555,6 @@ private suspend fun RocheDao.checkNoFeedUrlConflict(feedId: String, newFeedUrl: 
     check(!hasConflict) { "Another feed already uses that URL" }
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.updateFeedEntryAfterUrlChange(
     feedId: String,
     source: FeedSourceEntity,
@@ -1662,7 +1649,6 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
     }
 }
 
-@Suppress("FunctionNameMaxLength")
 internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
     feedId: String,
     thumbnailUrl: String,
@@ -1694,7 +1680,6 @@ internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
     return true
 }
 
-@Suppress("FunctionNameMaxLength")
 internal suspend fun RocheDao.updateFeedTitleIfPlaceholderInTx(
     feedId: String,
     title: String,
@@ -1955,7 +1940,6 @@ private suspend fun RocheDao.reclassifyFeedItemsForType(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.reclassifyItemForFeedType(
     entry: EntryEntity,
     content: EntryContentEntity,
@@ -2042,7 +2026,6 @@ private suspend fun RocheDao.resolveDemotedFeedItemTarget(
 internal suspend fun RocheDao.entryHasCatalogHistory(entryId: String): Boolean =
     hasCatalogHistoryRaw(entryId, buildSqlContainsPattern("\"$entryId\"")) != 0
 
-@Suppress("FunctionNameMaxLength")
 internal suspend fun RocheDao.deleteCollectionGeneratorWithTombstone(
     collectionId: String,
     recordTombstone: Boolean = true,
@@ -2079,7 +2062,6 @@ internal suspend fun RocheDao.deleteEntryCascade(entryId: String) {
     deleteRawEntryById(entryId)
 }
 
-@Suppress("LongParameterList")
 internal suspend fun RocheDao.deleteItemPreservingHistory(
     itemId: String,
     recordTombstones: Boolean = true,
@@ -2140,7 +2122,6 @@ internal suspend fun RocheDao.deleteItemPreservingHistory(
     return true
 }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.detachWantMembershipsForItem(
     itemId: String,
     nowIso: String,
@@ -2172,7 +2153,6 @@ private suspend fun RocheDao.hasReadableListMembership(
         role == "list" || role == "want"
     }
 
-@Suppress("LongParameterList")
 private suspend fun RocheDao.detachInboxOnlyMemberships(
     itemId: String,
     nowIso: String,

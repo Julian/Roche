@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
@@ -70,6 +71,9 @@ internal constructor(
 
     suspend fun readBearerToken(): String =
         latestSettings?.bearerToken ?: settings.first().bearerToken
+
+    internal suspend fun currentLocalPeerId(): String =
+        settings.first().peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
 
     private suspend fun migratePlaintextTokenOnce(prefs: Preferences) {
         val raw = prefs[KEY_BEARER_TOKEN]?.trim().orEmpty()

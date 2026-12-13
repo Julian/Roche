@@ -91,7 +91,6 @@ private class PolledUpsertBatch(
     val guidIdentifiers: MutableList<EntryIdentifierEntity> = ArrayList(),
 )
 
-@Suppress("LongParameterList")
 internal suspend fun upsertPolledFeedItems(
     dao: RocheDao,
     feed: FeedRow,
@@ -112,7 +111,6 @@ internal suspend fun upsertPolledFeedItems(
         )
         .newCount
 
-@Suppress("LongParameterList")
 internal suspend fun upsertPolledFeedBatch(
     dao: RocheDao,
     feed: FeedRow,
@@ -171,7 +169,6 @@ internal suspend fun upsertPolledFeedBatch(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun persistPolledBatchSideEffects(
     dao: RocheDao,
     feed: FeedRow,
@@ -206,7 +203,6 @@ private suspend fun persistPolledBatchSideEffects(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun processSinglePolledCandidate(
     dao: RocheDao,
     feed: FeedRow,
@@ -273,7 +269,6 @@ private suspend fun processSinglePolledCandidate(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun resolveExistingPolledTarget(
     dao: RocheDao,
     batch: PolledUpsertBatch,
@@ -308,7 +303,6 @@ private suspend fun resolveGuidMatchedTarget(
     return if (item != null || catalogOnly != null) item to catalogOnly else null
 }
 
-@Suppress("LongParameterList")
 private suspend fun insertNewPolledItem(
     dao: RocheDao,
     detId: String,
@@ -349,7 +343,6 @@ private suspend fun insertNewPolledItem(
     return !dismissedOnBoard
 }
 
-@Suppress("LongParameterList")
 private suspend fun updateExistingPolledItem(
     dao: RocheDao,
     existingItem: InboxItemRow,
@@ -378,7 +371,6 @@ private suspend fun updateExistingPolledItem(
     return hadNoEntryState && merged.inboxState == INBOX_STATE_UNREAD
 }
 
-@Suppress("LongParameterList")
 private suspend fun adoptCatalogOnlyEntry(
     dao: RocheDao,
     existingEntry: EntryEntity,
@@ -426,7 +418,6 @@ private suspend fun adoptCatalogOnlyEntry(
     return !shouldBeDismissed
 }
 
-@Suppress("LongParameterList")
 internal fun buildAdoptedPolledRow(
     existingEntry: EntryEntity,
     feed: FeedRow,
@@ -463,7 +454,6 @@ internal fun buildAdoptedPolledRow(
         )
 }
 
-@Suppress("LongParameterList")
 internal suspend fun persistBackfilledGuidIdents(
     dao: RocheDao,
     guidIdentifiers: List<EntryIdentifierEntity>,
@@ -486,7 +476,6 @@ internal suspend fun persistBackfilledGuidIdents(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun persistExtraFeedLinks(
     dao: RocheDao,
     feedId: String,
@@ -557,7 +546,6 @@ private suspend fun mergeExistingPolledCandidate(
     )
 }
 
-@Suppress("LongParameterList")
 internal fun buildNewPolledItemEntity(
     detId: String,
     feed: FeedRow,

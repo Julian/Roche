@@ -35,7 +35,6 @@ import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainUiSliceDeps
@@ -547,8 +546,7 @@ class MainUiSlicesTest {
                 scope = backgroundScope,
                 sharedSnapshotFlow = sharedSnap,
                 latestSnapshot = latestSnapshot,
-                latestSettings = { env.settings.latestSettings },
-                settingsFeature = SettingsFeatureModel(env.settings),
+                settingsRepository = env.settings,
                 navBackStack = MutableStateFlow(navBackStack),
                 transientState = MutableStateFlow(TransientUiState()),
                 inboxFeedsFeature =

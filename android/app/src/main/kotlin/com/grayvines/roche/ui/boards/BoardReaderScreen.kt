@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.boards
 
@@ -217,7 +217,6 @@ fun BoardReaderScreen(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildBoardReaderCallbacks(
     bundle: BoardReaderBundle,
     item: BoardItemView?,
@@ -415,7 +414,6 @@ private fun BoardReaderScaffold(
     }
 }
 
-@Suppress("LongParameterList")
 internal fun hasReadableBoardReaderBody(
     isLoading: Boolean,
     isParsing: Boolean,

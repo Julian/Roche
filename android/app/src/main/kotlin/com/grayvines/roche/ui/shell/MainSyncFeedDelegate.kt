@@ -19,8 +19,7 @@ import com.grayvines.roche.model.PodcastFeedSettings
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
 
-@Suppress("TooManyFunctions")
-internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
+internal class MainSyncFeedDelegate(private val host: MainViewModel) {
     private val backfillGenerations = ConcurrentHashMap<String, Long>()
 
     private fun currentBackfillGen(feedId: String): Long = backfillGenerations[feedId] ?: 0L
@@ -142,7 +141,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     internal suspend fun performImportOpml(opmlXml: String) {
         if (!host.tryAcquireSyncLock()) return
         try {
-            host.repository
+            host.repository.feeds
                 .importOpml(opmlXml)
                 .onSuccess { importedCount ->
                     val noun = if (importedCount == 1) LABEL_FEED else LABEL_FEEDS
@@ -162,7 +161,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         if (!host.tryAcquireSyncLock()) return
         host.updateTransient { it.copy(refreshingFeedIds = it.refreshingFeedIds + feedId) }
         try {
-            host.repository
+            host.repository.feeds
                 .refreshFeed(feedId)
                 .onSuccess { title ->
                     host.showStatusMessage("Refreshed \"${title.take(SNACKBAR_TITLE_LIMIT)}\"")
@@ -196,7 +195,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.updateTransient { it.copy(backfillingFeedId = feedId) }
         try {
             runSuspendCatching {
-                host.repository.backfillYoutubeFeed(
+                host.repository.feeds.backfillYoutubeFeed(
                     feedId = feedId,
                     cursor = requestCursor,
                     maxPages = DEFAULT_YT_BACKFILL_MAX_PAGES,
@@ -223,14 +222,14 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     }
 
     private suspend fun performRenameFeed(feedId: String, newTitle: String) {
-        val updatedTitle = host.repository.renameFeed(feedId = feedId, newTitle = newTitle)
+        val updatedTitle = host.repository.feeds.renameFeed(feedId = feedId, newTitle = newTitle)
         if (updatedTitle != null) {
             host.showStatusMessage("Renamed feed to \"${updatedTitle.take(SNACKBAR_TITLE_LIMIT)}\"")
         }
     }
 
     private suspend fun performUpdateFeedUrl(feedId: String, newUrl: String) {
-        host.repository
+        host.repository.feeds
             .updateFeedUrl(feedId = feedId, rawNewUrl = newUrl)
             .onSuccess { (_, changed) ->
                 if (changed) {
@@ -250,7 +249,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     }
 
     private suspend fun performSetFeedType(feedId: String, feedType: FeedType) {
-        host.repository
+        host.repository.feeds
             .setFeedType(feedId = feedId, targetType = feedType)
             .onSuccess { updated ->
                 val label = if (updated == FeedType.PODCAST) "Podcast" else "RSS / Newsletter"
@@ -264,7 +263,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     }
 
     private suspend fun performSetFeedIncludeShorts(feedId: String, includeShorts: Boolean) {
-        host.repository
+        host.repository.feeds
             .setFeedIncludeShorts(feedId = feedId, includeShorts = includeShorts)
             .onSuccess { enabled ->
                 invalidateBackfillFeed(feedId)
@@ -281,7 +280,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         feedId: String,
         fetchFullContent: Boolean,
     ) {
-        host.repository
+        host.repository.feeds
             .setFeedFetchFullContent(feedId = feedId, fetchFullContent = fetchFullContent)
             .onSuccess { enabled ->
                 val msg =
@@ -300,7 +299,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         settings: PodcastFeedSettings,
         statusMessage: String?,
     ) {
-        host.repository
+        host.repository.feeds
             .updatePodcastFeedSettings(feedId = feedId, settings = settings)
             .onSuccess { updated ->
                 host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
@@ -316,7 +315,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     }
 
     private suspend fun performApplyTagToFeed(feedId: String, tagName: String) {
-        val count = host.repository.applyTagToFeedItems(feedId = feedId, tagName = tagName)
+        val count = host.repository.feeds.applyTagToFeedItems(feedId = feedId, tagName = tagName)
         val cleanTag = normalizeTagName(tagName)
         if (cleanTag.isNotBlank()) {
             val msg =
@@ -333,7 +332,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         val newIds = host.latestEntries().filter { it.feedId == feedId && it.isNew }.map { it.id }
         if (newIds.isEmpty()) return
         val snapshots =
-            host.repository.archiveBatchWithSnapshots(
+            host.repository.inbox.archiveBatchWithSnapshots(
                 entryIds = newIds,
                 feedId = feedId,
                 allUnread = false,
@@ -358,7 +357,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     }
 
     private suspend fun performToggleFeedArchive(feedId: String) {
-        host.repository
+        host.repository.feeds
             .toggleFeedArchive(feedId)
             .onSuccess { (title, isArchived) ->
                 val verb = if (isArchived) "Paused feed" else "Resumed feed"
@@ -378,7 +377,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
 
     private suspend fun performDeleteFeed(feedId: String) {
         val feedEntryIds = host.latestEntries().filter { it.feedId == feedId }.map { it.id }.toSet()
-        host.repository
+        host.repository.feeds
             .deleteFeed(feedId)
             .onSuccess { title ->
                 invalidateBackfillFeed(feedId)
@@ -467,7 +466,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
 
     private suspend fun performDiscoverServer() {
         val message =
-            host.repository
+            host.repository.sync
                 .discoverServer()
                 .fold(
                     onSuccess = { url -> "Discovered Roche server at $url" },
@@ -484,14 +483,14 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             return
         }
         host.refreshLocalNetworkTier()
-        host.repository
+        host.repository.sync
             .pairWithCode(
                 serverUrl = action.serverUrl,
                 pairingCode = action.pairingCode,
                 deviceName = action.deviceName,
             )
             .onSuccess {
-                val syncCount = host.repository.syncWithServer().getOrNull()
+                val syncCount = host.repository.sync.syncWithServer().getOrNull()
                 host.refreshLocalNetworkTier()
                 val suffix = syncCount?.let { " · Synced $it entries" }.orEmpty()
                 host.showStatusMessage("Paired with server$suffix")
@@ -508,7 +507,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         val currentSettings = host.settingsRepository.settings.first()
         val isConfigured =
             currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()
-        if (isConfigured && host.repository.currentNetworkTier() != NetworkTier.OFFLINE) {
+        if (isConfigured && host.repository.sync.currentNetworkTier() != NetworkTier.OFFLINE) {
             performSync(
                 errorPolicy = SyncErrorPolicy.SILENT,
                 requirePairedWhenServerConfigured = false,
@@ -521,7 +520,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
         host.refreshLocalNetworkTier()
         if (!host.tryAcquireSyncLock()) return
         try {
-            val pollResult = host.repository.pollDueFeedsOnDeviceNow()
+            val pollResult = host.repository.sync.pollDueFeedsOnDeviceNow()
             host.refreshLocalNetworkTier()
             pollResult
                 .onSuccess { count ->
@@ -551,7 +550,7 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
             host.setManualRefreshing(true)
             try {
                 host.awaitSyncFinished()
-                host.repository.syncStatus.value.lastError
+                host.repository.sync.syncStatus.value.lastError
                     ?.takeIf { it.isNotBlank() }
                     ?.let { err -> host.showStatusMessage(err) }
             } finally {
@@ -665,7 +664,7 @@ internal fun canStartYoutubeBackfill(
 }
 
 internal fun applyBackfillSuccess(
-    host: SyncFeedHost,
+    host: MainViewModel,
     feedId: String,
     outcome: YoutubeBackfillResult,
     silent: Boolean,
@@ -706,7 +705,7 @@ private fun clearStaleBackfillingFeed(state: TransientUiState, feedId: String): 
     )
 
 internal fun applyBackfillFailure(
-    host: SyncFeedHost,
+    host: MainViewModel,
     feedId: String,
     existingCursor: YoutubeBackfillCursor?,
     detail: String,

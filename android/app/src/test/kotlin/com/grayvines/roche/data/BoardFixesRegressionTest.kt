@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY

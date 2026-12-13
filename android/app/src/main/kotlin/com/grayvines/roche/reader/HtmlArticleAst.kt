@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName", "TooManyFunctions")
-
 package com.grayvines.roche.reader
 
 import java.util.Locale
@@ -755,7 +753,6 @@ internal fun parseFigureElement(
     out.addAll(trailingCaptionBlocks)
 }
 
-@Suppress("LongParameterList")
 private fun appendSimpleFigureImages(
     images: List<ArticleBlock.ImageBlock>,
     withoutCaption: Element,

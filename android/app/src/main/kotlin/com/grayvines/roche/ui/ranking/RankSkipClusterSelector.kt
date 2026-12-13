@@ -145,7 +145,6 @@ internal object RankSkipClusterSelector {
         return best
     }
 
-    @Suppress("LongParameterList")
     private suspend fun probeFullSwapTier(
         catalog: CatalogStore,
         ctx: SearchContext,

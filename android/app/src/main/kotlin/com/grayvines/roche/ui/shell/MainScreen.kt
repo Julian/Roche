@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "LongMethod", "CognitiveComplexMethod")
+@file:Suppress("LongMethod", "CognitiveComplexMethod")
 
 package com.grayvines.roche.ui.shell
 
@@ -393,7 +393,6 @@ fun MainScreen(
     }
 }
 
-@Suppress("LongParameterList")
 private fun handleBottomBarTabSelect(
     tappedTab: AppTab,
     activeTab: AppTab,
@@ -457,7 +456,6 @@ internal fun rememberMainScrollStates(): MainScrollStateHolder =
     rememberSaveable(saver = MainScrollStateHolder.Saver) { MainScrollStateHolder() }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun MainDestinationScaffold(
     shellState: ShellUiState,
     slices: MainScreenSlices,
@@ -1105,7 +1103,6 @@ private fun MainSearchDestination(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun MainReaderDestination(
     readerKey: RocheNavKey.Reader,
     readerStateFlow: StateFlow<ReaderUiState>,
@@ -1232,7 +1229,6 @@ private fun MainPlayerDestination(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun MainTabDestinationContent(
     tab: AppTab,
     slices: MainScreenSlices,

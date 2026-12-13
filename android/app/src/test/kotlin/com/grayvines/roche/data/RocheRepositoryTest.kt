@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "LongMethod")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
@@ -85,7 +83,6 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
-@Suppress("LargeClass")
 class RocheRepositoryTest {
     @TempDir lateinit var tempDir: File
 
@@ -121,7 +118,7 @@ class RocheRepositoryTest {
         assertEquals(5, snapshot.tags.size)
 
         val unread =
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                 entries = snapshot.entries,
                 filter = InboxFilter.UNREAD,
             )
@@ -134,7 +131,7 @@ class RocheRepositoryTest {
         val entries = repository.snapshot.first().entries
 
         val articles =
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                 entries,
                 InboxFilter.UNREAD,
                 formatFilter = InboxFormatFilter.ARTICLES,
@@ -143,7 +140,7 @@ class RocheRepositoryTest {
         assertTrue(articles.none { it.showsThumbnailPreview })
 
         val papers =
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                 entries,
                 InboxFilter.UNREAD,
                 formatFilter = InboxFormatFilter.PAPERS,
@@ -151,14 +148,14 @@ class RocheRepositoryTest {
         assertTrue(papers.all { it.contentType == ContentType.PDF && it.showsThumbnailPreview })
 
         val videos =
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                 entries,
                 InboxFilter.UNREAD,
                 formatFilter = InboxFormatFilter.VIDEOS,
             )
         assertTrue(videos.all { it.contentType == ContentType.VIDEO && it.showsThumbnailPreview })
 
-        val archived = RocheRepository.filterEntries(entries, InboxFilter.ARCHIVED)
+        val archived = filterInboxEntries(entries, InboxFilter.ARCHIVED)
         assertEquals(1, archived.size)
         assertEquals("item-6", archived.first().id)
     }
@@ -168,7 +165,7 @@ class RocheRepositoryTest {
         seedTestDatabase()
 
         val previousStatus =
-            repository
+            repository.inbox
                 .setArchiveStateWithSnapshot(itemId = "item-1", archived = true)
                 ?.previousStatus
         assertEquals(ItemStatus.UNREAD, previousStatus)
@@ -178,7 +175,7 @@ class RocheRepositoryTest {
         assertFalse(afterArchive.isFinished)
         assertFalse(afterArchive.isRead)
 
-        repository.restoreStatus(itemId = "item-1", status = previousStatus!!)
+        repository.inbox.restoreStatus(itemId = "item-1", status = previousStatus!!)
         val afterUndo = repository.snapshot.first().entries.first { it.id == "item-1" }
         assertTrue(afterUndo.isNew)
         assertFalse(afterUndo.isArchived)
@@ -186,15 +183,16 @@ class RocheRepositoryTest {
         assertEquals(ItemStatus.UNREAD, afterUndo.status)
 
         // Dismissing a Finished item deletes its consumed log; Undo restores Finished + progress
-        repository.updateReadProgress("item-1", 0.99, fromAudioPlayback = false)
+        repository.inbox.updateReadProgress("item-1", 0.99, fromAudioPlayback = false)
         val finishedBeforeDismiss = repository.snapshot.first().entries.first { it.id == "item-1" }
         assertTrue(finishedBeforeDismiss.isFinished)
-        val snap = repository.setArchiveStateWithSnapshot(itemId = "item-1", archived = true)!!
+        val snap =
+            repository.inbox.setArchiveStateWithSnapshot(itemId = "item-1", archived = true)!!
         assertTrue(snap.wasFinished)
         val dismissedFromFinished = repository.snapshot.first().entries.first { it.id == "item-1" }
         assertTrue(dismissedFromFinished.isDismissed)
         assertFalse(dismissedFromFinished.isFinished)
-        repository.restoreStatus(
+        repository.inbox.restoreStatus(
             itemId = "item-1",
             status = snap.previousStatus,
             readAt = snap.previousReadAt,
@@ -209,12 +207,12 @@ class RocheRepositoryTest {
     @Test
     fun `toggleTagOnItem adds and removes normalized tag on entry`() = runTest {
         seedTestDatabase()
-        repository.toggleTagOnItem(itemId = "item-2", tagName = "nvme")
+        repository.inbox.toggleTagOnItem(itemId = "item-2", tagName = "nvme")
 
         val entry = repository.snapshot.first().entries.first { it.id == "item-2" }
         assertTrue(entry.tags.contains("nvme"))
 
-        repository.toggleTagOnItem(itemId = "item-2", tagName = "nvme")
+        repository.inbox.toggleTagOnItem(itemId = "item-2", tagName = "nvme")
         val afterRemove = repository.snapshot.first().entries.first { it.id == "item-2" }
         assertFalse(afterRemove.tags.contains("nvme"))
     }
@@ -251,7 +249,7 @@ class RocheRepositoryTest {
             )
 
         val result =
-            pairingRepo.pairWithCode(
+            pairingRepo.sync.pairWithCode(
                 serverUrl = "100.64.0.12:8080/",
                 pairingCode = " 482910 ",
                 deviceName = "Pixel 9",
@@ -286,7 +284,7 @@ class RocheRepositoryTest {
             )
 
         val result =
-            autoRepo.pairWithCode(
+            autoRepo.sync.pairWithCode(
                 serverUrl = "",
                 pairingCode = "9999-guitarist-whisper-orbit-falcon",
                 deviceName = "Pixel 9",
@@ -325,7 +323,7 @@ class RocheRepositoryTest {
                     },
                 )
 
-            val discoveredUrl = repo.discoverServer().getOrThrow()
+            val discoveredUrl = repo.sync.discoverServer().getOrThrow()
             assertEquals("https://roche.tail9876.ts.net", discoveredUrl)
 
             val updated = settings.settings.first()
@@ -359,7 +357,7 @@ class RocheRepositoryTest {
                     },
                 )
 
-            val discoveredUrl = repo.discoverServer().getOrThrow()
+            val discoveredUrl = repo.sync.discoverServer().getOrThrow()
             assertEquals("https://mac-mini.tail9876.ts.net", discoveredUrl)
 
             val updated = settings.settings.first()
@@ -396,7 +394,7 @@ class RocheRepositoryTest {
                     },
                 )
 
-            val count = syncedRepo.syncWithServer().getOrThrow()
+            val count = syncedRepo.sync.syncWithServer().getOrThrow()
             assertEquals(1, count)
 
             val snapshot = syncedRepo.snapshot.first()
@@ -437,7 +435,7 @@ class RocheRepositoryTest {
                 )
 
             val savedFeed =
-                liveRepo
+                liveRepo.feeds
                     .discoverAndSubscribeFeed(
                         inputUrl = "https://blog.rust-lang.org/feed.xml",
                         titleOverride = "Rust Blog",
@@ -450,9 +448,9 @@ class RocheRepositoryTest {
             val rustFeedId = deterministicFeedId("https://blog.rust-lang.org/feed.xml")
             assertEquals(true, database.dao().getFeedSourceById(rustFeedId)?.isLocalDirty)
 
-            liveRepo.toggleTagOnItem(itemId = "item-2", tagName = "ebpf")
+            liveRepo.inbox.toggleTagOnItem(itemId = "item-2", tagName = "ebpf")
             assertTrue(database.dao().getTagNamesForItem("item-2").contains("ebpf"))
-            liveRepo.toggleTagOnItem(itemId = "item-2", tagName = "ebpf")
+            liveRepo.inbox.toggleTagOnItem(itemId = "item-2", tagName = "ebpf")
             assertFalse(database.dao().getTagNamesForItem("item-2").contains("ebpf"))
             val tagTombstone =
                 database
@@ -492,18 +490,18 @@ class RocheRepositoryTest {
                 networkTierProvider = { NetworkTier.OFFLINE },
             )
 
-        liveRepo.updateReadProgress(itemId = "item-1", progress = 0.85)
+        liveRepo.inbox.updateReadProgress(itemId = "item-1", progress = 0.85)
         val updatedItem = repository.snapshot.first().entries.first { it.id == "item-1" }
         assertEquals(0.85, updatedItem.readProgress)
-        liveRepo.syncWithServer().throwIfFailure()
+        liveRepo.sync.syncWithServer().throwIfFailure()
         assertTrue(syncBodies.last().contains(""""progress":0.85"""))
 
         // Marking read records an ISO readAt timestamp and toggling clears it back to null
         assertReadTimestampSync(liveRepo, syncBodies)
 
         // Removing an existing tag records a collection_entry tombstone and pushes it on sync
-        liveRepo.toggleTagOnItem(itemId = "item-2", tagName = "sqlite")
-        liveRepo.syncWithServer().throwIfFailure()
+        liveRepo.inbox.toggleTagOnItem(itemId = "item-2", tagName = "sqlite")
+        liveRepo.sync.syncWithServer().throwIfFailure()
         assertTrue(syncBodies.last().contains(""""natural_key":"tag-sqlite\u0000item-2""""))
     }
 
@@ -512,12 +510,12 @@ class RocheRepositoryTest {
         runTest {
             seedTestDatabase()
             // Perform mutations while offline (bearerToken is blank)
-            repository.setArchiveStateWithSnapshot(itemId = "item-1", archived = true)
-            repository.toggleStar(itemId = "item-1")
-            repository.updateReadProgress(itemId = "item-1", progress = 0.9)
-            repository.toggleTagOnItem(itemId = "item-1", tagName = "rust")
-            repository.toggleTagOnItem(itemId = "item-1", tagName = "systems")
-            repository.addUrlToWantToRead(
+            repository.inbox.setArchiveStateWithSnapshot(itemId = "item-1", archived = true)
+            repository.inbox.toggleStar(itemId = "item-1")
+            repository.inbox.updateReadProgress(itemId = "item-1", progress = 0.9)
+            repository.inbox.toggleTagOnItem(itemId = "item-1", tagName = "rust")
+            repository.inbox.toggleTagOnItem(itemId = "item-1", tagName = "systems")
+            repository.feeds.addUrlToWantToRead(
                 inputUrl = "https://example.com/offline-note",
                 titleOverride = "Offline Note",
                 tagCsv = "crdt",
@@ -537,7 +535,7 @@ class RocheRepositoryTest {
                     networkTierProvider = { NetworkTier.OFFLINE },
                 )
 
-            val count = syncedRepo.syncWithServer().getOrThrow()
+            val count = syncedRepo.sync.syncWithServer().getOrThrow()
             assertEquals(7, count)
             assertTwoWaySyncPushedRequests(pushedBodies)
 
@@ -582,7 +580,7 @@ class RocheRepositoryTest {
                     },
                 )
             val savedChannel =
-                ytRepo
+                ytRepo.feeds
                     .discoverAndSubscribeFeed(
                         inputUrl = "UC_x5XG1OV2P6uZZ5FSM9Ttw",
                         titleOverride = "Google Developers",
@@ -613,7 +611,7 @@ class RocheRepositoryTest {
                     cacheDir = cacheDir,
                 )
 
-            val enabled = cachedRepo.toggleOfflineCache("item-5")
+            val enabled = cachedRepo.inbox.toggleOfflineCache("item-5")
             assertTrue(enabled)
 
             val hydrated = cachedRepo.snapshot.first().entries.first { it.id == "item-5" }
@@ -632,13 +630,13 @@ class RocheRepositoryTest {
 
             // Verify syncWithServer preserves hydrated contentHtml and thumbnailMediaId when list
             // response omits them
-            cachedRepo.syncWithServer().throwIfFailure()
+            cachedRepo.sync.syncWithServer().throwIfFailure()
             val afterSync = cachedRepo.snapshot.first().entries.first { it.id == "item-5" }
             assertEquals("<p>Hydrated full paper HTML</p>", afterSync.contentHtml)
             assertEquals("thumb-item-5", afterSync.thumbnailMediaId)
             assertTrue(afterSync.isCachedOffline)
 
-            val disabled = cachedRepo.toggleOfflineCache("item-5")
+            val disabled = cachedRepo.inbox.toggleOfflineCache("item-5")
             assertFalse(disabled)
             assertFalse(File(File(cacheDir, "items"), "item-5").exists())
 
@@ -676,13 +674,13 @@ class RocheRepositoryTest {
                     networkTierProvider = tailnetNetworkTierProvider { NetworkTier.OFFLINE },
                 )
 
-            val refreshedTitle = managedRepo.refreshFeed("feed-arxiv-cs-lg").getOrThrow()
+            val refreshedTitle = managedRepo.feeds.refreshFeed("feed-arxiv-cs-lg").getOrThrow()
             assertEquals("arXiv cs.LG", refreshedTitle)
             assertTrue(managedRepo.snapshot.first().entries.any { it.id == "item-fresh" })
 
             // Offline deleteItem records tombstone so syncWithServer does not resurrect item-1
             settings.update { it.copy(bearerToken = "") }
-            assertTrue(managedRepo.deleteItem("item-1").getOrThrow().isNotBlank())
+            assertTrue(managedRepo.inbox.deleteItem("item-1").getOrThrow().isNotBlank())
             assertFalse(itemCacheDir.exists())
             val item1NatKey =
                 itemNaturalKey(
@@ -691,22 +689,28 @@ class RocheRepositoryTest {
                 )
             assertTrue(database.dao().getTombstone("item", item1NatKey)?.isLocalDirty == true)
             // Mutating a deleted item is a safe no-op and does not overwrite tombstone
-            assertEquals(null, managedRepo.setArchiveStateWithSnapshot("item-1", archived = true))
-            managedRepo.restoreStatus("item-1", ItemStatus.UNREAD)
-            managedRepo.updateReadProgress("item-1", 0.5)
-            managedRepo.toggleTagOnItem("item-1", "tag-1")
+            assertEquals(
+                null,
+                managedRepo.inbox.setArchiveStateWithSnapshot("item-1", archived = true),
+            )
+            managedRepo.inbox.restoreStatus("item-1", ItemStatus.UNREAD)
+            managedRepo.inbox.updateReadProgress("item-1", 0.5)
+            managedRepo.inbox.toggleTagOnItem("item-1", "tag-1")
             assertTrue(database.dao().getTombstone("item", item1NatKey)?.isLocalDirty == true)
 
             // Syncing back online pushes item tombstone via peer sync and does not resurrect item-1
             settings.update { it.copy(bearerToken = "tok-live") }
-            managedRepo.syncWithServer().throwIfFailure()
+            managedRepo.sync.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.last().contains("https://arxiv.org/abs/2603.11842"))
             assertFalse(managedRepo.snapshot.first().entries.any { it.id == "item-1" })
             assertEquals(false, database.dao().getTombstone("item", item1NatKey)?.isLocalDirty)
 
             // Delete feed locally records a feed tombstone and purges its remaining unreferenced
             // items
-            assertEquals("arXiv cs.LG", managedRepo.deleteFeed("feed-arxiv-cs-lg").getOrThrow())
+            assertEquals(
+                "arXiv cs.LG",
+                managedRepo.feeds.deleteFeed("feed-arxiv-cs-lg").getOrThrow(),
+            )
             assertFalse(managedRepo.snapshot.first().feeds.any { it.id == "feed-arxiv-cs-lg" })
             assertFalse(managedRepo.snapshot.first().entries.any { it.id == "item-fresh" })
             assertEquals(
@@ -736,7 +740,7 @@ class RocheRepositoryTest {
                     settings = settings,
                     transport = buildLongHtmlSyncMockTransport(longHtml),
                 )
-            syncedRepo.syncWithServer().throwIfFailure()
+            syncedRepo.sync.syncWithServer().throwIfFailure()
 
             assertNull(database.dao().getItemById("item-long-essay")?.contentText)
             val entry = syncedRepo.snapshot.first().entries.first { it.id == "item-long-essay" }
@@ -759,7 +763,7 @@ class RocheRepositoryTest {
                     transport = buildLanAndOverflowPeerSyncMockTransport(peerSyncBodies),
                 )
 
-            syncedRepo.syncWithServer().throwIfFailure()
+            syncedRepo.sync.syncWithServer().throwIfFailure()
             assertEquals(1, peerSyncBodies.size)
             assertFalse(peerSyncBodies.first().contains("192.168.1.50"))
             assertFalse(peerSyncBodies.first().contains("item-pub-2002"))
@@ -773,7 +777,7 @@ class RocheRepositoryTest {
 
             // Second pass (delta sync) sends the previously overflowed entry and still keeps LAN
             // data
-            syncedRepo.syncWithServer().throwIfFailure()
+            syncedRepo.sync.syncWithServer().throwIfFailure()
             assertEquals(2, peerSyncBodies.size)
             assertTrue(peerSyncBodies[1].contains("item-pub-2002"))
             assertEquals(false, database.dao().getEntryById("item-pub-2002")?.isLocalDirty)
@@ -804,7 +808,7 @@ class RocheRepositoryTest {
                     networkTierProvider = { NetworkTier.OFFLINE },
                 )
 
-            renameRepo.renameFeed("feed-arxiv-cs-lg", "  Custom ML Papers  ")
+            renameRepo.feeds.renameFeed("feed-arxiv-cs-lg", "  Custom ML Papers  ")
             assertTrue(database.dao().getFeedSourceById("feed-arxiv-cs-lg")?.isLocalDirty == true)
             assertEquals(
                 "Custom ML Papers",
@@ -812,7 +816,7 @@ class RocheRepositoryTest {
             )
 
             // Sync while server returns 503 fails cleanly; stale server HLC must NOT clobber rename
-            assertTrue(renameRepo.syncWithServer().isFailure)
+            assertTrue(renameRepo.sync.syncWithServer().isFailure)
             val afterOfflineSync = renameRepo.snapshot.first()
             assertEquals(
                 "Custom ML Papers",
@@ -826,7 +830,7 @@ class RocheRepositoryTest {
             // Server recovers: pending rename pushes via /api/v1/sync/peer, wins HLC over stale
             // server title, and clears dirty flag
             syncAvailable = true
-            renameRepo.syncWithServer().throwIfFailure()
+            renameRepo.sync.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.single().contains("Custom ML Papers"))
             assertEquals(
                 false,
@@ -837,8 +841,8 @@ class RocheRepositoryTest {
                 renameRepo.snapshot.first().feeds.first { it.id == "feed-arxiv-cs-lg" }.title,
             )
 
-            renameRepo.renameFeed("feed-arxiv-cs-lg", "Online Direct Title")
-            renameRepo.syncWithServer().throwIfFailure()
+            renameRepo.feeds.renameFeed("feed-arxiv-cs-lg", "Online Direct Title")
+            renameRepo.sync.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.last().contains("Online Direct Title"))
             assertEquals(
                 false,
@@ -886,7 +890,7 @@ class RocheRepositoryTest {
                     cacheDir = cacheDir,
                 )
 
-            assertFalse(brokenRepo.toggleOfflineCache("item-audio-broken"))
+            assertFalse(brokenRepo.inbox.toggleOfflineCache("item-audio-broken"))
             val entry = brokenRepo.snapshot.first().entries.first { it.id == "item-audio-broken" }
             assertFalse(entry.isCachedOffline)
             assertFalse(File(File(cacheDir, "items"), "item-audio-broken").exists())
@@ -908,13 +912,13 @@ class RocheRepositoryTest {
                 )
 
             assertThrows(CancellationException::class.java) {
-                runBlocking { cancellingRepo.syncWithServer() }
+                runBlocking { cancellingRepo.sync.syncWithServer() }
             }
             assertThrows(CancellationException::class.java) {
-                runBlocking { cancellingRepo.refreshFeed("feed-arxiv-cs-lg") }
+                runBlocking { cancellingRepo.feeds.refreshFeed("feed-arxiv-cs-lg") }
             }
             assertThrows(CancellationException::class.java) {
-                runBlocking { cancellingRepo.toggleOfflineCache("item-5") }
+                runBlocking { cancellingRepo.inbox.toggleOfflineCache("item-5") }
             }
             assertEquals(false, database.dao().getItemStateById("item-5")?.isCachedOffline)
         }
@@ -935,7 +939,7 @@ class RocheRepositoryTest {
                 )
 
             // Round 1: initial snapshot with i-keep (oversized summary), i-edit, i-drop, 2 tags
-            assertEquals(3, diffRepo.syncWithServer().getOrThrow())
+            assertEquals(3, diffRepo.sync.syncWithServer().getOrThrow())
             assertEquals(
                 setOf("keep", "drop"),
                 diffRepo.snapshot.first().tags.map { it.name }.toSet(),
@@ -947,12 +951,12 @@ class RocheRepositoryTest {
 
             // Round 2: 0-change delta sync preserves all rows identically
             syncRound = 2
-            diffRepo.syncWithServer().throwIfFailure()
+            diffRepo.sync.syncWithServer().throwIfFailure()
             assertEquals(3, diffRepo.snapshot.first().entries.size)
 
             // Round 3: insert i-new, update i-edit, tombstone i-drop and drop tag
             syncRound = 3
-            assertEquals(3, diffRepo.syncWithServer().getOrThrow())
+            assertEquals(3, diffRepo.sync.syncWithServer().getOrThrow())
             val afterDiff = diffRepo.snapshot.first()
             val byId = afterDiff.entries.associateBy { it.id }
             assertEquals(setOf("i-keep", "i-edit", "i-new"), byId.keys)
@@ -982,7 +986,7 @@ class RocheRepositoryTest {
                     transport = buildPaginatedDeltaSyncMockTransport(feedId, peerSyncBodies),
                 )
 
-            val totalSynced = paginatedRepo.syncWithServer().getOrThrow()
+            val totalSynced = paginatedRepo.sync.syncWithServer().getOrThrow()
 
             assertEquals(EXPECTED_PAGINATED_ITEM_COUNT, totalSynced)
             assertEquals(EXPECTED_CONTINUATION_REQUESTS, peerSyncBodies.size)
@@ -1037,7 +1041,7 @@ class RocheRepositoryTest {
                     )
 
                 // item-2 starts unstarred; toggleStar returns immediately before peer sync finishes
-                assertTrue(asyncRepo.toggleStar("item-2"))
+                assertTrue(asyncRepo.inbox.toggleStar("item-2"))
                 assertEquals(true, database.dao().getItemStateById("item-2")?.isFavorite)
                 assertEquals(true, database.dao().getEntryStateById("item-2")?.isLocalDirty)
                 assertTrue(syncStarted.await(5, TimeUnit.SECONDS))
@@ -1096,7 +1100,7 @@ class RocheRepositoryTest {
             assertTrue(extractFtsTokenQueries("--- () *** \"\"").isEmpty())
             assertTrue(repository.inbox.searchWorkspace("--- () ***").entries.isEmpty())
 
-            repository.renameFeed("feed-arxiv-cs-lg", "RenamedCustomFeed77")
+            repository.feeds.renameFeed("feed-arxiv-cs-lg", "RenamedCustomFeed77")
             assertEquals(
                 listOf("item-deep"),
                 repository.inbox.searchWorkspace("RenamedCustomFeed77").entries.map { it.id },
@@ -1172,7 +1176,7 @@ class RocheRepositoryTest {
                     }
                 },
             )
-        skewedRepo.syncWithServer().throwIfFailure()
+        skewedRepo.sync.syncWithServer().throwIfFailure()
 
         assertEquals("50", settings.settings.first().lastPeerSyncCursor)
     }
@@ -1308,7 +1312,7 @@ class RocheRepositoryTest {
                         )
                     },
                 )
-            restoreRepo
+            restoreRepo.feeds
                 .discoverAndSubscribeFeed(
                     inputUrl = feedUrl,
                     titleOverride = "RestoredFeedTitle44",
@@ -1574,28 +1578,39 @@ class RocheRepositoryTest {
             coroutineScope {
                 val jobs =
                     listOf(
-                        async(Dispatchers.Default) { repository.toggleStar("item-1") },
-                        async(Dispatchers.Default) { repository.setReadState("item-1", false) },
-                        async(Dispatchers.Default) { repository.setReadState("item-1", true) },
+                        async(Dispatchers.Default) { repository.inbox.toggleStar("item-1") },
                         async(Dispatchers.Default) {
-                            repository.updateReadProgress("item-1", 0.95)
+                            repository.inbox.setReadState("item-1", false)
                         },
-                        async(Dispatchers.Default) { repository.toggleTagOnItem("item-1", "sync") },
+                        async(Dispatchers.Default) {
+                            repository.inbox.setReadState("item-1", true)
+                        },
+                        async(Dispatchers.Default) {
+                            repository.inbox.updateReadProgress("item-1", 0.95)
+                        },
+                        async(Dispatchers.Default) {
+                            repository.inbox.toggleTagOnItem("item-1", "sync")
+                        },
                         async(Dispatchers.Default) {
                             val snap =
-                                repository.setArchiveStateWithSnapshot("item-2", archived = true)
+                                repository.inbox.setArchiveStateWithSnapshot(
+                                    "item-2",
+                                    archived = true,
+                                )
                             if (snap != null) {
-                                repository.restoreArchiveSnapshots(listOf(snap))
+                                repository.inbox.restoreArchiveSnapshots(listOf(snap))
                             }
                         },
                         async(Dispatchers.Default) {
-                            repository.addUrlToWantToRead(
+                            repository.feeds.addUrlToWantToRead(
                                 inputUrl = "https://example.com/concurrent-want",
                                 titleOverride = "Concurrent Want",
                                 tagCsv = "reading",
                             )
                         },
-                        async(Dispatchers.Default) { repository.markFeedItemFinished("item-1") },
+                        async(Dispatchers.Default) {
+                            repository.inbox.markFeedItemFinished("item-1")
+                        },
                     )
                 jobs.awaitAll()
             }
@@ -1803,18 +1818,18 @@ internal suspend fun assertReadTimestampSync(
     liveRepo: RocheRepository,
     syncBodies: List<String>,
 ) {
-    liveRepo.setReadState(itemId = "item-1", isRead = true)
+    liveRepo.inbox.setReadState(itemId = "item-1", isRead = true)
     val readItem = liveRepo.snapshot.first().entries.first { it.id == "item-1" }
     assertTrue(readItem.isRead)
     assertTrue(!readItem.readAt.isNullOrBlank())
-    liveRepo.syncWithServer().throwIfFailure()
+    liveRepo.sync.syncWithServer().throwIfFailure()
     assertTrue(syncBodies.last().contains(""""read_at":"${readItem.readAt}""""))
 
-    liveRepo.setReadState(itemId = "item-1", isRead = false)
+    liveRepo.inbox.setReadState(itemId = "item-1", isRead = false)
     val unreadItem = liveRepo.snapshot.first().entries.first { it.id == "item-1" }
     assertFalse(unreadItem.isRead)
     assertEquals(null, unreadItem.readAt)
-    liveRepo.syncWithServer().throwIfFailure()
+    liveRepo.sync.syncWithServer().throwIfFailure()
     assertFalse(syncBodies.last().contains(""""read_at":"${readItem.readAt}""""))
 }
 

@@ -52,7 +52,6 @@ internal data class LoungeCommandResult(
     val bindState: ParsedLoungeBindState,
 )
 
-@Suppress("TooManyFunctions")
 internal class SmartTubeLoungeClient(
     private val transport: HttpTransport = PinnedPublicHttpTransport(maxRedirects = 0),
     private val clockMs: () -> Long = System::currentTimeMillis,

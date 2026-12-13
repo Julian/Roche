@@ -32,7 +32,6 @@ private const val DEFAULT_VIDEO_TITLE = "YouTube Video"
  * `nowPlaying` polling with generation-counter race protection, auto-advance isolation, and
  * throttled watch progress sync back to Roche (without ever auto-finishing videos).
  */
-@Suppress("TooManyFunctions")
 class SmartTubeController
 internal constructor(
     private val scope: CoroutineScope,

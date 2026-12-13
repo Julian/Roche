@@ -59,7 +59,6 @@ internal data class BoardLinkedFeedMeta(
     val feedTitle: String,
 )
 
-@Suppress("LongParameterList")
 internal data class BoardDedupLookup(
     val entryIdByMatchKey: Map<String, String> = emptyMap(),
     val entryIdByUrl: Map<String, String> = emptyMap(),
@@ -416,7 +415,6 @@ private suspend fun resolveScopedEntryRedirects(
     )
 }
 
-@Suppress("LongParameterList")
 private suspend fun fetchRedirectFrontier(
     dao: RocheDao,
     toFetch: List<String>,

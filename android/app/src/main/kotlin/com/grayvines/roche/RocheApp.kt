@@ -26,7 +26,7 @@ class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost {
         get() = graph.playerController
 
     override suspend fun runBackgroundPeerSyncAndPoll() {
-        graph.repository.runBackgroundPeerSyncAndPoll()
+        graph.repository.sync.runBackgroundPeerSyncAndPoll()
     }
 
     override fun createOpenPlayerPendingIntent(): PendingIntent =

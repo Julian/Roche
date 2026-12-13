@@ -1,5 +1,3 @@
-@file:Suppress("LongMethod", "TooManyFunctions", "LargeClass", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
@@ -87,7 +85,7 @@ class AudioPodcastDecouplingTest {
 
                 // 1. Default RSS subscription keeps narrated post as article with audio & duration
                 val rssSub =
-                    repo.discoverAndSubscribeFeed(
+                    repo.feeds.discoverAndSubscribeFeed(
                         inputUrl = "https://show.example.com/feed.xml",
                         feedType = FeedType.RSS,
                     )
@@ -152,7 +150,7 @@ class AudioPodcastDecouplingTest {
 
                 // 2. Toggle RSS -> Podcast promotes audio article only; text-only & video stay
                 // native
-                val toPodcast = repo.setFeedType(feed.id, FeedType.PODCAST)
+                val toPodcast = repo.feeds.setFeedType(feed.id, FeedType.PODCAST)
                 assertTrue(toPodcast.isSuccess)
                 assertEquals("podcast", dao.getFeedSourceById(feed.id)?.sourceType)
                 assertEquals("podcast", dao.getEntryById(feed.id)?.kind)
@@ -171,7 +169,7 @@ class AudioPodcastDecouplingTest {
                 // 2b. Re-subscribing an ALREADY ACTIVE Podcast feed with default FeedType.RSS must
                 // NOT demote it
                 val resubDefault =
-                    repo.discoverAndSubscribeFeed(
+                    repo.feeds.discoverAndSubscribeFeed(
                         inputUrl = "https://show.example.com/feed.xml",
                         feedType = FeedType.RSS,
                     )
@@ -256,7 +254,7 @@ class AudioPodcastDecouplingTest {
                 )
 
                 // 3. Toggle Podcast -> RSS demotes exclusive audio item, skips shared podcast ep
-                val backToRss = repo.setFeedType(feed.id, FeedType.RSS)
+                val backToRss = repo.feeds.setFeedType(feed.id, FeedType.RSS)
                 assertTrue(backToRss.isSuccess)
                 assertEquals("rss", dao.getFeedSourceById(feed.id)?.sourceType)
                 assertEquals("publication", dao.getEntryById(feed.id)?.kind)
@@ -288,7 +286,7 @@ class AudioPodcastDecouplingTest {
                             },
                         )
                     val podSub =
-                        podRepo.discoverAndSubscribeFeed(
+                        podRepo.feeds.discoverAndSubscribeFeed(
                             inputUrl = "https://newpod.example.com/feed.xml",
                             feedType = FeedType.PODCAST,
                         )
@@ -599,7 +597,7 @@ class AudioPodcastDecouplingTest {
 
         assertEquals(
             listOf("e-art", "e-narrated"),
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                     all,
                     InboxFilter.UNREAD,
                     formatFilter = InboxFormatFilter.ARTICLES,
@@ -608,7 +606,7 @@ class AudioPodcastDecouplingTest {
         )
         assertEquals(
             listOf("e-pod"),
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                     all,
                     InboxFilter.UNREAD,
                     formatFilter = InboxFormatFilter.PODCASTS,
@@ -617,7 +615,7 @@ class AudioPodcastDecouplingTest {
         )
         assertEquals(
             listOf("e-narrated", "e-pod", "e-mp3"),
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                     all,
                     InboxFilter.UNREAD,
                     formatFilter = InboxFormatFilter.AUDIO,
@@ -712,12 +710,12 @@ class AudioPodcastDecouplingTest {
 
                     // Scroll progress = 0.95 stays New (no auto-Finish); >= 0.98 auto-Finishes
                     // an Article; Dismiss deletes the consumed log and moves it to Dismissed.
-                    repo.updateReadProgress("i-narrated", 0.95, fromAudioPlayback = false)
+                    repo.inbox.updateReadProgress("i-narrated", 0.95, fromAudioPlayback = false)
                     assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isEmpty())
-                    repo.updateReadProgress("i-narrated", 1.0, fromAudioPlayback = false)
+                    repo.inbox.updateReadProgress("i-narrated", 1.0, fromAudioPlayback = false)
                     assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isNotEmpty())
                     assertEquals("article", dao.getEntryById("i-narrated")?.kind)
-                    repo.setArchiveStateWithSnapshot("i-narrated", archived = true)
+                    repo.inbox.setArchiveStateWithSnapshot("i-narrated", archived = true)
                     assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isEmpty())
 
                     // Scroll progress = 1.0 (fromAudioPlayback = false) on UNREAD podcast episode
@@ -753,13 +751,13 @@ class AudioPodcastDecouplingTest {
                             audioUrl = "https://cdn.example.com/ep1.mp3",
                         )
                     )
-                    repo.updateReadProgress("i-pod-prog", 1.0, fromAudioPlayback = false)
+                    repo.inbox.updateReadProgress("i-pod-prog", 1.0, fromAudioPlayback = false)
                     assertTrue(dao.getConsumptionLogsForEntry("i-pod-prog").isEmpty())
-                    repo.updateReadProgress("i-pod-prog", 0.99, fromAudioPlayback = true)
+                    repo.inbox.updateReadProgress("i-pod-prog", 0.99, fromAudioPlayback = true)
                     assertTrue(dao.getConsumptionLogsForEntry("i-pod-prog").isNotEmpty())
 
                     // Audio playback progress >= 0.98 DOES auto-Finish under EntryKind.ARTICLE
-                    repo.updateReadProgress("i-narrated", 0.99, fromAudioPlayback = true)
+                    repo.inbox.updateReadProgress("i-narrated", 0.99, fromAudioPlayback = true)
                     assertTrue(dao.getConsumptionLogsForEntry("i-narrated").isNotEmpty())
                     assertEquals("article", dao.getEntryById("i-narrated")?.kind)
 

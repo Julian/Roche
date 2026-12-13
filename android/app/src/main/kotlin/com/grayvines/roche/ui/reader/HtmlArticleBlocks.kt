@@ -1,4 +1,4 @@
-@file:Suppress("MatchingDeclarationName", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.reader
 
@@ -95,7 +95,6 @@ private fun Color.toHexRgbString(): String {
     return "#%02X%02X%02X".format(Locale.US, r, g, b)
 }
 
-@Suppress("LongParameterList")
 internal fun htmlToComposeAnnotatedString(
     html: String,
     linkStyles: TextLinkStyles,
@@ -774,7 +773,6 @@ private fun Modifier.horizontalScrollEdgeFades(
     }
 }
 
-@Suppress("LongParameterList")
 private fun DrawScope.drawHorizontalEdgeFadeBand(
     canScrollBackward: Boolean,
     canScrollForward: Boolean,

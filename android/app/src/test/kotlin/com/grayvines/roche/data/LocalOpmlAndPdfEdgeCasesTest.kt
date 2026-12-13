@@ -95,7 +95,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
         val opml =
             OPML_PREFIX + """<outline title="Filled Show" xmlUrl="$blankUrl" />""" + OPML_SUFFIX
 
-        val imported = env.repository.importOpml(opml).getOrThrow()
+        val imported = env.repository.feeds.importOpml(opml).getOrThrow()
 
         assertEquals(1, imported)
         val reactivated = checkNotNull(dao.getFeedById(blankFeedId))
@@ -140,7 +140,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
                 """<outline title="Third" xmlUrl="https://DUP.EXAMPLE.COM/rss.xml" />""" +
                 OPML_SUFFIX
 
-        val imported = env.repository.importOpml(opml).getOrThrow()
+        val imported = env.repository.feeds.importOpml(opml).getOrThrow()
 
         assertEquals(1, imported)
         assertEquals(1, env.database.dao().getAllFeeds().size)
@@ -160,7 +160,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
                 }
                 val repo = pairedRepository(env, transport, vpnActive = true)
 
-                val result = repo.importOpml(opml)
+                val result = repo.feeds.importOpml(opml)
 
                 assertTrue(result.isFailure)
                 val error =
@@ -195,13 +195,13 @@ class LocalOpmlAndPdfEdgeCasesTest {
             }
             val repo = pairedRepository(env, transport, vpnActive = true)
 
-            val first = checkNotNull(repo.hydrateItemContentIfNeeded("backoff-art-1"))
+            val first = checkNotNull(repo.inbox.hydrateItemContentIfNeeded("backoff-art-1"))
             assertTrue(first.contentHtml.orEmpty().contains(EXTRACTED_SNIPPET))
             assertTrue(repo.sync.isServerInBackoff())
             assertEquals(1, requestedUrls.count { url -> EDGE_TAILNET_HOST in url })
 
             requestedUrls.clear()
-            val second = checkNotNull(repo.hydrateItemContentIfNeeded("backoff-art-2"))
+            val second = checkNotNull(repo.inbox.hydrateItemContentIfNeeded("backoff-art-2"))
             assertTrue(second.contentHtml.orEmpty().contains(EXTRACTED_SNIPPET))
             assertNoTailnetRequests(requestedUrls)
             assertEquals(listOf(EDGE_ARTICLE_TWO_URL), requestedUrls)
@@ -234,12 +234,12 @@ class LocalOpmlAndPdfEdgeCasesTest {
             }
             val repo = pairedRepository(env, transport, cacheDir = cacheDir, vpnActive = true)
 
-            assertTrue(repo.cacheEntryOffline("backoff-pdf-1"))
+            assertTrue(repo.inbox.cacheEntryOffline("backoff-pdf-1"))
             assertTrue(repo.sync.isServerInBackoff())
             assertEquals(1, requestedUrls.count { url -> EDGE_TAILNET_HOST in url })
 
             requestedUrls.clear()
-            assertTrue(repo.cacheEntryOffline("backoff-pdf-2"))
+            assertTrue(repo.inbox.cacheEntryOffline("backoff-pdf-2"))
             assertNoTailnetRequests(requestedUrls)
             assertEquals(listOf(ARXIV_V2_PDF_URL), requestedUrls)
         }
@@ -271,7 +271,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
             }
             val repo = pairedRepository(env, transport, cacheDir = cacheDir, vpnActive = true)
 
-            assertTrue(repo.cacheEntryOffline("media-503-pdf"))
+            assertTrue(repo.inbox.cacheEntryOffline("media-503-pdf"))
             assertTrue(repo.sync.isServerInBackoff())
             assertTrue(requestedUrls.none { url -> skippedThumbId in url })
         }
@@ -309,7 +309,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
             val layout = MediaStorageLayout(cacheDir)
 
             for (item in items) {
-                assertTrue(repo.cacheEntryOffline(item.id))
+                assertTrue(repo.inbox.cacheEntryOffline(item.id))
                 val cached = checkNotNull(pdfStore.findCachedPdf(item.id))
                 assertTrue(hasPdfMagicHeader(cached.file.readBytes()))
                 val itemFiles = layout.itemDir(item.id)?.listFiles().orEmpty()
@@ -335,7 +335,7 @@ class LocalOpmlAndPdfEdgeCasesTest {
             }
             val repo = mockRepository(env.database, env.settings, transport, cacheDir)
 
-            assertFalse(repo.cacheEntryOffline(landingId))
+            assertFalse(repo.inbox.cacheEntryOffline(landingId))
             assertTrue(requestedUrls.isEmpty())
             assertFalse(dao.getItemStateById(landingId)?.isCachedOffline == true)
         }
@@ -372,10 +372,10 @@ class LocalOpmlAndPdfEdgeCasesTest {
             val repo = mockRepository(env.database, env.settings, transport, cacheDir)
 
             for (item in articleItems) {
-                assertNull(checkNotNull(repo.hydrateItemContentIfNeeded(item.id)).contentHtml)
+                assertNull(checkNotNull(repo.inbox.hydrateItemContentIfNeeded(item.id)).contentHtml)
             }
             for (item in pdfItems) {
-                assertFalse(repo.cacheEntryOffline(item.id))
+                assertFalse(repo.inbox.cacheEntryOffline(item.id))
                 assertFalse(dao.getItemStateById(item.id)?.isCachedOffline == true)
             }
             assertTrue(requestedUrls.isEmpty())

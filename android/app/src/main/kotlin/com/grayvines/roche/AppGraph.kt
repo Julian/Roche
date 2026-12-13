@@ -5,20 +5,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.grayvines.roche.core.runCatchingIgnoring
-import com.grayvines.roche.data.AudioQueueStore
-import com.grayvines.roche.data.BoardRepository
-import com.grayvines.roche.data.FeedRepository
-import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.RocheRepository
-import com.grayvines.roche.data.SyncManager
-import com.grayvines.roche.data.WorkspaceSnapshotStream
-import com.grayvines.roche.data.boards.BoardAdapterRegistry
-import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.HttpEngineTransport
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
-import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.VpnTransportCheck
@@ -27,8 +18,8 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.MediaStorageLayout
-import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.ThumbnailDiskCache
 import com.grayvines.roche.media.ThumbnailLoader
@@ -100,118 +91,22 @@ class AppGraph(context: Context) : AutoCloseable {
         ThumbnailDiskCache(cacheDir = offlineCacheDir)
     }
 
-    internal val offlineCacheManager: OfflineCacheManager by lazy {
-        OfflineCacheManager(
-            dao = database.dao(),
-            serverApi = serverApi,
-            publicWebFetcher = publicWebFetcher,
-            settings = settings,
-            cacheDir = offlineCacheDir,
-            thumbnailDiskCache = thumbnailDiskCache,
-            writeLock = database.writeLock,
-            isServerReachable = ::isServerEndpointReachable,
-            onServerTransportFailure = {
-                if (syncManagerDelegate.isInitialized()) {
-                    syncManager.recordServerTransportFailure()
-                }
-            },
-        )
-    }
-
-    internal val boardAdapterRegistry: BoardAdapterRegistry by lazy {
-        BoardAdapterRegistry.default(publicWebFetcher)
-    }
-
-    private val syncManagerDelegate = lazy {
-        SyncManager(
-            database = database,
-            serverApi = serverApi,
-            settings = settings,
-            networkTierProvider = networkTierProvider,
-            publicWebFetcher = publicWebFetcher,
-            boardAdapterRegistry = boardAdapterRegistry,
-            offlineCacheManager = offlineCacheManager,
-            catalogProvider = { catalogStore },
-            backgroundScope = appScope,
-        )
-    }
-
-    val syncManager: SyncManager by syncManagerDelegate
-
-    val catalogStore: CatalogStore by lazy {
-        CatalogStore(
-            dao = database.dao(),
-            writeLock = database.writeLock,
-            mutationNotifier = syncManager,
-            localPeerIdProvider = syncManager::currentLocalPeerId,
-        )
-    }
-
-    val workspaceSnapshotStream: WorkspaceSnapshotStream by lazy {
-        WorkspaceSnapshotStream(
-            database = database,
-            catalog = catalogStore,
-            syncManager = syncManager,
-        )
-    }
-
-    val inboxRepository: InboxRepository by lazy {
-        InboxRepository(
-            database = database,
-            catalog = catalogStore,
-            offlineCacheManager = offlineCacheManager,
-            localPeerIdProvider = syncManager::currentLocalPeerId,
-            mutationNotifier = syncManager,
-            latestSnapshotProvider = { workspaceSnapshotStream.latestSnapshot },
-            cacheDir = offlineCacheDir,
-        )
-    }
-
-    val feedRepository: FeedRepository by lazy {
-        FeedRepository(
-            database = database,
-            serverApi = serverApi,
-            publicWebFetcher = publicWebFetcher,
-            settings = settings,
-            catalog = catalogStore,
-            offlineCacheManager = offlineCacheManager,
-            syncManager = syncManager,
-            cacheDir = offlineCacheDir,
-            backgroundScope = appScope,
-        )
-    }
-
-    val boardRepository: BoardRepository by lazy {
-        BoardRepository(
-            database = database,
-            publicWebFetcher = publicWebFetcher,
-            settings = settings,
-            catalog = catalogStore,
-            boardAdapterRegistry = boardAdapterRegistry,
-            syncManager = syncManager,
-            feedRepository = feedRepository,
-        )
-    }
-
-    val audioQueueStore: AudioQueueStore by lazy {
-        AudioQueueStore(
-            database = database,
-            catalog = catalogStore,
-            localPeerIdProvider = syncManager::currentLocalPeerId,
-            mutationNotifier = syncManager,
-        )
+    internal val serverConnectivity: ServerConnectivityState by lazy {
+        ServerConnectivityState(isVpnActive = networkTierProvider::isVpnTransportActive)
     }
 
     val repository: RocheRepository by lazy {
-        RocheRepository(
-            sync = syncManager,
-            catalog = catalogStore,
-            snapshotStream = workspaceSnapshotStream,
-            inbox = inboxRepository,
-            feeds = feedRepository,
-            boards = boardRepository,
-            audioQueue = audioQueueStore,
+        RocheRepository.create(
+            database = database,
+            serverApi = serverApi,
+            settings = settings,
+            cacheDir = offlineCacheDir,
+            networkTierProvider = networkTierProvider,
+            backgroundScope = appScope,
             albumStreamingResolver = AlbumStreamingResolver(transport = publicWebFetcher.transport),
+            thumbnailDiskCache = thumbnailDiskCache,
+            publicWebFetcher = publicWebFetcher,
+            serverConnectivity = serverConnectivity,
         )
     }
 
@@ -222,7 +117,7 @@ class AppGraph(context: Context) : AutoCloseable {
             settings = settings,
             cacheDir = offlineCacheDir,
             diskCache = thumbnailDiskCache,
-            isServerReachable = ::isServerEndpointReachable,
+            isServerReachable = serverConnectivity::isServerEndpointReachable,
         )
     }
 
@@ -278,7 +173,7 @@ class AppGraph(context: Context) : AutoCloseable {
                         )
                 ),
             onSaveVideoProgress = { entryId, progress ->
-                repository.updateReadProgress(
+                repository.inbox.updateReadProgress(
                     itemId = entryId,
                     progress = progress,
                     fromAudioPlayback = false,
@@ -290,12 +185,6 @@ class AppGraph(context: Context) : AutoCloseable {
     @OptIn(UnstableApi::class)
     fun createAudioDataSourceFactory(): DataSource.Factory =
         createAudioDataSourceFactory(appContext, baseClient = publicHttpClient)
-
-    private fun isServerEndpointReachable(serverUrl: String): Boolean =
-        PublicUrlValidator.isServerEndpointAllowed(
-            rawServerUrl = serverUrl,
-            isVpnActive = networkTierProvider::isVpnTransportActive,
-        ) && !(syncManagerDelegate.isInitialized() && syncManager.isServerInBackoff())
 
     fun prewarm() {
         networkTierProvider.isVpnTransportActive()

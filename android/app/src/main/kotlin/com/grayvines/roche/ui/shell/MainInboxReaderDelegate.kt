@@ -3,9 +3,9 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.SaveUrlResult
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
+import com.grayvines.roche.data.filterInboxEntries
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
@@ -20,9 +20,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-@Suppress("TooManyFunctions")
 internal class MainInboxReaderDelegate(
-    private val host: InboxReaderHost,
+    private val host: MainViewModel,
     private val queueFeature: QueueFeatureModel,
     private val readerFeature: ReaderFeatureModel,
     private val searchFeature: SearchFeatureModel,
@@ -112,7 +111,10 @@ internal class MainInboxReaderDelegate(
                 fetchFullArticleForEntry(host, readerFeature, action.entryId)
             MainAction.EvictPlayedOfflineEntries -> queueFeature.evictPlayedOffline()
             is MainAction.ToggleTagOnEntry ->
-                host.repository.toggleTagOnItem(itemId = action.entryId, tagName = action.tagName)
+                host.repository.inbox.toggleTagOnItem(
+                    itemId = action.entryId,
+                    tagName = action.tagName,
+                )
             is MainAction.UpdateReadProgress ->
                 performUpdateReadProgress(action.entryId, action.progress)
             is MainAction.SaveUrlOrFeed ->
@@ -236,7 +238,7 @@ internal class MainInboxReaderDelegate(
                 starCoordinator.withEntryLock(entryId) { latestTarget ->
                     val desired =
                         if (bannerAlreadyShown) latestTarget ?: targetFavorite else targetFavorite
-                    host.repository.toggleStar(itemId = entryId, targetFavorite = desired)
+                    host.repository.inbox.toggleStar(itemId = entryId, targetFavorite = desired)
                 }
             }
                 .onSuccess { starred ->
@@ -279,7 +281,7 @@ internal class MainInboxReaderDelegate(
         try {
             runSuspendCatching {
                 starCoordinator.withEntryLock(entryId) { latestTarget ->
-                    host.repository.toggleStar(
+                    host.repository.inbox.toggleStar(
                         itemId = entryId,
                         targetFavorite = latestTarget ?: true,
                     )
@@ -306,10 +308,10 @@ internal class MainInboxReaderDelegate(
     private suspend fun performToggleOffline(entryId: String) {
         val prevEntry = host.latestEntries().firstOrNull { it.id == entryId }
         val wasCached = prevEntry?.isCachedOffline == true
-        val cached = host.repository.toggleOfflineCache(entryId)
+        val cached = host.repository.inbox.toggleOfflineCache(entryId)
         host.refreshOfflineSizes()
         if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
-            host.repository.hydrateItemContentIfNeeded(entryId)?.let { content ->
+            host.repository.inbox.hydrateItemContentIfNeeded(entryId)?.let { content ->
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
@@ -338,10 +340,10 @@ internal class MainInboxReaderDelegate(
 
     private suspend fun performCacheOffline(entryId: String) {
         val prevEntry = host.latestEntries().firstOrNull { it.id == entryId }
-        val cached = host.repository.cacheEntryOffline(entryId)
+        val cached = host.repository.inbox.cacheEntryOffline(entryId)
         host.refreshOfflineSizes()
         if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
-            host.repository.hydrateItemContentIfNeeded(entryId)?.let { content ->
+            host.repository.inbox.hydrateItemContentIfNeeded(entryId)?.let { content ->
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
@@ -363,7 +365,7 @@ internal class MainInboxReaderDelegate(
     private suspend fun performToggleArchive(entry: InboxEntry) {
         val targetDismiss = !entry.isDismissed
         val snapshot =
-            host.repository.setArchiveStateWithSnapshot(
+            host.repository.inbox.setArchiveStateWithSnapshot(
                 itemId = entry.id,
                 archived = targetDismiss,
             )
@@ -440,7 +442,7 @@ internal class MainInboxReaderDelegate(
         val searchQuery = searchFeature.state.value.searchQuery
         val entries = applyOptimisticFavorites(host.latestEntries(), local.optimisticFavorites)
         val visible =
-            RocheRepository.filterEntries(
+            filterInboxEntries(
                 entries = entries,
                 filter = local.activeFilter,
                 searchQuery = searchQuery,
@@ -451,7 +453,7 @@ internal class MainInboxReaderDelegate(
         val newIds = visible.filter { it.isNew }.map { it.id }
         if (newIds.isEmpty()) return
         val snapshots =
-            host.repository.archiveBatchWithSnapshots(
+            host.repository.inbox.archiveBatchWithSnapshots(
                 entryIds = newIds,
                 feedId = selectedFeedId,
                 allUnread =
@@ -481,7 +483,7 @@ internal class MainInboxReaderDelegate(
             activePlayer.currentEntryId == entryId && activePlayer.hasActiveEpisode
         if (!isAudioActiveForEntry) {
             val autoFinished =
-                host.repository.updateReadProgress(
+                host.repository.inbox.updateReadProgress(
                     itemId = entryId,
                     progress = progress,
                     fromAudioPlayback = false,
@@ -528,7 +530,7 @@ internal class MainInboxReaderDelegate(
             performSubscribeFeedAction(cleanUrl, titleOverride, feedType)
         } else {
             val created =
-                host.repository.addUrlToWantToRead(
+                host.repository.feeds.addUrlToWantToRead(
                     inputUrl = cleanUrl,
                     titleOverride = titleOverride,
                     tagCsv = tagCsv,
@@ -553,8 +555,8 @@ internal class MainInboxReaderDelegate(
                 else -> "RSS"
             }
         host.showStatusMessage("Finding $kindLabel feed for $hostLabel…")
-        if (host.repository.hasBackgroundScope) {
-            host.repository.subscribeFeedInBackground(
+        if (host.repository.feeds.hasBackgroundScope) {
+            host.repository.feeds.subscribeFeedInBackground(
                 inputUrl = url,
                 titleOverride = titleOverride,
                 feedType = feedType,
@@ -562,7 +564,7 @@ internal class MainInboxReaderDelegate(
             )
         } else {
             val result =
-                host.repository.discoverAndSubscribeFeed(
+                host.repository.feeds.discoverAndSubscribeFeed(
                     inputUrl = url,
                     titleOverride = titleOverride,
                     feedType = feedType,
@@ -582,7 +584,7 @@ internal class MainInboxReaderDelegate(
     }
 
     private suspend fun performDeleteEntry(entryId: String) {
-        host.repository
+        host.repository.inbox
             .deleteItem(entryId)
             .onSuccess { title ->
                 host.cleanupRemovedEntries(setOf(entryId))
@@ -601,14 +603,14 @@ internal class MainInboxReaderDelegate(
 
     private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {
         val currentSpeed = host.playerController.state.value.playbackSpeed
-        host.repository.setFeedPlaybackSpeed(
+        host.repository.feeds.setFeedPlaybackSpeed(
             feedId = feedId,
             speed = if (enabled) currentSpeed else null,
         )
     }
 
     private suspend fun performSetFeedAutoDownload(feedId: String, enabled: Boolean) {
-        host.repository.setFeedAutoDownload(feedId = feedId, enabled = enabled)
+        host.repository.feeds.setFeedAutoDownload(feedId = feedId, enabled = enabled)
         val msg =
             if (enabled) {
                 "Auto-downloading new episodes for this podcast"
@@ -620,7 +622,7 @@ internal class MainInboxReaderDelegate(
 
     private suspend fun performSetFeedPlaybackSpeed(feedId: String, speed: Float?) {
         val clamped = speed?.let(::clampPlaybackSpeed)
-        host.repository.setFeedPlaybackSpeed(feedId = feedId, speed = clamped)
+        host.repository.feeds.setFeedPlaybackSpeed(feedId = feedId, speed = clamped)
         val currentEntryId = host.playerController.state.value.currentEntryId
         val activeEntry = currentEntryId?.let { id ->
             host.latestEntries().firstOrNull { it.id == id }
@@ -631,7 +633,7 @@ internal class MainInboxReaderDelegate(
     }
 }
 
-internal class OptimisticStarCoordinator(private val host: InboxReaderHost) {
+internal class OptimisticStarCoordinator(private val host: MainViewModel) {
     private val inFlightCounts = mutableMapOf<String, Int>()
     private val latestTargets = mutableMapOf<String, Boolean>()
     private val entryMutexes = mutableMapOf<String, Mutex>()
@@ -698,7 +700,7 @@ internal class OptimisticStarCoordinator(private val host: InboxReaderHost) {
 }
 
 internal suspend fun executeUndoKind(
-    host: InboxReaderHost,
+    host: MainViewModel,
     queueFeature: QueueFeatureModel,
     boardsFeature: BoardsFeatureModel,
     kind: UndoActionKind,
@@ -706,7 +708,7 @@ internal suspend fun executeUndoKind(
 ) {
     when (kind) {
         is UndoActionKind.RestoreEntryArchive -> {
-            host.repository.restoreStatus(
+            host.repository.inbox.restoreStatus(
                 itemId = kind.itemId,
                 status = kind.previousStatus,
                 readAt = kind.previousReadAt,
@@ -716,7 +718,7 @@ internal suspend fun executeUndoKind(
             host.showStatusMessage("Restored entry")
         }
         is UndoActionKind.RestoreBatchArchive -> {
-            host.repository.restoreArchiveSnapshots(kind.batchSnapshots)
+            host.repository.inbox.restoreArchiveSnapshots(kind.batchSnapshots)
             host.showStatusMessage("Restored ${kind.batchSnapshots.size} entries")
         }
         is UndoActionKind.RestoreCollectionEntry -> {
@@ -774,7 +776,7 @@ internal suspend fun dispatchQueueFeedAudioMutation(
 }
 
 private suspend fun restoreCollectionEntry(
-    host: InboxReaderHost,
+    host: MainViewModel,
     kind: UndoActionKind.RestoreCollectionEntry,
 ) {
     val targetCols = kind.collectionIds.ifEmpty { listOf(kind.collectionId) }
@@ -793,19 +795,19 @@ private suspend fun restoreCollectionEntry(
     host.showStatusMessage(msg)
 }
 
-private suspend fun restoreOfflineCache(host: InboxReaderHost, entryId: String) {
-    val restored = host.repository.cacheEntryOffline(entryId)
+private suspend fun restoreOfflineCache(host: MainViewModel, entryId: String) {
+    val restored = host.repository.inbox.cacheEntryOffline(entryId)
     host.refreshOfflineSizes()
     val msg = if (restored) "Restored local offline copy" else "Could not restore copy"
     host.showStatusMessage(msg)
 }
 
 private suspend fun restoreBoardDismiss(
-    host: InboxReaderHost,
+    host: MainViewModel,
     boardsFeature: BoardsFeatureModel,
     kind: UndoActionKind.RestoreBoardDismiss,
 ) {
-    host.repository.undismissBoardItem(
+    host.repository.boards.undismissBoardItem(
         boardId = kind.boardId,
         externalId = kind.externalId,
         itemUrl = kind.itemUrl,
@@ -815,7 +817,7 @@ private suspend fun restoreBoardDismiss(
 }
 
 internal suspend fun executeUndoMoveCollectionEntry(
-    host: InboxReaderHost,
+    host: MainViewModel,
     kind: UndoActionKind.UndoMoveCollectionEntry,
 ) {
     val restored = runSuspendCatching {
@@ -837,14 +839,14 @@ internal suspend fun executeUndoMoveCollectionEntry(
 }
 
 internal suspend fun fetchFullArticleForEntry(
-    host: InboxReaderHost,
+    host: MainViewModel,
     readerFeature: ReaderFeatureModel,
     entryId: String,
 ) {
     if (!readerFeature.tryStartFetchingFull(entryId)) return
     host.showStatusMessage("Fetching full article…")
     try {
-        host.repository
+        host.repository.inbox
             .fetchFullArticleContent(
                 itemId = entryId,
                 shouldUndoAutoFinish = {

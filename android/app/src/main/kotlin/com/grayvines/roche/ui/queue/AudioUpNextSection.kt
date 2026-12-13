@@ -42,7 +42,6 @@ private val SECTION_BOTTOM_SPACER = 16.dp
 
 internal fun audioUpNextItemKey(entryId: String): String = "$AUDIO_UP_NEXT_KEY_PREFIX$entryId"
 
-@Suppress("LongParameterList")
 internal fun LazyListScope.audioUpNextSectionItems(
     entries: List<InboxEntry>,
     activeAudioEntryId: String?,
@@ -101,7 +100,6 @@ internal fun LazyListScope.audioUpNextSectionItems(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun AudioUpNextGroupedRow(
     index: Int,
     lastIndex: Int,

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
@@ -327,7 +325,6 @@ private suspend fun findEntryIdByIdentifiers(
     return null
 }
 
-@Suppress("LongParameterList")
 internal suspend fun synthesizeArtistsInDao(
     dao: RocheDao,
     childEntryId: String,
@@ -409,7 +406,6 @@ private suspend fun findAlbumByTitleArtist(
         ?.id
 }
 
-@Suppress("LongParameterList")
 internal suspend fun appendConsumptionInDao(
     dao: RocheDao,
     entryId: String,
@@ -464,7 +460,6 @@ internal suspend fun appendConsumptionInDao(
     return logId
 }
 
-@Suppress("LongParameterList")
 internal suspend fun engageParentArtistsInDao(
     dao: RocheDao,
     entryId: String,
@@ -492,7 +487,6 @@ internal suspend fun engageParentArtistsInDao(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun engageSingleArtistInDao(
     dao: RocheDao,
     artistId: String,
@@ -617,7 +611,6 @@ internal suspend fun ensureWantCollectionInDao(
     return spec
 }
 
-@Suppress("LongParameterList")
 internal suspend fun addCollectionMemberInDao(
     dao: RocheDao,
     spec: CollectionSpecEntity,
@@ -716,7 +709,6 @@ private fun cleanSingleIdentifier(
     }
 }
 
-@Suppress("LongParameterList")
 private fun mergeEntryEntity(
     resolvedId: String,
     normalizedTitle: String,

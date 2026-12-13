@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.playback
 
@@ -158,7 +158,6 @@ interface AudioPlayerBackend {
     fun detachAfterExternalStop() = Unit
 }
 
-@Suppress("LongParameterList")
 class PodcastPlayerController(
     private val scope: CoroutineScope,
     private val backend: AudioPlayerBackend = NoOpAudioPlayerBackend(),
@@ -330,7 +329,6 @@ class PodcastPlayerController(
         emitUiMessage(message)
     }
 
-    @Suppress("LongParameterList")
     fun playEntry(
         entry: InboxEntry,
         sourceUriOrPath: String,

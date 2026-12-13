@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package com.grayvines.roche.ui.reader
 
 import androidx.compose.foundation.Canvas
@@ -179,7 +177,6 @@ private fun RenderLoadedInlineImage(
     }
 }
 
-@Suppress("LongParameterList")
 private fun Modifier.articleImageInteraction(
     bitmap: ImageBitmap,
     block: ArticleBlock.ImageBlock,

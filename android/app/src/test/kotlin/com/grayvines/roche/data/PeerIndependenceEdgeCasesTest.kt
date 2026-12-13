@@ -60,7 +60,7 @@ class PeerIndependenceEdgeCasesTest {
                         serverBehavior = serverMode::get,
                     )
                 assertTrue(initialRepo.sync.syncWithLocalFallback().isFailure)
-                assertTrue(initialRepo.syncStatus.value.isAuthError)
+                assertTrue(initialRepo.sync.syncStatus.value.isAuthError)
                 assertEquals(1, serverCalls.get())
 
                 val coldRepo =
@@ -69,9 +69,9 @@ class PeerIndependenceEdgeCasesTest {
                         serverCallCount = serverCalls,
                         serverBehavior = serverMode::get,
                     )
-                assertEquals(1, coldRepo.runBackgroundPeerSyncAndPoll().getOrThrow())
+                assertEquals(1, coldRepo.sync.runBackgroundPeerSyncAndPoll().getOrThrow())
                 assertEquals(1, serverCalls.get())
-                assertTrue(coldRepo.syncStatus.value.isAuthError)
+                assertTrue(coldRepo.sync.syncStatus.value.isAuthError)
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
                 )
@@ -82,11 +82,11 @@ class PeerIndependenceEdgeCasesTest {
                 val collectJob = collectInBackground(vm.shellState)
                 vm.dispatch(MainAction.UpdateServerConfig(SERVER_URL, REPAIRED_TOKEN))
                 vm.shellState.first { it.statusBanner == SAVED_SETTINGS_BANNER }
-                assertFalse(coldRepo.syncStatus.value.isAuthError)
-                assertNull(coldRepo.syncStatus.value.lastError)
+                assertFalse(coldRepo.sync.syncStatus.value.isAuthError)
+                assertNull(coldRepo.sync.syncStatus.value.lastError)
                 assertFalse(coldRepo.sync.isServerInBackoff())
 
-                assertTrue(coldRepo.syncWithServer().isSuccess)
+                assertTrue(coldRepo.sync.syncWithServer().isSuccess)
                 assertEquals(2, serverCalls.get())
                 assertTrue(coldRepo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
                 collectJob.cancel()
@@ -107,9 +107,9 @@ class PeerIndependenceEdgeCasesTest {
             var viewModel: MainViewModel? = null
             try {
                 seedPairedSettings(env.settings)
-                assertTrue(repo.syncWithServer().isSuccess)
+                assertTrue(repo.sync.syncWithServer().isSuccess)
                 assertTrue(repo.sync.activePeers.value.any { it.peerId == SERVER_PEER_ID })
-                assertNotNull(repo.syncStatus.value.lastSyncedAtIso)
+                assertNotNull(repo.sync.syncStatus.value.lastSyncedAtIso)
 
                 val vm = MainViewModel(repository = repo, settingsRepository = env.settings)
                 viewModel = vm
@@ -118,9 +118,9 @@ class PeerIndependenceEdgeCasesTest {
                 vm.dispatch(MainAction.DisconnectServer)
                 vm.shellState.first { it.statusBanner == DISCONNECTED_BANNER }
                 assertTrue(repo.sync.activePeers.value.isEmpty())
-                assertNull(repo.syncStatus.value.lastSyncedAtIso)
-                assertNull(repo.syncStatus.value.lastError)
-                assertFalse(repo.syncStatus.value.isAuthError)
+                assertNull(repo.sync.syncStatus.value.lastSyncedAtIso)
+                assertNull(repo.sync.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
 
                 val reloaded =
                     createPeerTestRepository(env = env, serverBehavior = serverMode::get)
@@ -133,15 +133,15 @@ class PeerIndependenceEdgeCasesTest {
                 seedPairedSettings(env.settings)
                 serverMode.set(ServerBehavior.HttpError(HTTP_UNAUTHORIZED, TOKEN_INVALID_BODY))
                 assertTrue(repo.sync.syncWithLocalFallback().isFailure)
-                assertTrue(repo.syncStatus.value.isAuthError)
-                assertNotNull(repo.syncStatus.value.lastError)
+                assertTrue(repo.sync.syncStatus.value.isAuthError)
+                assertNotNull(repo.sync.syncStatus.value.lastError)
 
                 vm.dispatch(MainAction.DismissMessages)
                 vm.shellState.first { it.statusBanner == null }
                 vm.dispatch(MainAction.DisconnectServer)
                 vm.shellState.first { it.statusBanner == DISCONNECTED_BANNER }
-                assertFalse(repo.syncStatus.value.isAuthError)
-                assertNull(repo.syncStatus.value.lastError)
+                assertFalse(repo.sync.syncStatus.value.isAuthError)
+                assertNull(repo.sync.syncStatus.value.lastError)
                 assertFalse(repo.sync.isServerInBackoff())
                 assertTrue(repo.sync.activePeers.value.isEmpty())
                 collectJob.cancel()
@@ -173,10 +173,10 @@ class PeerIndependenceEdgeCasesTest {
                 seedPairedSettings(env.settings)
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
 
-                assertTrue(repo.syncWithServer().isFailure)
+                assertTrue(repo.sync.syncWithServer().isFailure)
                 assertEquals(1, serverCalls.get())
                 assertTrue(repo.sync.isServerInBackoff())
-                val priorError = repo.syncStatus.value.lastError
+                val priorError = repo.sync.syncStatus.value.lastError
                 assertNotNull(priorError)
 
                 tier.set(NetworkTier.OFFLINE)
@@ -189,7 +189,7 @@ class PeerIndependenceEdgeCasesTest {
                 assertEquals(1, serverCalls.get())
                 assertEquals(0, rssCalls.get())
                 assertTrue(repo.sync.isServerInBackoff())
-                assertEquals(priorError, repo.syncStatus.value.lastError)
+                assertEquals(priorError, repo.sync.syncStatus.value.lastError)
             } finally {
                 env.close()
             }
@@ -212,7 +212,7 @@ class PeerIndependenceEdgeCasesTest {
                 )
             try {
                 seedPairedSettings(env.settings)
-                assertTrue(repo.syncWithServer().isFailure)
+                assertTrue(repo.sync.syncWithServer().isFailure)
                 assertEquals(1, serverCalls.get())
                 assertTrue(repo.sync.isServerInBackoff())
 
@@ -313,7 +313,7 @@ class PeerIndependenceEdgeCasesTest {
                 seedPairedSettings(env.settings)
                 seedDueFeed(env.database.dao(), FEED_ONE_ID, FEED_ONE_URL)
 
-                val polled = repo.pollDueFeedsOnDeviceNow().getOrThrow()
+                val polled = repo.sync.pollDueFeedsOnDeviceNow().getOrThrow()
                 assertEquals(1, polled)
                 assertTrue(
                     env.database.dao().getAllPreviewItems().any { it.url == ARTICLE_ONE_URL }
@@ -327,7 +327,7 @@ class PeerIndependenceEdgeCasesTest {
                 awaitBackgroundScopeIdle(bgJob)
 
                 assertEquals(1, serverCalls.get())
-                assertNull(repo.syncStatus.value.lastError)
+                assertNull(repo.sync.syncStatus.value.lastError)
             } finally {
                 allowSyncFinish.complete(Unit)
                 bgJob.cancelAndJoin()

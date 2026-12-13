@@ -1,16 +1,15 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
-import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.CatalogSyncPort
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
-import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.data.local.SyncDao
 import com.grayvines.roche.data.remote.ApiProtocolException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.NetworkTier
@@ -28,7 +27,7 @@ import com.grayvines.roche.data.settings.parsePairingInput
 import com.grayvines.roche.data.settings.tailscaleHttpsUpgrades
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncCoordinator
-import com.grayvines.roche.data.sync.ServerSyncBackoff
+import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.data.sync.filterFreshActivePeers
 import com.grayvines.roche.data.sync.pollCooperativeBoardsOnDevice
 import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
@@ -65,7 +64,6 @@ sealed interface SyncFallbackOutcome {
     ) : SyncFallbackOutcome
 }
 
-@Suppress("LongParameterList", "TooManyFunctions")
 class SyncManager
 internal constructor(
     private val database: RocheDatabase,
@@ -75,9 +73,14 @@ internal constructor(
     private val publicWebFetcher: PublicWebFetcher,
     private val boardAdapterRegistry: BoardAdapterRegistry,
     private val offlineCacheManager: OfflineCacheManager,
-    private val catalogProvider: () -> CatalogStore,
+    private val catalogSync: CatalogSyncPort,
     private val backgroundScope: CoroutineScope? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val serverConnectivity: ServerConnectivityState =
+        ServerConnectivityState(
+            isVpnActive = networkTierProvider::isVpnTransportActive,
+            clockMs = clockMs,
+        ),
 ) : LocalMutationNotifier {
     private val dao = database.dao()
     private val syncMutex = Mutex()
@@ -85,7 +88,6 @@ internal constructor(
     private val backgroundSyncRunning = AtomicBoolean(false)
     private val backgroundSyncPending = AtomicBoolean(false)
     private val activeSyncCount = AtomicInteger(0)
-    private val serverBackoff = ServerSyncBackoff(clockMs)
     @Volatile private var persistedStatusLoaded = false
 
     private val _isSyncActive = MutableStateFlow(false)
@@ -94,24 +96,21 @@ internal constructor(
     private val _syncStatus = MutableStateFlow(SyncStatusState())
     val syncStatus: StateFlow<SyncStatusState> = _syncStatus.asStateFlow()
 
-    private val _activePeers = MutableStateFlow<List<PeerNodeDto>>(emptyList())
-    internal val activePeers: StateFlow<List<PeerNodeDto>> = _activePeers.asStateFlow()
+    internal val activePeers: StateFlow<List<PeerNodeDto>> = serverConnectivity.activePeers
 
-    internal fun isServerInBackoff(): Boolean =
-        serverBackoff.isInBackoff() || _syncStatus.value.isAuthError
+    internal fun isServerInBackoff(): Boolean = serverConnectivity.isServerInBackoff()
 
     internal fun resetServerBackoff() {
-        serverBackoff.reset()
+        serverConnectivity.resetBackoff()
     }
 
     internal fun recordServerTransportFailure() {
-        _activePeers.value = emptyList()
-        serverBackoff.recordFailure()
+        serverConnectivity.recordTransportFailure()
     }
 
     internal suspend fun recordServerAuthFailure(error: Throwable) {
         val currentStatus = ensureSyncStatusLoaded()
-        _activePeers.value = emptyList()
+        serverConnectivity.clearActivePeers()
         recordSyncStatus(
             lastSyncedAtIso = currentStatus.lastSyncedAtIso,
             lastError = error.message ?: DEFAULT_SYNC_FAILED_ERROR,
@@ -121,8 +120,7 @@ internal constructor(
 
     internal suspend fun clearServerConfigState(clearLastSyncedAt: Boolean = false) {
         val currentStatus = ensureSyncStatusLoaded()
-        serverBackoff.reset()
-        _activePeers.value = emptyList()
+        serverConnectivity.clearServerState()
         recordSyncStatus(
             lastSyncedAtIso = if (clearLastSyncedAt) null else currentStatus.lastSyncedAtIso,
             lastError = null,
@@ -135,8 +133,7 @@ internal constructor(
 
     internal fun currentNetworkTier(): NetworkTier = networkTierProvider.currentNetworkTier()
 
-    internal suspend fun currentLocalPeerId(): String =
-        settings.settings.first().peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
+    internal suspend fun currentLocalPeerId(): String = settings.currentLocalPeerId()
 
     internal suspend fun <T> withSyncIndicator(block: suspend () -> T): T {
         if (activeSyncCount.getAndIncrement() == 0) {
@@ -160,8 +157,9 @@ internal constructor(
             if (persistedStatusLoaded) {
                 _syncStatus.value
             } else {
-                val loaded = readPersistedSyncStatus(dao)
+                val loaded = readPersistedSyncStatus(database.syncDao())
                 _syncStatus.value = loaded
+                serverConnectivity.setAuthBlocked(loaded.isAuthError)
                 persistedStatusLoaded = true
                 loaded
             }
@@ -198,7 +196,7 @@ internal constructor(
         if (configChanged) {
             clearServerConfigState(clearLastSyncedAt = false)
         } else {
-            serverBackoff.reset()
+            serverConnectivity.resetBackoff()
         }
         preferredUrl
     }
@@ -239,7 +237,7 @@ internal constructor(
         ensureSyncStatusLoaded()
         var ranServerSync = false
         val result = runSuspendCatching {
-            catalogProvider().ensureSystemSeeded()
+            catalogSync.ensureSystemSeeded()
             val currentSettings = settings.settings.first()
             val currentTier = networkTierProvider.currentNetworkTier()
             if (currentSettings.serverUrl.isBlank()) {
@@ -259,7 +257,7 @@ internal constructor(
     }
 
     private suspend fun onSyncWithServerSucceeded(ranServerSync: Boolean) {
-        serverBackoff.reset()
+        serverConnectivity.resetBackoff()
         recordSyncStatus(
             lastSyncedAtIso = nowUtcIso(),
             lastError = null,
@@ -272,10 +270,10 @@ internal constructor(
 
     private suspend fun onSyncWithServerFailed(err: Throwable) {
         RocheLog.warn(SYNC_LOG_TAG, DEFAULT_SYNC_FAILED_ERROR, err)
-        _activePeers.value = emptyList()
+        serverConnectivity.clearActivePeers()
         val authErr = isAuthFailure(err)
         if (isServerUnreachableFailure(err)) {
-            serverBackoff.recordFailure()
+            serverConnectivity.recordTransportFailure()
         }
         recordSyncStatus(
             lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
@@ -305,7 +303,7 @@ internal constructor(
         forceServerAttempt: Boolean,
     ): SyncFallbackOutcome {
         ensureSyncStatusLoaded()
-        catalogProvider().ensureSystemSeeded()
+        catalogSync.ensureSystemSeeded()
         val currentSettings = settings.settings.first()
         val currentTier = networkTierProvider.currentNetworkTier()
         if (
@@ -322,7 +320,7 @@ internal constructor(
         }
         check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
         if (forceServerAttempt) {
-            serverBackoff.reset()
+            serverConnectivity.resetBackoff()
         }
         return when {
             currentSettings.serverUrl.isBlank() -> syncStandaloneSources(currentSettings.peerId)
@@ -342,7 +340,7 @@ internal constructor(
             syncMutex.withLock {
                 runSuspendCatching {
                     ensureSyncStatusLoaded()
-                    catalogProvider().ensureSystemSeeded()
+                    catalogSync.ensureSystemSeeded()
                     val currentTier = networkTierProvider.currentNetworkTier()
                     check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
                     val currentSettings = settings.settings.first()
@@ -389,7 +387,7 @@ internal constructor(
         }
         val currentSettings = settings.settings.first()
         if (resolveAuthorizedServer(currentSettings) == null) {
-            _activePeers.value = emptyList()
+            serverConnectivity.clearActivePeers()
         }
         val serverSuccess =
             if (canAttemptServerAutoRequest(currentSettings)) {
@@ -436,7 +434,7 @@ internal constructor(
         withContext(Dispatchers.Default) {
             syncMutex.withLock {
                 runSuspendCatching {
-                    catalogProvider().ensureSystemSeeded()
+                    catalogSync.ensureSystemSeeded()
                     pollOfflineLocalSources(peerId)
                 }
             }
@@ -476,6 +474,7 @@ internal constructor(
         statusLoadMutex.withLock {
             persistedStatusLoaded = true
             _syncStatus.value = next
+            serverConnectivity.setAuthBlocked(isAuthError)
             persistSyncStatusFlags(database, next)
         }
     }
@@ -491,7 +490,7 @@ internal constructor(
     }
 
     private suspend fun syncUnpairedServerSources(peerId: String): SyncFallbackOutcome {
-        _activePeers.value = emptyList()
+        serverConnectivity.clearActivePeers()
         val polled = pollOfflineLocalSources(peerId)
         recordSyncStatus(
             lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
@@ -522,7 +521,7 @@ internal constructor(
                 serverUrl = currentSettings.serverUrl,
                 isVpnActive = networkTierProvider::isVpnTransportActive,
             )
-        _activePeers.value = emptyList()
+        serverConnectivity.clearActivePeers()
         recordSyncStatus(
             lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
             lastError = reason,
@@ -553,7 +552,7 @@ internal constructor(
         }
         return serverResult.fold(
             onSuccess = { syncedCount ->
-                serverBackoff.reset()
+                serverConnectivity.resetBackoff()
                 recordSyncStatus(
                     lastSyncedAtIso = nowUtcIso(),
                     lastError = null,
@@ -573,7 +572,7 @@ internal constructor(
         err: Throwable,
     ): SyncFallbackOutcome {
         RocheLog.warn(SYNC_LOG_TAG, DEFAULT_SYNC_FAILED_ERROR, err)
-        _activePeers.value = emptyList()
+        serverConnectivity.clearActivePeers()
         val authErr = isAuthFailure(err)
         recordSyncStatus(
             lastSyncedAtIso = _syncStatus.value.lastSyncedAtIso,
@@ -584,7 +583,7 @@ internal constructor(
             throw err
         }
         if (isServerUnreachableFailure(err)) {
-            serverBackoff.recordFailure()
+            serverConnectivity.recordTransportFailure()
         }
         val polled = pollOfflineLocalSources(peerId)
         return SyncFallbackOutcome.ServerUnreachablePolledLocally(
@@ -602,7 +601,7 @@ internal constructor(
             emptyList()
         } else {
             filterFreshActivePeers(
-                peers = _activePeers.value,
+                peers = activePeers.value,
                 nowEpochSeconds = clockMs() / MILLIS_PER_SECOND,
             )
         }
@@ -646,9 +645,9 @@ internal constructor(
             serverApi = serverApi,
             publicWebFetcher = publicWebFetcher,
             networkTier = networkTier,
-            catalogStore = catalogProvider(),
+            catalogStore = catalogSync,
             writeLock = database.writeLock,
-            onPeersUpdated = { _activePeers.value = it },
+            onPeersUpdated = serverConnectivity::setActivePeers,
             onSyncCursorUpdated = { cursor ->
                 settings.update { it.copy(lastPeerSyncCursor = cursor) }
             },
@@ -705,7 +704,7 @@ internal fun resolveServerEndpointError(
     return error?.message ?: SERVER_ENDPOINT_UNAVAILABLE_ERROR
 }
 
-internal suspend fun readPersistedSyncStatus(dao: RocheDao): SyncStatusState =
+internal suspend fun readPersistedSyncStatus(dao: SyncDao): SyncStatusState =
     SyncStatusState(
         lastSyncedAtIso = dao.getLocalSyncFlag(FLAG_LAST_SYNCED_AT_ISO),
         lastError = dao.getLocalSyncFlag(FLAG_LAST_SYNC_ERROR),
@@ -787,7 +786,7 @@ internal suspend fun persistSyncStatusFlags(
     database: RocheDatabase,
     status: SyncStatusState,
 ) {
-    val dao = database.dao()
+    val dao = database.syncDao()
     runSuspendCatching {
         database.inWriteTx {
             if (status.lastSyncedAtIso != null) {

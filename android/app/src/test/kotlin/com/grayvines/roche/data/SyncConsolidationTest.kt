@@ -517,8 +517,8 @@ class SyncConsolidationTest {
                         networkTierProvider = noVpnProvider,
                     )
 
-                assertEquals(1, repo.pollDueFeedsOnDeviceNow().getOrThrow())
-                val opml = repo.exportOpml().getOrThrow()
+                assertEquals(1, repo.sync.pollDueFeedsOnDeviceNow().getOrThrow())
+                val opml = repo.feeds.exportOpml().getOrThrow()
                 assertTrue(opml.contains("https://example.com/rss.xml"))
                 assertTrue(requestedUrls.any { it == "https://example.com/rss.xml" })
                 assertTrue(requestedUrls.none { it.startsWith("http://100.64.0.10") })

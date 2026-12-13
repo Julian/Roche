@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.data.RepositorySnapshot
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -24,7 +25,6 @@ import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -54,8 +54,7 @@ internal data class MainUiSliceDeps(
     val scope: CoroutineScope,
     val sharedSnapshotFlow: SharedFlow<RepositorySnapshot>,
     val latestSnapshot: () -> RepositorySnapshot?,
-    val latestSettings: () -> Settings?,
-    val settingsFeature: SettingsFeatureModel,
+    val settingsRepository: SettingsRepository,
     val navBackStack: StateFlow<List<RocheNavKey>>,
     val transientState: StateFlow<TransientUiState>,
     val inboxFeedsFeature: InboxFeedsFeatureModel,
@@ -68,7 +67,14 @@ internal data class MainUiSliceDeps(
     val catalogCollectionFeature: CatalogCollectionFeatureModel,
     val catalogDetailFeature: CatalogDetailFeatureModel,
     val stopTimeoutMillis: Long = SLICE_STOP_TIMEOUT_MS,
-)
+) {
+    val settingsForUi: Flow<Settings> =
+        settingsRepository.settings
+            .onStart { emit(settingsRepository.latestSettings ?: Settings()) }
+            .distinctUntilChanged()
+
+    fun latestSettings(): Settings? = settingsRepository.latestSettings
+}
 
 internal data class CoreEntriesDerived(
     val snapshot: RepositorySnapshot,
@@ -103,7 +109,7 @@ internal class MainUiSliceStore(private val deps: MainUiSliceDeps) {
     @Volatile private var latestCore: CoreEntriesDerived? = computeInitialCore()
 
     private val redactedSettingsFlow: Flow<Settings> =
-        deps.settingsFeature.settingsForUi.map { it.redactedForUi() }.distinctUntilChanged()
+        deps.settingsForUi.map { it.redactedForUi() }.distinctUntilChanged()
 
     private val liveSnapshotFlow: Flow<RepositorySnapshot> =
         deps.sharedSnapshotFlow.onStart {

@@ -248,7 +248,7 @@ class LocalOpmlImportAndHydrationTest {
                 """
                     .trimIndent()
 
-            val imported = env.repository.importOpml(opml).getOrThrow()
+            val imported = env.repository.feeds.importOpml(opml).getOrThrow()
 
             assertEquals(2, imported)
             assertEquals(EXPECTED_THREE, dao.getAllFeeds().size)
@@ -284,13 +284,13 @@ class LocalOpmlImportAndHydrationTest {
         val secondUrl = "https://fallback-io.example.com/rss.xml"
 
         val count503 =
-            repo
+            repo.feeds
                 .importOpml("""<opml><body><outline title="A" xmlUrl="$firstUrl"/></body></opml>""")
                 .getOrThrow()
         repo.sync.resetServerBackoff()
         shouldThrowIo = true
         val countIo =
-            repo
+            repo.feeds
                 .importOpml(
                     """<opml><body><outline title="B" xmlUrl="$secondUrl"/></body></opml>"""
                 )
@@ -318,7 +318,7 @@ class LocalOpmlImportAndHydrationTest {
             val opml =
                 """<opml><body><outline title="VPN Off Feed" xmlUrl="$SAMPLE_FEED_URL"/></body></opml>"""
 
-            val imported = repo.importOpml(opml).getOrThrow()
+            val imported = repo.feeds.importOpml(opml).getOrThrow()
 
             assertEquals(1, imported)
             assertTrue(requestedUrls.isEmpty())
@@ -342,7 +342,7 @@ class LocalOpmlImportAndHydrationTest {
         val opml =
             """<opml><body><outline title="Auth Fail" xmlUrl="$SAMPLE_FEED_URL"/></body></opml>"""
 
-        val result = repo.importOpml(opml)
+        val result = repo.feeds.importOpml(opml)
 
         assertTrue(result.isFailure)
         val error = assertInstanceOf(ProblemDetailsException::class.java, result.exceptionOrNull())
@@ -378,8 +378,8 @@ class LocalOpmlImportAndHydrationTest {
             }
             val repo = mockRepository(env.database, env.settings, transport)
 
-            val freshContent = checkNotNull(repo.hydrateItemContentIfNeeded(freshId))
-            val preservedContent = checkNotNull(repo.hydrateItemContentIfNeeded(preserveId))
+            val freshContent = checkNotNull(repo.inbox.hydrateItemContentIfNeeded(freshId))
+            val preservedContent = checkNotNull(repo.inbox.hydrateItemContentIfNeeded(preserveId))
 
             assertTrue(freshContent.contentHtml.orEmpty().contains(EXPECTED_PARAGRAPH_SNIPPET))
             assertFalse(freshContent.contentHtml.orEmpty().contains("<script"))
@@ -428,15 +428,15 @@ class LocalOpmlImportAndHydrationTest {
                 }
             }
             val vpnOnRepo = pairedRepository(env, transport, vpnActive = true)
-            val res503 = checkNotNull(vpnOnRepo.hydrateItemContentIfNeeded("hyd-503"))
+            val res503 = checkNotNull(vpnOnRepo.inbox.hydrateItemContentIfNeeded("hyd-503"))
             vpnOnRepo.sync.resetServerBackoff()
-            val resIo = checkNotNull(vpnOnRepo.hydrateItemContentIfNeeded(ioItemId))
+            val resIo = checkNotNull(vpnOnRepo.inbox.hydrateItemContentIfNeeded(ioItemId))
             assertTrue(res503.contentHtml.orEmpty().contains(EXPECTED_PARAGRAPH_SNIPPET))
             assertTrue(resIo.contentHtml.orEmpty().contains(EXPECTED_PARAGRAPH_SNIPPET))
 
             requestedUrls.clear()
             val vpnOffRepo = pairedRepository(env, transport, vpnActive = false)
-            val resVpnOff = checkNotNull(vpnOffRepo.hydrateItemContentIfNeeded("hyd-vpn-off"))
+            val resVpnOff = checkNotNull(vpnOffRepo.inbox.hydrateItemContentIfNeeded("hyd-vpn-off"))
             assertTrue(resVpnOff.contentHtml.orEmpty().contains(EXPECTED_PARAGRAPH_SNIPPET))
             assertNoTailnetRequests(requestedUrls)
             assertEquals(listOf(ARTICLE_URL_ONE), requestedUrls)
@@ -475,7 +475,7 @@ class LocalOpmlImportAndHydrationTest {
             val repo = mockRepository(env.database, env.settings, transport)
 
             for (item in skippedItems) {
-                val content = checkNotNull(repo.hydrateItemContentIfNeeded(item.id))
+                val content = checkNotNull(repo.inbox.hydrateItemContentIfNeeded(item.id))
                 assertNull(content.contentHtml)
             }
 
@@ -514,17 +514,17 @@ class LocalOpmlImportAndHydrationTest {
                 }
             }
             val unpairedRepo = mockRepository(env.database, env.settings, transport, cacheDir)
-            assertTrue(unpairedRepo.cacheEntryOffline(pdfId))
+            assertTrue(unpairedRepo.inbox.cacheEntryOffline(pdfId))
 
             pairSettings(env)
             val serverDownRepo =
                 pairedRepository(env, transport, cacheDir = cacheDir, vpnActive = true)
-            assertTrue(serverDownRepo.cacheEntryOffline(serverDownPdfId))
+            assertTrue(serverDownRepo.inbox.cacheEntryOffline(serverDownPdfId))
 
             requestedUrls.clear()
             val vpnOffRepo =
                 pairedRepository(env, transport, cacheDir = cacheDir, vpnActive = false)
-            assertTrue(vpnOffRepo.cacheEntryOffline(arxivId))
+            assertTrue(vpnOffRepo.inbox.cacheEntryOffline(arxivId))
 
             assertNoTailnetRequests(requestedUrls)
             assertEquals(listOf(ARXIV_PDF_URL), requestedUrls)
@@ -559,7 +559,7 @@ class LocalOpmlImportAndHydrationTest {
             }
             val repo = mockRepository(env.database, env.settings, transport, cacheDir)
 
-            val cached = repo.cacheEntryOffline(paywallId)
+            val cached = repo.inbox.cacheEntryOffline(paywallId)
 
             assertFalse(cached)
             assertFalse(dao.getItemStateById(paywallId)?.isCachedOffline == true)
@@ -629,7 +629,7 @@ internal fun pairedRepository(
     cacheDir: File? = null,
     vpnActive: Boolean = true,
 ): RocheRepository =
-    RocheRepository(
+    RocheRepository.create(
         database = env.database,
         serverApi =
             RocheServerApi(vpnCheck = VpnTransportCheck { vpnActive }, transport = transport),

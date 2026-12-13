@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber", "MatchingDeclarationName")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.inbox
 
@@ -129,7 +129,6 @@ internal fun resolveInboxRowLayout(
     )
 
 @Composable
-@Suppress("LongParameterList")
 fun InboxTabContent(
     state: InboxUiState,
     onAction: (MainAction) -> Unit,
@@ -296,7 +295,6 @@ private fun InboxEntryLazyList(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun InboxEntryListItemBlock(
     entry: InboxEntry,
     dayBucket: String?,
@@ -356,7 +354,6 @@ internal fun canBackfillYoutubeScope(
         (activeFormatFilter == InboxFormatFilter.ALL ||
             activeFormatFilter == InboxFormatFilter.VIDEOS)
 
-@Suppress("LongParameterList")
 internal fun shouldAutoBackfillYoutube(
     selectedFeed: FeedItem?,
     lastVisibleIndex: Int,
@@ -672,7 +669,6 @@ internal fun resolveInboxDayBucket(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun InboxHeaderSection(
     state: InboxUiState,
     entries: List<InboxEntry>,
@@ -763,7 +759,6 @@ private fun resolveInboxHeaderTitle(
     }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun InboxHeaderActions(
     state: InboxUiState,
     selectedFeedId: String? = null,
@@ -1027,7 +1022,6 @@ private fun InboxFormatFilterRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun InboxEntryRowItem(
     entry: InboxEntry,
     ultraDense: Boolean,
@@ -1080,7 +1074,6 @@ internal fun InboxEntryRowItem(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-@Suppress("LongParameterList")
 private fun InboxEntryRowSurface(
     entry: InboxEntry,
     ultraDense: Boolean,
@@ -1232,7 +1225,6 @@ private fun EntryLeadingStarButton(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun EntryTrailingActionButtons(
     entry: InboxEntry,
     isPlayingAudio: Boolean,

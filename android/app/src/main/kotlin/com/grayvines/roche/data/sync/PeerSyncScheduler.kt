@@ -128,7 +128,6 @@ internal fun isActiveVpnTunnelInterface(
     return hasTunnelPrefix && hasNonLoopbackAddress || hasTailscaleUla
 }
 
-@Suppress("LongParameterList")
 internal fun resolveActiveNetworkTier(
     hasInternet: Boolean,
     hasVpn: Boolean,

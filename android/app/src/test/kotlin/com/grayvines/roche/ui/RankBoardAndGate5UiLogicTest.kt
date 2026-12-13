@@ -69,7 +69,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("TooManyFunctions", "LargeClass")
 class RankBoardAndGate5UiLogicTest {
     @TempDir lateinit var tempDir: File
 

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.catalog
 
 import androidx.activity.compose.BackHandler
@@ -169,7 +167,6 @@ private fun rememberPreviousDetailTitle(
         }
     }
 
-@Suppress("LongParameterList")
 @Composable
 private fun CatalogDetailModalBody(
     model: CatalogDetailModel,
@@ -248,7 +245,6 @@ internal data class CatalogMetaRefreshState(
     val isEnriching: Boolean,
 )
 
-@Suppress("LongParameterList")
 @Composable
 private fun CatalogDetailSheetContent(
     model: CatalogDetailModel,
@@ -712,7 +708,6 @@ private fun CatalogDiaryAddLogButton(entry: CatalogEntryItem, onAction: (MainAct
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 internal fun CatalogDiarySection(
     entry: CatalogEntryItem,

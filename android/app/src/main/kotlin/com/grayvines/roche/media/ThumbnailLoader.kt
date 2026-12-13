@@ -21,7 +21,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-@Suppress("LongParameterList")
 class ThumbnailLoader(
     serverApi: RocheServerApi,
     settings: SettingsRepository,
@@ -71,7 +70,6 @@ internal data class ImageDecoders<T : Any>(
     val sizeOfKiB: (T) -> Int,
 )
 
-@Suppress("LongParameterList")
 open class BitmapLoader<T : Any>
 internal constructor(
     private val serverApi: RocheServerApi,
@@ -184,7 +182,6 @@ internal constructor(
             }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun loadOrFetchImage(
         cleanId: String,
         cacheKey: String,
@@ -205,7 +202,6 @@ internal constructor(
                 )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun loadOrFetchLocked(
         cleanId: String,
         cacheKey: String,
@@ -238,7 +234,6 @@ internal constructor(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun recordLoadOutcome(
         cleanId: String,
         cacheKey: String,
@@ -408,7 +403,6 @@ internal fun bitmapSizeKiB(bitmap: Bitmap): Int =
         .toInt()
         .coerceAtLeast(1)
 
-@Suppress("LongParameterList")
 internal suspend fun streamRemoteSourceToFile(
     serverApi: RocheServerApi,
     publicWebFetcher: PublicWebFetcher,

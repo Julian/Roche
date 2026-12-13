@@ -1,4 +1,4 @@
-@file:Suppress("MagicNumber", "TooManyFunctions")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.data.catalog
 
@@ -40,7 +40,6 @@ internal data class ScopeOrderingsSnapshot(
     }
 }
 
-@Suppress("DataClassContainsFunctions")
 private data class CachedScopeSnapshot(
     val stamp: EpScopeStamp?,
     val mergeKeys: List<Pair<String, String>>,
@@ -554,7 +553,6 @@ internal class EpScoreCache(
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveGlobalInternal(
         comparisons: List<ComparisonEntity>,
         redirects: MergeRedirectIndex,
@@ -598,7 +596,6 @@ internal class EpScoreCache(
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveLocalInternal(
         scopeCollectionId: String,
         comparisons: List<ComparisonEntity>,

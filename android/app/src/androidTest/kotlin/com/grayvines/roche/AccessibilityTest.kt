@@ -324,7 +324,6 @@ class AccessibilityTest {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun populatedSlices(
         activeTab: AppTab,
         themeMode: ThemeMode,
@@ -395,7 +394,6 @@ class AccessibilityTest {
         )
     }
 
-    @Suppress("LongParameterList")
     private class AccessibilityFixture(
         val entries: List<InboxEntry>,
         val entryById: Map<String, InboxEntry>,

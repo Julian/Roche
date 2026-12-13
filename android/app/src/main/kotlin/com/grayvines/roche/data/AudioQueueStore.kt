@@ -27,7 +27,7 @@ internal constructor(
 ) {
     private val dao = database.dao()
 
-    suspend fun getQueueEntryIds(): List<String> = dao.getAudioQueueEntryIds()
+    suspend fun getQueueEntryIds(): List<String> = database.collectionDao().getAudioQueueEntryIds()
 
     suspend fun enqueue(
         entryId: String,

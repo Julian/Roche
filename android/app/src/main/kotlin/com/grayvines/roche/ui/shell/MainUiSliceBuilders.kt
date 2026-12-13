@@ -1070,7 +1070,7 @@ internal fun buildSettingsStateFlow(deps: MainUiSliceDeps): StateFlow<SettingsUi
             deps.inboxFeedsFeature.syncStatus,
             deps.inboxFeedsFeature.isSyncActive,
         )
-    return combine(deps.settingsFeature.settingsForUi, snapshotSettingsFlow, statusSignals) {
+    return combine(deps.settingsForUi, snapshotSettingsFlow, statusSignals) {
             rawSettings,
             snapKey,
             _ ->
@@ -1187,10 +1187,7 @@ internal fun buildModalStateFlow(
 ): StateFlow<ModalUiState> {
     val modalCoreFlow = buildModalCoreFlow(deps, coreEntries)
     val modalTriggers = buildModalTriggersFlow(deps)
-    return combine(modalCoreFlow, deps.settingsFeature.settingsForUi, modalTriggers) {
-            coreKey,
-            rawSettings,
-            _ ->
+    return combine(modalCoreFlow, deps.settingsForUi, modalTriggers) { coreKey, rawSettings, _ ->
             assembleModalUiState(deps, coreKey, rawSettings)
         }
         .distinctUntilChanged()

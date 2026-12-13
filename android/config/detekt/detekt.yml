@@ -20,8 +20,12 @@ style:
     active: false
   ReturnCount:
     excludeGuardClauses: true
-  # Compose code and colour palettes use literal numbers; named constants would add noise.
+  # Domain helper methods on Kotlin data classes are idiomatic.
+  DataClassContainsFunctions:
+    active: false
+  # Compose code, colour palettes, and tests use literal numbers; named constants add noise.
   MagicNumber:
+    excludes: ['**/test/**', '**/androidTest/**']
     ignoreAnnotated: ['Composable']
     ignorePropertyDeclaration: true
 
@@ -29,21 +33,42 @@ naming:
   # Composable functions are PascalCase by convention.
   FunctionNaming:
     ignoreAnnotated: ['Composable']
-  # Backtick test names are sentences.
+  # Idiomatic Kotlin groups related types and top-level helpers in concept-named files.
+  MatchingDeclarationName:
+    active: false
+  # Backtick test names are sentences; descriptive Room DAO query names exceed 30 chars.
   FunctionNameMaxLength:
     excludes: ['**/test/**', '**/androidTest/**']
+    maximumFunctionNameLength: 50
   FunctionNameMinLength:
     excludes: ['**/test/**', '**/androidTest/**']
 
 complexity:
-  # Composables and Room entities take many named parameters.
+  # Composables, Room entities, data classes, and Kotlin named-default helpers take many params.
   LongParameterList:
+    allowedFunctionParameters: 10
+    allowedConstructorParameters: 10
+    ignoreDefaultParameters: true
+    ignoreDataClasses: true
     ignoreAnnotated: ['Composable', 'Entity']
   # A DAO is a list of queries.
   ComplexInterface:
     ignoreAnnotated: ['Dao']
+  # Do not penalize clean decomposition into private/internal helpers or cohesive files.
   TooManyFunctions:
+    excludes: ['**/test/**', '**/androidTest/**']
     ignoreAnnotated: ['Dao']
+    ignorePrivate: true
     ignoreInternal: true
+    ignoreOverridden: true
+    allowedFunctionsPerFile: 20
+    allowedFunctionsPerClass: 20
+    allowedFunctionsPerInterface: 20
+    allowedFunctionsPerObject: 20
+  StringLiteralDuplication:
+    excludes: ['**/test/**', '**/androidTest/**']
+    ignoreAnnotation: true
+  LongMethod:
+    excludes: ['**/test/**', '**/androidTest/**']
   LargeClass:
-    excludes: ['**/androidTest/**']
+    excludes: ['**/test/**', '**/androidTest/**']

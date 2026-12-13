@@ -237,7 +237,6 @@ internal fun formatCatalogRevisionStamp(stamp: RepositoryStampRow): String =
     "${stamp.entriesStamp}|${stamp.identsStamp}|${stamp.specsStamp}|" +
         "${stamp.membersStamp}|${stamp.generatorsStamp}|${stamp.logsStamp}|${stamp.comparisonsStamp}"
 
-@Suppress("LongParameterList")
 internal data class InboxInputStamp(
     val entriesStamp: Long,
     val identsStamp: Long,
@@ -249,7 +248,6 @@ internal data class InboxInputStamp(
     val feedsStamp: Long,
 )
 
-@Suppress("LongParameterList")
 internal data class BoardsInputStamp(
     val boardsStamp: Long,
     val boardItemsStamp: Long,

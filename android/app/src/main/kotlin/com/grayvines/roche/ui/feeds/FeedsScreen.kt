@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.ui.feeds
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -92,7 +90,6 @@ private data class FeedsListDerived(
 )
 
 @Composable
-@Suppress("LongParameterList")
 private fun rememberFeedsListDerived(
     activeFeeds: List<FeedItem>,
     archivedFeeds: List<FeedItem>,
@@ -190,7 +187,6 @@ fun FeedsAndTagsTabContent(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun FeedsTabScaffold(
     state: FeedsUiState,
     derived: FeedsListDerived,
@@ -271,7 +267,6 @@ private fun FeedsTabScaffold(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun FeedsTabHeaderBlock(
     state: FeedsUiState,
     derived: FeedsListDerived,
@@ -347,7 +342,6 @@ internal fun FeedsTopHeaderBar(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun FeedsFilterControlBar(
     availableStatuses: List<FeedStatusFilter>,
     selectedStatus: FeedStatusFilter,
@@ -485,7 +479,6 @@ private fun FeedsBarToolButton(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun FeedsFilterDrawerSection(
     visible: Boolean,
     state: FeedsUiState,
@@ -514,7 +507,6 @@ internal fun FeedsFilterDrawerSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-@Suppress("LongParameterList")
 private fun FeedsFilterDrawer(
     tags: List<TagItem>,
     selectedTag: String?,
@@ -707,7 +699,6 @@ internal fun filterAndSortFeeds(
     )
 }
 
-@Suppress("LongParameterList")
 internal fun filterAndSortFeeds(
     activeFeeds: List<FeedItem>,
     archivedFeeds: List<FeedItem>,
@@ -779,7 +770,6 @@ private fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<Fee
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun SubscribedFeedsCardList(
     feeds: List<FeedItem>,
@@ -900,7 +890,6 @@ private fun ArchivedFeedsCardSection(
     }
 }
 
-@Suppress("LongParameterList")
 internal fun resolveFeedsEmptyMessage(
     hasActiveFeeds: Boolean,
     archivedCount: Int,
@@ -932,7 +921,6 @@ internal fun resolveFeedsEmptyMessage(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun FeedsEmptyState(
     hasActiveFeeds: Boolean,

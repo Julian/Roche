@@ -15,9 +15,8 @@ import kotlinx.coroutines.sync.withLock
 
 private const val DEFAULT_QUEUE_LABEL = "Queue"
 
-@Suppress("TooManyFunctions")
 internal class MainCatalogActionsDelegate(
-    private val host: MainDelegateHost,
+    private val host: MainViewModel,
     private val rankSessionFeature: RankSessionFeatureModel,
 ) {
     private val catalogActionMutex = Mutex()
@@ -246,7 +245,7 @@ internal class MainCatalogActionsDelegate(
         }
         val entry =
             host.latestEntries().firstOrNull { it.id == entryId }
-                ?: host.repository.loadInboxEntry(entryId)
+                ?: host.repository.inbox.loadInboxEntry(entryId)
         val isVideo = entry != null && isVideoEntryForQueue(entry)
         runSuspendCatching {
             if (isVideo) {
@@ -350,7 +349,7 @@ internal class MainCatalogActionsDelegate(
             it.copy(enrichingCatalogEntryIds = it.enrichingCatalogEntryIds + cleanId)
         }
         try {
-            host.repository
+            host.repository.feeds
                 .enrichCatalogEntryOnline(cleanId)
                 .onSuccess { enriched ->
                     val msg =
@@ -375,14 +374,14 @@ internal class MainCatalogActionsDelegate(
         entryId: String,
         rankImmediately: Boolean,
     ) {
-        val resolvedId = host.repository.markFeedItemFinished(entryId)
+        val resolvedId = host.repository.inbox.markFeedItemFinished(entryId)
         host.cleanupRemovedEntries(setOf(entryId))
         if (resolvedId == null) {
             host.showStatusMessage("Entry not found")
             return
         }
         if (rankImmediately) {
-            val pair = host.repository.prepareFeedItemForRank(entryId)
+            val pair = host.repository.inbox.prepareFeedItemForRank(entryId)
             val slug = (pair?.second ?: EntryKind.ARTICLE).systemListSlug
             val opened = rankSessionFeature.openSession(slug, resolvedId)
             if (!opened) {
@@ -396,7 +395,7 @@ internal class MainCatalogActionsDelegate(
     }
 
     private suspend fun performUnfinishFeedEntry(entryId: String) {
-        val updated = host.repository.unfinishFeedItem(entryId)
+        val updated = host.repository.inbox.unfinishFeedItem(entryId)
         host.updateTransient { it.copy(activeModal = it.activeModal.clearEntryContext()) }
         if (updated) {
             host.showStatusMessage("Undid Finished · Marked new")
@@ -587,12 +586,12 @@ internal class MainCatalogActionsDelegate(
 }
 
 internal suspend fun toggleCatalogStarWithHost(
-    host: MainDelegateHost,
+    host: MainViewModel,
     entryId: String,
     removeFromCollection: suspend (collectionId: String, entryId: String) -> Unit,
 ) {
     if (host.latestEntries().any { it.id == entryId }) {
-        runSuspendCatching { host.repository.toggleStar(itemId = entryId) }
+        runSuspendCatching { host.repository.inbox.toggleStar(itemId = entryId) }
             .onSuccess { starred ->
                 host.updateTransient { cur ->
                     cur.copy(
@@ -644,7 +643,7 @@ internal suspend fun toggleCatalogStarWithHost(
 }
 
 internal suspend fun addCatalogEntryToList(
-    host: MainDelegateHost,
+    host: MainViewModel,
     collectionId: String,
     entryId: String,
 ) {
@@ -670,7 +669,7 @@ internal suspend fun addCatalogEntryToList(
 }
 
 internal suspend fun moveCatalogEntryToList(
-    host: MainDelegateHost,
+    host: MainViewModel,
     fromCollectionId: String,
     toCollectionId: String,
     entryId: String,
@@ -711,7 +710,7 @@ internal suspend fun moveCatalogEntryToList(
 }
 
 internal suspend fun createCustomListWithEntry(
-    host: MainDelegateHost,
+    host: MainViewModel,
     rawTitle: String,
     entryId: String,
     moveFromCollectionId: String?,

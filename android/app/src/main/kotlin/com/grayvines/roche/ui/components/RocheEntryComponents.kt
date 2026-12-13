@@ -91,7 +91,6 @@ internal fun EntrySourceMetadataRow(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun EntrySourceLeadingCluster(
     entry: InboxEntry,
     showUnreadDot: Boolean,
@@ -277,7 +276,6 @@ internal fun PodcastArtworkBox(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun EntryLandscapeThumbnail(
     entry: InboxEntry,
     width: Dp,

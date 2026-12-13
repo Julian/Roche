@@ -87,7 +87,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass")
 class PodcastMedia3PlaybackTest {
     @TempDir lateinit var tempDir: File
 

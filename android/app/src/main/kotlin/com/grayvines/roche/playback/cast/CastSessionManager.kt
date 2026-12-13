@@ -56,7 +56,6 @@ data class ChromecastUiState(
  *
  * Gracefully degrades to `isAvailable = false` on devices without Google Play Services.
  */
-@Suppress("TooManyFunctions")
 class CastSessionManager(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())

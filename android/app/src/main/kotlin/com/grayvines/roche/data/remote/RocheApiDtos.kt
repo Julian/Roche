@@ -58,7 +58,6 @@ object RocheProblemTypes {
     const val CONFLICT = "urn:roche:problem:conflict"
 }
 
-@Suppress("LongParameterList")
 class ProblemDetailsException(
     val statusCode: Int,
     val title: String,
@@ -94,7 +93,6 @@ fun formatProblemDetailsMessage(error: ProblemDetailsException): String =
         else -> error.detail.ifBlank { error.message ?: "${error.title} (${error.statusCode})" }
     }
 
-@Suppress("LongParameterList")
 data class RemoteItemDto(
     val id: String,
     val feedId: String?,
@@ -124,7 +122,6 @@ data class RemoteItemDto(
 
 @Serializable
 @OptIn(ExperimentalSerializationApi::class)
-@Suppress("LongParameterList")
 data class SyncBoardItemDto(
     @SerialName("external_id") val externalId: String,
     val rank: Int,
@@ -146,7 +143,6 @@ data class SyncBoardItemDto(
 
 @Serializable
 @OptIn(ExperimentalSerializationApi::class)
-@Suppress("LongParameterList")
 data class SyncBoardDto(
     val id: String = "",
     @SerialName("adapter_type") val adapterType: String,
@@ -196,7 +192,6 @@ data class SyncBoardItemStateDto(
 
 @Serializable
 @OptIn(ExperimentalSerializationApi::class)
-@Suppress("LongParameterList")
 data class PeerSyncRequestDto(
     @SerialName("peer_id") val peerId: String,
     @SerialName("device_name") val deviceName: String? = null,
@@ -219,7 +214,6 @@ data class PeerSyncRequestDto(
 )
 
 @Serializable
-@Suppress("LongParameterList")
 data class PeerSyncResponseDto(
     @SerialName("server_peer_id") val serverPeerId: String = "",
     @SerialName("sync_seq") val syncSeq: Long = 0L,

@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package com.grayvines.roche.core
 
 import java.io.ByteArrayOutputStream

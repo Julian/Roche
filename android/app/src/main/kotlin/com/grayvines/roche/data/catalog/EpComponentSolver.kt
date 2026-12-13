@@ -1,4 +1,4 @@
-@file:Suppress("MagicNumber", "TooManyFunctions")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.data.catalog
 
@@ -230,7 +230,6 @@ internal class EpComponentSolver(
         return PersistedSplit(toSolve, staleTouches)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun solveAndPersistMisses(
         misses: List<Pair<IndexedEpComponent, CompletableDeferred<CachedComponentSolve>>>,
         dao: DiaryDao?,

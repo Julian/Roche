@@ -43,7 +43,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
-@Suppress("LongParameterList")
 class InboxRepository
 internal constructor(
     private val database: RocheDatabase,
@@ -625,7 +624,6 @@ internal fun buildArchiveTransition(
     )
 }
 
-@Suppress("LongParameterList")
 internal suspend fun restoreStatusInTx(
     dao: RocheDao,
     itemId: String,

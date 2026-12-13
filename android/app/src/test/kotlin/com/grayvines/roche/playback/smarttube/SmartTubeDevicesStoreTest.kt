@@ -1,5 +1,3 @@
-@file:Suppress("MagicNumber", "StringLiteralDuplication")
-
 package com.grayvines.roche.playback.smarttube
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory

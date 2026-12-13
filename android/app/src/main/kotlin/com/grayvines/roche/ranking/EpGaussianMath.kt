@@ -1,4 +1,4 @@
-@file:Suppress("MagicNumber", "TooManyFunctions")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ranking
 
@@ -181,7 +181,6 @@ internal object EpGaussianMath {
         return if (valid) maxResidual else null
     }
 
-    @Suppress("LongParameterList")
     private fun computeSiteMomentsInto(
         fVar: Double,
         fMean: Double,
@@ -243,7 +242,6 @@ internal object EpGaussianMath {
     private fun dampValue(current: Double, target: Double, damping: Double): Double =
         if (damping >= 1.0) target else (1.0 - damping) * current + damping * target
 
-    @Suppress("LongParameterList")
     private fun accumulateParallelSite(
         state: ParallelEpBuffers,
         index: Int,
@@ -367,7 +365,6 @@ internal object EpGaussianMath {
     private fun allFinite(a: Double, b: Double, c: Double, d: Double): Boolean =
         a.isFinite() && b.isFinite() && c.isFinite() && d.isFinite()
 
-    @Suppress("LongParameterList")
     private fun applyFactorDelta(
         state: SequentialEpBuffers,
         a: Int,

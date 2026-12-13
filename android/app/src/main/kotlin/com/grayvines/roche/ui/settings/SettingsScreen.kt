@@ -1,4 +1,4 @@
-@file:Suppress("TooManyFunctions", "MagicNumber")
+@file:Suppress("MagicNumber")
 
 package com.grayvines.roche.ui.settings
 
@@ -736,7 +736,6 @@ internal fun SegmentedSettingBlock(
 }
 
 @Composable
-@Suppress("LongParameterList")
 internal fun RowScope.SegmentedOptionButton(
     label: String,
     selected: Boolean,

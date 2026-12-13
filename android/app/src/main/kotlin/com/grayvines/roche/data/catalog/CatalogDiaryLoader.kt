@@ -6,7 +6,6 @@ import com.grayvines.roche.data.local.DiaryMonthCountRow
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 
-@Suppress("LongParameterList")
 internal suspend fun loadDiaryLogSliceFromDao(
     dao: DiaryDao,
     status: ConsumptionStatus?,
@@ -22,7 +21,6 @@ internal suspend fun loadDiaryLogSliceFromDao(
     }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun loadDiaryPageFromDao(
     dao: DiaryDao,
     status: ConsumptionStatus?,
@@ -103,7 +101,6 @@ private suspend fun loadDiaryMonthCountsForFilter(
             }
     }
 
-@Suppress("LongParameterList")
 private suspend fun loadDiaryLogRowsForFilter(
     dao: DiaryDao,
     status: ConsumptionStatus?,

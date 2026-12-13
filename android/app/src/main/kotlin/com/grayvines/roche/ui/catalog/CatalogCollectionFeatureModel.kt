@@ -96,7 +96,6 @@ private data class BrowseCatalogQueryKey(
     val limit: Int,
 )
 
-@Suppress("TooManyFunctions")
 internal class CatalogCollectionFeatureModel(
     private val scope: CoroutineScope,
     private val catalog: CatalogStore,
@@ -275,7 +274,6 @@ internal class CatalogCollectionFeatureModel(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun buildActiveCollectionParams(
         isListsTab: Boolean,
         colId: String?,

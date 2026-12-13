@@ -288,7 +288,6 @@ class UiReviewFixesTest {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun sampleInboxEntry(
         id: String,
         feedId: String,

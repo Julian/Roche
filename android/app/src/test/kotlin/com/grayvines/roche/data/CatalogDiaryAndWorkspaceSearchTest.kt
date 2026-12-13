@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions", "LongMethod", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
@@ -421,7 +419,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 )
 
             // 1. Successful enrichCatalogEntryOnline calls POST /enrich then syncWithServer
-            assertTrue(repo.enrichCatalogEntryOnline("artist-1").getOrThrow())
+            assertTrue(repo.feeds.enrichCatalogEntryOnline("artist-1").getOrThrow())
             assertTrue(
                 "POST https://100.64.0.12:8080/api/v1/catalog/entries/artist-1/enrich" in calledUrls
             )
@@ -429,7 +427,7 @@ class CatalogDiaryAndWorkspaceSearchTest {
                 "American rock band formed in 1975.",
                 database.dao().getEntryById("artist-1")?.summary,
             )
-            val statusAfterOk = repo.syncStatus.value
+            val statusAfterOk = repo.sync.syncStatus.value
             assertNotNull(statusAfterOk.lastSyncedAtIso)
             assertNull(statusAfterOk.lastError)
             assertFalse(statusAfterOk.isAuthError)
@@ -448,20 +446,20 @@ class CatalogDiaryAndWorkspaceSearchTest {
             restartedRepo.prewarm()
             assertEquals(
                 statusAfterOk.lastSyncedAtIso,
-                restartedRepo.syncStatus.value.lastSyncedAtIso,
+                restartedRepo.sync.syncStatus.value.lastSyncedAtIso,
             )
 
             // 3. 401 marks isAuthError = true; pairWithCode clears it cleanly
             responseMode = "auth_error"
-            assertTrue(restartedRepo.syncWithServer().isFailure)
-            assertTrue(restartedRepo.syncStatus.value.isAuthError)
-            assertNotNull(restartedRepo.syncStatus.value.lastError)
+            assertTrue(restartedRepo.sync.syncWithServer().isFailure)
+            assertTrue(restartedRepo.sync.syncStatus.value.isAuthError)
+            assertNotNull(restartedRepo.sync.syncStatus.value.lastError)
 
-            restartedRepo
+            restartedRepo.sync
                 .pairWithCode("https://100.64.0.12:8080", "123456", "Pixel")
                 .throwIfFailure()
-            assertFalse(restartedRepo.syncStatus.value.isAuthError)
-            assertNull(restartedRepo.syncStatus.value.lastError)
+            assertFalse(restartedRepo.sync.syncStatus.value.isAuthError)
+            assertNull(restartedRepo.sync.syncStatus.value.lastError)
         }
 
     @Test

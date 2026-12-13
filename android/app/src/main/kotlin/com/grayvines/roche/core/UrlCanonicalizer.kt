@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName", "TooManyFunctions")
-
 package com.grayvines.roche.core
 
 import java.net.IDN

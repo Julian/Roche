@@ -116,7 +116,6 @@ data class CatalogListSummary(
     val previewThumbnails: List<CatalogThumbnailPreview> = emptyList(),
 )
 
-@Suppress("DataClassContainsFunctions")
 data class GlobalTierIndex(
     val tierByComparedEntryId: Map<String, Char> = emptyMap(),
     val defaultTierByKind: Map<EntryKind, Char> = emptyMap(),

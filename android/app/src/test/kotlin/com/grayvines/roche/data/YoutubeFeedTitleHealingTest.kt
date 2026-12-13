@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "MagicNumber")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.HlcTimestamp
@@ -222,7 +220,7 @@ class YoutubeFeedTitleHealingTest {
                         settings = env.settings,
                         transport = transport,
                     )
-                val result = repo.backfillYoutubeFeed(feedId)
+                val result = repo.feeds.backfillYoutubeFeed(feedId)
                 assertEquals(1, result.inserted)
                 assertEquals("3Blue1Brown", dao.getFeedById(feedId)!!.title)
                 assertEquals("3Blue1Brown", dao.getFeedSourceById(feedId)!!.feedTitle)

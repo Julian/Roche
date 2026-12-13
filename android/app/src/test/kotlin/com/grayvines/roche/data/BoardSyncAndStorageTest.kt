@@ -1,5 +1,3 @@
-@file:Suppress("StringLiteralDuplication", "LargeClass")
-
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.DiscussionLink
@@ -137,7 +135,7 @@ class BoardSyncAndStorageTest {
             val snapDismissed = repo.snapshot.first()
             assertEquals(3, snapDismissed.boards.single().visibleItemCount)
             assertEquals(1, snapDismissed.boards.single().dismissedItemCount)
-            assertTrue(repo.undismissBoardItem(created.id, "1001"))
+            assertTrue(repo.boards.undismissBoardItem(created.id, "1001"))
             assertEquals(4, repo.snapshot.first().boards.single().visibleItemCount)
 
             val livePage =
@@ -204,7 +202,7 @@ class BoardSyncAndStorageTest {
         dao: RocheDao,
         boardId: String,
     ) {
-        repo.addUrlToWantToRead(
+        repo.feeds.addUrlToWantToRead(
             inputUrl = "https://arxiv.org/pdf/1706.03762.pdf",
             titleOverride = "Attention Is All You Need",
         )
