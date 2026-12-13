@@ -3,6 +3,7 @@ package com.grayvines.roche.data.settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import com.grayvines.roche.core.runCatchingIgnoring
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.Security
@@ -97,7 +98,7 @@ internal class AndroidKeystoreTokenCipher(private val keyAlias: String = KEYSTOR
         synchronized(keystoreLock) {
             cachedSecretKey = null
             keyGenCounter.incrementAndGet()
-            runCatching {
+            runCatchingIgnoring {
                 val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER).apply { load(null) }
                 if (keyStore.containsAlias(keyAlias)) {
                     keyStore.deleteEntry(keyAlias)

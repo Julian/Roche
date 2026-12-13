@@ -359,6 +359,9 @@ struct CachedFeedPoll {
     feed_url: String,
     feed_type: FeedType,
     include_shorts: bool,
+    include_filter: String,
+    exclude_filter: String,
+    min_duration_secs: Option<i64>,
     feed_created_at: chrono::DateTime<chrono::Utc>,
     etag: Option<String>,
     last_modified: Option<String>,
@@ -403,6 +406,9 @@ impl FeedConditionalCache {
             c.feed_url == feed.url.as_str()
                 && c.feed_type == feed.feed_type
                 && c.include_shorts == feed.include_shorts
+                && c.include_filter == feed.podcast_settings.include_filter
+                && c.exclude_filter == feed.podcast_settings.exclude_filter
+                && c.min_duration_secs == feed.podcast_settings.min_duration_secs
                 && c.feed_created_at == feed.created_at
                 && (!needs_title_heal
                     || c.feed_title
@@ -1145,6 +1151,9 @@ impl FeedIngester {
                     feed_url: feed.url.as_str().to_owned(),
                     feed_type: feed.feed_type,
                     include_shorts: feed.include_shorts,
+                    include_filter: feed.podcast_settings.include_filter.clone(),
+                    exclude_filter: feed.podcast_settings.exclude_filter.clone(),
+                    min_duration_secs: feed.podcast_settings.min_duration_secs,
                     feed_created_at: feed.created_at,
                     etag: resp_etag,
                     last_modified: resp_last_modified,
@@ -2415,5 +2424,57 @@ Second paragraph.</media:description>
             "shorter paywall stub must not overwrite richer feed body"
         );
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_conditional_cache_invalidates_on_podcast_filter_change_only() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://cachepod.example.com/rss.xml").unwrap();
+        let feed =
+            db.feeds().create(FeedType::Podcast, &feed_url, Some("Cache Pod"), None).await.unwrap();
+        // Mark as already polled so get_matching is eligible
+        db.feeds().record_unchanged_poll(&feed.id).await.unwrap();
+        let mut polled_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+
+        let cache = FeedConditionalCache::new();
+        cache.record(
+            &polled_feed.id,
+            CachedFeedPoll {
+                feed_url: polled_feed.url.as_str().to_owned(),
+                feed_type: polled_feed.feed_type,
+                include_shorts: polled_feed.include_shorts,
+                include_filter: polled_feed.podcast_settings.include_filter.clone(),
+                exclude_filter: polled_feed.podcast_settings.exclude_filter.clone(),
+                min_duration_secs: polled_feed.podcast_settings.min_duration_secs,
+                feed_created_at: polled_feed.created_at,
+                etag: Some("\"v1\"".to_owned()),
+                last_modified: None,
+                body_sha256: [7_u8; 32],
+                parsed_entries: 3,
+                feed_title: Some("Cache Pod".to_owned()),
+            },
+        );
+        assert!(cache.get_matching(&polled_feed).is_some());
+
+        // Changing new_episodes_action must NOT invalidate the cache
+        polled_feed.podcast_settings.new_episodes_action =
+            roche_core::domain::NewEpisodesAction::QueueTop;
+        assert!(cache.get_matching(&polled_feed).is_some());
+
+        // Changing include_filter invalidates
+        polled_feed.podcast_settings.include_filter = "systems".to_owned();
+        assert!(cache.get_matching(&polled_feed).is_none());
+        polled_feed.podcast_settings.include_filter.clear();
+        assert!(cache.get_matching(&polled_feed).is_some());
+
+        // Changing exclude_filter invalidates
+        polled_feed.podcast_settings.exclude_filter = "trailer".to_owned();
+        assert!(cache.get_matching(&polled_feed).is_none());
+        polled_feed.podcast_settings.exclude_filter.clear();
+        assert!(cache.get_matching(&polled_feed).is_some());
+
+        // Changing min_duration_secs invalidates
+        polled_feed.podcast_settings.min_duration_secs = Some(600);
+        assert!(cache.get_matching(&polled_feed).is_none());
     }
 }

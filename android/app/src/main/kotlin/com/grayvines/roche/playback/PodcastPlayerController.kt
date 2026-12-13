@@ -2,7 +2,6 @@
 
 package com.grayvines.roche.playback
 
-import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
@@ -185,6 +184,10 @@ class PodcastPlayerController(
     @Volatile private var tickerJob: Job? = null
     @Volatile private var pausedAtEpochMs: Long? = null
     @Volatile private var pendingResumeProgress: Double? = null
+    @Volatile private var pendingSkipIntroMs: Long = 0L
+    @Volatile private var activeSkipEndingMs: Long = 0L
+    @Volatile private var skipEndingBypassed: Boolean = false
+    @Volatile private var lastSkippedOutroSecs: Int? = null
     @Volatile private var activeSourceUriOrPath: String = ""
     @Volatile private var activeRemoteAudioUrl: String? = null
     @Volatile private var activePublicArtworkUrl: String? = null
@@ -302,6 +305,9 @@ class PodcastPlayerController(
         if (!current.hasActiveEpisode) return
         val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
         if (abs(clamped - current.positionMs) < EXTERNAL_SEEK_DELTA_MS) return
+        pendingSkipIntroMs = 0L
+        skipEndingBypassed =
+            shouldBypassSkipEndingOnSeek(clamped, current.durationMs, activeSkipEndingMs)
         _state.update { it.copy(positionMs = clamped) }
         persistCurrentProgress(ProgressSaveReason.SEEK_OR_SKIP)
     }
@@ -334,14 +340,20 @@ class PodcastPlayerController(
         smartRewindEnabled: Boolean = _state.value.smartRewindEnabled,
         remoteAudioUrl: String? =
             CastAudioSourceResolver.resolvePublicAudioUrl(entry.audioUrl, entry.url),
+        skipIntroSecs: Int = 0,
+        skipEndingSecs: Int = 0,
     ) {
         tickerJob?.cancel()
         val clampedSpeed = clampPlaybackSpeed(speed)
-        val bounds = resolveInitialBounds(entry)
+        val bounds = resolveInitialPlaybackBounds(entry, skipIntroSecs)
         pendingResumeProgress = bounds.pendingResume
+        pendingSkipIntroMs = bounds.pendingSkipIntroMs
+        activeSkipEndingMs = clampSkipTrimMs(skipEndingSecs)
+        skipEndingBypassed = false
+        lastSkippedOutroSecs = null
         val parsedChapters = extractBestChaptersFromEntry(entry)
-        val resolvedArtworkUrl = resolveArtworkUrl(entry)
-        val publicArtworkUrl = resolvePublicArtworkUrl(entry)
+        val resolvedArtworkUrl = resolvePlayerArtworkUrl(entry)
+        val publicArtworkUrl = resolvePlayerPublicArtworkUrl(entry)
         pausedAtEpochMs = null
         activeSourceUriOrPath = sourceUriOrPath
         activeRemoteAudioUrl = remoteAudioUrl
@@ -390,35 +402,6 @@ class PodcastPlayerController(
         )
     }
 
-    private fun resolveInitialBounds(entry: InboxEntry): InitialPlaybackBounds {
-        val parsedDurationSeconds = parseDurationToSecondsLong(entry.duration)
-        val estimatedDurationMs =
-            parsedDurationSeconds?.times(1_000L) ?: DEFAULT_FALLBACK_DURATION_MS
-        val hasValidResumeProgress = entry.readProgress in 0.01..0.98
-        val pendingResume =
-            if (parsedDurationSeconds == null && hasValidResumeProgress) {
-                entry.readProgress
-            } else {
-                null
-            }
-        val initialPositionMs =
-            if (hasValidResumeProgress) {
-                (estimatedDurationMs * entry.readProgress).roundToLong()
-            } else {
-                0L
-            }
-        return InitialPlaybackBounds(estimatedDurationMs, initialPositionMs, pendingResume)
-    }
-
-    private fun resolveArtworkUrl(entry: InboxEntry): String? =
-        entry.thumbnailUrl?.takeIf { it.isNotBlank() }
-            ?: entry.effectiveThumbnailUrl
-            ?: entry.thumbnailMediaId?.takeIf { it.isNotBlank() }
-
-    private fun resolvePublicArtworkUrl(entry: InboxEntry): String? =
-        CastAudioSourceResolver.resolvePublicArtworkUrl(entry.thumbnailUrl)
-            ?: CastAudioSourceResolver.resolvePublicArtworkUrl(entry.effectiveThumbnailUrl)
-
     internal fun handleBackendError(entryId: String) {
         if (_state.value.currentEntryId != entryId) return
         backendFailed = true
@@ -433,15 +416,18 @@ class PodcastPlayerController(
         val safeDurationMs = durationMs.coerceAtLeast(1_000L)
         val resumeProgress = pendingResumeProgress
         pendingResumeProgress = null
-        val correctedPositionMs =
-            if (resumeProgress != null) {
-                val target =
-                    (safeDurationMs * resumeProgress).roundToLong().coerceIn(0L, safeDurationMs)
-                backend.seekTo(target)
-                target
-            } else {
-                _state.value.positionMs.coerceIn(0L, safeDurationMs)
-            }
+        val deferredIntroMs = pendingSkipIntroMs
+        pendingSkipIntroMs = 0L
+        val (correctedPositionMs, shouldSeek) =
+            resolvePreparedPosition(
+                safeDurationMs = safeDurationMs,
+                currentPositionMs = _state.value.positionMs,
+                resumeProgress = resumeProgress,
+                deferredSkipIntroMs = deferredIntroMs,
+            )
+        if (shouldSeek) {
+            backend.seekTo(correctedPositionMs)
+        }
         val stillPlaying = _state.value.isPlaying
         if (!stillPlaying) {
             backend.pause()
@@ -457,6 +443,36 @@ class PodcastPlayerController(
         if (stillPlaying) {
             startTicker()
         }
+    }
+
+    fun updateSkipTrimSettings(
+        skipIntroSecs: Int,
+        skipEndingSecs: Int,
+        bypassCurrentOutro: Boolean = false,
+    ) {
+        val nextEndingMs = clampSkipTrimMs(skipEndingSecs)
+        val endingChanged = nextEndingMs != activeSkipEndingMs
+        activeSkipEndingMs = nextEndingMs
+        if (endingChanged || bypassCurrentOutro) {
+            val current = _state.value
+            skipEndingBypassed =
+                resolveSkipEndingBypass(
+                    hasActiveEpisode = current.hasActiveEpisode,
+                    positionMs = current.positionMs,
+                    durationMs = current.durationMs,
+                    nextEndingMs = nextEndingMs,
+                    bypassCurrentOutro = bypassCurrentOutro,
+                )
+        }
+        if (pendingSkipIntroMs > 0L) {
+            pendingSkipIntroMs = clampSkipTrimMs(skipIntroSecs)
+        }
+    }
+
+    internal fun consumeLastSkippedOutroSecs(): Int? {
+        val value = lastSkippedOutroSecs
+        lastSkippedOutroSecs = null
+        return value
     }
 
     fun updateHasNextQueuedAudio(hasNext: Boolean) {
@@ -527,22 +543,12 @@ class PodcastPlayerController(
     ): Long? {
         val pausedAt = pausedAtEpochMs
         pausedAtEpochMs = null
-        val rewindMs =
-            if (pausedAt == null || !smartRewindEnabled) {
-                0L
-            } else {
-                val pausedDurationMs = (nowEpochMs - pausedAt).coerceAtLeast(0L)
-                when {
-                    pausedDurationMs >= SMART_REWIND_LONG_PAUSE_MS -> SMART_REWIND_LONG_MS
-                    pausedDurationMs >= SMART_REWIND_SHORT_PAUSE_MS -> SMART_REWIND_SHORT_MS
-                    else -> 0L
-                }
-            }
-        return if (rewindMs > 0L) {
-            (_state.value.positionMs - rewindMs).coerceAtLeast(0L)
-        } else {
-            null
-        }
+        return computeSmartRewindTargetMs(
+            pausedAtEpochMs = pausedAt,
+            smartRewindEnabled = smartRewindEnabled,
+            nowEpochMs = nowEpochMs,
+            currentPositionMs = _state.value.positionMs,
+        )
     }
 
     internal fun requestSkipToNext() {
@@ -597,6 +603,9 @@ class PodcastPlayerController(
         val current = _state.value
         if (!current.hasActiveEpisode) return
         val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
+        pendingSkipIntroMs = 0L
+        skipEndingBypassed =
+            shouldBypassSkipEndingOnSeek(clamped, current.durationMs, activeSkipEndingMs)
         // Update state before backend.seekTo so synchronous Media3 discontinuity callbacks
         // are recognized as self-echoes by handleBackendPositionSeeked.
         _state.update { it.copy(positionMs = clamped) }
@@ -673,6 +682,10 @@ class PodcastPlayerController(
         tickerJob?.cancel()
         pausedAtEpochMs = null
         pendingResumeProgress = null
+        pendingSkipIntroMs = 0L
+        activeSkipEndingMs = 0L
+        skipEndingBypassed = false
+        lastSkippedOutroSecs = null
         activeSourceUriOrPath = ""
         activeRemoteAudioUrl = null
         activePublicArtworkUrl = null
@@ -698,6 +711,8 @@ class PodcastPlayerController(
         val completedId = snapshotBeforeFinish.currentEntryId ?: return
         tickerJob?.cancel()
         pendingResumeProgress = null
+        pendingSkipIntroMs = 0L
+        skipEndingBypassed = false
         if (snapshotBeforeFinish.hasNextQueuedAudio) {
             // Keep the active MediaSession / foreground service alive while transitioning to the
             // next queued episode so Android 12+ never rejects background transition starts.
@@ -765,6 +780,21 @@ class PodcastPlayerController(
             if (nextSleep == 0) {
                 stopForSleepTimer(nextPos, updatedDuration)
                 keepRunning = false
+            } else if (
+                shouldTriggerSkipEnding(
+                    positionMs = nextPos,
+                    durationMs = updatedDuration,
+                    activeSkipEndingMs = activeSkipEndingMs,
+                    skipEndingBypassed = skipEndingBypassed,
+                )
+            ) {
+                val outroSecs = (activeSkipEndingMs / 1_000L).toInt()
+                lastSkippedOutroSecs = outroSecs
+                if (!hasBackgroundObserver) {
+                    emitUiMessage(formatSkippedOutroMessage(outroSecs))
+                }
+                handleActiveEpisodeFinished()
+                keepRunning = false
             } else {
                 val positionChanged = nextPos != s.positionMs
                 if (shouldEmitTickState(s, nextPos, updatedDuration, nextSleep)) {
@@ -816,19 +846,9 @@ class PodcastPlayerController(
         private const val EXTERNAL_SEEK_DELTA_MS = 1_000L
         private const val SPEED_CHANGE_EPSILON = 0.001f
         private const val MAX_CAST_SPEED = 2.0f
-        private const val SMART_REWIND_SHORT_PAUSE_MS = 60_000L
-        private const val SMART_REWIND_LONG_PAUSE_MS = 600_000L
-        private const val SMART_REWIND_SHORT_MS = 3_000L
-        private const val SMART_REWIND_LONG_MS = 10_000L
 
         internal fun isCastClampedSpeedEcho(requestedSpeed: Float, reportedSpeed: Float): Boolean =
             requestedSpeed > MAX_CAST_SPEED + SPEED_CHANGE_EPSILON &&
                 abs(reportedSpeed - MAX_CAST_SPEED) <= SPEED_CHANGE_EPSILON
     }
 }
-
-private data class InitialPlaybackBounds(
-    val estimatedDurationMs: Long,
-    val initialPositionMs: Long,
-    val pendingResume: Double?,
-)

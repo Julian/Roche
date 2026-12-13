@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 
@@ -43,4 +44,6 @@ internal interface SyncFeedHost : MainDelegateHost {
     fun refreshLocalNetworkTier()
 
     suspend fun awaitInitialLoad()
+
+    suspend fun syncActiveFeedPlayback(feedId: String, settings: PodcastFeedSettings)
 }

@@ -17,11 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,8 +45,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +60,9 @@ import com.grayvines.roche.model.isCrossPeerRescueError
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
+import com.grayvines.roche.ui.components.RocheSecureOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.shell.MainAction
@@ -836,24 +834,18 @@ private fun PairingCodeInputField(
     onSubmitPair: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    OutlinedTextField(
+    RocheSecureOutlinedTextField(
         value = pairingCode,
         onValueChange = onPairingCodeChange,
+        revealed = revealPairingCode,
         label = { Text("Pairing Code (from roche pair)") },
-        singleLine = true,
         keyboardOptions =
             KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 autoCorrectEnabled = false,
                 imeAction = ImeAction.Done,
             ),
-        keyboardActions = KeyboardActions(onDone = { onSubmitPair() }),
-        visualTransformation =
-            if (revealPairingCode) {
-                VisualTransformation.None
-            } else {
-                PasswordVisualTransformation()
-            },
+        onKeyboardAction = onSubmitPair,
         trailingIcon = {
             TextButton(
                 onClick = onToggleRevealPairingCode,
@@ -891,7 +883,7 @@ internal fun ServerManualCredentialsCard(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
+                RocheOutlinedTextField(
                     value = serverUrl,
                     onValueChange = onServerUrlChange,
                     label = { Text("Roche Server URL (https://roche.<tailnet>.ts.net)") },
@@ -961,23 +953,17 @@ private fun BearerTokenInputField(
         } else {
             null
         }
-    OutlinedTextField(
+    RocheSecureOutlinedTextField(
         value = bearerToken,
         onValueChange = onBearerTokenChange,
+        revealed = revealToken,
         label = { Text("Bearer Token") },
         placeholder = placeholderText?.let { text -> { Text(text, fontSize = 12.sp) } },
-        singleLine = true,
         keyboardOptions =
             KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 autoCorrectEnabled = false,
             ),
-        visualTransformation =
-            if (revealToken) {
-                VisualTransformation.None
-            } else {
-                PasswordVisualTransformation()
-            },
         modifier = Modifier.fillMaxWidth().testTag("bearer_token_input"),
     )
 }

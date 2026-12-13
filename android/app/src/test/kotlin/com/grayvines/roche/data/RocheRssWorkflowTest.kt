@@ -14,6 +14,7 @@ import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.systemCollectionUuid
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.SeedData
@@ -450,11 +451,11 @@ class RocheRssWorkflowTest {
             peerRepo.setReadState(post1.id, isRead = true)
             peerRepo.toggleStar(post1.id)
             peerRepo.toggleTagOnItem(post1.id, "distributed")
-            peerRepo.deleteItem(post2.id).getOrThrow()
+            peerRepo.deleteItem(post2.id).throwIfFailure()
 
             // Re-polling while offline must NOT resurrect deleted Post 2 (tombstone suppression)
             val feedId = deterministicFeedId("https://blog.example.com/rss.xml")
-            peerRepo.refreshFeed(feedId).getOrThrow()
+            peerRepo.refreshFeed(feedId).throwIfFailure()
             assertEquals(1, peerRepo.snapshot.first().entries.size)
 
             // 3. Connect to peer server: syncWithServer() exchanges state via /api/v1/sync/peer,
@@ -621,7 +622,7 @@ class RocheRssWorkflowTest {
             // 3. Sync when back online pushes feed_source is_active:false with newer HLC
             // and preserves local archived state even if server returns stale HLC is_active:true
             failSync = false
-            repo.syncWithServer().getOrThrow()
+            repo.syncWithServer().throwIfFailure()
             assertEquals(1, peerSyncBodies.size)
             assertTrue(peerSyncBodies.single().contains(""""is_active":false"""))
             assertFalse(database.dao().getFeedById("feed-arxiv-cs-lg")!!.isActive)

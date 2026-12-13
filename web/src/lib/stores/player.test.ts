@@ -1,9 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
-import type { AudioQueueResponse, Item } from '../api/types';
+import type { AudioQueueResponse, Feed, Item } from '../api/types';
 import { audioQueue } from './audioQueue.svelte';
+import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { toast } from './toast.svelte';
+
+function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
+  return {
+    id,
+    feed_type: 'podcast',
+    title: `Podcast ${id}`,
+    url: `https://podcast.example/${id}.xml`,
+    description: null,
+    poll_interval: 60,
+    is_active: true,
+    last_polled: null,
+    last_error: null,
+    unread_count: 0,
+    created_at: '2026-01-01T00:00:00Z',
+    custom_playback_speed: null,
+    skip_intro_secs: 0,
+    skip_ending_secs: 0,
+    skip_silence: null,
+    ...overrides,
+  };
+}
 
 function makeQueuedEpisode(id: string, title: string, duration = 1200): Item {
   return {
@@ -97,7 +119,9 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
   afterEach(() => {
     player.close();
     player.bindAudioElement(null);
+    player.setSpeed(1, { rememberForPodcast: false });
     audioQueue.reset();
+    feedPrefs.reset();
     toast.items = [];
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -266,5 +290,211 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     expect(player.skipToNext()).toBe(true);
     expect(putSpy).not.toHaveBeenCalled();
     expect(player.track?.itemId).toBe('ep-queued');
+  });
+
+  it('applies per-podcast custom playback speed and supports remembering/clearing podcast speed', async () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-fast', { custom_playback_speed: 1.75 }),
+      makePodcastFeed('feed-default', { custom_playback_speed: null }),
+    ]);
+
+    const audio = createMockAudio(1800, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.setSpeed(1.25, { rememberForPodcast: false });
+    expect(player.globalRate).toBe(1.25);
+
+    // Podcast with custom speed override applies 1.75x
+    player.playOrToggle({
+      itemId: 'ep-fast',
+      feedId: 'feed-fast',
+      title: 'Fast Podcast Episode',
+      feed: 'Fast Show',
+      durationSeconds: 1800,
+    });
+    expect(player.rate).toBe(1.75);
+    expect(audio.playbackRate).toBe(1.75);
+    expect(player.hasPodcastSpeedOverride).toBe(true);
+
+    // Podcast without custom speed falls back to globalRate (1.25x)
+    player.playOrToggle({
+      itemId: 'ep-default',
+      feedId: 'feed-default',
+      title: 'Default Podcast Episode',
+      feed: 'Default Show',
+      durationSeconds: 1800,
+    });
+    expect(player.rate).toBe(1.25);
+    expect(audio.playbackRate).toBe(1.25);
+    expect(player.hasPodcastSpeedOverride).toBe(false);
+
+    // Toggle "Remember speed for podcast" -> saves current speed via PATCH
+    const patchSpy = vi.spyOn(api, 'patch');
+    patchSpy.mockClear();
+    patchSpy
+      .mockResolvedValueOnce(makePodcastFeed('feed-default', { custom_playback_speed: 1.5 }))
+      .mockResolvedValueOnce(makePodcastFeed('feed-default', { custom_playback_speed: null }));
+
+    player.setSpeed(1.5, { rememberForPodcast: false });
+    await expect(player.setRememberSpeedForPodcast(true)).resolves.toBe(true);
+    expect(patchSpy).toHaveBeenNthCalledWith(1, '/api/v1/feeds/feed-default', {
+      custom_playback_speed: 1.5,
+    });
+    expect(player.hasPodcastSpeedOverride).toBe(true);
+
+    // Uncheck "Remember speed" -> sends explicit null and reverts to globalRate
+    await expect(player.setRememberSpeedForPodcast(false)).resolves.toBe(true);
+    expect(patchSpy).toHaveBeenNthCalledWith(2, '/api/v1/feeds/feed-default', {
+      custom_playback_speed: null,
+    });
+    expect(player.hasPodcastSpeedOverride).toBe(false);
+    expect(player.rate).toBe(1.5);
+  });
+
+  it('applies skip_intro_secs on fresh metadata load and never re-triggers after manual seek to 0', () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-intro', { skip_intro_secs: 45 }),
+    ]);
+
+    const audio = createMockAudio(1800, 0);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    player.playOrToggle({
+      itemId: 'ep-intro-fresh',
+      feedId: 'feed-intro',
+      title: 'Intro Episode',
+      durationSeconds: 0,
+      progress: 0,
+    });
+
+    // Metadata arrives with real duration 1800s -> jumps to 45s
+    audio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(45);
+    expect(player.track?.currentTime).toBe(45);
+
+    // User manually seeks back to 0:00 -> stays at 0:00 (does not re-skip)
+    player.seekTo(0);
+    expect(audio.currentTime).toBe(0);
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(0);
+
+    // Short trailer (40s) with 45s skip_intro -> safety guard prevents skipping past end
+    const shortAudio = createMockAudio(40, 0);
+    player.bindAudioElement(shortAudio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-short-trailer',
+      feedId: 'feed-intro',
+      title: 'Trailer',
+      durationSeconds: 0,
+      progress: 0,
+    });
+    shortAudio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(shortAudio.currentTime).toBe(0);
+  });
+
+  it('enforces skip_ending_secs to auto-finish & advance queue, and bypasses when manually scrubbing into outro', async () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-outro', { skip_ending_secs: 30 }),
+    ]);
+
+    const ep1 = { ...makeQueuedEpisode('ep-o1', 'Outro Episode 1', 1000), feed_id: 'feed-outro' };
+    const ep2 = { ...makeQueuedEpisode('ep-o2', 'Next Up Episode', 1200), feed_id: 'feed-outro' };
+    vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([ep1, ep2]));
+    const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValueOnce(queueRes([ep2]));
+    await audioQueue.load();
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playItem(ep1);
+
+    // Manual scrub directly into the outro zone (972s >= 1000 - 30) bypasses skip ending
+    player.seekTo(972);
+    audio.currentTime = 976;
+    player.handleTimeUpdate();
+    expect(player.track?.itemId).toBe('ep-o1');
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Seeking back before outro threshold (900s < 970s) re-arms skip ending
+    player.seekTo(900);
+    audio.currentTime = 971;
+    player.handleTimeUpdate();
+    await Promise.resolve();
+
+    // Crossing into outro normally marks finished, removes ep-o1, and advances to ep-o2
+    expect(deleteSpy).toHaveBeenCalledWith('/api/v1/audio-queue/items/ep-o1');
+    expect(player.track?.itemId).toBe('ep-o2');
+    expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(true);
+  });
+
+  it('prevents snap-finish when raising outro at current position and re-arms when lowering outro ahead of ct', () => {
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-trim', { skip_ending_secs: 0 })]);
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-trim',
+      feedId: 'feed-trim',
+      title: 'Trim Episode',
+      durationSeconds: 1000,
+    });
+
+    // Playback is at 955s (45s remaining); user clicks Set Outro (45s)
+    audio.currentTime = 955;
+    player.syncSkipEndingSetting('feed-trim', 45, { bypassCurrent: true });
+    feedPrefs.syncSingleFeed(makePodcastFeed('feed-trim', { skip_ending_secs: 45 }));
+
+    // Next timeupdate at 956s must NOT snap-finish the episode
+    audio.currentTime = 956;
+    player.handleTimeUpdate();
+    expect(player.track?.itemId).toBe('ep-trim');
+    expect(audio.paused).toBe(false);
+
+    // Editing FeedsPage to increase outro at/near ct (ct + 1.5 >= dur - nextSkipEndingSecs) also bypasses
+    player.syncSkipEndingSetting('feed-trim', 43);
+    audio.currentTime = 957;
+    player.handleTimeUpdate();
+    expect(player.track?.itemId).toBe('ep-trim');
+
+    // Lowering outro to 20s (threshold 980s, ahead of ct 957s) re-arms skip ending!
+    feedPrefs.syncSingleFeed(makePodcastFeed('feed-trim', { skip_ending_secs: 20 }));
+    player.syncSkipEndingSetting('feed-trim', 20);
+
+    // Advancing past 980s now triggers skip ending and pauses cleanly when queue is empty
+    audio.currentTime = 981;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(true);
+    expect(toast.items.some((t) => t.message.includes('Skipped 20s outro'))).toBe(true);
+  });
+
+  it('ignores async handleSeeked events triggered by programmatic intro/resume seeks', () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-async', { skip_intro_secs: 30, skip_ending_secs: 30 }),
+    ]);
+
+    const audio = createMockAudio(100, 0);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-async-seek',
+      feedId: 'feed-async',
+      title: 'Async Seek Episode',
+      durationSeconds: 0,
+      progress: 0,
+    });
+
+    // Programmatic intro seek on loadedmetadata sets currentTime = 30
+    audio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(30);
+
+    // Async browser `seeked` fires later at ~30s -> ignored as internal seek (does NOT bypass outro)
+    audio.currentTime = 30.2;
+    player.handleSeeked();
+
+    // Crossing outro threshold at 71s (100 - 30 = 70) still triggers normally
+    audio.currentTime = 71;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(true);
+    expect(toast.items.some((t) => t.message.includes('Skipped 30s outro'))).toBe(true);
   });
 });

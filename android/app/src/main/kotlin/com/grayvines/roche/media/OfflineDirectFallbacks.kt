@@ -10,6 +10,7 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.moveFileAtomically
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.splitHierarchicalUrl
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
@@ -354,7 +355,7 @@ private suspend fun promoteStagedDirectPdf(
                 runCatching { moveFileAtomically(stagingFile, targetFile) }.isSuccess
         val stillActive = moved && isFlightActive()
         if (moved && !stillActive) {
-            runCatching { targetFile.delete() }
+            runCatchingIgnoring { targetFile.delete() }
         }
         stillActive
     }

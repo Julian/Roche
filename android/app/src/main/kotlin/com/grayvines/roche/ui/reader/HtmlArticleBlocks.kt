@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.applyMarkBackgroundHex
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
@@ -206,9 +207,9 @@ private fun handleRichHtmlLinkClick(
     }
     val safeUrl = resolveSafeAnchorHref(rawUrl, baseUrl) ?: return
     if (onOpenUrl != null) {
-        runCatching { onOpenUrl(safeUrl) }
+        runCatchingIgnoring { onOpenUrl(safeUrl) }
     } else {
-        runCatching { fallbackOpenUri(safeUrl) }
+        runCatchingIgnoring { fallbackOpenUri(safeUrl) }
     }
 }
 

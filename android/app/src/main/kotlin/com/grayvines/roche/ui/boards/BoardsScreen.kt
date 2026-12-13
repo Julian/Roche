@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -83,6 +82,7 @@ import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -418,7 +418,7 @@ private fun BoardInlineFilterBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
             placeholder = { Text("Filter loaded stories…", fontSize = 13.sp) },

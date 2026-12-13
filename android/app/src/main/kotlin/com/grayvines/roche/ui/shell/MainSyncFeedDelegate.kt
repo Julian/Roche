@@ -302,7 +302,8 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
     ) {
         host.repository
             .updatePodcastFeedSettings(feedId = feedId, settings = settings)
-            .onSuccess {
+            .onSuccess { updated ->
+                host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
                 if (!statusMessage.isNullOrBlank()) {
                     host.showStatusMessage(statusMessage)
                 }

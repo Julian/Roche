@@ -15,6 +15,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
 import com.grayvines.roche.core.ROCHE_USER_AGENT
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.MAX_REDIRECTS
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.remote.REDIRECT_STATUS_CODES
@@ -288,7 +289,7 @@ internal class SafeRedirectHttpDataSource(
                 }
                 val location = conn.getHeaderField("Location")
                 disconnected = true
-                runCatching { conn.disconnect() }
+                runCatchingIgnoring { conn.disconnect() }
                 if (hop >= maxRedirects) break
                 state =
                     resolveAudioRedirectHop(
@@ -300,7 +301,7 @@ internal class SafeRedirectHttpDataSource(
                     )
             } finally {
                 if (!keepConnectionOpen && !disconnected) {
-                    runCatching { conn.disconnect() }
+                    runCatchingIgnoring { conn.disconnect() }
                 }
             }
         }
@@ -323,7 +324,7 @@ internal class SafeRedirectHttpDataSource(
 
     private fun closeConnectionQuietly() {
         connection?.let {
-            runCatching { it.disconnect() }
+            runCatchingIgnoring { it.disconnect() }
             connection = null
         }
     }
@@ -439,7 +440,7 @@ private fun connectAudioConnection(
         return conn
     } finally {
         if (!handedOff) {
-            runCatching { conn.disconnect() }
+            runCatchingIgnoring { conn.disconnect() }
         }
     }
 }

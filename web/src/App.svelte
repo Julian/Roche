@@ -3,6 +3,7 @@
   import { router } from './lib/router.svelte';
   import { auth } from './lib/stores/auth.svelte';
   import { audioQueue } from './lib/stores/audioQueue.svelte';
+  import { feedPrefs } from './lib/stores/feedPrefs.svelte';
   import { theme } from './lib/stores/theme.svelte';
   import { player } from './lib/stores/player.svelte';
   import { refresh } from './lib/stores/refresh.svelte';
@@ -99,6 +100,7 @@
         player.restore();
         void smartTube.loadDevices();
         void audioQueue.load();
+        void feedPrefs.load();
       }
       if (!status.authenticated && router.route.name !== 'login') {
         const ret = encodeURIComponent(router.fullPath);

@@ -170,18 +170,24 @@ interface InboxDao {
     suspend fun getItemIdsForFeed(feedId: String): List<String>
 
     @Query(
-        "SELECT e.id FROM entries e " +
+        "SELECT sub.id FROM (" +
+            "SELECT e.id AS id, es.isCachedOffline AS isCachedOffline FROM entries e " +
             "INNER JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
             "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
             "AND NOT $IS_FINISHED_EXPR " +
-            "AND (es.readAt IS NULL OR es.readAt = '') AND es.isCachedOffline = 0 " +
+            "AND (es.readAt IS NULL OR es.readAt = '') " +
             "AND (LOWER(COALESCE(ec.contentType, '')) = 'audio' " +
-            "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '')) " +
+            "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '') " +
+            "OR (LOWER(COALESCE(e.kind, '')) = 'podcast_episode' " +
+            "AND ec.videoUrl IS NOT NULL AND ec.videoUrl != '')) " +
             "AND EXISTS (SELECT 1 FROM collection_entries ce " +
-            "WHERE ce.entryId = e.id AND ce.collectionId IN (:feedIds))"
+            "WHERE ce.entryId = e.id AND ce.collectionId = :feedId) " +
+            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.createdAt DESC, e.id DESC " +
+            "LIMIT :limit" +
+            ") sub WHERE sub.isCachedOffline = 0"
     )
-    suspend fun getUncachedUnreadAudioItemIds(feedIds: List<String>): List<String>
+    suspend fun getUncachedAudioIdsForFeed(feedId: String, limit: Int): List<String>
 
     @Query(
         "$INBOX_SELECT_SEARCH_PREFIX AND (" +

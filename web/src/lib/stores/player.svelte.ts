@@ -2,14 +2,26 @@ import { api, sendProgressBeacon } from '../api/client';
 import type { Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt, safeHttpHref } from '../utils/format';
+import {
+  clampPlaybackSpeed,
+  clampTrimSeconds,
+  formatSpeedDisplay,
+  formatTrimClock,
+  isInsideSkipEndingZone,
+  resolveSkipIntroTarget,
+  shouldTriggerSkipEnding,
+} from '../utils/playbackTrim';
 import { audioQueue } from './audioQueue.svelte';
+import { feedPrefs, type FeedPlaybackPref } from './feedPrefs.svelte';
 import { toast } from './toast.svelte';
 
 const STORAGE_KEY = 'roche_active_audio_v1';
+const GLOBAL_RATE_KEY = 'roche_audio_default_rate_v1';
 export const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 1.75, 2] as const;
 
 export interface AudioTrack {
   itemId: string;
+  feedId: string | null;
   title: string;
   feed: string;
   src: string;
@@ -22,21 +34,39 @@ export interface AudioTrack {
 
 type FinishListener = (itemId: string) => void;
 
+function loadSavedGlobalRate(): number {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const raw = window.localStorage?.getItem(GLOBAL_RATE_KEY);
+    if (!raw) return 1;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampPlaybackSpeed(parsed) : 1;
+  } catch {
+    return 1;
+  }
+}
+
 class AudioPlayerStore {
   track = $state<AudioTrack | null>(null);
   isPlaying = $state(false);
   errorMessage = $state<string | null>(null);
-  rate = $state<number>(1);
+  globalRate = $state<number>(loadSavedGlobalRate());
+  rate = $state<number>(loadSavedGlobalRate());
   #audioEl: HTMLAudioElement | null = null;
   #lastPostedProgress = 0;
   #lastPostTs = 0;
   #autoFinishSentFor: string | null = null;
   #pendingSeekTime: number | null = null;
   #pendingSeekFraction: number | null = null;
+  #pendingSkipIntroSecs: number | null = null;
+  #pendingFreshStartForPrefs = false;
+  #skipEndingBypassed = false;
+  #userAdjustedRateForTrack = false;
   #returnFocusEl: HTMLElement | null = null;
   #finishListeners = new Set<FinishListener>();
   #closing = false;
   #suppressLocalPause = false;
+  #expectedInternalSeekTarget: number | null = null;
 
   constructor() {
     chromecast.setHooks({
@@ -78,6 +108,30 @@ class AudioPlayerStore {
     return next !== null && next.id !== this.track?.itemId;
   }
 
+  get activeFeedPref(): FeedPlaybackPref | null {
+    return feedPrefs.get(this.track?.feedId);
+  }
+
+  get hasPodcastSpeedOverride(): boolean {
+    return this.activeFeedPref?.custom_playback_speed != null;
+  }
+
+  get activeSkipIntroSecs(): number {
+    return this.activeFeedPref?.skip_intro_secs ?? 0;
+  }
+
+  get activeSkipEndingSecs(): number {
+    return this.activeFeedPref?.skip_ending_secs ?? 0;
+  }
+
+  get hasActivePodcastOverrides(): boolean {
+    return (
+      this.hasPodcastSpeedOverride ||
+      this.activeSkipIntroSecs > 0 ||
+      this.activeSkipEndingSecs > 0
+    );
+  }
+
   isItemPlaying(itemId: string): boolean {
     return this.track?.itemId === itemId && this.isPlaying;
   }
@@ -103,8 +157,13 @@ class AudioPlayerStore {
         typeof parsed.src === 'string' &&
         parsed.src.startsWith('/api/v1/items/')
       ) {
+        const restoredRate =
+          typeof parsed.rate === 'number' && Number.isFinite(parsed.rate)
+            ? clampPlaybackSpeed(parsed.rate)
+            : this.globalRate;
         this.track = {
           itemId: parsed.itemId,
+          feedId: typeof parsed.feedId === 'string' && parsed.feedId ? parsed.feedId : null,
           title: parsed.title ?? 'Audio',
           feed: parsed.feed ?? '',
           src: parsed.src,
@@ -112,11 +171,14 @@ class AudioPlayerStore {
           artworkUrl: safeHttpHref(parsed.artworkUrl),
           currentTime: Number(parsed.currentTime ?? 0) || 0,
           duration: Number(parsed.duration ?? 0) || 0,
-          rate: Number(parsed.rate ?? 1) || 1,
+          rate: restoredRate,
         };
-        this.rate = this.track.rate;
+        this.rate = restoredRate;
         this.#pendingSeekTime = this.track.currentTime > 1 ? this.track.currentTime : null;
         this.#pendingSeekFraction = null;
+        this.#pendingSkipIntroSecs = null;
+        this.#pendingFreshStartForPrefs = false;
+        this.#skipEndingBypassed = false;
         if (this.#audioEl) {
           this.#audioEl.playbackRate = this.rate;
           const targetHref = new URL(this.track.src, window.location.origin).href;
@@ -150,6 +212,7 @@ class AudioPlayerStore {
   ): void {
     this.playOrToggle({
       itemId: item.id,
+      feedId: item.feed_id,
       title: item.title,
       feed: item.feed_title,
       audioUrl: item.audio_url,
@@ -163,6 +226,7 @@ class AudioPlayerStore {
 
   playOrToggle(opts: {
     itemId: string;
+    feedId?: string | null;
     title: string;
     feed?: string | null;
     audioUrl?: string | null;
@@ -175,6 +239,7 @@ class AudioPlayerStore {
     const src = `/api/v1/items/${encodeURIComponent(opts.itemId)}/audio`;
     const validAudioUrl = safeHttpHref(opts.audioUrl);
     const validArtworkUrl = safeHttpHref(opts.artworkUrl);
+    const feedId = opts.feedId?.trim() || null;
     const explicitStartSec =
       typeof opts.startTimeSeconds === 'number' &&
       Number.isFinite(opts.startTimeSeconds) &&
@@ -187,6 +252,10 @@ class AudioPlayerStore {
     }
 
     if (this.track?.itemId === opts.itemId) {
+      if (feedId && !this.track.feedId) {
+        this.track.feedId = feedId;
+        this.persist();
+      }
       if (validAudioUrl && !this.track.audioUrl) {
         this.track.audioUrl = validAudioUrl;
         this.persist();
@@ -196,6 +265,8 @@ class AudioPlayerStore {
         this.persist();
       }
       if (explicitStartSec !== null) {
+        this.#pendingSkipIntroSecs = null;
+        this.#pendingFreshStartForPrefs = false;
         if (chromecast.isConnected) {
           this.seekTo(explicitStartSec);
           if (chromecast.isPaused || !this.isPlaying) {
@@ -210,6 +281,7 @@ class AudioPlayerStore {
             this.#pendingSeekTime = explicitStartSec;
             this.#pendingSeekFraction = null;
             this.track.currentTime = explicitStartSec;
+            this.updateSkipEndingBypass(explicitStartSec, this.track.duration);
             this.persist();
           }
           if (this.#audioEl.paused) {
@@ -223,6 +295,7 @@ class AudioPlayerStore {
         this.#pendingSeekTime = explicitStartSec;
         this.#pendingSeekFraction = null;
         this.track.currentTime = explicitStartSec;
+        this.updateSkipEndingBypass(explicitStartSec, this.track.duration);
         this.persist();
         return;
       }
@@ -260,23 +333,54 @@ class AudioPlayerStore {
     this.#autoFinishSentFor = null;
     this.#lastPostedProgress = opts.progress ?? 0;
     this.#lastPostTs = 0;
+    this.#userAdjustedRateForTrack = false;
+    this.#skipEndingBypassed = false;
+    this.#pendingSkipIntroSecs = null;
+    this.#pendingFreshStartForPrefs = false;
+    this.#expectedInternalSeekTarget = null;
+
+    const pref = feedPrefs.get(feedId);
+    const effectiveRate = clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
+    this.rate = effectiveRate;
 
     const estDuration = opts.durationSeconds ?? 0;
-    let startSec: number;
+    let startSec = 0;
     if (explicitStartSec !== null) {
       startSec = explicitStartSec;
       this.#pendingSeekTime = explicitStartSec > 0 ? explicitStartSec : null;
       this.#pendingSeekFraction = null;
+      this.#skipEndingBypassed = isInsideSkipEndingZone(
+        startSec,
+        estDuration,
+        pref?.skip_ending_secs ?? 0,
+      );
     } else {
-      const resumableFrac =
-        opts.progress && opts.progress > 0.02 && opts.progress < 0.98 ? opts.progress : null;
-      startSec = estDuration > 0 && resumableFrac !== null ? resumableFrac * estDuration : 0;
-      this.#pendingSeekTime = startSec > 0 ? startSec : null;
-      this.#pendingSeekFraction = startSec === 0 && resumableFrac !== null ? resumableFrac : null;
+      const isFreshStart = !opts.progress || opts.progress < 0.01;
+      this.#pendingFreshStartForPrefs = isFreshStart;
+      if (isFreshStart && pref && pref.skip_intro_secs > 0) {
+        this.#pendingSkipIntroSecs = pref.skip_intro_secs;
+        this.#pendingSeekTime = null;
+        this.#pendingSeekFraction = null;
+        const previewTarget = resolveSkipIntroTarget({
+          skipIntroSecs: pref.skip_intro_secs,
+          durationSecs: estDuration,
+          progress: opts.progress,
+          explicitStartSec: null,
+        });
+        startSec = previewTarget ?? 0;
+      } else {
+        const resumableFrac =
+          opts.progress && opts.progress >= 0.01 && opts.progress < 0.98 ? opts.progress : null;
+        startSec = estDuration > 0 && resumableFrac !== null ? resumableFrac * estDuration : 0;
+        this.#pendingSeekTime = startSec > 0 ? startSec : null;
+        this.#pendingSeekFraction =
+          startSec === 0 && resumableFrac !== null ? resumableFrac : null;
+      }
     }
 
     this.track = {
       itemId: opts.itemId,
+      feedId,
       title: opts.title,
       feed: opts.feed ?? '',
       src,
@@ -284,9 +388,13 @@ class AudioPlayerStore {
       artworkUrl: validArtworkUrl,
       currentTime: startSec,
       duration: estDuration,
-      rate: this.rate,
+      rate: effectiveRate,
     };
     this.persist();
+
+    if (feedId && !feedPrefs.loaded && typeof fetch === 'function') {
+      void this.hydrateFeedPrefsForTrack(opts.itemId, feedId);
+    }
 
     if (chromecast.isConnected) {
       this.isPlaying = false;
@@ -306,6 +414,42 @@ class AudioPlayerStore {
       this.#audioEl.play().catch(() => {
         this.errorMessage = 'Tap Play on the audio controls to start listening.';
       });
+    }
+  }
+
+  private async hydrateFeedPrefsForTrack(expectedItemId: string, feedId: string): Promise<void> {
+    await feedPrefs.ensureLoaded();
+    if (this.track?.itemId !== expectedItemId) return;
+    const pref = feedPrefs.get(feedId);
+    if (!pref) return;
+
+    if (pref.custom_playback_speed != null && !this.#userAdjustedRateForTrack) {
+      this.applyRateLocally(pref.custom_playback_speed);
+    }
+
+    if (this.#pendingFreshStartForPrefs && pref.skip_intro_secs > 0) {
+      this.#pendingFreshStartForPrefs = false;
+      const currentPos = chromecast.isConnected
+        ? this.track.currentTime
+        : (this.#audioEl?.currentTime ?? this.track.currentTime);
+      if (currentPos < 2) {
+        const knownDur = chromecast.isConnected
+          ? this.track.duration || chromecast.duration
+          : this.#audioEl && Number.isFinite(this.#audioEl.duration) && this.#audioEl.duration > 0
+            ? this.#audioEl.duration
+            : 0;
+        if (knownDur > 0) {
+          const target = resolveSkipIntroTarget({
+            skipIntroSecs: pref.skip_intro_secs,
+            durationSecs: knownDur,
+          });
+          if (target !== null) {
+            this.applyInternalIntroSeek(target);
+          }
+        } else {
+          this.#pendingSkipIntroSecs = pref.skip_intro_secs;
+        }
+      }
     }
   }
 
@@ -357,6 +501,84 @@ class AudioPlayerStore {
     }
   }
 
+  syncSkipEndingSetting(
+    feedId: string,
+    nextSkipEndingSecs: number,
+    opts?: { bypassCurrent?: boolean },
+  ): void {
+    if (!this.track || this.track.feedId !== feedId) return;
+    const clamped = clampTrimSeconds(nextSkipEndingSecs);
+    if (clamped <= 0) {
+      this.#skipEndingBypassed = false;
+      return;
+    }
+    if (opts?.bypassCurrent) {
+      this.#skipEndingBypassed = true;
+      return;
+    }
+    const ct = chromecast.isConnected
+      ? this.track.currentTime
+      : (this.#audioEl?.currentTime ?? this.track.currentTime);
+    const dur = chromecast.isConnected
+      ? this.track.duration > 0
+        ? this.track.duration
+        : chromecast.duration
+      : this.#audioEl && Number.isFinite(this.#audioEl.duration) && this.#audioEl.duration > 0
+        ? this.#audioEl.duration
+        : this.track.duration;
+    this.#skipEndingBypassed =
+      Number.isFinite(dur) &&
+      dur > clamped + 5 &&
+      Number.isFinite(ct) &&
+      ct + 1.5 >= dur - clamped;
+  }
+
+  setSpeed(speed: number, opts?: { rememberForPodcast?: boolean }): void {
+    const clamped = clampPlaybackSpeed(speed);
+    this.#userAdjustedRateForTrack = true;
+    this.applyRateLocally(clamped);
+
+    const feedId = this.track?.feedId ?? null;
+    const shouldRemember =
+      opts?.rememberForPodcast ?? (feedId !== null && this.hasPodcastSpeedOverride);
+
+    if (shouldRemember && feedId) {
+      void feedPrefs.updatePodcastPlaybackPrefs(feedId, { custom_playback_speed: clamped });
+    } else {
+      this.saveGlobalRate(clamped);
+    }
+  }
+
+  async setRememberSpeedForPodcast(remember: boolean): Promise<boolean> {
+    const feedId = this.track?.feedId ?? null;
+    if (!feedId) return false;
+
+    if (remember) {
+      const updated = await feedPrefs.updatePodcastPlaybackPrefs(feedId, {
+        custom_playback_speed: this.rate,
+      });
+      if (!updated) return false;
+      toast.show(
+        `Saved ${formatSpeedDisplay(this.rate)} speed for ${this.track?.feed || 'this podcast'}`,
+      );
+      return true;
+    }
+
+    const updated = await feedPrefs.updatePodcastPlaybackPrefs(feedId, {
+      custom_playback_speed: null,
+    });
+    if (!updated) return false;
+    this.applyRateLocally(this.globalRate);
+    toast.show(`Using global default speed (${formatSpeedDisplay(this.globalRate)})`);
+    return true;
+  }
+
+  cycleSpeed(): void {
+    const idx = PLAYBACK_SPEEDS.indexOf(this.rate as (typeof PLAYBACK_SPEEDS)[number]);
+    const next = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.length] ?? 1;
+    this.setSpeed(next);
+  }
+
   async castCurrentTrack(): Promise<void> {
     if (!this.track) return;
     if (!this.track.audioUrl) {
@@ -402,7 +624,7 @@ class AudioPlayerStore {
       subtitle: current.feed,
       artworkUrl: current.artworkUrl,
       currentTime: current.currentTime,
-      playbackRate: this.rate,
+      playbackRate: Math.max(0.5, Math.min(2, this.rate)),
     });
     if (this.track?.itemId !== expectedItemId) {
       return;
@@ -417,6 +639,9 @@ class AudioPlayerStore {
 
   seekBy(deltaSeconds: number): void {
     if (!this.track) return;
+    this.#expectedInternalSeekTarget = null;
+    this.#pendingSkipIntroSecs = null;
+    this.#pendingFreshStartForPrefs = false;
     if (chromecast.isConnected) {
       const dur =
         this.track.duration > 0
@@ -426,6 +651,7 @@ class AudioPlayerStore {
             : Infinity;
       const next = Math.max(0, Math.min(dur, this.track.currentTime + deltaSeconds));
       this.track.currentTime = next;
+      this.updateSkipEndingBypass(next, dur);
       chromecast.seekTo(next);
       this.persist();
       return;
@@ -435,11 +661,15 @@ class AudioPlayerStore {
     const next = Math.max(0, Math.min(dur, this.#audioEl.currentTime + deltaSeconds));
     this.#audioEl.currentTime = next;
     this.track.currentTime = next;
+    this.updateSkipEndingBypass(next, dur);
     this.persist();
   }
 
   seekTo(seconds: number): void {
     if (!this.track || !Number.isFinite(seconds)) return;
+    this.#expectedInternalSeekTarget = null;
+    this.#pendingSkipIntroSecs = null;
+    this.#pendingFreshStartForPrefs = false;
     if (chromecast.isConnected) {
       const dur =
         this.track.duration > 0
@@ -449,31 +679,42 @@ class AudioPlayerStore {
             : Math.max(0, seconds);
       const clamped = Math.max(0, Math.min(dur, seconds));
       this.track.currentTime = clamped;
+      this.updateSkipEndingBypass(clamped, dur);
       chromecast.seekTo(clamped);
       this.persist();
       return;
     }
     if (!this.#audioEl) return;
-    const dur = Number.isFinite(this.#audioEl.duration) ? this.#audioEl.duration : Math.max(0, seconds);
+    const dur = Number.isFinite(this.#audioEl.duration)
+      ? this.#audioEl.duration
+      : Math.max(0, seconds);
     const clamped = Math.max(0, Math.min(dur, seconds));
     this.#audioEl.currentTime = clamped;
     this.track.currentTime = clamped;
+    this.updateSkipEndingBypass(clamped, dur);
     this.persist();
   }
 
-  cycleSpeed(): void {
-    const idx = PLAYBACK_SPEEDS.indexOf(this.rate as (typeof PLAYBACK_SPEEDS)[number]);
-    const next = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.length] ?? 1;
-    this.rate = next;
-    if (this.track) {
-      this.track.rate = next;
-      this.persist();
+  handleSeeked(): void {
+    if (!this.#audioEl || !this.track || chromecast.isConnected) {
+      return;
     }
-    if (this.#audioEl) {
-      this.#audioEl.playbackRate = next;
+    const ct = this.#audioEl.currentTime;
+    const dur = this.#audioEl.duration;
+    if (
+      this.#expectedInternalSeekTarget !== null &&
+      Number.isFinite(ct) &&
+      Math.abs(ct - this.#expectedInternalSeekTarget) < 1.5
+    ) {
+      this.#expectedInternalSeekTarget = null;
+      return;
     }
-    if (chromecast.isConnected) {
-      chromecast.setPlaybackRate(Math.max(0.5, Math.min(2, next)));
+    this.#expectedInternalSeekTarget = null;
+    this.#pendingSkipIntroSecs = null;
+    this.#pendingFreshStartForPrefs = false;
+    if (Number.isFinite(ct) && Number.isFinite(dur) && dur > 0) {
+      this.track.currentTime = ct;
+      this.updateSkipEndingBypass(ct, dur);
     }
   }
 
@@ -491,6 +732,11 @@ class AudioPlayerStore {
     this.#autoFinishSentFor = null;
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
+    this.#pendingSkipIntroSecs = null;
+    this.#pendingFreshStartForPrefs = false;
+    this.#skipEndingBypassed = false;
+    this.#userAdjustedRateForTrack = false;
+    this.#expectedInternalSeekTarget = null;
     if (this.#audioEl) {
       this.#audioEl.pause();
       this.#audioEl.removeAttribute('src');
@@ -520,16 +766,32 @@ class AudioPlayerStore {
           0,
           Math.min(this.#pendingSeekTime, Math.max(0, this.#audioEl.duration - 1)),
         );
+        this.#expectedInternalSeekTarget = target;
         this.#audioEl.currentTime = target;
         this.track.currentTime = target;
         this.#pendingSeekTime = null;
         this.#pendingSeekFraction = null;
+        this.#pendingSkipIntroSecs = null;
+        this.#pendingFreshStartForPrefs = false;
+      } else if (this.#pendingSkipIntroSecs !== null) {
+        const introTarget = resolveSkipIntroTarget({
+          skipIntroSecs: this.#pendingSkipIntroSecs,
+          durationSecs: this.#audioEl.duration,
+        });
+        this.#pendingSkipIntroSecs = null;
+        this.#pendingFreshStartForPrefs = false;
+        if (introTarget !== null) {
+          this.applyInternalIntroSeek(introTarget);
+        } else {
+          this.track.currentTime = this.#audioEl.currentTime;
+        }
       } else if (this.#pendingSeekFraction !== null) {
         const target = Math.min(
           this.#pendingSeekFraction * this.#audioEl.duration,
           Math.max(0, this.#audioEl.duration - 2),
         );
         if (target > 1) {
+          this.#expectedInternalSeekTarget = target;
           this.#audioEl.currentTime = target;
           this.track.currentTime = target;
         }
@@ -618,10 +880,80 @@ class AudioPlayerStore {
     sendProgressBeacon(this.track.itemId, frac, 'audio', keepalive);
   }
 
+  private applyRateLocally(next: number): void {
+    const clamped = clampPlaybackSpeed(next);
+    this.rate = clamped;
+    if (this.track) {
+      this.track.rate = clamped;
+      this.persist();
+    }
+    if (this.#audioEl) {
+      this.#audioEl.playbackRate = clamped;
+    }
+    if (chromecast.isConnected) {
+      chromecast.setPlaybackRate(Math.max(0.5, Math.min(2, clamped)));
+    }
+  }
+
+  private saveGlobalRate(next: number): void {
+    const clamped = clampPlaybackSpeed(next);
+    this.globalRate = clamped;
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage?.setItem(GLOBAL_RATE_KEY, String(clamped));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  private applyInternalIntroSeek(targetSec: number): void {
+    if (!this.track) return;
+    if (chromecast.isConnected) {
+      this.track.currentTime = targetSec;
+      chromecast.seekTo(targetSec);
+      this.persist();
+      return;
+    }
+    if (this.#audioEl) {
+      this.#expectedInternalSeekTarget = targetSec;
+      this.#audioEl.currentTime = targetSec;
+    }
+    this.track.currentTime = targetSec;
+    this.persist();
+  }
+
+  private updateSkipEndingBypass(currentTimeSecs: number, durationSecs: number): void {
+    const skipEndingSecs = this.activeSkipEndingSecs;
+    if (skipEndingSecs <= 0 || !Number.isFinite(durationSecs) || durationSecs <= 0) {
+      this.#skipEndingBypassed = false;
+      return;
+    }
+    this.#skipEndingBypassed = isInsideSkipEndingZone(
+      currentTimeSecs,
+      durationSecs,
+      skipEndingSecs,
+    );
+  }
+
   private handleCastTimeUpdate(ct: number, dur: number): void {
     if (!this.track || !chromecast.isConnected) return;
     if (ct === 0 && this.#autoFinishSentFor === this.track.itemId) return;
     const effectiveDur = Number.isFinite(dur) && dur > 0 ? dur : this.track.duration;
+    if (this.#pendingSkipIntroSecs !== null && Number.isFinite(effectiveDur) && effectiveDur > 0) {
+      const introTarget = resolveSkipIntroTarget({
+        skipIntroSecs: this.#pendingSkipIntroSecs,
+        durationSecs: effectiveDur,
+      });
+      this.#pendingSkipIntroSecs = null;
+      this.#pendingFreshStartForPrefs = false;
+      this.track.duration = effectiveDur;
+      if (introTarget !== null && ct < 2) {
+        this.track.currentTime = introTarget;
+        chromecast.seekTo(introTarget);
+        this.persist();
+        return;
+      }
+    }
     if (this.#pendingSeekFraction !== null && Number.isFinite(effectiveDur) && effectiveDur > 0) {
       const target = Math.min(
         this.#pendingSeekFraction * effectiveDur,
@@ -662,7 +994,9 @@ class AudioPlayerStore {
         this.#audioEl.src = this.track.src;
       } else if (this.#audioEl.readyState >= 1) {
         const dur = Number.isFinite(this.#audioEl.duration) ? this.#audioEl.duration : Infinity;
-        this.#audioEl.currentTime = Math.min(resumeTime, Math.max(0, dur - 1));
+        const target = Math.min(resumeTime, Math.max(0, dur - 1));
+        this.#expectedInternalSeekTarget = target;
+        this.#audioEl.currentTime = target;
       } else {
         this.#pendingSeekTime = resumeTime > 1 ? resumeTime : null;
       }
@@ -674,6 +1008,20 @@ class AudioPlayerStore {
     this.track.currentTime = ct;
     if (Number.isFinite(dur) && dur > 0) {
       this.track.duration = dur;
+      const skipEndingSecs = this.activeSkipEndingSecs;
+      if (
+        this.#autoFinishSentFor !== this.track.itemId &&
+        shouldTriggerSkipEnding({
+          currentTimeSecs: ct,
+          durationSecs: dur,
+          skipEndingSecs,
+          bypassed: this.#skipEndingBypassed,
+        })
+      ) {
+        this.handleSkipEndingTriggered(this.track.itemId, skipEndingSecs);
+        return;
+      }
+
       const frac = Math.max(0, Math.min(1, ct / dur));
       const now = Date.now();
       if (frac >= 0.98 && this.#autoFinishSentFor !== this.track.itemId) {
@@ -690,6 +1038,38 @@ class AudioPlayerStore {
     }
   }
 
+  private handleSkipEndingTriggered(finishedId: string, skipEndingSecs: number): void {
+    const nextItem = audioQueue.nextAfter(finishedId);
+    const trimLabel = formatTrimClock(skipEndingSecs);
+    this.markFinishedFromAudio(finishedId, { suppressToast: true });
+    if (audioQueue.has(finishedId)) {
+      void audioQueue.remove(finishedId, { silent: true });
+    }
+    if (nextItem && nextItem.id !== finishedId) {
+      this.playItem(nextItem);
+      toast.show(`Skipped ${trimLabel} outro · Up next: ${clampExcerpt(nextItem.title, 48)}`);
+      return;
+    }
+
+    // No next episode queued: stop playback cleanly so audio doesn't keep playing into the outro
+    this.isPlaying = false;
+    if (chromecast.isConnected) {
+      chromecast.stopMedia();
+    } else if (this.#audioEl && !this.#audioEl.paused) {
+      this.#suppressLocalPause = true;
+      this.#audioEl.pause();
+      this.#suppressLocalPause = false;
+    }
+    toast.show(`Skipped ${trimLabel} outro · Finished episode`, {
+      onUndo: async () => {
+        await api.post(`/api/v1/items/${encodeURIComponent(finishedId)}/unfinish`, {
+          requeue: true,
+        });
+        toast.show('Marked unfinished');
+      },
+    });
+  }
+
   private advanceOnEpisodeEnded(finishedId: string): void {
     const nextItem = audioQueue.nextAfter(finishedId);
     if (audioQueue.has(finishedId)) {
@@ -701,7 +1081,7 @@ class AudioPlayerStore {
     }
   }
 
-  private markFinishedFromAudio(itemId: string): void {
+  private markFinishedFromAudio(itemId: string, opts?: { suppressToast?: boolean }): void {
     if (this.#autoFinishSentFor === itemId) return;
     this.#autoFinishSentFor = itemId;
     this.#lastPostedProgress = 1;
@@ -710,14 +1090,16 @@ class AudioPlayerStore {
     for (const cb of this.#finishListeners) {
       cb(itemId);
     }
-    toast.show('Finished episode & logged to Diary', {
-      onUndo: async () => {
-        await api.post(`/api/v1/items/${encodeURIComponent(itemId)}/unfinish`, {
-          requeue: true,
-        });
-        toast.show('Marked unfinished');
-      },
-    });
+    if (!opts?.suppressToast) {
+      toast.show('Finished episode & logged to Diary', {
+        onUndo: async () => {
+          await api.post(`/api/v1/items/${encodeURIComponent(itemId)}/unfinish`, {
+            requeue: true,
+          });
+          toast.show('Marked unfinished');
+        },
+      });
+    }
   }
 
   private persist(): void {

@@ -28,6 +28,7 @@ import androidx.lifecycle.lifecycleScope
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -138,7 +139,7 @@ class ShareReceiveActivity : ComponentActivity() {
                             awaitPdfCacheCopy = true,
                         )
                     }
-                        .onFailure { runCatching { pdfStream?.close() } }
+                        .onFailure { runCatchingIgnoring { pdfStream?.close() } }
                 }
             }
         result
@@ -414,7 +415,7 @@ internal fun openValidatedPdfStream(stream: InputStream): InputStream? {
         totalRead += read
     }
     if (!hasPdfMagicHeader(header, totalRead)) {
-        runCatching { pushback.close() }
+        runCatchingIgnoring { pushback.close() }
         return null
     }
     pushback.unread(header, 0, totalRead)

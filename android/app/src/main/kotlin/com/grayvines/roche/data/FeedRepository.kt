@@ -30,6 +30,7 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseTagCsv
 import com.grayvines.roche.core.resolveSubscribedFeedTitle
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
@@ -101,6 +102,9 @@ import kotlinx.coroutines.withContext
 internal data class FeedPlaybackTarget(
     val feedId: String,
     val customPlaybackSpeed: Float?,
+    val skipSilence: Boolean? = null,
+    val skipIntroSecs: Int = 0,
+    val skipEndingSecs: Int = 0,
 )
 
 @Suppress("LongParameterList", "TooManyFunctions")
@@ -179,7 +183,13 @@ internal constructor(
 
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         dao.getFeedById(feedId)?.let { feed ->
-            FeedPlaybackTarget(feedId = feed.id, customPlaybackSpeed = feed.customPlaybackSpeed)
+            FeedPlaybackTarget(
+                feedId = feed.id,
+                customPlaybackSpeed = feed.customPlaybackSpeed,
+                skipSilence = feed.skipSilence,
+                skipIntroSecs = feed.skipIntroSecs,
+                skipEndingSecs = feed.skipEndingSecs,
+            )
         }
 
     internal suspend fun importOpml(opmlXml: String): Result<Int> =
@@ -374,10 +384,10 @@ internal constructor(
                 } else if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
                     val syncOutcome = syncManager.syncWithServer()
                     if (syncOutcome.isFailure) {
-                        localPoll.getOrThrow()
+                        localPoll.exceptionOrNull()?.let { throw it }
                     }
                 } else {
-                    localPoll.getOrThrow()
+                    localPoll.exceptionOrNull()?.let { throw it }
                 }
                 offlineCacheManager.autoDownloadNewEpisodes()
                 dao.getFeedById(localFeed.id)?.title?.ifBlank { existingTitle.ifBlank { feedId } }
@@ -1070,7 +1080,7 @@ internal suspend fun handleSharedPdfCacheAttachment(
     val refuseOverwrite =
         !persisted.wasNewlyInserted && !allowOverwriteExistingPdf && targetAlreadyProtected
     if (refuseOverwrite) {
-        runCatching { pdfInputStream.close() }
+        runCatchingIgnoring { pdfInputStream.close() }
         return null
     }
     if (!awaitPdfCacheCopy) return pdfInputStream

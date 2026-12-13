@@ -13,6 +13,7 @@ import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeWhitespace
 import com.grayvines.roche.core.parseCrossrefWorkJson
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.splitAuthorNames
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.io.File
@@ -143,7 +144,7 @@ private fun extractPage1ViaPdfRenderer(pdfFile: File?, rawBytes: ByteArray?): St
     } catch (_: Throwable) {
         null
     } finally {
-        runCatching { tempFile?.delete() }
+        runCatchingIgnoring { tempFile?.delete() }
     }
 }
 

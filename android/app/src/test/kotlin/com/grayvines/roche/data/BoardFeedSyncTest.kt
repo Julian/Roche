@@ -3,6 +3,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.deterministicItemId
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.boards.BoardPromoteAction
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.local.FeedRow
@@ -170,7 +171,7 @@ class BoardFeedSyncTest {
 
                 repo
                     .discoverAndSubscribeFeed(TEST_FEED_URL, titleOverride = "Example Blog")
-                    .getOrThrow()
+                    .throwIfFailure()
                 val snap = repo.snapshot.first()
                 val feed = snap.feeds.single()
 

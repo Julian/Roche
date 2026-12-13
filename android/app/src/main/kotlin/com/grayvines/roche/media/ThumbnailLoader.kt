@@ -5,6 +5,7 @@ import android.graphics.ImageDecoder
 import androidx.collection.LruCache
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isHttpsUrl
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
@@ -370,7 +371,7 @@ internal constructor(
             } finally {
                 tmpFile?.let { file ->
                     if (file.exists()) {
-                        runCatching { file.delete() }
+                        runCatchingIgnoring { file.delete() }
                     }
                 }
             }

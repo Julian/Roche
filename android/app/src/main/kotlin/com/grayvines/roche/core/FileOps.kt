@@ -38,7 +38,7 @@ internal fun readBoundedText(
  */
 internal fun moveFileAtomically(tempFile: File, targetFile: File) {
     targetFile.parentFile?.mkdirs()
-    runCatching {
+    val movedAtomically = runCatching {
         Files.move(
             tempFile.toPath(),
             targetFile.toPath(),
@@ -46,13 +46,14 @@ internal fun moveFileAtomically(tempFile: File, targetFile: File) {
             StandardCopyOption.REPLACE_EXISTING,
         )
     }
-        .getOrElse {
-            Files.move(
-                tempFile.toPath(),
-                targetFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }
+        .isSuccess
+    if (!movedAtomically) {
+        Files.move(
+            tempFile.toPath(),
+            targetFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
 }
 
 /**
@@ -68,7 +69,7 @@ internal fun writeBytesAtomicallyToFile(bytes: ByteArray, targetFile: File): Boo
         true
     } finally {
         if (temp.exists()) {
-            runCatching { temp.delete() }
+            runCatchingIgnoring { temp.delete() }
         }
     }
 }

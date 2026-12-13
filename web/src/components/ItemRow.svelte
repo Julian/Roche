@@ -298,6 +298,7 @@
   function handlePlay(e: MouseEvent): void {
     player.playOrToggle({
       itemId: item.id,
+      feedId: item.feed_id,
       title: item.title,
       feed: item.feed_title,
       audioUrl: item.audio_url,

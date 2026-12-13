@@ -2,17 +2,35 @@
   import { onMount, tick } from 'svelte';
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { formatClockDuration } from '../lib/utils/format';
+  import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
+  import PlaybackSettingsPopover from './PlaybackSettingsPopover.svelte';
 
   let audioEl = $state<HTMLAudioElement | null>(null);
   let playerBarEl = $state<HTMLElement | null>(null);
   let drawerEl = $state<HTMLElement | null>(null);
+  let settingsPopoverEl = $state<HTMLElement | null>(null);
   let drawerTriggerEl = $state<HTMLButtonElement | null>(null);
-  let drawerOpen = $state(false);
+  let speedTriggerEl = $state<HTMLButtonElement | null>(null);
+  let activePopover = $state<'none' | 'upnext' | 'settings'>('none');
   let draggingTime = $state<number | null>(null);
+
+  let drawerOpen = $derived(activePopover === 'upnext');
+  let settingsOpen = $derived(activePopover === 'settings');
+  let speedButtonTitle = $derived.by(() => {
+    const parts = [`Playback settings · ${formatSpeedDisplay(player.rate)}`];
+    if (player.hasPodcastSpeedOverride) parts.push('podcast speed');
+    if (player.activeSkipIntroSecs > 0 || player.activeSkipEndingSecs > 0) {
+      parts.push(
+        `skip ${formatTrimClock(player.activeSkipIntroSecs)}/${formatTrimClock(player.activeSkipEndingSecs)}`,
+      );
+    }
+    return parts.join(' · ');
+  });
 
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
   let castDuration = $derived(
@@ -38,23 +56,23 @@
     void chromecast.isConnected;
     draggingTime = null;
     if (!player.track) {
-      drawerOpen = false;
+      activePopover = 'none';
     }
   });
 
   $effect(() => {
-    if (!drawerOpen || typeof document === 'undefined') return;
+    if (activePopover === 'none' || typeof document === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        closeDrawer(true);
+        closePopover(true);
       }
     };
     const onPointerDown = (e: PointerEvent) => {
       if (!playerBarEl) return;
       const target = e.target as Node | null;
       if (target && !playerBarEl.contains(target)) {
-        drawerOpen = false;
+        activePopover = 'none';
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -66,9 +84,9 @@
   });
 
   function toggleDrawer(): void {
-    const next = !drawerOpen;
-    drawerOpen = next;
-    if (next) {
+    const next = activePopover === 'upnext' ? 'none' : 'upnext';
+    activePopover = next;
+    if (next === 'upnext') {
       if (!audioQueue.loaded) {
         void audioQueue.load();
       }
@@ -78,10 +96,28 @@
     }
   }
 
-  function closeDrawer(restoreFocus = false): void {
-    drawerOpen = false;
+  function toggleSettingsPopover(): void {
+    const next = activePopover === 'settings' ? 'none' : 'settings';
+    activePopover = next;
+    if (next === 'settings') {
+      if (!feedPrefs.loaded) {
+        void feedPrefs.ensureLoaded();
+      }
+      void tick().then(() => {
+        settingsPopoverEl?.focus();
+      });
+    }
+  }
+
+  function closePopover(restoreFocus = false): void {
+    const prev = activePopover;
+    activePopover = 'none';
     if (restoreFocus) {
-      drawerTriggerEl?.focus();
+      if (prev === 'upnext') {
+        drawerTriggerEl?.focus();
+      } else if (prev === 'settings') {
+        speedTriggerEl?.focus();
+      }
     }
   }
 
@@ -158,6 +194,7 @@
         onloadedmetadata={() => player.handleLoadedMetadata()}
         onplay={() => player.handlePlay()}
         onpause={() => player.handlePause()}
+        onseeked={() => player.handleSeeked()}
         ontimeupdate={() => player.handleTimeUpdate()}
         onended={() => player.handleEnded()}
         onerror={() => player.handleError()}
@@ -242,12 +279,21 @@
       </button>
 
       <button
+        bind:this={speedTriggerEl}
         type="button"
-        class="btn btn-small btn-ghost"
-        title="Cycle playback speed"
-        onclick={() => player.cycleSpeed()}
+        class="btn btn-small btn-ghost speed-toggle-btn"
+        class:is-open={settingsOpen}
+        class:has-overrides={player.hasActivePodcastOverrides}
+        title={speedButtonTitle}
+        aria-label={`Playback settings, current speed ${formatSpeedDisplay(player.rate)}`}
+        aria-expanded={settingsOpen}
+        aria-controls="roche-playback-settings-popover"
+        onclick={toggleSettingsPopover}
       >
-        {player.rate}x
+        <span class="speed-toggle-label">{formatSpeedDisplay(player.rate)}</span>
+        {#if player.hasActivePodcastOverrides}
+          <span class="override-dot" aria-hidden="true"></span>
+        {/if}
       </button>
 
       {#if player.track?.audioUrl}
@@ -302,19 +348,31 @@
         compact
         showHeader
         heading="Up Next"
-        onClose={() => closeDrawer(true)}
+        onClose={() => closePopover(true)}
       />
       <div class="up-next-drawer-footer">
         <a
           class="up-next-full-link"
           href="/queue"
           onclick={() => {
-            drawerOpen = false;
+            activePopover = 'none';
           }}
         >
           Open full Queue page →
         </a>
       </div>
+    </section>
+  {/if}
+
+  {#if settingsOpen && player.track}
+    <section
+      bind:this={settingsPopoverEl}
+      id="roche-playback-settings-popover"
+      class="up-next-drawer settings-popover"
+      tabindex="-1"
+      aria-label="Playback speed and trim settings"
+    >
+      <PlaybackSettingsPopover onClose={() => closePopover(true)} />
     </section>
   {/if}
 </aside>
@@ -374,10 +432,36 @@
     text-decoration: underline;
   }
 
-  .up-next-toggle.is-open {
+  .settings-popover {
+    width: min(24.5rem, calc(100vw - 1.5rem));
+  }
+
+  .up-next-toggle.is-open,
+  .speed-toggle-btn.is-open {
     background: var(--ink);
     border-color: var(--ink);
     color: var(--paper);
+  }
+
+  .speed-toggle-label {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .speed-toggle-btn.has-overrides {
+    border-color: var(--accent);
+  }
+
+  .override-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .speed-toggle-btn.is-open .override-dot {
+    background: var(--paper);
   }
 
   .up-next-badge {

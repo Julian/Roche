@@ -5,6 +5,7 @@ import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.File
 import java.net.URI
@@ -286,7 +287,7 @@ internal suspend fun validateStreamedImageFile(targetFile: File): Boolean =
         val read = runCatching { targetFile.inputStream().use { it.read(head) } }.getOrDefault(-1)
         val isValid = read > 0 && !looksLikeMarkupPayload(head, read)
         if (!isValid) {
-            runCatching { targetFile.delete() }
+            runCatchingIgnoring { targetFile.delete() }
         }
         isValid
     }

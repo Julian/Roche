@@ -443,7 +443,7 @@ class PinnedPublicHttpTransportTest {
         // BoundedInputStream rejects oversized gzip wire headers (e.g. huge FNAME field)
         val oversizedHeaderStream = ByteArrayInputStream(ByteArray(512) { 0x1f.toByte() })
         val bounded = BoundedInputStream(oversizedHeaderStream, maxBytes = 64L)
-        assertThrows(ResponseTooLargeException::class.java) { bounded.readBytes() }
+        assertThrows(ResponseTooLargeException::class.java) { bounded.readBytes().let {} }
         assertTrue(isGzipContentEncoding(mapOf("Content-Encoding" to "x-gzip")))
 
         // Trailing-dot FQDN is normalized for SNIHostName without throwing IllegalArgumentException

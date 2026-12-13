@@ -13,6 +13,7 @@ import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.sanitizeCacheFileName
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.resolveCandidateContentType
 import com.grayvines.roche.data.local.FeedRow
@@ -474,7 +475,7 @@ class RocheRepositoryTest {
         liveRepo.updateReadProgress(itemId = "item-1", progress = 0.85)
         val updatedItem = repository.snapshot.first().entries.first { it.id == "item-1" }
         assertEquals(0.85, updatedItem.readProgress)
-        liveRepo.syncWithServer().getOrThrow()
+        liveRepo.syncWithServer().throwIfFailure()
         assertTrue(syncBodies.last().contains(""""progress":0.85"""))
 
         // Marking read records an ISO readAt timestamp and toggling clears it back to null
@@ -482,7 +483,7 @@ class RocheRepositoryTest {
 
         // Removing an existing tag records a collection_entry tombstone and pushes it on sync
         liveRepo.toggleTagOnItem(itemId = "item-2", tagName = "sqlite")
-        liveRepo.syncWithServer().getOrThrow()
+        liveRepo.syncWithServer().throwIfFailure()
         assertTrue(syncBodies.last().contains(""""natural_key":"tag-sqlite\u0000item-2""""))
     }
 
@@ -598,7 +599,7 @@ class RocheRepositoryTest {
 
             // Verify syncWithServer preserves hydrated contentHtml and thumbnailMediaId when list
             // response omits them
-            cachedRepo.syncWithServer().getOrThrow()
+            cachedRepo.syncWithServer().throwIfFailure()
             val afterSync = cachedRepo.snapshot.first().entries.first { it.id == "item-5" }
             assertEquals("<p>Hydrated full paper HTML</p>", afterSync.contentHtml)
             assertEquals("thumb-item-5", afterSync.thumbnailMediaId)
@@ -665,7 +666,7 @@ class RocheRepositoryTest {
 
             // Syncing back online pushes item tombstone via peer sync and does not resurrect item-1
             settings.update { it.copy(bearerToken = "tok-live") }
-            managedRepo.syncWithServer().getOrThrow()
+            managedRepo.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.last().contains("https://arxiv.org/abs/2603.11842"))
             assertFalse(managedRepo.snapshot.first().entries.any { it.id == "item-1" })
             assertEquals(false, database.dao().getTombstone("item", item1NatKey)?.isLocalDirty)
@@ -702,7 +703,7 @@ class RocheRepositoryTest {
                     settings = settings,
                     transport = buildLongHtmlSyncMockTransport(longHtml),
                 )
-            syncedRepo.syncWithServer().getOrThrow()
+            syncedRepo.syncWithServer().throwIfFailure()
 
             assertNull(database.dao().getItemById("item-long-essay")?.contentText)
             val entry = syncedRepo.snapshot.first().entries.first { it.id == "item-long-essay" }
@@ -725,7 +726,7 @@ class RocheRepositoryTest {
                     transport = buildLanAndOverflowPeerSyncMockTransport(peerSyncBodies),
                 )
 
-            syncedRepo.syncWithServer().getOrThrow()
+            syncedRepo.syncWithServer().throwIfFailure()
             assertEquals(1, peerSyncBodies.size)
             assertFalse(peerSyncBodies.first().contains("192.168.1.50"))
             assertFalse(peerSyncBodies.first().contains("item-pub-2002"))
@@ -739,7 +740,7 @@ class RocheRepositoryTest {
 
             // Second pass (delta sync) sends the previously overflowed entry and still keeps LAN
             // data
-            syncedRepo.syncWithServer().getOrThrow()
+            syncedRepo.syncWithServer().throwIfFailure()
             assertEquals(2, peerSyncBodies.size)
             assertTrue(peerSyncBodies[1].contains("item-pub-2002"))
             assertEquals(false, database.dao().getEntryById("item-pub-2002")?.isLocalDirty)
@@ -792,7 +793,7 @@ class RocheRepositoryTest {
             // Server recovers: pending rename pushes via /api/v1/sync/peer, wins HLC over stale
             // server title, and clears dirty flag
             syncAvailable = true
-            renameRepo.syncWithServer().getOrThrow()
+            renameRepo.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.single().contains("Custom ML Papers"))
             assertEquals(
                 false,
@@ -804,7 +805,7 @@ class RocheRepositoryTest {
             )
 
             renameRepo.renameFeed("feed-arxiv-cs-lg", "Online Direct Title")
-            renameRepo.syncWithServer().getOrThrow()
+            renameRepo.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.last().contains("Online Direct Title"))
             assertEquals(
                 false,
@@ -913,7 +914,7 @@ class RocheRepositoryTest {
 
             // Round 2: 0-change delta sync preserves all rows identically
             syncRound = 2
-            diffRepo.syncWithServer().getOrThrow()
+            diffRepo.syncWithServer().throwIfFailure()
             assertEquals(3, diffRepo.snapshot.first().entries.size)
 
             // Round 3: insert i-new, update i-edit, tombstone i-drop and drop tag
@@ -1138,7 +1139,7 @@ class RocheRepositoryTest {
                     }
                 },
             )
-        skewedRepo.syncWithServer().getOrThrow()
+        skewedRepo.syncWithServer().throwIfFailure()
 
         assertEquals("50", settings.settings.first().lastPeerSyncCursor)
     }
@@ -1760,14 +1761,14 @@ internal suspend fun assertReadTimestampSync(
     val readItem = liveRepo.snapshot.first().entries.first { it.id == "item-1" }
     assertTrue(readItem.isRead)
     assertTrue(!readItem.readAt.isNullOrBlank())
-    liveRepo.syncWithServer().getOrThrow()
+    liveRepo.syncWithServer().throwIfFailure()
     assertTrue(syncBodies.last().contains(""""read_at":"${readItem.readAt}""""))
 
     assertFalse(liveRepo.toggleReadState(itemId = "item-1"))
     val unreadItem = liveRepo.snapshot.first().entries.first { it.id == "item-1" }
     assertFalse(unreadItem.isRead)
     assertEquals(null, unreadItem.readAt)
-    liveRepo.syncWithServer().getOrThrow()
+    liveRepo.syncWithServer().throwIfFailure()
     assertFalse(syncBodies.last().contains(""""read_at":"${readItem.readAt}""""))
 }
 

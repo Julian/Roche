@@ -375,6 +375,11 @@ struct ExistingFeedPollMeta {
     entry_title: String,
     summary: Option<String>,
     language: Option<String>,
+    last_polled_at: Option<DateTime<Utc>>,
+    new_episodes_action: NewEpisodesAction,
+    include_filter: String,
+    exclude_filter: String,
+    min_duration_secs: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1874,7 +1879,9 @@ impl<'a> FeedRepo<'a> {
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
         let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
-            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title, e.summary, fs.language
+            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title, e.summary,
+                    fs.language, fs.last_polled_at, fs.new_episodes_action,
+                    fs.include_filter, fs.exclude_filter, fs.min_duration_secs
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?",
@@ -1885,6 +1892,15 @@ impl<'a> FeedRepo<'a> {
 
         let feed_url = existing_meta.as_ref().map(|r| r.feed_url.clone());
         let parent_feed_type = existing_meta.as_ref().map(|r| r.source_type);
+        let is_first_poll = existing_meta.as_ref().is_none_or(|m| m.last_polled_at.is_none());
+        let new_episodes_action =
+            existing_meta.as_ref().map_or(NewEpisodesAction::Inbox, |m| m.new_episodes_action);
+        let podcast_filter_settings = existing_meta.as_ref().map(|m| PodcastFeedSettings {
+            include_filter: m.include_filter.clone(),
+            exclude_filter: m.exclude_filter.clone(),
+            min_duration_secs: m.min_duration_secs,
+            ..PodcastFeedSettings::default()
+        });
         let should_update_feed_title = existing_meta.as_ref().is_some_and(|meta| {
             let Some(cand) = new_title else {
                 return false;
@@ -2292,6 +2308,16 @@ impl<'a> FeedRepo<'a> {
                     .await?;
                 }
             } else {
+                if parent_feed_type == Some(FeedType::Podcast)
+                    && let Some(ref filter_settings) = podcast_filter_settings
+                    && !roche_core::feeds::matches_podcast_episode_filter(
+                        filter_settings,
+                        &item.title,
+                        clean_duration,
+                    )
+                {
+                    continue;
+                }
                 let has_podcast_audio =
                     parent_feed_type == Some(FeedType::Podcast) && item.audio_url.is_some();
                 let has_podcast_video = parent_feed_type == Some(FeedType::Podcast)
@@ -2418,6 +2444,37 @@ impl<'a> FeedRepo<'a> {
                     }
                 }
             }
+        }
+
+        if !is_first_poll
+            && parent_feed_type == Some(FeedType::Podcast)
+            && new_episodes_action != NewEpisodesAction::Inbox
+            && !inserted.is_empty()
+        {
+            let mut playable: Vec<(&str, Option<DateTime<Utc>>)> = inserted
+                .iter()
+                .filter(|(_, cand)| {
+                    cand.audio_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+                        || cand.video_url.as_deref().is_some_and(|u| !u.trim().is_empty())
+                })
+                .map(|(id, cand)| (id.as_str(), cand.published_at))
+                .collect();
+            playable.sort_by(|(id_a, pub_a), (id_b, pub_b)| {
+                pub_a.unwrap_or(now).cmp(&pub_b.unwrap_or(now)).then_with(|| id_a.cmp(id_b))
+            });
+            if playable.len() > crate::db::MAX_AUTO_QUEUE_PER_POLL {
+                let drop_count = playable.len() - crate::db::MAX_AUTO_QUEUE_PER_POLL;
+                playable.drain(..drop_count);
+            }
+            let queue_ids: Vec<String> =
+                playable.into_iter().map(|(id, _)| id.to_owned()).collect();
+            let _ = crate::db::enqueue_audio_entries_in_tx(
+                &mut tx,
+                &queue_ids,
+                new_episodes_action,
+                now,
+            )
+            .await?;
         }
 
         tx.commit().await?;
@@ -4611,5 +4668,246 @@ mod tests {
         let repaired = db.items().get(vid_ep_id).await.unwrap().unwrap();
         assert_eq!(repaired.entry_kind, EntryKind::PodcastEpisode);
         assert_eq!(repaired.content_type, ContentType::Video);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap() {
+        use chrono::Duration;
+        use roche_core::domain::{
+            AudioQueuePlacement, NewEpisodesAction, PodcastFeedSettingsPatch,
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://filterpod.example.com/rss.xml").unwrap();
+
+        let initial_patch = PodcastFeedSettingsPatch {
+            include_filter: Some(r#"systems, "deep dive""#.to_owned()),
+            exclude_filter: Some("trailer".to_owned()),
+            min_duration_secs: Some(Some(600)),
+            new_episodes_action: Some(NewEpisodesAction::QueueTop),
+            ..Default::default()
+        };
+        let feed = db
+            .feeds()
+            .create_with_options(
+                FeedType::Podcast,
+                &feed_url,
+                Some("Filter Pod"),
+                None,
+                30,
+                false,
+                false,
+                None,
+                Some(&initial_patch),
+            )
+            .await
+            .unwrap();
+        assert!(feed.last_polled.is_none());
+
+        let base_ts = chrono::Utc::now() - Duration::hours(48);
+        let mk_ep =
+            |guid: &str, title: &str, dur: Option<i64>, offset_hrs: i64| PollItemCandidate {
+                title: title.to_owned(),
+                url: Url::parse(&format!("https://filterpod.example.com/ep/{guid}")).unwrap(),
+                guid: Some(guid.to_owned()),
+                creators: vec!["Host".to_owned()],
+                published_at: Some(base_ts + Duration::hours(offset_hrs)),
+                summary: format!("Summary {guid}"),
+                content_html: Some(format!("<p>{guid}</p>")),
+                thumbnail_url: None,
+                audio_url: Some(format!("https://cdn.filterpod.example.com/{guid}.mp3")),
+                video_url: None,
+                duration: dur,
+                podcast_meta: None,
+                content_type: ContentType::Audio,
+            };
+
+        // 1. First poll: enforces include/exclude/min_duration AND obeys first-poll guard (no auto-queue)
+        let batch1 = PollBatch {
+            title: Some("Filter Pod".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                mk_ep("ep1", "Systems #1", Some(900), 1),
+                mk_ep("ep2", "Systems Trailer", Some(900), 2),
+                mk_ep("ep3", "Random Chat", Some(900), 3),
+                mk_ep("ep4", "Deep Dive Quickie", Some(300), 4),
+                mk_ep("ep5", "Deep Dive Unknown Duration", None, 5),
+            ],
+        };
+        let inserted1 = db.feeds().record_poll_batch(&feed.id, &batch1).await.unwrap();
+        let titles1: Vec<&str> = inserted1.iter().map(|(_, c)| c.title.as_str()).collect();
+        assert_eq!(titles1, vec!["Systems #1", "Deep Dive Unknown Duration"]);
+        let ep1_id = inserted1[0].0.clone();
+        assert_eq!(
+            db.audio_queue().list_audio_queue().await.unwrap().len(),
+            0,
+            "first poll must never auto-queue back catalog"
+        );
+
+        // 2. Tightening filters does NOT break or drop already-existing episodes & still allows backfill
+        let tighten = PodcastFeedSettingsPatch {
+            exclude_filter: Some("systems".to_owned()),
+            ..Default::default()
+        };
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&tighten),
+            )
+            .await
+            .unwrap();
+        let mut ep1_enriched = mk_ep("ep1", "Systems #1", Some(900), 1);
+        ep1_enriched.thumbnail_url = Some("https://cdn.filterpod.example.com/ep1.jpg".to_owned());
+        let batch_tight = PollBatch {
+            title: Some("Filter Pod".to_owned()),
+            description: None,
+            language: None,
+            items: vec![ep1_enriched, mk_ep("ep6", "Systems New Blocked", Some(900), 6)],
+        };
+        let inserted_tight = db.feeds().record_poll_batch(&feed.id, &batch_tight).await.unwrap();
+        assert_eq!(
+            inserted_tight.len(),
+            0,
+            "new episode matching tightened exclude must be skipped"
+        );
+        let ep1_after = db.items().get(&ep1_id).await.unwrap().unwrap();
+        assert_eq!(
+            ep1_after.thumbnail_url.as_deref(),
+            Some("https://cdn.filterpod.example.com/ep1.jpg")
+        );
+
+        // 3. Subsequent poll with QueueTop: queues new playable episodes in chronological order
+        //    ahead of existing queued items, skips filtered-out trailer, and syncs via UP_NEXT!
+        let relax = PodcastFeedSettingsPatch {
+            include_filter: Some(String::new()),
+            exclude_filter: Some("trailer".to_owned()),
+            min_duration_secs: Some(None),
+            new_episodes_action: Some(NewEpisodesAction::QueueTop),
+            ..Default::default()
+        };
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&relax),
+            )
+            .await
+            .unwrap();
+        db.audio_queue().add_to_audio_queue(&ep1_id, AudioQueuePlacement::End, None).await.unwrap();
+
+        // Feed XML lists Ep 102 (newer) BEFORE Ep 101 (older), plus a filtered Trailer
+        let batch_top = PollBatch {
+            title: Some("Filter Pod".to_owned()),
+            description: None,
+            language: None,
+            items: vec![
+                mk_ep("ep102", "Episode 102", Some(600), 12),
+                mk_ep("ep101", "Episode 101", Some(600), 11),
+                mk_ep("ep103", "Episode 103 Trailer", Some(600), 13),
+            ],
+        };
+        let inserted_top = db.feeds().record_poll_batch(&feed.id, &batch_top).await.unwrap();
+        assert_eq!(inserted_top.len(), 2);
+        let ep102_id = inserted_top[0].0.clone();
+        let ep101_id = inserted_top[1].0.clone();
+
+        let queue_top: Vec<String> =
+            db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(
+            queue_top,
+            vec![ep101_id.clone(), ep102_id.clone(), ep1_id.clone()],
+            "QueueTop must place newly polled episodes chronologically ahead of existing queue"
+        );
+
+        // Verify peer sync propagates the auto-queued UP_NEXT_COLLECTION_ID order to peer_b
+        let (delta, _) = db
+            .sync()
+            .merge_peer_state(&crate::db::PeerSyncRequest {
+                peer_id: "peer-b".to_owned(),
+                since_seq: 0,
+                ..crate::db::PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+        peer_b
+            .sync()
+            .merge_peer_state(&crate::db::PeerSyncRequest {
+                peer_id: "server".to_owned(),
+                since_seq: 0,
+                entries: delta.entries,
+                collection_entries: delta.collection_entries,
+                tombstones: delta.tombstones,
+                ..crate::db::PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+        let peer_b_q: Vec<String> = peer_b
+            .audio_queue()
+            .list_audio_queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(peer_b_q, vec![ep101_id.clone(), ep102_id.clone(), ep1_id.clone()]);
+
+        // 4. QueueBottom + MAX_AUTO_QUEUE_PER_POLL (25) cap: appends only the newest 25 in chrono order
+        let bottom_patch = PodcastFeedSettingsPatch {
+            new_episodes_action: Some(NewEpisodesAction::QueueBottom),
+            ..Default::default()
+        };
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&bottom_patch),
+            )
+            .await
+            .unwrap();
+        let burst_items: Vec<PollItemCandidate> = (1..=30_i64)
+            .map(|n| mk_ep(&format!("burst-{n:02}"), &format!("Burst Ep {n}"), Some(600), 20 + n))
+            .collect();
+        let batch_burst = PollBatch {
+            title: Some("Filter Pod".to_owned()),
+            description: None,
+            language: None,
+            items: burst_items,
+        };
+        let inserted_burst = db.feeds().record_poll_batch(&feed.id, &batch_burst).await.unwrap();
+        assert_eq!(inserted_burst.len(), 30);
+
+        let queue_bottom: Vec<String> =
+            db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(queue_bottom.len(), 3 + crate::db::MAX_AUTO_QUEUE_PER_POLL);
+        assert_eq!(&queue_bottom[0..3], &[ep101_id, ep102_id, ep1_id]);
+        // Newest 25 are burst-06 .. burst-30 in chronological order
+        let expected_tail: Vec<String> =
+            inserted_burst[5..30].iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(&queue_bottom[3..], expected_tail.as_slice());
     }
 }

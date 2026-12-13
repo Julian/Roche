@@ -25,8 +25,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
@@ -81,6 +84,7 @@ import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.rememberSyncedTextFieldState
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
@@ -134,7 +138,7 @@ fun SearchOverlay(
 
     LaunchedEffect(isSearchActive) {
         if (isSearchActive && state.searchQuery.isBlank()) {
-            runCatching { focusRequester.requestFocus() }
+            runCatchingIgnoring { focusRequester.requestFocus() }
         }
     }
 
@@ -256,33 +260,39 @@ private fun SearchPillTextField(
 ) {
     val colors = LocalRocheColors.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val textFieldState =
+        rememberSyncedTextFieldState(
+            value = query,
+            onValueChange = { next ->
+                if (canEditQuery) {
+                    onQueryChange(next)
+                }
+            },
+        )
     BasicTextField(
-        value = query,
-        onValueChange = { next ->
-            if (canEditQuery) {
-                onQueryChange(next)
-            }
-        },
-        singleLine = true,
+        state = textFieldState,
+        readOnly = !canEditQuery,
+        lineLimits = TextFieldLineLimits.SingleLine,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+        onKeyboardAction = KeyboardActionHandler { keyboardController?.hide() },
         textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
         cursorBrush = SolidColor(colors.accentBlue),
         modifier = modifier.focusRequester(focusRequester).testTag("search_input"),
-        decorationBox = { innerTextField ->
-            Box(contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = colors.textMuted,
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        decorator =
+            TextFieldDecorator { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (textFieldState.text.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = colors.textMuted,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    innerTextField()
                 }
-                innerTextField()
-            }
-        },
+            },
     )
 }
 

@@ -59,7 +59,9 @@ val releasePassword = providers.gradleProperty("rocheStorePassword").orElse(keyc
 
 android {
     namespace = "com.grayvines.roche"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.grayvines.roche"
@@ -223,6 +225,7 @@ dependencies {
         implementation(libs.kotlinx.serialization.core)
         implementation(libs.kotlinx.serialization.json)
         implementation(libs.androidx.fragment)
+        implementation(libs.guava)
     }
     debugImplementation(libs.compose.ui.test.manifest)
 }

@@ -238,14 +238,20 @@ fun PlaybackSpeedAndPodcastSheet(
                 onCheckedChange = { enabled -> onAction(MainAction.SetSmartRewind(enabled)) },
             )
 
-            SettingToggleRow(
-                title = "Skip Silence",
-                subtitle = "Shorten long silent pauses during podcast playback",
-                checked = playerState.skipSilenceEnabled,
-                onCheckedChange = { enabled -> onAction(MainAction.SetSkipSilence(enabled)) },
+            PlayerSkipSilenceSection(
+                feed = feed,
+                playerState = playerState,
+                onAction = onAction,
             )
 
             if (feed != null) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                PlayerPodcastTrimSection(
+                    feed = feed,
+                    playerState = playerState,
+                    onAction = onAction,
+                )
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
                 SettingToggleRow(
                     title = "Always download new episodes",
                     subtitle = "Automatically cache new episodes from ${feed.title} on this device",

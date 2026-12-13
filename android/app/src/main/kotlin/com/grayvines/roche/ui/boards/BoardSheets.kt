@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +49,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
@@ -161,7 +161,7 @@ private fun AddBoardSheetForm(
             alreadyExists = alreadyExists,
             onCustomUrlChange = onCustomUrlChange,
         )
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = customTitle,
             onValueChange = onCustomTitleChange,
             label = { Text("Custom Title (optional)", fontSize = 12.5.sp) },
@@ -231,7 +231,7 @@ private fun AddBoardUrlInputField(
                 "Already added — saving will reactivate and refresh this board." to colors.textMuted
             else -> null
         }
-    OutlinedTextField(
+    RocheOutlinedTextField(
         value = customUrl,
         onValueChange = onCustomUrlChange,
         label = { Text("Or paste Hacker News URL", fontSize = 12.5.sp) },
@@ -463,7 +463,7 @@ private fun EditBoardConfigFields(
     onSaveChanges: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(
+        RocheOutlinedTextField(
             value = titleDraft,
             onValueChange = onTitleChange,
             label = { Text("Board Title", fontSize = 12.5.sp) },

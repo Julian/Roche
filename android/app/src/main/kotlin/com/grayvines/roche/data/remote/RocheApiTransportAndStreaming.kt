@@ -11,6 +11,7 @@ import android.net.http.UrlRequest
 import android.net.http.UrlResponseInfo
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.moveFileAtomically
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.writeBytesAtomicallyToFile
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -112,7 +113,7 @@ class HttpEngineTransport(
 
     override fun close() {
         if (httpEngineDelegate.isInitialized()) {
-            runCatching { httpEngineDelegate.value.shutdown() }
+            runCatchingIgnoring { httpEngineDelegate.value.shutdown() }
         }
         lockedStoragePath?.let(::releaseHttpEngineStoragePath)
         lockedStoragePath = null
@@ -404,7 +405,7 @@ internal abstract class BaseUrlRequestCallback<T>(
     fun markRequestStarted(urlRequest: UrlRequest) {
         startedRequestRef.set(urlRequest)
         if (shouldCancelOnStart()) {
-            runCatching { urlRequest.cancel() }
+            runCatchingIgnoring { urlRequest.cancel() }
         }
     }
 
@@ -415,7 +416,7 @@ internal abstract class BaseUrlRequestCallback<T>(
     }
 
     protected fun cancelStartedRequest() {
-        runCatching { startedRequestRef.get()?.cancel() }
+        runCatchingIgnoring { startedRequestRef.get()?.cancel() }
     }
 
     protected fun trySettle(): Boolean = continuation.isActive && settled.compareAndSet(false, true)
@@ -771,8 +772,8 @@ internal class StreamingUrlRequestCallback(
     }
 
     internal fun closeAndDeletePartFile() {
-        runCatching { sink.channel.close() }
-        runCatching { Files.deleteIfExists(sink.partFile.toPath()) }
+        runCatchingIgnoring { sink.channel.close() }
+        runCatchingIgnoring { Files.deleteIfExists(sink.partFile.toPath()) }
     }
 }
 
@@ -822,7 +823,7 @@ internal fun openPartFileChannel(targetFile: File): Pair<File, FileChannel>? = r
             )
         }
             .getOrElse { error ->
-                runCatching { Files.deleteIfExists(partPath) }
+                runCatchingIgnoring { Files.deleteIfExists(partPath) }
                 throw error
             }
         partPath.toFile() to channel
@@ -903,7 +904,7 @@ internal fun releaseHttpEngineStoragePath(
 }
 
 internal fun clearHttpEngineStorageDir(storagePath: String) {
-    runCatching {
+    runCatchingIgnoring {
         val dir = File(storagePath)
         dir.listFiles()?.forEach { child -> child.deleteRecursively() }
     }

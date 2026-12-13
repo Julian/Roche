@@ -21,6 +21,7 @@ import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.resolveOrSynthesizeHlc
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.feeds.LocalFeedPoller
@@ -951,7 +952,7 @@ class DataSyncRound2FixesTest {
                             ),
                     ),
             )
-            .getOrThrow()
+            .throwIfFailure()
 
         val updatedFeed = dao.getFeedById(feedId)!!
         assertEquals("Great Podcast", updatedFeed.title)
@@ -1068,7 +1069,7 @@ class DataSyncRound2FixesTest {
                                 ),
                         ),
                 )
-                .getOrThrow()
+                .throwIfFailure()
             assertEquals(1, repo.applyTagToFeedItems(feedId, "feedbulk"))
             val feedBulkTagId = deterministicTagId("feedbulk")
             val feedItemId = deterministicItemId(feedUrl, "https://feedtag.example.com/post-1")

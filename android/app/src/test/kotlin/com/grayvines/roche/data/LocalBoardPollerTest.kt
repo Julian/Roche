@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.deterministicBoardId
+import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.boards.LocalBoardPoller
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -115,7 +116,7 @@ class LocalBoardPollerTest {
                     nowInstant = Instant.parse("2026-11-23T19:00:00Z"),
                     writeLock = managed.database.writeLock,
                 )
-                .getOrThrow()
+                .throwIfFailure()
             val afterPoll1 = dao.getBoardById(board.id)!!
 
             server.failNext = true
@@ -144,7 +145,7 @@ class LocalBoardPollerTest {
                     nowInstant = Instant.parse("2026-11-23T20:00:00Z"),
                     writeLock = managed.database.writeLock,
                 )
-                .getOrThrow()
+                .throwIfFailure()
             val recovered = dao.getBoardById(board.id)!!
             assertEquals(0, recovered.consecutiveFailures)
             assertNull(recovered.lastError)
@@ -177,7 +178,7 @@ class LocalBoardPollerTest {
                         nowInstant = Instant.parse("2026-11-23T19:00:00.500Z"),
                         writeLock = managed.database.writeLock,
                     )
-                    .getOrThrow()
+                    .throwIfFailure()
                 assertEquals(
                     "2026-11-23T19:00:00.500Z",
                     dao.getBoardItemState(board.id, "100")?.lastSeenInSnapshotAt,

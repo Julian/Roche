@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.readBoundedText
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.HeadlineFont
@@ -225,7 +226,7 @@ class MainActivity : ComponentActivity() {
             viewModel.showStatusMessage("Local PDF has no public web URL to share")
             return
         }
-        runCatching {
+        runCatchingIgnoring {
             val sendIntent =
                 Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -237,7 +238,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openUrlInBrowser(url: String) {
-        runCatching {
+        runCatchingIgnoring {
             val uri = url.trim().toUri()
             if (uri.scheme?.lowercase() in ALLOWED_EXTERNAL_SCHEMES) {
                 startActivity(Intent(Intent.ACTION_VIEW, uri))

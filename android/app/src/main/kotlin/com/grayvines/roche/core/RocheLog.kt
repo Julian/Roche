@@ -10,11 +10,11 @@ internal object RocheLog {
     private const val TAG_PREFIX = "Roche."
 
     fun debug(tag: String, message: String) {
-        runCatching { Log.d(TAG_PREFIX + tag, message) }
+        runCatchingIgnoring { Log.d(TAG_PREFIX + tag, message) }
     }
 
     fun warn(tag: String, message: String, error: Throwable? = null) {
-        runCatching {
+        runCatchingIgnoring {
             if (error != null) {
                 Log.w(TAG_PREFIX + tag, message, error)
             } else {
@@ -24,7 +24,7 @@ internal object RocheLog {
     }
 
     fun error(tag: String, message: String, error: Throwable? = null) {
-        runCatching {
+        runCatchingIgnoring {
             if (error != null) {
                 Log.e(TAG_PREFIX + tag, message, error)
             } else {

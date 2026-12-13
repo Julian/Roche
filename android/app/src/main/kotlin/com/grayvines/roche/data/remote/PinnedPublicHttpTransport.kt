@@ -4,6 +4,7 @@ package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.isPublicInetAddress
 import com.grayvines.roche.core.moveFileAtomically
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -51,7 +52,7 @@ internal class PinnedIpSslSocketFactory(
 
     override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket {
         if (!isPublicInetAddress(pinnedAddress)) {
-            runCatching { s.close() }
+            runCatchingIgnoring { s.close() }
             throw IOException("Blocked non-public pinned address for $expectedHost")
         }
         val connectedAddr = s.inetAddress
@@ -60,7 +61,7 @@ internal class PinnedIpSslSocketFactory(
                 delegate.createSocket(s, expectedHost, targetPort, autoClose) as SSLSocket
             )
         }
-        runCatching { s.close() }
+        runCatchingIgnoring { s.close() }
         return connectPinnedSslSocket()
     }
 
@@ -106,7 +107,7 @@ internal class PinnedIpSslSocketFactory(
             return sslSocket
         } finally {
             if (!wrapped) {
-                runCatching { rawSocket.close() }
+                runCatchingIgnoring { rawSocket.close() }
             }
         }
     }
@@ -278,7 +279,7 @@ internal class PinnedPublicHttpTransport(
                 redirectLocation = null,
             )
         } finally {
-            runCatching { conn.disconnect() }
+            runCatchingIgnoring { conn.disconnect() }
         }
     }
 
@@ -355,7 +356,7 @@ internal class PinnedPublicHttpTransport(
         } catch (_: IOException) {
             return StreamHopResult.Failed
         } finally {
-            runCatching { conn.disconnect() }
+            runCatchingIgnoring { conn.disconnect() }
         }
     }
 
@@ -377,9 +378,9 @@ internal class PinnedPublicHttpTransport(
         } catch (_: IOException) {
             committed = false
         } finally {
-            runCatching { channel.close() }
+            runCatchingIgnoring { channel.close() }
             if (!committed) {
-                runCatching { Files.deleteIfExists(partFile.toPath()) }
+                runCatchingIgnoring { Files.deleteIfExists(partFile.toPath()) }
             }
         }
         return if (committed) StreamHopResult.Success else StreamHopResult.Failed
@@ -435,7 +436,7 @@ internal class PinnedPublicHttpTransport(
                 conn
             } finally {
                 if (!handedOff) {
-                    runCatching { conn.disconnect() }
+                    runCatchingIgnoring { conn.disconnect() }
                 }
             }
         }
@@ -495,7 +496,7 @@ internal class PinnedPublicHttpTransport(
                 try {
                     GZIPInputStream(boundedWireStream)
                 } catch (err: IOException) {
-                    runCatching { boundedWireStream.close() }
+                    runCatchingIgnoring { boundedWireStream.close() }
                     throw err
                 }
             } else {
