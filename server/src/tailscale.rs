@@ -717,25 +717,8 @@ async fn run_tailscale_cmd(
     timeout: Duration,
 ) -> std::result::Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed> {
     let resolved = resolve_tailscale_bin(tailscale_bin);
-    let first = tokio::time::timeout(
-        timeout,
-        Command::new(resolved).args(args).kill_on_drop(true).output(),
-    )
-    .await?;
-    match first {
-        Err(ref e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && resolved == Path::new("tailscale")
-                && Path::new(MACOS_APP_TAILSCALE_BIN).exists() =>
-        {
-            tokio::time::timeout(
-                timeout,
-                Command::new(MACOS_APP_TAILSCALE_BIN).args(args).kill_on_drop(true).output(),
-            )
-            .await
-        }
-        other => Ok(other),
-    }
+    tokio::time::timeout(timeout, Command::new(resolved).args(args).kill_on_drop(true).output())
+        .await
 }
 
 fn append_node_candidates(candidates: &mut Vec<String>, node: &RawNode) {

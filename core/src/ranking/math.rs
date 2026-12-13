@@ -319,7 +319,7 @@ pub(super) fn match_moments_logit(mean_cav: f64, cov_cav: f64) -> (f64, f64, f64
 
 /// W. J. Cody (1969) IEEE-754 rational Chebyshev approximation for `erfc(x)`.
 #[must_use]
-pub fn cody_erfc(x: f64) -> f64 {
+pub(super) fn cody_erfc(x: f64) -> f64 {
     const A: [f64; 5] = [
         3.161_123_743_870_565_6,
         1.138_641_541_510_501_6e2,

@@ -1,12 +1,14 @@
 use chrono::{DateTime, Utc};
+use roche_core::identity::{collection_entry_natural_key, deterministic_tag_id, tag_natural_key};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
+#[cfg(test)]
+use super::DbError;
 use super::{
-    ActivityAction, ActivityEntityType, DbError, DbResult as Result, EntryKind, HexColor, SyncRepo,
+    ActivityAction, ActivityEntityType, DbResult as Result, EntryKind, HexColor, SyncRepo,
     WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, IS_IN_ANY_WANT_QUEUE_SQL_IE},
-    sync::{deterministic_tag_id, tag_natural_key},
 };
 
 fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
@@ -65,12 +67,6 @@ pub struct Tag {
     pub unread_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-pub struct ItemTag {
-    pub item_id: String,
-    pub tag_id: String,
-}
-
 pub struct TagRepo<'a> {
     pub(crate) pool: &'a SqlitePool,
     pub(crate) write_lock: &'a WriteLock,
@@ -82,6 +78,7 @@ impl<'a> TagRepo<'a> {
         Self { pool, write_lock }
     }
 
+    #[cfg(test)]
     pub async fn create(&self, name: &str, color: Option<&HexColor>) -> Result<Tag> {
         let id = deterministic_tag_id(name);
         let nat_key = tag_natural_key(name);
@@ -131,20 +128,6 @@ impl<'a> TagRepo<'a> {
         Self::list_in_tx(&mut conn).await
     }
 
-    /// Lightweight `(id, name)` tag listing without per-tag correlated unread counts,
-    /// used by Inbox UI rendering to resolve clickable tag filter links.
-    pub async fn list_id_name_pairs(&self) -> Result<Vec<(String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT e.id, e.title
-             FROM entries e
-             JOIN collection_specs cs ON cs.collection_id = e.id
-             WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL
-             ORDER BY e.title",
-        )
-        .fetch_all(self.pool)
-        .await?)
-    }
-
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {
         let mut qb = build_tag_select_query(
             "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY e.title",
@@ -152,6 +135,7 @@ impl<'a> TagRepo<'a> {
         Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
     }
 
+    #[cfg(test)]
     pub async fn update(
         &self,
         id: &str,
@@ -246,6 +230,7 @@ impl<'a> TagRepo<'a> {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub async fn delete(&self, id: &str) -> Result<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -392,7 +377,7 @@ impl<'a> TagRepo<'a> {
         tag_id: &str,
         now: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let nat_key = crate::db::sync::collection_entry_natural_key(tag_id, item_id);
+        let nat_key = collection_entry_natural_key(tag_id, item_id);
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key).await?;
         let ce_hlc = tx.next_hlc().await?;
         let res = sqlx::query(
@@ -471,7 +456,7 @@ impl<'a> TagRepo<'a> {
         if res.rows_affected() == 0 {
             return Ok(false);
         }
-        let nat_key = crate::db::sync::collection_entry_natural_key(tag_id, item_id);
+        let nat_key = collection_entry_natural_key(tag_id, item_id);
         SyncRepo::record_tombstone(&mut tx, ActivityEntityType::CollectionEntry, &nat_key, now)
             .await?;
         let state_hlc = tx.next_hlc().await?;
@@ -512,27 +497,6 @@ impl<'a> TagRepo<'a> {
         qb.push_bind(item_id);
         qb.push(") ORDER BY e.title");
         Ok(qb.build_query_as::<Tag>().fetch_all(self.pool).await?)
-    }
-
-    pub(crate) async fn list_item_tags_for_items_in_tx(
-        conn: &mut SqliteConnection,
-        item_ids: &[String],
-    ) -> Result<Vec<ItemTag>> {
-        if item_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut out: Vec<ItemTag> = crate::db::query_util::fetch_chunked_by_ids(
-            conn,
-            item_ids,
-            "SELECT ce.entry_id AS item_id, ce.collection_id AS tag_id
-             FROM collection_entries ce
-             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-             WHERE cs.collection_role = 'tag' AND ce.entry_id IN (",
-            ") ORDER BY ce.entry_id, ce.collection_id",
-        )
-        .await?;
-        out.sort_by(|a, b| a.item_id.cmp(&b.item_id).then_with(|| a.tag_id.cmp(&b.tag_id)));
-        Ok(out)
     }
 }
 

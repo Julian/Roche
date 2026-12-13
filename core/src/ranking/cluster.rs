@@ -32,45 +32,6 @@ pub struct SelectedCluster {
     pub priority_ids: Vec<String>,
 }
 
-/// Selects a cluster of up to `max_k` items to compare next, returning `< 2` items when settled.
-pub fn select_cluster<R: Rng + ?Sized, S: BuildHasher>(
-    scores: &HashMap<String, Score, S>,
-    item_ids: &[String],
-    max_k: usize,
-    force_random_seed: bool,
-    seed_pool: Option<&[String]>,
-    rng: &mut R,
-) -> Vec<String> {
-    select_cluster_prioritized(scores, item_ids, max_k, force_random_seed, seed_pool, rng)
-        .ordered_ids
-}
-
-/// Selects a cluster of up to `max_k` items along with its selection-priority order
-/// (`[seed, highest confusability neighbor, ...]`).
-pub fn select_cluster_prioritized<R: Rng + ?Sized, S: BuildHasher>(
-    scores: &HashMap<String, Score, S>,
-    item_ids: &[String],
-    max_k: usize,
-    force_random_seed: bool,
-    seed_pool: Option<&[String]>,
-    rng: &mut R,
-) -> SelectedCluster {
-    select_cluster_prioritized_generic(scores, item_ids, max_k, force_random_seed, seed_pool, rng)
-}
-
-/// Zero-copy slice variant of [`select_cluster_prioritized`] accepting `&[&str]` candidate pools
-/// so filtered/retry pools avoid cloning thousands of item ID strings.
-pub fn select_cluster_prioritized_refs<R: Rng + ?Sized, S: BuildHasher>(
-    scores: &HashMap<String, Score, S>,
-    item_ids: &[&str],
-    max_k: usize,
-    force_random_seed: bool,
-    seed_pool: Option<&[String]>,
-    rng: &mut R,
-) -> SelectedCluster {
-    select_cluster_prioritized_generic(scores, item_ids, max_k, force_random_seed, seed_pool, rng)
-}
-
 fn insert_top_k_desc<'a>(
     buf: &mut Vec<(f64, f64, &'a str)>,
     limit: usize,
@@ -94,7 +55,9 @@ fn insert_top_k_desc<'a>(
     }
 }
 
-fn select_cluster_prioritized_generic<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
+/// Selects a cluster of up to `max_k` items along with its selection-priority order
+/// (`[seed, highest confusability neighbor, ...]`), returning `< 2` items when settled.
+pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
     scores: &HashMap<String, Score, S>,
     item_ids: &[T],
     max_k: usize,

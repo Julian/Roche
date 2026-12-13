@@ -11,13 +11,13 @@ use self::{
     xmp::{extract_xmp_packet, parse_xmp_metadata},
 };
 use super::{
-    ExtractedDocumentMetadata, collapse_whitespace, extract_all_arxiv_ids_from_text,
-    extract_all_dois_from_text,
+    ExtractedDocumentMetadata, collapse_whitespace,
+    dates::parse_pdf_date,
+    extract_all_arxiv_ids_from_text, extract_all_dois_from_text,
     heuristics::{
         extract_metadata_from_layout_lines, is_junk_pdf_author, is_junk_pdf_title,
         split_author_names,
     },
-    parse_pdf_date,
 };
 
 #[derive(Debug, Default)]

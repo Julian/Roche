@@ -8,10 +8,9 @@ use super::{
         CatalogEntry, CatalogError, CatalogResult, CollectionGeneratorState, RawCollectionRow,
     },
 };
-use crate::db::{
-    WriteTx,
-    sync::SyncRepo,
-    types::{ActivityAction, ActivityEntityType, CollectionRole, ConsumptionStatus},
+use crate::{
+    db::{WriteTx, sync::SyncRepo},
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, ConsumptionStatus},
 };
 
 #[derive(sqlx::FromRow)]
@@ -96,8 +95,10 @@ impl CatalogRepo<'_> {
     ) -> CatalogResult<Vec<CollectionGeneratorState>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let sql = if only_enabled { LIST_ENABLED_GENERATORS_SQL } else { LIST_ALL_GENERATORS_SQL };
-        let rows: Vec<RawGeneratorRow> =
-            sqlx::query_as(sql).bind(crate::db::STARRED_COLLECTION_ID).fetch_all(tx.conn()).await?;
+        let rows: Vec<RawGeneratorRow> = sqlx::query_as(sql)
+            .bind(roche_core::identity::STARRED_COLLECTION_ID)
+            .fetch_all(tx.conn())
+            .await?;
         let current_ids: Vec<String> =
             rows.iter().filter_map(|r| r.current_entry_id.clone()).collect();
         let entries_by_id = if current_ids.is_empty() {
@@ -126,7 +127,7 @@ impl CatalogRepo<'_> {
         role: CollectionRole,
         is_dynamic: bool,
     ) -> bool {
-        collection_id != crate::db::STARRED_COLLECTION_ID
+        collection_id != roche_core::identity::STARRED_COLLECTION_ID
             && !is_dynamic
             && role == CollectionRole::List
     }
@@ -242,6 +243,7 @@ impl CatalogRepo<'_> {
         self.get_collection_generator(&col.id).await
     }
 
+    #[cfg(test)]
     pub async fn remove_collection_generator(&self, slug_or_id: &str) -> CatalogResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;

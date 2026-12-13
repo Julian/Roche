@@ -14,6 +14,7 @@ pub struct SyncTombstone {
     pub hlc: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivityEntry {
     pub id: i64,
@@ -109,8 +110,8 @@ impl SyncRepo<'_> {
         old_feed_url: &str,
         new_feed_url: &str,
     ) -> std::result::Result<(), sqlx::Error> {
-        let old_canon = super::canonicalize_sync_url(old_feed_url);
-        let new_canon = super::canonicalize_sync_url(new_feed_url);
+        let old_canon = roche_core::identity::canonicalize_sync_url(old_feed_url);
+        let new_canon = roche_core::identity::canonicalize_sync_url(new_feed_url);
         if old_canon.is_empty() || new_canon.is_empty() || old_canon == new_canon {
             return Ok(());
         }
@@ -143,30 +144,13 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    pub(crate) async fn list_activity_in_tx(
-        conn: &mut SqliteConnection,
-    ) -> Result<Vec<ActivityEntry>> {
-        Ok(sqlx::query_as!(
-            ActivityEntry,
-            "SELECT id AS \"id!: i64\",
-                    entity_type AS \"entity_type: ActivityEntityType\",
-                    entity_id,
-                    action AS \"action: ActivityAction\",
-                    timestamp AS \"timestamp: DateTime<Utc>\"
-             FROM activity_log
-             ORDER BY id DESC
-             LIMIT 5000",
-        )
-        .fetch_all(conn)
-        .await?)
-    }
-
     pub async fn latest_activity_id(&self) -> Result<i64> {
         Ok(sqlx::query_scalar!("SELECT COALESCE(MAX(id), 0) AS \"id!: i64\" FROM activity_log")
             .fetch_one(self.pool)
             .await?)
     }
 
+    #[cfg(test)]
     pub async fn list_changes_since(
         &self,
         since_id: i64,

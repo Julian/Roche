@@ -4,13 +4,10 @@ use axum::{Json, extract::State, http::StatusCode};
 use roche_core::boards::{BoardOrderMode, BoardType};
 use serde::Deserialize;
 
-use super::error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery};
+use super::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery};
 use crate::{
-    db::{Board, BoardItemState, BoardPromoteAction},
-    service::{
-        BoardDismissOutcome, BoardItemsPage, BoardPromoteResult, BoardReaderView, CreateBoardInput,
-        RocheService,
-    },
+    db::{Board, BoardItemState},
+    service::{BoardItemsPage, CreateBoardInput, RocheService},
 };
 
 #[derive(Debug, Deserialize)]
@@ -59,20 +56,6 @@ pub(super) struct BoardItemsQuery {
     live_offset: Option<usize>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct DismissBoardItemParams {
-    #[serde(default)]
-    backfill_offset: Option<usize>,
-    #[serde(default)]
-    url: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct UndismissBoardItemParams {
-    #[serde(default)]
-    url: Option<String>,
-}
-
 pub(super) async fn boards_list(
     State(service): State<Arc<RocheService>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -97,14 +80,6 @@ pub(super) async fn boards_create(
         })
         .await?;
     Ok((StatusCode::CREATED, Json(board)))
-}
-
-pub(super) async fn boards_get(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath(id): ProblemPath<String>,
-) -> Result<Json<Board>, ApiError> {
-    let board = service.boards().get(&id).await?;
-    Ok(Json(board))
 }
 
 pub(super) async fn boards_update(
@@ -162,13 +137,6 @@ pub(super) async fn boards_refresh(
     Ok(Json(refreshed))
 }
 
-pub(super) async fn boards_refresh_all(
-    State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let refreshed_count = service.boards().refresh_all_in_background().await?;
-    Ok(Json(serde_json::json!({ "refreshed_count": refreshed_count })))
-}
-
 pub(super) async fn boards_items(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
@@ -189,57 +157,12 @@ pub(super) async fn boards_items(
     Ok(Json(page))
 }
 
-pub(super) async fn boards_item_reader(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath((id, external_id)): ProblemPath<(String, String)>,
-) -> Result<Json<BoardReaderView>, ApiError> {
-    let reader = service.boards().open_reader(&id, &external_id).await?;
-    Ok(Json(reader))
-}
-
 pub(super) async fn boards_item_seen(
     State(service): State<Arc<RocheService>>,
     ProblemPath((id, external_id)): ProblemPath<(String, String)>,
 ) -> Result<Json<BoardItemState>, ApiError> {
     let state = service.boards().mark_seen(&id, &external_id).await?;
     Ok(Json(state))
-}
-
-pub(super) async fn boards_item_dismiss(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath((id, external_id)): ProblemPath<(String, String)>,
-    ProblemQuery(query): ProblemQuery<DismissBoardItemParams>,
-    OptionalProblemJson(body_params): OptionalProblemJson<DismissBoardItemParams>,
-) -> Result<Json<BoardDismissOutcome>, ApiError> {
-    let fallback_url = body_params.url.or(query.url);
-    let outcome = service
-        .boards()
-        .dismiss(
-            &id,
-            &external_id,
-            body_params.backfill_offset.or(query.backfill_offset),
-            fallback_url.as_deref(),
-        )
-        .await?;
-    Ok(Json(outcome))
-}
-
-pub(super) async fn boards_item_undismiss(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath((id, external_id)): ProblemPath<(String, String)>,
-    OptionalProblemJson(body_params): OptionalProblemJson<UndismissBoardItemParams>,
-) -> Result<Json<BoardItemState>, ApiError> {
-    let state = service.boards().undismiss(&id, &external_id, body_params.url.as_deref()).await?;
-    Ok(Json(state))
-}
-
-pub(super) async fn boards_item_promote(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath((id, external_id)): ProblemPath<(String, String)>,
-    ProblemJson(action): ProblemJson<BoardPromoteAction>,
-) -> Result<Json<BoardPromoteResult>, ApiError> {
-    let result = service.boards().promote(&id, &external_id, action).await?;
-    Ok(Json(result))
 }
 
 #[cfg(test)]
@@ -436,9 +359,9 @@ mod tests {
         assert_eq!(refreshed["item_count"], 4);
 
         let (status, refresh_all) =
-            send_json(&app, "POST", "/api/v1/boards/refresh-all", Some(&auth), None).await;
+            send_json(&app, "POST", "/api/v1/refresh-all", Some(&auth), None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(refresh_all["refreshed_count"], 1);
+        assert_eq!(refresh_all["boards_refreshed"], 1);
 
         // 5. Buffered pagination & live_more lazy page
         let (status, page1) = send_json(
@@ -468,18 +391,18 @@ mod tests {
         assert_eq!(live_page["items"][0]["external_id"], "203");
         assert_eq!(live_page["items"][1]["external_id"], "204");
 
-        // 6. On-demand Reader (marks seen, returns HTML, does NOT insert into entries)
+        // 6. On-demand Reader view (marks seen, returns HTML, does NOT insert into entries)
         let (status, reader) = send_json(
             &app,
             "GET",
-            &format!("/api/v1/boards/{board_id}/items/201/reader"),
+            &format!("/api/v1/boards/{board_id}/items/201/reader-view"),
             Some(&auth),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(reader["content_html"].as_str().unwrap().contains("Alpha full body"));
-        assert_eq!(reader["item"]["is_seen"], true);
+        assert_eq!(reader["view"]["item"]["is_seen"], true);
         assert!(db.items().list(None, None, None).await.unwrap().is_empty());
 
         // 7. Seen, Dismiss (empty body & JSON backfill), Undismiss
@@ -497,80 +420,80 @@ mod tests {
         let (status, dismissed_empty) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/202/dismiss"),
+            &format!("/api/v1/boards/{board_id}/items/202/dismiss-view"),
             Some(&auth),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(dismissed_empty["external_id"], "202");
+        assert_eq!(dismissed_empty["outcome"]["external_id"], "202");
 
         let (status, dismissed_backfill) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/dismiss"),
+            &format!("/api/v1/boards/{board_id}/items/201/dismiss-view"),
             Some(&auth),
             Some(json!({ "backfill_offset": 1 })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(dismissed_backfill["replacement_item"]["external_id"], "204");
+        assert_eq!(dismissed_backfill["outcome"]["replacement_item"]["external_id"], "204");
 
         let (status, undismissed) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/undismiss"),
+            &format!("/api/v1/boards/{board_id}/items/201/undismiss-view"),
             Some(&auth),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(undismissed["dismissed_at"].is_null());
+        assert!(undismissed["state"]["dismissed_at"].is_null());
 
         // 8. Promote across queue / star / finish / tag / list (dedups on same canonical entry)
         let (status, p_queue) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote"),
+            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
             Some(&auth),
             Some(json!({ "action": "queue" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(p_queue["created_new"], true);
-        let entry_id = p_queue["entry_id"].as_str().unwrap().to_owned();
-        assert_eq!(p_queue["board_item"]["in_want_to_read"], true);
-        assert_eq!(p_queue["item"]["discussions"][0]["external_id"], "201");
+        assert_eq!(p_queue["result"]["created_new"], true);
+        let entry_id = p_queue["result"]["entry_id"].as_str().unwrap().to_owned();
+        assert_eq!(p_queue["result"]["board_item"]["in_want_to_read"], true);
+        assert_eq!(p_queue["result"]["item"]["discussions"][0]["external_id"], "201");
 
         let (status, p_star) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote"),
+            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
             Some(&auth),
             Some(json!({ "action": "star" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(p_star["created_new"], false);
-        assert_eq!(p_star["entry_id"], entry_id);
-        assert_eq!(p_star["board_item"]["is_favorite"], true);
+        assert_eq!(p_star["result"]["created_new"], false);
+        assert_eq!(p_star["result"]["entry_id"], entry_id);
+        assert_eq!(p_star["result"]["board_item"]["is_favorite"], true);
 
         let (status, p_finish) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote"),
+            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
             Some(&auth),
             Some(json!({ "action": "finish" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(p_finish["board_item"]["is_finished"], true);
+        assert_eq!(p_finish["result"]["board_item"]["is_finished"], true);
 
         let tag = db.tags().create("systems", None).await.unwrap();
         let (status, _) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote"),
+            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
             Some(&auth),
             Some(json!({ "action": "tag", "tag_id": tag.id })),
         )
@@ -591,7 +514,7 @@ mod tests {
         let (status, _) = send_json(
             &app,
             "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote"),
+            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
             Some(&auth),
             Some(json!({ "action": "list", "collection_id": list.id })),
         )
@@ -606,18 +529,19 @@ mod tests {
         assert_eq!(item_resp["inbox_state"], "none");
 
         let (status, inbox_resp) =
-            send_json(&app, "GET", "/api/v1/items?inbox_only=true", Some(&auth), None).await;
+            send_json(&app, "GET", "/api/v1/items/inbox?inbox_only=true", Some(&auth), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(inbox_resp["items"].as_array().unwrap().len(), 0);
 
-        // 9. Delete board -> 204, subsequent GET -> 404
+        // 9. Delete board -> 204, subsequent board list is empty and items -> 404
         let (status, _) =
             send_json(&app, "DELETE", &format!("/api/v1/boards/{board_id}"), Some(&auth), None)
                 .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
         let (status, _) =
-            send_json(&app, "GET", &format!("/api/v1/boards/{board_id}"), Some(&auth), None).await;
+            send_json(&app, "GET", &format!("/api/v1/boards/{board_id}/items"), Some(&auth), None)
+                .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

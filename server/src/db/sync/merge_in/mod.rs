@@ -6,12 +6,14 @@ mod tombstones;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::crdt::tombstone_beats_record;
+use roche_core::{
+    crdt::tombstone_beats_record,
+    hrw::{NetworkTier, SERVER_PEER_ID, bound_peer_weight},
+};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
-    hrw::{NetworkTier, SERVER_PEER_ID, bound_peer_weight},
     models::{
         InsertedItemCandidate, MAX_PEER_SYNC_PAGE_CHANGES, PeerSyncRequest, PeerSyncResponse,
         PreparedSyncBoard, PreparedSyncEntry,
@@ -523,8 +525,10 @@ async fn witness_request_hlcs(
 mod tests {
     use chrono::{DateTime, Duration, Utc};
 
+    use roche_core::hlc::HlcTimestamp;
+
     use crate::db::{
-        ActivityEntityType, CollectionRole, Db, EntryKind, HlcTimestamp, PeerSyncRequest,
+        ActivityEntityType, CollectionRole, Db, EntryKind, PeerSyncRequest,
         SyncCollectionGeneratorRecord, SyncRepo, UpsertEntryInput,
     };
 

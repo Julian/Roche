@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::boards::{BoardOrderMode, BoardType};
+use roche_core::{
+    boards::{BoardOrderMode, BoardType},
+    hrw::{PeerNode, SERVER_PEER_ID, normalize_consecutive_failures},
+    identity::UP_NEXT_COLLECTION_ID,
+};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     SyncRepo,
     activity::SyncTombstone,
-    hrw::{PeerNode, SERVER_PEER_ID, normalize_consecutive_failures},
-    identity::UP_NEXT_COLLECTION_ID,
     models::{
         MAX_PEER_SYNC_PAGE_BYTES, MAX_SYNC_INLINE_HTML_BYTES, PeerSyncResponse,
         SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
@@ -1305,8 +1307,9 @@ fn update_memberships_hasher(hasher: &mut Sha256, collection_id: &str, entry_id:
 /// Computes the canonical SHA-256 hex digest over sorted `(collection_id, entry_id)` pairs.
 ///
 /// Mirrors Android's `computeMembershipsDigest` byte-for-byte.
+#[cfg(test)]
 #[must_use]
-pub fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
+pub(super) fn compute_collection_memberships_digest(pairs: &[(String, String)]) -> String {
     let mut hasher = Sha256::new();
     for (collection_id, entry_id) in pairs {
         update_memberships_hasher(&mut hasher, collection_id, entry_id);

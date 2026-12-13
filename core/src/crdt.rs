@@ -43,7 +43,7 @@ pub struct EntryStateSnapshot {
 
 /// Clamps an incoming progress ratio into `[0.0, 1.0]`, replacing non-finite values with `0.0`.
 #[must_use]
-pub const fn clamp_progress(raw: f64) -> f64 {
+const fn clamp_progress(raw: f64) -> f64 {
     if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.0 }
 }
 
@@ -97,7 +97,7 @@ pub fn resolve_merged_entry_state(
 
 /// Monotonic join over `InboxState` (`Dismissed > Unread > None`).
 #[must_use]
-pub const fn join_inbox_state(a: InboxState, b: InboxState) -> InboxState {
+const fn join_inbox_state(a: InboxState, b: InboxState) -> InboxState {
     if matches!(a, InboxState::Dismissed) || matches!(b, InboxState::Dismissed) {
         InboxState::Dismissed
     } else if matches!(a, InboxState::Unread) || matches!(b, InboxState::Unread) {
@@ -229,7 +229,7 @@ pub fn resolve_merged_board_item_state(
 /// `summary`, `thumbnail_url`, and document identifiers) during peer sync—allowing explicit
 /// user edits to shorten or clear fields while preventing stale feed repolls or unedited peers
 /// from clobbering user corrections.
-pub const ENTRY_EDITED_HLC_META_KEY: &str = "edited_hlc";
+const ENTRY_EDITED_HLC_META_KEY: &str = "edited_hlc";
 
 /// Extracts a non-empty `edited_hlc` marker from a parsed JSON metadata value.
 #[must_use]

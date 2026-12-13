@@ -12,9 +12,9 @@ use super::error::{
     ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString,
 };
 use crate::{
-    db::{Feed, ItemFilter, ItemPage},
+    db::Feed,
     domain::{FeedType, PodcastFeedSettingsPatch},
-    service::{ExportBundle, FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService},
+    service::{FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService},
 };
 
 #[derive(Debug, Deserialize)]
@@ -102,14 +102,6 @@ pub(super) async fn feeds_create(
     Ok((StatusCode::CREATED, Json(feed)))
 }
 
-pub(super) async fn feeds_get(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath(id): ProblemPath<String>,
-) -> Result<Json<Feed>, ApiError> {
-    let feed = service.feeds().get(&id).await?;
-    Ok(Json(feed))
-}
-
 pub(super) async fn feeds_update(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
@@ -193,13 +185,6 @@ pub(super) async fn feeds_refresh(
     Ok(Json(refreshed))
 }
 
-pub(super) async fn feeds_refresh_all(
-    State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let refreshed_count = service.feeds().refresh_all_in_background().await?;
-    Ok(Json(serde_json::json!({ "refreshed_count": refreshed_count })))
-}
-
 pub(super) async fn feeds_backfill(
     State(service): State<Arc<RocheService>>,
     ProblemPath(id): ProblemPath<String>,
@@ -217,23 +202,6 @@ pub(super) async fn feeds_backfill(
     };
     let result = service.feeds().backfill_youtube(&id, opts).await?;
     Ok(Json(result))
-}
-
-pub(super) async fn feeds_items(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath(id): ProblemPath<String>,
-    ProblemQuery(query): ProblemQuery<super::items::ItemListQuery>,
-) -> Result<Json<ItemPage>, ApiError> {
-    // Verify feed exists first
-    let _ = service.feeds().get(&id).await?;
-    let page = service
-        .items()
-        .query()
-        .with_filter(ItemFilter::from(query))
-        .feed_id(id)
-        .list_page()
-        .await?;
-    Ok(Json(page))
 }
 
 pub(super) async fn import_opml(
@@ -275,11 +243,4 @@ pub(super) async fn export_feeds_opml(
         xml,
     )
         .into_response())
-}
-
-pub(super) async fn export_data(
-    State(service): State<Arc<RocheService>>,
-) -> Result<Json<ExportBundle>, ApiError> {
-    let bundle = service.export_data().await?;
-    Ok(Json(bundle))
 }

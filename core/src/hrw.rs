@@ -8,9 +8,9 @@ pub const SERVER_PEER_ID: &str = "server";
 pub const PEER_LEASE_TTL_MINUTES: i64 = 120;
 pub const DEFAULT_ONLINE_PEER_WEIGHT: f64 = 1.0;
 pub const MAX_CONSECUTIVE_FAILURES: i64 = 20;
-pub const DEFAULT_MAX_BACKOFF_SECS: i64 = 24 * 3600;
+const DEFAULT_MAX_BACKOFF_SECS: i64 = 24 * 3600;
 pub const ABSOLUTE_MAX_BACKOFF_SECS: i64 = 7 * 24 * 3600;
-pub const THROUGHPUT_EWMA_ALPHA: f64 = 0.2;
+const THROUGHPUT_EWMA_ALPHA: f64 = 0.2;
 pub const MIN_PEER_WEIGHT: f64 = 0.2;
 pub const MAX_CELLULAR_PEER_WEIGHT: f64 = 2.0;
 pub const MAX_PEER_WEIGHT: f64 = 10.0;
@@ -25,16 +25,6 @@ pub enum NetworkTier {
     Wifi,
     Cellular,
     Offline,
-}
-
-impl NetworkTier {
-    #[must_use]
-    pub const fn default_weight(self) -> f64 {
-        match self {
-            Self::Wired | Self::Wifi | Self::Cellular => DEFAULT_ONLINE_PEER_WEIGHT,
-            Self::Offline => 0.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,8 +49,9 @@ pub trait PollableFeed {
 }
 
 /// Plain value implementation of [`PollableFeed`] for pure tests and non-DB callers.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeedPollState {
+pub(crate) struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,
     pub is_active: bool,
@@ -71,6 +62,7 @@ pub struct FeedPollState {
     pub consecutive_failures: i64,
 }
 
+#[cfg(test)]
 impl PollableFeed for FeedPollState {
     fn url_str(&self) -> &str {
         self.url.as_str()
@@ -102,7 +94,7 @@ impl PollableFeed for FeedPollState {
 /// using the top 53 bits of SHA-256. Identical across Rust and Kotlin/JVM.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-pub fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
+fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
     let mut hasher = Sha256::new();
     hasher.update(b"roche:hrw:v1:");
     hasher.update(peer_id.as_bytes());

@@ -7,7 +7,7 @@ use quick_xml::{
 /// Decodes a `quick_xml` attribute value using XML normalization, falling back to the raw value
 /// if entity decoding fails.
 #[must_use]
-pub fn attr_value(attr: &Attribute<'_>) -> String {
+fn attr_value(attr: &Attribute<'_>) -> String {
     attr.normalized_value(XmlVersion::default())
         .map_or_else(|_| attr.value.as_ref().to_owned(), Into::into)
 }
@@ -62,7 +62,7 @@ pub fn decode_entity(entity: &BytesRef<'_>) -> String {
 /// Reads all text, entity, and CDATA content inside an element until its matching `end_tag`.
 /// Unknown entities fall back to their raw representation instead of aborting mid-element.
 #[must_use]
-pub fn read_element_text(reader: &mut Reader<&[u8]>, end_tag: &str) -> Option<String> {
+pub(crate) fn read_element_text(reader: &mut Reader<&[u8]>, end_tag: &str) -> Option<String> {
     let mut out = String::new();
     loop {
         match reader.read_event() {

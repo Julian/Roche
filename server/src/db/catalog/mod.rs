@@ -6,7 +6,6 @@ mod batch;
 mod collections;
 mod consumption;
 mod entries;
-mod export;
 mod generators;
 mod merge;
 mod models;
@@ -21,13 +20,12 @@ pub use consumption::remove_from_want_queues_in_tx;
 pub use models::{
     ActiveStartedEntry, BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput,
     BatchEntryInput, BatchGeneratorInput, BatchLogInput, CatalogBatchInput, CatalogBatchResult,
-    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogExportSnapshot, CatalogResult,
-    CollectionGeneratorState, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
-    CollectionSummary, ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView,
-    DiaryKindFilter, DynamicCollectionRule, EntryDetailView, EntryIdentifier, ExportCatalogEntry,
-    ExportCollectionEntry, ExportCollectionGenerator, ExportComparison, ExportConsumptionLog,
-    LocalDocDbAppliedItem, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
-    ManualWantQueueBatch, UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
+    CatalogBatchStreamResult, CatalogEntry, CatalogError, CatalogResult, CollectionGeneratorState,
+    CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs, CollectionSummary,
+    ComparedMemberStub, ComparisonRecord, ConsumptionLogRow, ConsumptionLogView, DiaryKindFilter,
+    DynamicCollectionRule, EntryDetailView, EntryIdentifier, LocalDocDbAppliedItem,
+    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, ManualWantQueueBatch,
+    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
 };
 pub use roche_core::{
     domain::{matches_dynamic_collection_rule, parse_dynamic_collection_rule},

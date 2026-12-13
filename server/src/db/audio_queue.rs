@@ -1,17 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::domain::{AudioQueuePlacement, NewEpisodesAction, compute_remaining_duration_secs};
+use roche_core::{
+    domain::{AudioQueuePlacement, NewEpisodesAction, compute_remaining_duration_secs},
+    identity::{UP_NEXT_COLLECTION_ID, collection_entry_natural_key},
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use thiserror::Error;
 
 use super::{
-    ActivityAction, ActivityEntityType, CatalogRepo, Item, ItemStatus, SyncRepo,
-    UP_NEXT_COLLECTION_ID, WriteLock, WriteTx,
+    ActivityAction, ActivityEntityType, CatalogRepo, Item, ItemStatus, SyncRepo, WriteLock,
+    WriteTx,
     entries_core::IS_IN_ANY_WANT_QUEUE_SQL_I,
     items::{ItemContentProjection, push_item_select_projection},
-    sync::collection_entry_natural_key,
 };
 use crate::util::clock::now_utc;
 
@@ -885,9 +887,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_audio_queue_prune_on_diary_transition_non_history_delete_and_synced_consumed() {
-        use crate::db::{
-            ConsumptionStatus, HlcTimestamp, PeerSyncRequest, SyncConsumptionLogRecord,
-        };
+        use roche_core::hlc::HlcTimestamp;
+
+        use crate::db::{ConsumptionStatus, PeerSyncRequest, SyncConsumptionLogRecord};
 
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let (_feed_id, eps) = seed_podcast_episodes(&db).await;

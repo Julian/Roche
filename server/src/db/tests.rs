@@ -5,110 +5,6 @@ use url::Url;
 use super::*;
 
 #[tokio::test]
-async fn test_startup_maintenance_marks_completion_and_skips_on_reconnect() {
-    let temp_dir = std::env::temp_dir().join(format!("roche-maint-test-{}", uuid::Uuid::new_v4()));
-    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
-    let db_path = temp_dir.join("roche.db");
-
-    // 1. Initial connect creates maintenance_runs records for DB startup tasks
-    let db1 = Db::connect(&db_path).await.unwrap();
-    let recorded_count =
-        sqlx::query_scalar!("SELECT COUNT(*) AS \"count!: i64\" FROM maintenance_runs")
-            .fetch_one(db1.pool())
-            .await
-            .unwrap();
-    assert_eq!(recorded_count, 5);
-
-    // Simulate a legacy database needing one-shot task execution
-    let url1 = Url::parse("https://example.com/legacy-post").unwrap();
-    let item1 = db1
-        .items()
-        .create(&NewItem {
-            feed_id: None,
-            title: "Legacy Post",
-            url: &url1,
-            author: None,
-            published_at: None,
-            summary: Some(
-                "<p>Legacy &amp; HTML summary <img src=\"https://example.com/hero.jpg\"/></p>",
-            ),
-            content_type: ContentType::Article,
-        })
-        .await
-        .unwrap();
-    sqlx::query!("DELETE FROM maintenance_runs").execute(db1.pool()).await.unwrap();
-    db1.pool().close().await;
-    drop(db1);
-
-    // 2. Reconnecting runs DB maintenance once and custom one-shot maintenance tasks record completion
-    let db2 = Db::connect(&db_path).await.unwrap();
-    db2.run_maintenance_task_once("normalize_legacy_html_summaries", async {
-        db2.items()
-            .normalize_legacy_html_summaries(|_, _| {
-                (
-                    "Legacy & HTML summary".to_owned(),
-                    Some("https://example.com/hero.jpg".to_owned()),
-                )
-            })
-            .await
-            .map(|_| ())
-    })
-    .await;
-    let normalized_item = db2.items().get(&item1.id).await.unwrap().unwrap();
-    assert_eq!(normalized_item.summary.as_deref(), Some("Legacy & HTML summary"));
-    assert_eq!(normalized_item.thumbnail_url.as_deref(), Some("https://example.com/hero.jpg"));
-
-    let first_runs = list_maintenance_runs(&db2).await;
-    assert_eq!(first_runs.len(), 6);
-
-    // Inject raw unnormalized state while maintenance_runs already marks tasks completed
-    let url2 = Url::parse("https://example.com/post-after-maint").unwrap();
-    let item2 = db2
-        .items()
-        .create(&NewItem {
-            feed_id: None,
-            title: "Post After Maint",
-            url: &url2,
-            author: None,
-            published_at: None,
-            summary: Some("<p>Should NOT be rescanned on reconnect</p>"),
-            content_type: ContentType::Article,
-        })
-        .await
-        .unwrap();
-    db2.pool().close().await;
-    drop(db2);
-
-    // 3. Subsequent Db::connect + run_maintenance_task_once skips completed tasks and preserves completed_at
-    let db3 = Db::connect(&db_path).await.unwrap();
-    db3.run_maintenance_task_once("normalize_legacy_html_summaries", async {
-        db3.items()
-            .normalize_legacy_html_summaries(|_, _| ("OVERWRITTEN".to_owned(), None))
-            .await
-            .map(|_| ())
-    })
-    .await;
-    let untouched = db3.items().get(&item2.id).await.unwrap().unwrap();
-    assert_eq!(untouched.summary.as_deref(), Some("<p>Should NOT be rescanned on reconnect</p>"));
-    assert!(untouched.thumbnail_url.is_none());
-    assert_eq!(list_maintenance_runs(&db3).await, first_runs);
-
-    db3.pool().close().await;
-    drop(db3);
-    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-}
-
-async fn list_maintenance_runs(db: &Db) -> Vec<(String, String)> {
-    sqlx::query!("SELECT task_name, completed_at FROM maintenance_runs ORDER BY task_name ASC")
-        .fetch_all(db.pool())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| (r.task_name, r.completed_at))
-        .collect()
-}
-
-#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_verify_and_heal_fts_index_recovers_after_external_vacuum() {
     let temp_dir =
@@ -262,19 +158,18 @@ async fn test_v009_to_v010_populated_schema_migration_is_lossless() {
     migrator.migrations.to_mut().retain(|m| m.version <= 9);
     migrator.run(&pre_pool).await.unwrap();
 
-    let rss_feed_id = crate::db::sync::deterministic_feed_id("https://blog.example.com/rss");
+    let rss_feed_id = roche_core::identity::deterministic_feed_id("https://blog.example.com/rss");
     let pod_feed_id =
-        crate::db::sync::deterministic_feed_id("https://pod.example.com/FeedCase.xml");
-    let art_item_id = crate::db::sync::deterministic_item_id(
+        roche_core::identity::deterministic_feed_id("https://pod.example.com/FeedCase.xml");
+    let art_item_id = roche_core::identity::deterministic_item_id(
         Some("https://blog.example.com/rss"),
         "https://YouTube.com/watch?v=dQw4w9WgXcQ",
     );
-    let pod_item_id = crate::db::sync::deterministic_item_id(
+    let pod_item_id = roche_core::identity::deterministic_item_id(
         Some("https://pod.example.com/FeedCase.xml"),
         "https://pod.example.com/ep-1",
     );
-    let tag_id = crate::db::sync::deterministic_tag_id("systems");
-    let dup_case_tag_id = "legacy-dup-tag-systems-upper";
+    let tag_id = roche_core::identity::deterministic_tag_id("systems");
 
     sqlx::query(
         "INSERT INTO feeds (id, url, title, feed_type, is_active)
@@ -307,21 +202,16 @@ async fn test_v009_to_v010_populated_schema_migration_is_lossless() {
     .await
     .unwrap();
 
-    sqlx::query(
-        "INSERT INTO tags (id, name, color) VALUES
-                (?, 'systems', '#336699'),
-                (?, 'Systems', '#663399')",
-    )
-    .bind(&tag_id)
-    .bind(dup_case_tag_id)
-    .execute(&pre_pool)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO tags (id, name, color) VALUES (?, 'systems', '#336699')")
+        .bind(&tag_id)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO item_tags (item_id, tag_id) VALUES (?, ?), (?, ?)")
         .bind(&art_item_id)
         .bind(&tag_id)
         .bind(&pod_item_id)
-        .bind(dup_case_tag_id)
+        .bind(&tag_id)
         .execute(&pre_pool)
         .await
         .unwrap();
@@ -334,54 +224,28 @@ async fn test_v009_to_v010_populated_schema_migration_is_lossless() {
     .await
     .unwrap();
 
-    // Mark legacy HTML/thumbnail maintenance done while allowing URL canonicalization to run
-    sqlx::query!(
-        "INSERT INTO maintenance_runs (task_name, completed_at) VALUES
-                ('normalize_legacy_html_summaries', '2026-01-01T00:00:00Z'),
-                ('backfill_missing_thumbnails', '2026-01-01T00:00:00Z')",
-    )
-    .execute(&pre_pool)
-    .await
-    .unwrap();
     pre_pool.close().await;
     drop(pre_pool);
 
-    // Now run full Db::connect which deduplicates case-variant tags, applies 010 + 011,
-    // and canonicalizes entry_identifiers URLs without lowercasing case-sensitive paths/queries!
     let db = Db::connect(&db_path).await.unwrap();
 
     let feeds = db.feeds().list().await.unwrap();
     assert_eq!(feeds.len(), 2);
 
-    // Verify podcast feed upgraded its entry kind to `podcast` and preserved feed_url case in identifiers
+    // Verify podcast feed upgraded its entry kind to `podcast`
     let pod_entry = db.catalog().get_entry(&pod_feed_id).await.unwrap().unwrap();
     assert_eq!(pod_entry.kind, EntryKind::Podcast);
-    assert!(pod_entry.identifiers.iter().any(|id| {
-        id.scheme == "feed_url" && id.value == "https://pod.example.com/FeedCase.xml"
-    }));
 
-    // Verify article item preserved favorite (Starred collection), progress, tag, FTS, and case-sensitive URL identifier
+    // Verify article item preserved favorite (Starred collection), progress, tag, and FTS
     let art = db.items().get(&art_item_id).await.unwrap().unwrap();
     assert!(art.is_favorite);
     assert_eq!(art.status, ItemStatus::Unread);
     assert!((art.read_progress - 0.75).abs() < 1e-6);
-    let art_entry = db.catalog().get_entry(&art_item_id).await.unwrap().unwrap();
-    assert!(
-        art_entry.identifiers.iter().any(|id| {
-            id.scheme == "url" && id.value == "https://youtube.com/watch?v=dQw4w9WgXcQ"
-        })
-    );
-    assert!(
-        !art_entry.identifiers.iter().any(|id| {
-            id.scheme == "url" && id.value == "https://youtube.com/watch?v=dqw4w9wgxcq"
-        })
-    );
 
     let item_tags = db.tags().list_for_item(&art_item_id).await.unwrap();
     assert_eq!(item_tags.len(), 1);
     assert_eq!(item_tags[0].name, "systems");
 
-    // Verify the item tagged with case-variant "Systems" was remapped to surviving "systems" tag
     let pod_tags = db.tags().list_for_item(&pod_item_id).await.unwrap();
     assert_eq!(pod_tags.len(), 1);
     assert_eq!(pod_tags[0].id, tag_id);
@@ -486,7 +350,7 @@ async fn test_db_connect_preserves_wal_shm_posix_locks_across_processes() {
 }
 
 #[tokio::test]
-async fn test_scrub_board_submitter_creators_on_promote_and_startup_maintenance() {
+async fn test_scrub_board_submitter_creators_on_promote() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
         roche_core::boards::HackerNewsSection::Top,
@@ -531,7 +395,7 @@ async fn test_scrub_board_submitter_creators_on_promote_and_startup_maintenance(
         .await
         .unwrap();
 
-    // 1. Finishing/re-promoting scrubs legacy submitter username cleanly.
+    // Finishing/re-promoting scrubs legacy submitter username cleanly.
     db.boards()
         .promote_item_to_entry(
             &board,
@@ -543,28 +407,6 @@ async fn test_scrub_board_submitter_creators_on_promote_and_startup_maintenance(
         .unwrap();
     let after_finish = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
     assert!(after_finish.creators.is_empty(), "finish must scrub legacy submitter username");
-
-    // 2. Startup maintenance scrubs legacy polluted entries automatically (and skips user-edited).
-    sqlx::query("UPDATE entries SET creators_json = '[\"aghuang\"]' WHERE id = ?")
-        .bind(&promoted.entry_id)
-        .execute(db.pool())
-        .await
-        .unwrap();
-    db.scrub_board_submitter_creators().await.unwrap();
-    let after_maint = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
-    assert!(after_maint.creators.is_empty(), "maintenance must scrub legacy submitter username");
-
-    // User-edited entry with matching creator name must NOT be overwritten.
-    sqlx::query(
-        "UPDATE entries SET creators_json = '[\"aghuang\"]', metadata_json = '{\"edited_hlc\":\"2026-12-05T00:00:00Z-0001-srv\"}' WHERE id = ?",
-    )
-    .bind(&promoted.entry_id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-    db.scrub_board_submitter_creators().await.unwrap();
-    let after_user_edit = db.catalog().get_entry(&promoted.entry_id).await.unwrap().unwrap();
-    assert_eq!(after_user_edit.creators, vec!["aghuang".to_owned()]);
 }
 
 #[tokio::test]
@@ -737,501 +579,6 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     db.pool().close().await;
     drop(db);
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn test_repair_implicit_podcast_misclassifications_cleans_bogus_audio_and_majority_non_audio_feeds()
- {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-
-    // 1. Substack-style blog accidentally marked podcast: 1 real .mp3, 1 bogus webpage audio URL, 1 orphan audio item
-    let blog_url = Url::parse("https://blog.example.com/feed").unwrap();
-    let blog =
-        db.feeds().create(FeedType::Podcast, &blog_url, Some("Substack Blog"), None).await.unwrap();
-
-    let real_ep_url = Url::parse("https://blog.example.com/p/interview").unwrap();
-    let bogus_post_url = Url::parse("https://blog.example.com/p/text-post-1").unwrap();
-    let orphan_post_url = Url::parse("https://blog.example.com/p/text-post-2").unwrap();
-    let batch = PollBatch {
-        title: Some("Substack Blog".to_owned()),
-        description: None,
-        language: None,
-        items: vec![
-            PollItemCandidate {
-                title: "Real Audio Interview".to_owned(),
-                url: real_ep_url.clone(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: String::new(),
-                content_html: Some("<p>Interview</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: Some("https://api.substack.com/feed/podcast/1/ep.mp3".to_owned()),
-                video_url: None,
-                duration: Some(1200),
-                podcast_meta: None,
-                content_type: ContentType::Audio,
-            },
-            PollItemCandidate {
-                title: "Bogus Webpage Audio".to_owned(),
-                url: bogus_post_url.clone(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: String::new(),
-                content_html: Some("<p>Essay 1</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: Some(bogus_post_url.to_string()),
-                video_url: None,
-                duration: None,
-                podcast_meta: None,
-                content_type: ContentType::Audio,
-            },
-            PollItemCandidate {
-                title: "Orphan Audio Without Media".to_owned(),
-                url: orphan_post_url.clone(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: String::new(),
-                content_html: Some("<p>Essay 2</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: None,
-                video_url: None,
-                duration: None,
-                podcast_meta: None,
-                content_type: ContentType::Audio,
-            },
-        ],
-    };
-    let inserted = db.feeds().record_poll_batch(&blog.id, &batch).await.unwrap();
-    let id_by_title: std::collections::HashMap<_, _> =
-        inserted.iter().map(|(id, cand)| (cand.title.as_str(), id.clone())).collect();
-
-    // 2. Genuine majority-audio podcast feed + empty explicit podcast feed must remain untouched
-    let real_pod_url = Url::parse("https://shows.example.com/rss.xml").unwrap();
-    let real_pod = db
-        .feeds()
-        .create(FeedType::Podcast, &real_pod_url, Some("True Podcast"), None)
-        .await
-        .unwrap();
-    db.feeds()
-        .record_poll_batch(
-            &real_pod.id,
-            &PollBatch {
-                title: Some("True Podcast".to_owned()),
-                description: None,
-                language: None,
-                items: vec![PollItemCandidate {
-                    title: "Ep 1".to_owned(),
-                    url: Url::parse("https://shows.example.com/ep-1").unwrap(),
-                    guid: None,
-                    creators: Vec::new(),
-                    published_at: None,
-                    summary: String::new(),
-                    content_html: None,
-                    thumbnail_url: None,
-                    audio_url: Some("https://cdn.example.com/ep-1.mp3".to_owned()),
-                    video_url: None,
-                    duration: Some(900),
-                    podcast_meta: None,
-                    content_type: ContentType::Audio,
-                }],
-            },
-        )
-        .await
-        .unwrap();
-
-    let empty_pod_url = Url::parse("https://empty.example.com/podcast.xml").unwrap();
-    let empty_pod = db
-        .feeds()
-        .create(FeedType::Podcast, &empty_pod_url, Some("Empty Podcast"), None)
-        .await
-        .unwrap();
-
-    // 3. Manually logged catalog podcast_episode (no entry_content) must stay podcast_episode
-    let manual_ep = db
-        .catalog()
-        .upsert_entry(&UpsertEntryInput {
-            kind: Some(EntryKind::PodcastEpisode),
-            title: "Logged Episode".to_owned(),
-            ..UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-
-    db.repair_implicit_podcast_misclassifications().await.unwrap();
-
-    // Substack blog reverted to RSS / publication
-    let repaired_blog = db.feeds().get(&blog.id).await.unwrap().unwrap();
-    assert_eq!(repaired_blog.feed_type, FeedType::Rss);
-    let repaired_blog_entry = db.catalog().get_entry(&blog.id).await.unwrap().unwrap();
-    assert_eq!(repaired_blog_entry.kind, EntryKind::Publication);
-
-    // Real .mp3 post stayed playable audio
-    let real_ep = db.items().get(&id_by_title["Real Audio Interview"]).await.unwrap().unwrap();
-    assert_eq!(real_ep.content_type, ContentType::Audio);
-    assert_eq!(
-        real_ep.audio_url.as_deref(),
-        Some("https://api.substack.com/feed/podcast/1/ep.mp3")
-    );
-
-    // Both text-only posts reverted to article and bogus audio_url cleared
-    for title in ["Bogus Webpage Audio", "Orphan Audio Without Media"] {
-        let item = db.items().get(&id_by_title[title]).await.unwrap().unwrap();
-        assert_eq!(item.content_type, ContentType::Article, "{title}");
-        assert!(item.audio_url.is_none(), "{title}");
-        let entry = db.catalog().get_entry(&item.id).await.unwrap().unwrap();
-        assert_eq!(entry.kind, EntryKind::Article, "{title}");
-    }
-
-    // Genuine podcast, empty podcast, and manual catalog episode stayed intact
-    assert_eq!(db.feeds().get(&real_pod.id).await.unwrap().unwrap().feed_type, FeedType::Podcast);
-    assert_eq!(db.feeds().get(&empty_pod.id).await.unwrap().unwrap().feed_type, FeedType::Podcast);
-    assert_eq!(
-        db.catalog().get_entry(&manual_ep.id).await.unwrap().unwrap().kind,
-        EntryKind::PodcastEpisode
-    );
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn test_repair_implicit_podcast_edge_cases_and_sync_propagation() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-
-    // 1. Genuine podcast with 1 linkless extensionless episode (duration > 0)
-    //    + 3 deleted-with-history episodes (entry_content deleted) must stay Podcast.
-    let pod_url = Url::parse("https://pod-hist.example.com/rss").unwrap();
-    let pod =
-        db.feeds().create(FeedType::Podcast, &pod_url, Some("History Pod"), None).await.unwrap();
-    let linkless_url = Url::parse("https://stream.example.com/episodes/42").unwrap();
-    let inserted_pod = db
-        .feeds()
-        .record_poll_batch(
-            &pod.id,
-            &PollBatch {
-                title: Some("History Pod".to_owned()),
-                description: None,
-                language: None,
-                items: vec![
-                    PollItemCandidate {
-                        title: "Linkless Episode".to_owned(),
-                        url: linkless_url.clone(),
-                        guid: None,
-                        creators: Vec::new(),
-                        published_at: None,
-                        summary: String::new(),
-                        content_html: None,
-                        thumbnail_url: None,
-                        audio_url: Some(linkless_url.to_string()),
-                        video_url: None,
-                        duration: Some(1110),
-                        podcast_meta: None,
-                        content_type: ContentType::Audio,
-                    },
-                    PollItemCandidate {
-                        title: "Deleted Ep 1".to_owned(),
-                        url: Url::parse("https://pod-hist.example.com/ep-1").unwrap(),
-                        guid: None,
-                        creators: Vec::new(),
-                        published_at: None,
-                        summary: String::new(),
-                        content_html: None,
-                        thumbnail_url: None,
-                        audio_url: Some("https://cdn.example.com/ep-1.mp3".to_owned()),
-                        video_url: None,
-                        duration: Some(600),
-                        podcast_meta: None,
-                        content_type: ContentType::Audio,
-                    },
-                    PollItemCandidate {
-                        title: "Deleted Ep 2".to_owned(),
-                        url: Url::parse("https://pod-hist.example.com/ep-2").unwrap(),
-                        guid: None,
-                        creators: Vec::new(),
-                        published_at: None,
-                        summary: String::new(),
-                        content_html: None,
-                        thumbnail_url: None,
-                        audio_url: Some("https://cdn.example.com/ep-2.mp3".to_owned()),
-                        video_url: None,
-                        duration: Some(600),
-                        podcast_meta: None,
-                        content_type: ContentType::Audio,
-                    },
-                    PollItemCandidate {
-                        title: "Deleted Ep 3".to_owned(),
-                        url: Url::parse("https://pod-hist.example.com/ep-3").unwrap(),
-                        guid: None,
-                        creators: Vec::new(),
-                        published_at: None,
-                        summary: String::new(),
-                        content_html: None,
-                        thumbnail_url: None,
-                        audio_url: Some("https://cdn.example.com/ep-3.mp3".to_owned()),
-                        video_url: None,
-                        duration: Some(600),
-                        podcast_meta: None,
-                        content_type: ContentType::Audio,
-                    },
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let pod_ids: std::collections::HashMap<_, _> =
-        inserted_pod.iter().map(|(id, c)| (c.title.as_str(), id.clone())).collect();
-    for title in ["Deleted Ep 1", "Deleted Ep 2", "Deleted Ep 3"] {
-        sqlx::query("DELETE FROM entry_content WHERE entry_id = ?")
-            .bind(&pod_ids[title])
-            .execute(db.pool())
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM entry_media WHERE entry_id = ?")
-            .bind(&pod_ids[title])
-            .execute(db.pool())
-            .await
-            .unwrap();
-    }
-
-    // 2. Split-brain RSS feed (source_type='rss', entries.kind='podcast') must heal to Publication.
-    let split_url = Url::parse("https://split.example.com/rss").unwrap();
-    let split_feed =
-        db.feeds().create(FeedType::Rss, &split_url, Some("Split RSS"), None).await.unwrap();
-    sqlx::query("UPDATE entries SET kind = 'podcast' WHERE id = ?")
-        .bind(&split_feed.id)
-        .execute(db.pool())
-        .await
-        .unwrap();
-
-    // 3. Already-article item with a stray bogus webpage audio entry_media row:
-    //    repair must delete the bogus media row AND bump entries.sync_seq so peers receive it!
-    let art_url = Url::parse("https://split.example.com/p/bogus-media-only").unwrap();
-    let art_item = db
-        .items()
-        .create(&NewItem {
-            feed_id: Some(&split_feed.id),
-            title: "Article With Bogus Audio Media",
-            url: &art_url,
-            author: None,
-            published_at: None,
-            summary: None,
-            content_type: ContentType::Article,
-        })
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
-             VALUES ('bogus-media-row', ?, 'audio', ?, NULL)",
-    )
-    .bind(&art_item.id)
-    .bind(art_url.as_str())
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    // 4. Orphan audio item with a duration-only entry_media row (no remote_url, no local_path):
-    //    repair must revert it to Article AND delete the duration-only entry_media row.
-    let orphan_url = Url::parse("https://split.example.com/p/orphan-dur").unwrap();
-    let orphan_item = db
-        .items()
-        .create(&NewItem {
-            feed_id: Some(&split_feed.id),
-            title: "Orphan With Duration Only",
-            url: &orphan_url,
-            author: None,
-            published_at: None,
-            summary: None,
-            content_type: ContentType::Audio,
-        })
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, duration)
-             VALUES ('dur-only-media-row', ?, 'audio', NULL, NULL, 720)",
-    )
-    .bind(&orphan_item.id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    let seq_before: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sync_seq), 0) FROM entries")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-
-    db.repair_implicit_podcast_misclassifications().await.unwrap();
-
-    // Linkless extensionless episode & deleted-history podcast preserved
-    let linkless = db.items().get(&pod_ids["Linkless Episode"]).await.unwrap().unwrap();
-    assert_eq!(linkless.content_type, ContentType::Audio);
-    assert_eq!(linkless.audio_url.as_deref(), Some(linkless_url.as_str()));
-    assert_eq!(linkless.duration, Some(1110));
-    assert_eq!(db.feeds().get(&pod.id).await.unwrap().unwrap().feed_type, FeedType::Podcast);
-    assert_eq!(db.catalog().get_entry(&pod.id).await.unwrap().unwrap().kind, EntryKind::Podcast);
-
-    // Split-brain RSS feed healed
-    assert_eq!(
-        db.catalog().get_entry(&split_feed.id).await.unwrap().unwrap().kind,
-        EntryKind::Publication
-    );
-
-    // Bogus media deleted on already-article item, and duration-only media deleted on orphan audio
-    let art_after = db.items().get(&art_item.id).await.unwrap().unwrap();
-    assert_eq!(art_after.content_type, ContentType::Article);
-    assert!(art_after.audio_url.is_none());
-    let orphan_after = db.items().get(&orphan_item.id).await.unwrap().unwrap();
-    assert_eq!(orphan_after.content_type, ContentType::Article);
-    assert!(orphan_after.audio_url.is_none());
-    assert!(orphan_after.duration.is_none());
-    assert_eq!(
-        db.catalog().get_entry(&orphan_item.id).await.unwrap().unwrap().kind,
-        EntryKind::Article
-    );
-
-    // Incremental peer sync since seq_before MUST emit split_feed, art_item, AND orphan_item!
-    let sync_resp = db
-        .sync()
-        .collect_peer_sync_response_with_budget(
-            seq_before,
-            100,
-            usize::MAX,
-            String::new(),
-            crate::util::clock::now_utc(),
-        )
-        .await
-        .unwrap();
-    let emitted_ids: std::collections::HashSet<&str> =
-        sync_resp.entries.iter().map(|e| e.id.as_str()).collect();
-    assert!(emitted_ids.contains(split_feed.id.as_str()), "split_feed must propagate via sync");
-    assert!(
-        emitted_ids.contains(art_item.id.as_str()),
-        "article with deleted bogus entry_media must propagate via sync"
-    );
-    assert!(
-        emitted_ids.contains(orphan_item.id.as_str()),
-        "reverted orphan audio item must propagate via sync"
-    );
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn test_decouple_rss_audio_entries_reclassifies_rss_narrated_posts_only() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-
-    let rss_url = Url::parse("https://substack.example.com/feed").unwrap();
-    let rss_feed =
-        db.feeds().create(FeedType::Rss, &rss_url, Some("Substack"), None).await.unwrap();
-    let pod_url = Url::parse("https://realpod.example.com/rss").unwrap();
-    let pod_feed =
-        db.feeds().create(FeedType::Podcast, &pod_url, Some("Real Pod"), None).await.unwrap();
-
-    let rss_post_url = Url::parse("https://substack.example.com/p/narrated").unwrap();
-    let rss_item = db
-        .items()
-        .create(&NewItem {
-            feed_id: Some(&rss_feed.id),
-            title: "Narrated Substack Post",
-            url: &rss_post_url,
-            author: None,
-            published_at: None,
-            summary: None,
-            content_type: ContentType::Audio,
-        })
-        .await
-        .unwrap();
-    // Simulate pre-decoupling state: RSS narrated post stored as podcast_episode + audio
-    sqlx::query("UPDATE entries SET kind = 'podcast_episode' WHERE id = ?")
-        .bind(&rss_item.id)
-        .execute(db.pool())
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
-             VALUES ('rss-mp3', ?, 'audio', 'https://cdn.substack.example.com/p.mp3', 1800)",
-    )
-    .bind(&rss_item.id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    let pod_ep_url = Url::parse("https://realpod.example.com/ep1").unwrap();
-    let pod_item = db
-        .items()
-        .create(&NewItem {
-            feed_id: Some(&pod_feed.id),
-            title: "Real Podcast Episode",
-            url: &pod_ep_url,
-            author: None,
-            published_at: None,
-            summary: None,
-            content_type: ContentType::Audio,
-        })
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
-             VALUES ('pod-mp3', ?, 'audio', 'https://cdn.realpod.example.com/ep1.mp3', 2400)",
-    )
-    .bind(&pod_item.id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    let manual_ep = db
-        .catalog()
-        .upsert_entry(&UpsertEntryInput {
-            kind: Some(EntryKind::PodcastEpisode),
-            title: "Manual Logged Episode".to_owned(),
-            ..UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-
-    let seq_before: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sync_seq), 0) FROM entries")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-
-    db.decouple_rss_audio_entries().await.unwrap();
-
-    // RSS narrated post becomes Article/Article while preserving audio_url + duration
-    let rss_after = db.items().get(&rss_item.id).await.unwrap().unwrap();
-    assert_eq!(rss_after.entry_kind, EntryKind::Article);
-    assert_eq!(rss_after.content_type, ContentType::Article);
-    assert_eq!(rss_after.audio_url.as_deref(), Some("https://cdn.substack.example.com/p.mp3"));
-    assert_eq!(rss_after.duration, Some(1800));
-
-    // Real podcast episode & manual logged episode untouched
-    let pod_after = db.items().get(&pod_item.id).await.unwrap().unwrap();
-    assert_eq!(pod_after.entry_kind, EntryKind::PodcastEpisode);
-    assert_eq!(pod_after.content_type, ContentType::Audio);
-    assert_eq!(
-        db.catalog().get_entry(&manual_ep.id).await.unwrap().unwrap().kind,
-        EntryKind::PodcastEpisode
-    );
-
-    // Reclassified RSS narrated post propagates via incremental sync
-    let sync_resp = db
-        .sync()
-        .collect_peer_sync_response_with_budget(
-            seq_before,
-            100,
-            usize::MAX,
-            String::new(),
-            crate::util::clock::now_utc(),
-        )
-        .await
-        .unwrap();
-    let emitted = sync_resp.entries.iter().find(|e| e.id == rss_item.id).unwrap();
-    assert_eq!(emitted.kind, EntryKind::Article);
-    assert_eq!(emitted.content.as_ref().unwrap().content_type, ContentType::Article);
-    assert_eq!(
-        emitted.content.as_ref().unwrap().audio_url.as_deref(),
-        Some("https://cdn.substack.example.com/p.mp3")
-    );
-    assert_eq!(emitted.content.as_ref().unwrap().duration, Some(1800));
 }
 
 #[tokio::test]

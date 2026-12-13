@@ -9,10 +9,11 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use roche_core::identity::WANT_TO_READ_SLUG;
 use serde::Serialize;
 
 pub use self::{
-    cluster::{ClusterSelectFilter, RankSessionSelection},
+    cluster::ClusterSelectFilter,
     ep_cache::EpScoreCache,
     ranking::{
         EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow,
@@ -29,7 +30,7 @@ use crate::{
         ActiveStartedEntry, CatalogBatchInput, CatalogBatchResult, CatalogBatchStreamResult,
         CatalogEntry, CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparisonRecord,
         ConsumptionLogView, Db, DiaryKindFilter, EntryDetailView, UpdateEntryInput,
-        UpsertEntryInput, WANT_TO_READ_SLUG, WantSearchMatch,
+        UpsertEntryInput, WantSearchMatch,
     },
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
 };
@@ -95,7 +96,7 @@ impl<'a> CatalogService<'a> {
     /// Returns `true` when `input` carries explicit identifying or descriptive metadata beyond
     /// a bare `kind` + `title` lookup query.
     #[must_use]
-    pub fn has_explicit_metadata(input: &UpsertEntryInput) -> bool {
+    fn has_explicit_metadata(input: &UpsertEntryInput) -> bool {
         input.id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
             || input.url.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
             || !input.identifiers.is_empty()
@@ -431,7 +432,7 @@ impl<'a> CatalogService<'a> {
         Ok(self.repo.merge_entries(duplicate_id, canonical_id).await?)
     }
 
-    pub async fn infer_dominant_kind_in_collection(
+    async fn infer_dominant_kind_in_collection(
         &self,
         slug_or_id: &str,
     ) -> Result<Option<EntryKind>, AppError> {
@@ -672,10 +673,6 @@ impl<'a> CatalogService<'a> {
             .repo
             .update_collection_generator(slug_or_id, enabled, explicit_entry_id, explicit_drawn_at)
             .await?)
-    }
-
-    pub async fn remove_collection_generator(&self, slug_or_id: &str) -> Result<bool, AppError> {
-        Ok(self.repo.remove_collection_generator(slug_or_id).await?)
     }
 
     pub async fn finish_active_generator_entry(

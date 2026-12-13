@@ -1,22 +1,11 @@
 use std::sync::Arc;
 
+use roche_core::{
+    hlc::{HlcClock, HlcTimestamp},
+    hrw::SERVER_PEER_ID,
+};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::sync::Semaphore;
-
-use super::{
-    ActivityEntry, CatalogExportSnapshot, CatalogRepo, DbResult as Result, Feed, FeedRepo,
-    HlcClock, HlcTimestamp, Item, ItemRepo, ItemTag, SERVER_PEER_ID, SyncRepo, Tag, TagRepo,
-};
-
-/// Consistent point-in-time snapshot of all exportable tables loaded inside a single [`ReadTx`].
-pub struct DbExportSnapshot {
-    pub feeds: Vec<Feed>,
-    pub items: Vec<Item>,
-    pub tags: Vec<Tag>,
-    pub item_tags: Vec<ItemTag>,
-    pub activity: Vec<ActivityEntry>,
-    pub catalog: CatalogExportSnapshot,
-}
 
 /// RAII permit returned by [`WriteLock::acquire`]; releases its semaphore slot on drop.
 ///
@@ -180,20 +169,5 @@ impl<'a> ReadTx<'a> {
     /// Commits/closes the read snapshot cleanly.
     pub(crate) async fn commit(self) -> std::result::Result<(), sqlx::Error> {
         self.tx.commit().await
-    }
-
-    /// Loads a consistent point-in-time export snapshot across all tables inside this snapshot.
-    pub(crate) async fn load_export_snapshot(
-        &mut self,
-        max_items: usize,
-    ) -> Result<DbExportSnapshot> {
-        let feeds = FeedRepo::list_in_tx(self.conn()).await?;
-        let items = ItemRepo::list_in_tx(self.conn(), None, None, Some(max_items)).await?;
-        let tags = TagRepo::list_in_tx(self.conn()).await?;
-        let item_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let item_tags = TagRepo::list_item_tags_for_items_in_tx(self.conn(), &item_ids).await?;
-        let activity = SyncRepo::list_activity_in_tx(self.conn()).await?;
-        let catalog = CatalogRepo::export_catalog_snapshot_in_tx(self.conn()).await?;
-        Ok(DbExportSnapshot { feeds, items, tags, item_tags, activity, catalog })
     }
 }

@@ -8,15 +8,15 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::error::{ApiError, ProblemJson, ProblemPath};
+use super::error::{ApiError, ProblemJson};
 use crate::{
     service::RocheService,
     web::auth::{
-        AuthenticatedWebSession, HOST_SESSION_COOKIE_NAME, append_clear_flash_cookies_on_logout,
-        append_clear_logged_out_cookies, append_clear_session_cookies, append_logged_out_cookie,
-        append_session_set_cookies, authenticate_request_session, extract_last_forwarded_for,
-        extract_named_cookie, extract_single_tailscale_login, is_forwarded_https,
-        is_same_origin_post, verified_tailscale_login,
+        AuthenticatedWebSession, HOST_SESSION_COOKIE_NAME, append_clear_logged_out_cookies,
+        append_clear_session_cookies, append_logged_out_cookie, append_session_set_cookies,
+        authenticate_request_session, extract_last_forwarded_for, extract_named_cookie,
+        extract_single_tailscale_login, is_forwarded_https, is_same_origin_post,
+        verified_tailscale_login,
     },
 };
 
@@ -185,21 +185,5 @@ pub(super) async fn auth_logout_post(
     let mut resp = StatusCode::NO_CONTENT.into_response();
     append_clear_session_cookies(&mut resp, &headers, secure);
     append_logged_out_cookie(&mut resp, secure);
-    append_clear_flash_cookies_on_logout(&mut resp, &headers, secure);
     Ok(resp)
-}
-
-pub(super) async fn devices_list(
-    State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let devices = service.auth().list_devices().await?;
-    Ok(Json(serde_json::json!({ "devices": devices })))
-}
-
-pub(super) async fn devices_revoke(
-    State(service): State<Arc<RocheService>>,
-    ProblemPath(id): ProblemPath<String>,
-) -> Result<StatusCode, ApiError> {
-    service.auth().revoke_device(&id).await?;
-    Ok(StatusCode::NO_CONTENT)
 }

@@ -1,13 +1,14 @@
-pub mod hacker_news;
+mod hacker_news;
 
 use std::{collections::HashMap, str::FromStr};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::hacker_news::{HN_WEB_HOST, is_valid_hn_item_id};
 pub use self::hacker_news::{
-    HackerNewsSection, ParsedHnItem, extract_domain, extract_hn_item_id, hn_discussion_url,
-    hn_item_api_url, is_valid_hn_item_id, parse_hn_item_json, parse_hn_story_ids,
+    HackerNewsSection, ParsedHnItem, extract_hn_item_id, hn_item_api_url, parse_hn_item_json,
+    parse_hn_story_ids,
 };
 use crate::{identity::canonicalize_sync_url, url_guard::parse_public_url};
 
@@ -88,17 +89,6 @@ impl FromStr for BoardOrderMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HackerNewsConfig {
-    #[serde(default)]
-    pub section: HackerNewsSection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardSourceConfig {
-    HackerNews(HackerNewsConfig),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardSourceSpec {
     pub adapter_type: BoardType,
@@ -122,7 +112,7 @@ impl BoardSourceSpec {
         }
     }
 
-    pub fn from_url(raw_url: &str) -> Result<Self> {
+    fn from_url(raw_url: &str) -> Result<Self> {
         let trimmed = raw_url.trim();
         let _ = parse_public_url(trimmed)?;
         if let Some(section) = HackerNewsSection::detect_from_url(trimmed) {
@@ -212,19 +202,6 @@ impl BoardSourceSpec {
             }
         }
     }
-
-    pub fn parse_config(&self) -> Result<BoardSourceConfig> {
-        match self.adapter_type {
-            BoardType::HackerNews => {
-                let section = Self::parse_hn_section(
-                    self.adapter_type,
-                    &self.source_key,
-                    &self.source_config_json,
-                )?;
-                Ok(BoardSourceConfig::HackerNews(HackerNewsConfig { section }))
-            }
-        }
-    }
 }
 
 /// External discussion thread link persisted inside `entries.metadata_json.discussions`.
@@ -298,7 +275,7 @@ pub fn extract_discussions_with_hn_ids(
 /// `existing` order first and enriching blank fields (`source`, `external_id`, `label`) from
 /// `incoming`.
 #[must_use]
-pub fn merge_discussion_lists(
+fn merge_discussion_lists(
     existing: &[DiscussionLink],
     incoming: &[DiscussionLink],
 ) -> Vec<DiscussionLink> {
@@ -359,7 +336,7 @@ pub fn merge_discussions_into_metadata_json(
 /// CRDT union-merge of raw JSON `"discussions"` arrays by canonicalized `url`, preserving existing
 /// order and enriching blank `source`/`external_id`/`label` fields from incoming items.
 #[must_use]
-pub fn merge_discussions_json_arrays(
+pub(crate) fn merge_discussions_json_arrays(
     existing: &[serde_json::Value],
     incoming: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {

@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use crate::url_guard::parse_public_url;
 
 /// Maximum number of structured chapters retained per episode.
-pub const MAX_PODCAST_CHAPTERS: usize = 500;
+pub(super) const MAX_PODCAST_CHAPTERS: usize = 500;
 /// Maximum allowed length for MIME type strings stored in podcast episode metadata.
 const MAX_MIME_TYPE_LEN: usize = 128;
 /// Maximum allowed chapter title length in characters.
@@ -94,7 +94,7 @@ fn parse_seconds_and_millis(raw: &str) -> Option<(i64, i64)> {
 ///
 /// Accepts `HH:MM:SS.mmm`, `HH:MM:SS`, `MM:SS.mmm`, `MM:SS`, `SS.mmm`, and `SS`.
 #[must_use]
-pub fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
+pub(super) fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -154,7 +154,7 @@ fn sanitize_chapter_title(raw: &str) -> Option<String> {
 /// Validates, normalizes, sorts by `start_ms`, deduplicates by `start_ms`, and caps chapters at
 /// [`MAX_PODCAST_CHAPTERS`].
 #[must_use]
-pub fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
+pub(super) fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
     let mut cleaned: Vec<PodcastChapter> = chapters
         .into_iter()
         .filter_map(|ch| {

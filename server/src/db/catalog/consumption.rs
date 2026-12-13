@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
+use roche_core::identity::{
+    collection_entry_natural_key, deterministic_auto_consumption_log_id,
+    deterministic_consumption_log_id,
+};
 use sqlx::{QueryBuilder, Sqlite};
 
 use super::{
@@ -12,14 +16,8 @@ use super::{
     },
 };
 use crate::{
-    db::{
-        WriteTx,
-        sync::{
-            SyncRepo, collection_entry_natural_key, deterministic_auto_consumption_log_id,
-            deterministic_consumption_log_id,
-        },
-        types::{ActivityAction, ActivityEntityType, ConsumptionStatus, EntryKind},
-    },
+    db::{WriteTx, sync::SyncRepo},
+    domain::{ActivityAction, ActivityEntityType, ConsumptionStatus, EntryKind},
     util::clock::now_utc,
 };
 
@@ -38,7 +36,7 @@ pub async fn remove_from_want_queues_in_tx(
            AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
     )
     .bind(entry_id)
-    .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+    .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
     .fetch_all(tx.conn())
     .await?;
 
@@ -741,23 +739,6 @@ impl CatalogRepo<'_> {
         self.list_diary_page_with_kind(year, status, kind_filter, limit, 0).await
     }
 
-    pub async fn list_diary_page(
-        &self,
-        year: Option<i32>,
-        status: Option<ConsumptionStatus>,
-        limit: usize,
-        offset: usize,
-    ) -> CatalogResult<Vec<ConsumptionLogView>> {
-        self.list_diary_page_with_kind(
-            year,
-            status,
-            super::models::DiaryKindFilter::DefaultNonSong,
-            limit,
-            offset,
-        )
-        .await
-    }
-
     pub async fn list_diary_page_with_kind(
         &self,
         year: Option<i32>,
@@ -906,7 +887,7 @@ impl CatalogRepo<'_> {
              ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', sc.ts) DESC, sc.id DESC
              LIMIT ?",
         )
-        .bind(crate::db::WANT_TO_READ_COLLECTION_ID)
+        .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
         .bind(cap)
         .fetch_all(tx.conn())
         .await?;
@@ -1035,6 +1016,7 @@ impl CatalogRepo<'_> {
     }
 
     /// Returns exact `(year, count)` totals across the default non-song diary history.
+    #[cfg(test)]
     pub async fn list_diary_year_counts(
         &self,
         status: Option<ConsumptionStatus>,

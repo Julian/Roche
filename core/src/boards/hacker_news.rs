@@ -9,7 +9,7 @@ use super::BoardOrderMode;
 use crate::{media_urls::canonical_arxiv_abstract_url, url_guard::parse_public_url};
 
 pub const HN_WEB_HOST: &str = "news.ycombinator.com";
-pub const HN_API_HOST: &str = "hacker-news.firebaseio.com";
+const HN_API_HOST: &str = "hacker-news.firebaseio.com";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,8 +23,6 @@ pub enum HackerNewsSection {
 }
 
 impl HackerNewsSection {
-    pub const ALL: [Self; 5] = [Self::Top, Self::Best, Self::Ask, Self::Show, Self::New];
-
     #[must_use]
     pub const fn source_key(self) -> &'static str {
         match self {
@@ -78,7 +76,7 @@ impl HackerNewsSection {
     }
 
     #[must_use]
-    pub fn canonical_config_json(self) -> String {
+    pub(super) fn canonical_config_json(self) -> String {
         format!(r#"{{"section":"{}"}}"#, self.source_key())
     }
 
@@ -97,7 +95,7 @@ impl HackerNewsSection {
     /// Detects a Hacker News board section from a `news.ycombinator.com` or
     /// `hacker-news.firebaseio.com` stories URL.
     #[must_use]
-    pub fn detect_from_url(raw: &str) -> Option<Self> {
+    pub(super) fn detect_from_url(raw: &str) -> Option<Self> {
         let parsed = Url::parse(raw.trim()).ok()?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return None;
@@ -173,7 +171,7 @@ pub fn extract_hn_item_id(raw: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn hn_discussion_url(id: u64) -> String {
+fn hn_discussion_url(id: u64) -> String {
     format!("https://news.ycombinator.com/item?id={id}")
 }
 
@@ -185,7 +183,7 @@ pub fn hn_item_api_url(id: u64) -> String {
 /// Extracts a normalized display domain (lowercase, trailing dot and leading `www.` stripped)
 /// from an HTTP(S) URL.
 #[must_use]
-pub fn extract_domain(raw_url: &str) -> Option<String> {
+fn extract_domain(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
     let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {

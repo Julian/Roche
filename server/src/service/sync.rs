@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use roche_core::boards::BoardSourceSpec;
+use roche_core::{boards::BoardSourceSpec, identity::deterministic_feed_id};
 use serde::Serialize;
 use url::Url;
 
@@ -9,9 +9,9 @@ use super::{AppError, RocheService};
 use crate::{
     content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
-        ActivityEntry, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
+        PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem,
         PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot,
-        SyncEntryRecord, deterministic_feed_id,
+        SyncEntryRecord,
     },
     domain::ItemStatus,
     feeds::FeedSource,
@@ -55,14 +55,6 @@ pub struct SyncStatus {
     pub timestamp: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct SyncChanges {
-    pub changes: Vec<ActivityEntry>,
-    pub next_since_id: i64,
-    pub latest_activity_id: i64,
-    pub has_more: bool,
-}
-
 pub struct SyncService<'a> {
     pub(super) service: &'a RocheService,
 }
@@ -86,23 +78,6 @@ impl SyncService<'_> {
             active_refresh_count,
             timestamp: now_utc(),
         })
-    }
-
-    pub async fn changes(
-        &self,
-        since_id: Option<i64>,
-        limit: Option<i64>,
-    ) -> Result<SyncChanges, AppError> {
-        let since = since_id.unwrap_or(0).max(0);
-        let lim = limit.unwrap_or(500).clamp(1, 1000);
-        let mut changes =
-            self.service.db.sync().list_changes_since(since, lim.saturating_add(1)).await?;
-        let limit_usize = usize::try_from(lim).unwrap_or(500);
-        let has_more = changes.len() > limit_usize;
-        changes.truncate(limit_usize);
-        let next_since_id = changes.last().map_or(since, |c| c.id);
-        let latest_activity_id = self.service.db.sync().latest_activity_id().await?;
-        Ok(SyncChanges { changes, next_since_id, latest_activity_id, has_more })
     }
 
     pub async fn peer_sync(&self, mut req: PeerSyncRequest) -> Result<PeerSyncResponse, AppError> {
@@ -432,13 +407,16 @@ fn prepare_sync_board_item(item: SyncBoardItemRecord) -> Option<PreparedSyncBoar
 #[allow(clippy::unwrap_used)]
 mod tests {
     use chrono::Utc;
-    use roche_core::boards::{BoardOrderMode, BoardType};
+    use roche_core::{
+        boards::{BoardOrderMode, BoardType},
+        identity::deterministic_board_id,
+    };
 
     use super::{prepare_sync_boards, prepare_sync_entry};
     use crate::{
         db::{
             Db, PeerSyncRequest, SyncBoardItemRecord, SyncBoardRecord, SyncEntryContent,
-            SyncEntryRecord, deterministic_board_id,
+            SyncEntryRecord,
         },
         domain::{ContentType, EntryKind},
     };

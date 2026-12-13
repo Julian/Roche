@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use roche_core::domain::{
-    ListStatusFilter, default_list_status_filter, parse_dynamic_collection_rule,
+use roche_core::{
+    domain::{ListStatusFilter, default_list_status_filter, parse_dynamic_collection_rule},
+    identity::{canonical_ordering_json, deterministic_comparison_id},
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
@@ -20,11 +21,8 @@ use super::{
     },
 };
 use crate::{
-    db::{
-        WriteTx,
-        sync::{SyncRepo, canonical_ordering_json, deterministic_comparison_id},
-        types::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind},
-    },
+    db::{WriteTx, sync::SyncRepo},
+    domain::{ActivityAction, ActivityEntityType, CollectionRole, EntryKind},
     ranking::validate_ordering,
     util::clock::now_utc,
 };
@@ -69,6 +67,7 @@ impl CatalogRepo<'_> {
     }
 
     /// Deletes a comparison by ID and records a sync tombstone so Rank Undo propagates cleanly.
+    #[cfg(test)]
     pub async fn delete_comparison(&self, comparison_id: &str) -> CatalogResult<bool> {
         Ok(self.delete_comparison_returning_scope(comparison_id).await?.is_some())
     }
@@ -808,6 +807,7 @@ impl CatalogRepo<'_> {
     /// Loads a paginated SQL slice of zero-band entries for `slug_or_id` (excluding
     /// `exclude_ids`, ordered alphabetically by `(LOWER(title), id)`), without running any
     /// redundant `COUNT(*)`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn load_collection_zero_band_slice(
         &self,

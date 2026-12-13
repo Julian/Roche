@@ -113,7 +113,7 @@ impl fmt::Display for HlcTimestamp {
 }
 
 #[must_use]
-pub fn sanitize_hlc_node_id(raw: &str) -> String {
+fn sanitize_hlc_node_id(raw: &str) -> String {
     let filtered: String =
         raw.trim().chars().filter(|&c| is_valid_hlc_node_char(c)).take(64).collect();
     if filtered.is_empty() { "peer".to_owned() } else { filtered }

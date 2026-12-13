@@ -7,9 +7,11 @@ use roche_core::{
         merge_discussions_into_metadata_json,
     },
     classify::classify_url,
+    hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, normalize_consecutive_failures},
     identity::{
-        board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
-        deterministic_board_id, deterministic_item_id, item_natural_key,
+        STARRED_COLLECTION_ID, board_natural_key, canonicalize_sync_url,
+        canonicalize_url_match_key, deterministic_board_id, deterministic_item_id,
+        item_natural_key,
     },
     media_urls::{canonical_arxiv_abstract_url, extract_arxiv_id, strip_arxiv_version},
 };
@@ -19,8 +21,7 @@ use url::Url;
 
 use super::{
     ActivityAction, ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
-    DbResult as Result, EntryKind, InboxState, Item, STARRED_COLLECTION_ID, SyncRepo, TagRepo,
-    WriteLock, WriteTx,
+    DbResult as Result, EntryKind, InboxState, Item, SyncRepo, TagRepo, WriteLock, WriteTx,
     entries_core::{
         self, EntryInsertParams, EntryStateUpsert, IS_IN_ANY_WANT_QUEUE_SQL_E,
         resolve_dedup_entry_id,
@@ -31,7 +32,6 @@ use super::{
     },
     query_util::{exec_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list},
     serialize_creators_json,
-    sync::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, normalize_consecutive_failures},
 };
 use crate::util::clock::now_utc;
 
@@ -481,7 +481,7 @@ struct ExistingPromoteEntry {
 
 /// Returns `true` when `creators_json` is a single-element JSON string array matching `submitter`
 /// (case-insensitively), indicating legacy board-submitter attribution.
-pub fn creators_json_matches_submitter(creators_json: &str, submitter: &str) -> bool {
+fn creators_json_matches_submitter(creators_json: &str, submitter: &str) -> bool {
     let target = submitter.trim();
     if target.is_empty() {
         return false;
@@ -962,6 +962,7 @@ impl<'a> BoardRepo<'a> {
         Ok(row)
     }
 
+    #[cfg(test)]
     pub async fn list_items_view(
         &self,
         board_id: &str,
@@ -1670,6 +1671,7 @@ impl<'a> BoardRepo<'a> {
         Ok(Self::load_single_state_in_tx(tx.conn(), board_id, external_id).await?)
     }
 
+    #[cfg(test)]
     pub async fn dismiss_item(&self, board_id: &str, external_id: &str) -> Result<BoardItemState> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1714,6 +1716,7 @@ impl<'a> BoardRepo<'a> {
         Ok(Some((state, backfill_items.into_iter().next())))
     }
 
+    #[cfg(test)]
     pub async fn undismiss_item(
         &self,
         board_id: &str,
@@ -3490,7 +3493,7 @@ mod tests {
         );
         assert_eq!(
             db.catalog()
-                .get_collection_summary(crate::db::WANT_TO_READ_COLLECTION_ID)
+                .get_collection_summary(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
                 .await
                 .unwrap()
                 .member_count,

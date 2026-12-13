@@ -1,4 +1,11 @@
 use chrono::{DateTime, Datelike, Utc};
+use roche_core::{
+    hrw::{MAX_CONSECUTIVE_FAILURES, SERVER_PEER_ID, normalize_consecutive_failures},
+    identity::{
+        SCHEME_FEED_GUID, canonicalize_sync_url, deterministic_feed_id, deterministic_item_id,
+        feed_guid_identifier_value, feed_natural_key, item_natural_key,
+    },
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
@@ -7,11 +14,6 @@ use super::{
     ActivityAction, ActivityEntityType, CatalogRepo, ContentType, DbError, DbResult as Result,
     EntryKind, FeedType, InboxState, ItemRepo, MediaRepo, SyncRepo, WriteLock, WriteTx,
     entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
-    sync::{
-        MAX_CONSECUTIVE_FAILURES, SCHEME_FEED_GUID, SERVER_PEER_ID, canonicalize_sync_url,
-        deterministic_feed_id, deterministic_item_id, feed_guid_identifier_value, feed_natural_key,
-        item_natural_key, normalize_consecutive_failures,
-    },
 };
 use crate::{
     domain::{NewEpisodesAction, OpmlOutline, PodcastFeedSettings, PodcastFeedSettingsPatch},
@@ -311,7 +313,7 @@ pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {
 
 /// Reclassifies RSS feed entries previously stamped as `podcast_episode` / `audio` back to
 /// URL-derived `ContentType` and `EntryKind::for_feed_item(Some(FeedType::Rss), target_ct)`.
-pub(super) async fn reclassify_rss_audio_rows_in_tx(
+async fn reclassify_rss_audio_rows_in_tx(
     tx: &mut WriteTx<'_>,
     rows: Vec<(String, EntryKind, ContentType, Option<String>)>,
     now: DateTime<Utc>,
@@ -3192,7 +3194,7 @@ mod tests {
             feed_repo.mark_error(&feed.id, "still failing").await.unwrap();
         }
         let capped = feed_repo.get(&feed.id).await.unwrap().unwrap();
-        assert_eq!(capped.consecutive_failures, crate::db::MAX_CONSECUTIVE_FAILURES);
+        assert_eq!(capped.consecutive_failures, roche_core::hrw::MAX_CONSECUTIVE_FAILURES);
 
         // Poll success resets consecutive_failures, last_error, last_error_by.
         feed_repo
@@ -4627,16 +4629,6 @@ mod tests {
         assert_eq!(vid_item.video_url.as_deref(), Some("https://cdn.vidpod.example.com/ep1.mp4"));
         assert_eq!(vid_item.duration, Some(3900));
 
-        // Running podcast misclassification repair must keep video podcast feed + episode intact!
-        db.repair_implicit_podcast_misclassifications().await.unwrap();
-        assert_eq!(
-            db.feeds().get(&vid_feed.id).await.unwrap().unwrap().feed_type,
-            FeedType::Podcast
-        );
-        let vid_item_after = db.items().get(vid_ep_id).await.unwrap().unwrap();
-        assert_eq!(vid_item_after.entry_kind, EntryKind::PodcastEpisode);
-        assert_eq!(vid_item_after.content_type, ContentType::Video);
-
         // 4. [B6] Podcast -> RSS demotes video podcast episode; RSS -> Podcast promotes it back
         assert!(
             db.feeds()
@@ -4657,17 +4649,6 @@ mod tests {
         let repromoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
         assert_eq!(repromoted.entry_kind, EntryKind::PodcastEpisode);
         assert_eq!(repromoted.content_type, ContentType::Video);
-
-        // 5. [B6] Orphan-audio repair preserves PodcastEpisode & reclassifies to Video when direct video enclosure exists
-        sqlx::query("UPDATE entry_content SET content_type = 'audio' WHERE entry_id = ?")
-            .bind(vid_ep_id)
-            .execute(db.pool())
-            .await
-            .unwrap();
-        db.repair_implicit_podcast_misclassifications().await.unwrap();
-        let repaired = db.items().get(vid_ep_id).await.unwrap().unwrap();
-        assert_eq!(repaired.entry_kind, EntryKind::PodcastEpisode);
-        assert_eq!(repaired.content_type, ContentType::Video);
     }
 
     #[tokio::test]

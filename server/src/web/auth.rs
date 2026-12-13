@@ -11,8 +11,6 @@ pub const SESSION_COOKIE_NAME: &str = "roche_session";
 pub const HOST_SESSION_COOKIE_NAME: &str = "__Host-roche_session";
 pub const LOGGED_OUT_COOKIE_NAME: &str = "roche_logged_out";
 pub const HOST_LOGGED_OUT_COOKIE_NAME: &str = "__Host-roche_logged_out";
-const FLASH_COOKIE_NAME: &str = "roche_flash";
-const HOST_FLASH_COOKIE_NAME: &str = "__Host-roche_flash";
 pub const THEME_COOKIE_NAME: &str = "roche_theme";
 pub const RANK_K_COOKIE_NAME: &str = "roche_rank_k";
 pub const CSRF_HEADER_NAME: &str = "x-roche-csrf";
@@ -50,8 +48,7 @@ pub fn safe_local_redirect(candidate: Option<&str>, fallback: &str) -> String {
 pub fn safe_login_return_to(candidate: Option<&str>) -> String {
     let dest = safe_local_redirect(candidate, "/");
     let path = dest.split(['?', '#']).next().unwrap_or("/");
-    if matches!(path, "/login" | "/login/tailscale" | "/logout" | "/api" | "/web")
-        || path.starts_with("/web/")
+    if matches!(path, "/login" | "/login/tailscale" | "/logout" | "/api")
         || path.starts_with("/api/")
     {
         "/".to_owned()
@@ -277,17 +274,6 @@ pub fn append_clear_logged_out_cookies(resp: &mut Response, req_headers: &Header
         append_set_cookie(resp, &build_named_cookie(HOST_LOGGED_OUT_COOKIE_NAME, "", 0, true));
     }
     append_set_cookie(resp, &build_named_cookie(LOGGED_OUT_COOKIE_NAME, "", 0, secure));
-}
-
-pub fn append_clear_flash_cookies_on_logout(
-    resp: &mut Response,
-    req_headers: &HeaderMap,
-    secure: bool,
-) {
-    if secure || extract_named_cookie(req_headers, HOST_FLASH_COOKIE_NAME).is_some() {
-        append_set_cookie(resp, &build_named_cookie(HOST_FLASH_COOKIE_NAME, "", 0, true));
-    }
-    append_set_cookie(resp, &build_named_cookie(FLASH_COOKIE_NAME, "", 0, secure));
 }
 
 fn append_set_cookie(resp: &mut Response, cookie: &str) {

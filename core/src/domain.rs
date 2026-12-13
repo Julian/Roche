@@ -3,10 +3,6 @@ use std::str::FromStr;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-
-pub use crate::feeds::podcast_filter::{
-    matches_podcast_episode_filter, parse_podcast_filter_terms,
-};
 use url::Url;
 
 use crate::{
@@ -76,15 +72,15 @@ pub enum FeedType {
 }
 
 /// Minimum allowed per-podcast playback speed multiplier.
-pub const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
+const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
 /// Maximum allowed per-podcast playback speed multiplier.
-pub const PODCAST_PLAYBACK_SPEED_MAX: f64 = 3.5;
+const PODCAST_PLAYBACK_SPEED_MAX: f64 = 3.5;
 /// Maximum allowed per-podcast intro/ending skip duration in seconds (1 hour).
-pub const PODCAST_SKIP_SECS_MAX: i64 = 3_600;
+const PODCAST_SKIP_SECS_MAX: i64 = 3_600;
 /// Maximum allowed character length for per-podcast include/exclude episode filters.
-pub const PODCAST_FILTER_MAX_CHARS: usize = 1_024;
+const PODCAST_FILTER_MAX_CHARS: usize = 1_024;
 /// Maximum allowed per-podcast minimum episode duration filter in seconds (24 hours).
-pub const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
+const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
 
 /// Action taken when a new podcast episode arrives on a subscribed podcast feed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -128,7 +124,8 @@ impl FromStr for NewEpisodesAction {
 /// - field omitted (`None`)
 /// - field explicitly set to `null` (`Some(None)`)
 /// - field explicitly set to a value (`Some(Some(val))`)
-pub fn deserialize_double_option<'de, T, D>(
+#[allow(clippy::option_option)]
+fn deserialize_double_option<'de, T, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<T>>, D::Error>
 where
@@ -214,31 +211,6 @@ pub struct PodcastFeedSettings {
 }
 
 impl PodcastFeedSettings {
-    /// Validates ranges and trims filter strings, rejecting out-of-range values.
-    pub fn validate_and_normalize(self) -> Result<Self> {
-        Ok(Self {
-            auto_download_episodes: self.auto_download_episodes,
-            custom_playback_speed: self
-                .custom_playback_speed
-                .map(validate_podcast_playback_speed)
-                .transpose()?,
-            skip_intro_secs: validate_podcast_skip_secs(self.skip_intro_secs, "skip_intro_secs")?,
-            skip_ending_secs: validate_podcast_skip_secs(
-                self.skip_ending_secs,
-                "skip_ending_secs",
-            )?,
-            skip_silence: self.skip_silence,
-            new_episodes_action: self.new_episodes_action,
-            include_filter: validate_podcast_filter(&self.include_filter, "include_filter")?,
-            exclude_filter: validate_podcast_filter(&self.exclude_filter, "exclude_filter")?,
-            min_duration_secs: self
-                .min_duration_secs
-                .map(validate_podcast_min_duration_secs)
-                .transpose()?
-                .flatten(),
-        })
-    }
-
     /// Tolerantly clamps and normalizes values received over peer sync so untrusted/older peers
     /// can never violate SQLite `CHECK` constraints.
     #[must_use]
@@ -489,17 +461,6 @@ pub enum ItemStatusFilter {
     All,
 }
 
-impl ItemStatusFilter {
-    #[must_use]
-    pub const fn into_status(self) -> Option<ItemStatus> {
-        match self {
-            Self::Unread => Some(ItemStatus::Unread),
-            Self::Archived | Self::Dismissed => Some(ItemStatus::Archived),
-            Self::Finished | Self::All => None,
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[serde(rename_all = "lowercase")]
@@ -686,8 +647,9 @@ impl EntryKind {
         matches!(self, Self::Article | Self::Paper | Self::Video | Self::PodcastEpisode)
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub const fn parent_kind(self) -> Option<Self> {
+    const fn parent_kind(self) -> Option<Self> {
         match self {
             Self::Song => Some(Self::Album),
             Self::PodcastEpisode => Some(Self::Podcast),
@@ -1100,7 +1062,7 @@ pub fn is_want_to_read_base_slug(base_slug: &str) -> bool {
 }
 
 #[must_use]
-pub fn slugify_title(title: &str) -> String {
+fn slugify_title(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut prev_sep = false;
     for ch in title.chars() {

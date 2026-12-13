@@ -109,24 +109,15 @@ impl ApiRoutes {
             LONG_REQUEST_TIMEOUT,
         );
 
-        // Media & audio streaming endpoints are timeout-exempt on GET/HEAD, while DELETE /media/{id}
-        // layers `require_auth` inside `enforce_request_timeout` so auth DB lookups stay bounded by
-        // the route timeout on all timed endpoints.
+        // Media & audio streaming endpoints are timeout-exempt on GET/HEAD.
         let auth_layer = middleware::from_fn_with_state(Arc::clone(&service), Self::require_auth);
-        let std_timeout_layer =
-            middleware::from_fn_with_state(STANDARD_REQUEST_TIMEOUT, Self::enforce_request_timeout);
         let streaming_protected = Self::with_body_limit(
             Router::new()
                 .route(
                     "/api/v1/items/{id}/audio",
                     get(views::item_audio_get).layer(auth_layer.clone()),
                 )
-                .route(
-                    "/api/v1/media/{id}",
-                    get(media::media_get).layer(auth_layer.clone()).merge(
-                        delete(media::media_delete).layer(auth_layer).layer(std_timeout_layer),
-                    ),
-                ),
+                .route("/api/v1/media/{id}", get(media::media_get).layer(auth_layer)),
             API_STANDARD_BODY_LIMIT,
         );
 
@@ -193,9 +184,7 @@ impl ApiRoutes {
         );
 
         let large_body_routes = Self::with_body_limit(
-            Router::new()
-                .route("/api/v1/sync/peer", post(sync::sync_peer))
-                .route("/api/v1/catalog/batch", post(catalog::catalog_batch_apply)),
+            Router::new().route("/api/v1/sync/peer", post(sync::sync_peer)),
             API_LARGE_BODY_LIMIT,
         );
 
@@ -203,14 +192,11 @@ impl ApiRoutes {
             Router::new()
                 // Global & source refreshes
                 .route("/api/v1/refresh-all", post(views::refresh_all_sources))
-                .route("/api/v1/feeds/refresh-all", post(feeds::feeds_refresh_all))
                 .route("/api/v1/feeds/{id}/refresh", post(feeds::feeds_refresh))
                 .route("/api/v1/feeds/{id}/backfill", post(feeds::feeds_backfill))
-                .route("/api/v1/boards/refresh-all", post(boards::boards_refresh_all))
                 .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
                 // Exports & sync snapshots
                 .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
-                .route("/api/v1/export/data", get(feeds::export_data))
                 .route(
                     "/api/v1/sync/collection-memberships",
                     get(sync::sync_collection_memberships),
@@ -220,10 +206,6 @@ impl ApiRoutes {
                 .route(
                     "/api/v1/items/{id}/fetch-full-content",
                     post(views::item_fetch_full_content_post),
-                )
-                .route(
-                    "/api/v1/boards/{id}/items/{external_id}/reader",
-                    get(boards::boards_item_reader),
                 )
                 .route(
                     "/api/v1/boards/{id}/items/{external_id}/reader-view",
@@ -242,37 +224,24 @@ impl ApiRoutes {
 
     fn standard_protected_routes() -> Router<Arc<RocheService>> {
         Router::new()
-            // Auth Devices & Browser Logout
-            .route("/api/v1/auth/devices", get(auth::devices_list))
-            .route("/api/v1/auth/devices/{id}", delete(auth::devices_revoke))
+            // Browser Logout
             .route("/api/v1/auth/logout", post(auth::auth_logout_post))
             // Dashboard & Rich Search
             .route("/api/v1/home", get(views::home_get))
             .route("/api/v1/search/rich", get(views::search_rich_get))
             // Feeds
             .route("/api/v1/feeds", get(feeds::feeds_list).post(feeds::feeds_create))
-            .route(
-                "/api/v1/feeds/{id}",
-                get(feeds::feeds_get).patch(feeds::feeds_update).delete(feeds::feeds_delete),
-            )
+            .route("/api/v1/feeds/{id}", patch(feeds::feeds_update).delete(feeds::feeds_delete))
             .route("/api/v1/feeds/{id}/archive", post(feeds::feeds_archive))
             .route("/api/v1/feeds/{id}/unarchive", post(feeds::feeds_unarchive))
-            .route("/api/v1/feeds/{id}/items", get(feeds::feeds_items))
             // Items
-            .route("/api/v1/items", get(items::items_list))
             .route("/api/v1/items/inbox", get(views::inbox_page_get))
             .route("/api/v1/items/save", post(items::items_save))
-            .route("/api/v1/items/archive-batch", post(items::items_archive_batch))
             .route("/api/v1/items/dismiss-batch", post(items::items_archive_batch))
-            .route(
-                "/api/v1/items/{id}",
-                get(items::items_get).patch(items::items_update).delete(items::items_delete),
-            )
+            .route("/api/v1/items/{id}", get(items::items_get).patch(items::items_update))
             .route("/api/v1/items/{id}/finish", post(views::item_finish_post))
             .route("/api/v1/items/{id}/unfinish", post(views::item_unfinish_post))
-            .route("/api/v1/items/{id}/archive", post(items::items_archive))
             .route("/api/v1/items/{id}/dismiss", post(items::items_archive))
-            .route("/api/v1/items/{id}/unarchive", post(items::items_unarchive))
             .route("/api/v1/items/{id}/mark-new", post(items::items_unarchive))
             .route("/api/v1/items/{id}/tags", post(items::items_add_tag))
             .route("/api/v1/items/{id}/tags/{tag_id}", delete(items::items_remove_tag))
@@ -289,11 +258,9 @@ impl ApiRoutes {
                 delete(audio_queue::audio_queue_remove_item),
             )
             // Tags
-            .route("/api/v1/tags", get(tags::tags_list).post(tags::tags_create))
-            .route("/api/v1/tags/{id}", patch(tags::tags_update).delete(tags::tags_delete))
+            .route("/api/v1/tags", get(tags::tags_list))
             // Sync
             .route("/api/v1/sync/status", get(sync::sync_status))
-            .route("/api/v1/sync/changes", get(sync::sync_changes))
             // SmartTube / TV casting
             .route("/api/v1/tv/devices", get(tv::tv_devices_list))
             .route("/api/v1/tv/devices/pair", post(tv::tv_devices_pair))
@@ -311,31 +278,19 @@ impl ApiRoutes {
             .route("/api/v1/boards", get(boards::boards_list).post(boards::boards_create))
             .route(
                 "/api/v1/boards/{id}",
-                get(boards::boards_get).patch(boards::boards_update).delete(boards::boards_delete),
+                patch(boards::boards_update).delete(boards::boards_delete),
             )
             .route("/api/v1/boards/{id}/archive", post(boards::boards_archive))
             .route("/api/v1/boards/{id}/unarchive", post(boards::boards_unarchive))
             .route("/api/v1/boards/{id}/items", get(boards::boards_items))
             .route("/api/v1/boards/{id}/items/{external_id}/seen", post(boards::boards_item_seen))
             .route(
-                "/api/v1/boards/{id}/items/{external_id}/dismiss",
-                post(boards::boards_item_dismiss),
-            )
-            .route(
                 "/api/v1/boards/{id}/items/{external_id}/dismiss-view",
                 post(views::board_dismiss_view_post),
             )
             .route(
-                "/api/v1/boards/{id}/items/{external_id}/undismiss",
-                post(boards::boards_item_undismiss),
-            )
-            .route(
                 "/api/v1/boards/{id}/items/{external_id}/undismiss-view",
                 post(views::board_undismiss_view_post),
-            )
-            .route(
-                "/api/v1/boards/{id}/items/{external_id}/promote",
-                post(boards::boards_item_promote),
             )
             .route(
                 "/api/v1/boards/{id}/items/{external_id}/promote-view",
@@ -345,13 +300,8 @@ impl ApiRoutes {
 
     fn catalog_routes() -> Router<Arc<RocheService>> {
         Router::new()
-            .route("/api/v1/search", get(catalog::workspace_search))
-            .route(
-                "/api/v1/catalog/lists",
-                get(catalog::catalog_lists).post(catalog::catalog_lists_create),
-            )
+            .route("/api/v1/catalog/lists", post(catalog::catalog_lists_create))
             .route("/api/v1/catalog/lists/overview", get(views::lists_overview_get))
-            .route("/api/v1/catalog/lists/{slug_or_id}", get(catalog::catalog_list_get))
             .route("/api/v1/catalog/lists/{slug_or_id}/detail", get(views::list_detail_get))
             .route(
                 "/api/v1/catalog/lists/{slug_or_id}/entries",
@@ -365,14 +315,8 @@ impl ApiRoutes {
                 "/api/v1/catalog/lists/{slug_or_id}/entries/{entry_id}",
                 delete(catalog::catalog_list_remove_entry),
             )
-            .route(
-                "/api/v1/catalog/entries",
-                get(catalog::catalog_entries_search).post(catalog::catalog_entries_upsert),
-            )
-            .route(
-                "/api/v1/catalog/entries/{id}",
-                get(catalog::catalog_entry_get).patch(catalog::catalog_entry_update),
-            )
+            .route("/api/v1/catalog/entries", post(catalog::catalog_entries_upsert))
+            .route("/api/v1/catalog/entries/{id}", patch(catalog::catalog_entry_update))
             .route("/api/v1/catalog/entries/{id}/detail", get(views::entry_detail_rich_get))
             .route(
                 "/api/v1/catalog/entries/{id}/queue-toggle",
@@ -380,7 +324,6 @@ impl ApiRoutes {
             )
             .route("/api/v1/catalog/entries/{id}/log", post(views::entry_log_post))
             .route("/api/v1/catalog/entries/{id}/merge", post(catalog::catalog_entry_merge))
-            .route("/api/v1/catalog/diary", get(catalog::catalog_diary_list))
             .route("/api/v1/catalog/diary/page", get(views::diary_page_get))
             .route(
                 "/api/v1/catalog/diary/{id}",
@@ -389,23 +332,17 @@ impl ApiRoutes {
             .route("/api/v1/catalog/log", post(catalog::catalog_log_create))
             .route("/api/v1/catalog/quick-log", post(views::quick_log_post))
             .route("/api/v1/catalog/queues", get(views::queues_get))
-            .route("/api/v1/catalog/want", post(catalog::catalog_want_add))
             .route(
                 "/api/v1/catalog/want/{queue}/complete/{entry_id}",
                 post(views::want_complete_post),
             )
             .route("/api/v1/catalog/want/{queue}/{entry_id}", delete(catalog::catalog_want_remove))
-            .route("/api/v1/catalog/rank/{slug_or_id}/cluster", get(catalog::catalog_rank_cluster))
             .route("/api/v1/catalog/rank/{slug_or_id}/session", get(views::rank_session_get))
             .route("/api/v1/catalog/rank/{slug_or_id}/submit", post(views::rank_session_submit))
-            .route("/api/v1/catalog/comparisons", post(catalog::catalog_comparisons_create))
             .route("/api/v1/catalog/comparisons/{id}/undo", post(views::comparison_undo_post))
-            .route("/api/v1/catalog/generators", get(catalog::catalog_generators_list))
             .route(
                 "/api/v1/catalog/lists/{slug_or_id}/generator",
-                get(catalog::catalog_list_generator_get)
-                    .patch(catalog::catalog_list_generator_patch)
-                    .delete(catalog::catalog_list_generator_delete),
+                patch(catalog::catalog_list_generator_patch),
             )
             .route(
                 "/api/v1/catalog/lists/{slug_or_id}/generator/finish",

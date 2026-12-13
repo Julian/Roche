@@ -108,7 +108,7 @@ pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
 }
 
 #[must_use]
-pub fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
+pub(crate) fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
     if !is_arxiv_host(paper_url.host_str()) {
         return None;
     }
@@ -134,7 +134,7 @@ fn is_youtube_web_host(host: Option<&str>) -> bool {
 }
 
 #[must_use]
-pub fn is_youtu_be_host(host: Option<&str>) -> bool {
+fn is_youtu_be_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtu.be") || trimmed.eq_ignore_ascii_case("www.youtu.be")
@@ -148,8 +148,9 @@ pub fn is_youtube_host(host: Option<&str>) -> bool {
     is_youtube_web_host(host) || is_youtu_be_host(host)
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn is_youtube_url(url: &Url) -> bool {
+pub(crate) fn is_youtube_url(url: &Url) -> bool {
     is_youtube_host(url.host_str())
 }
 
@@ -168,7 +169,7 @@ pub fn is_valid_youtube_channel_id(candidate: &str) -> bool {
 /// Validates a bare `YouTube` `@handle` (e.g. `"@3Blue1Brown"`), rejecting empty handles,
 /// whitespace, and path/query/delimiter characters.
 #[must_use]
-pub fn is_valid_youtube_handle(candidate: &str) -> bool {
+pub(crate) fn is_valid_youtube_handle(candidate: &str) -> bool {
     let Some(name) = candidate.strip_prefix('@') else {
         return false;
     };
@@ -217,7 +218,7 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
+fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
     (2..=128).contains(&candidate.len())
         && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -254,7 +255,7 @@ pub fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"))
 }
 
-pub fn youtube_feed_url_for_playlist_id(playlist_id: &str) -> Result<Url> {
+pub(crate) fn youtube_feed_url_for_playlist_id(playlist_id: &str) -> Result<Url> {
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"))
 }
 
@@ -298,7 +299,7 @@ pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
 }
 
 #[must_use]
-pub fn is_direct_pdf_url(url: &Url) -> bool {
+pub(crate) fn is_direct_pdf_url(url: &Url) -> bool {
     let raw_path = url.path();
     Path::new(raw_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         || raw_path.to_ascii_lowercase().ends_with("/pdf")

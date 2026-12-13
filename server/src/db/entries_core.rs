@@ -1,11 +1,9 @@
 use chrono::{DateTime, Datelike, Utc};
+use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use sqlx::SqliteConnection;
 
-use super::{
-    CatalogRepo, DbResult, WANT_TO_READ_COLLECTION_ID,
-    tx::WriteTx,
-    types::{ContentType, EntryKind, InboxState},
-};
+use super::{CatalogRepo, DbResult, tx::WriteTx};
+use crate::domain::{ContentType, EntryKind, InboxState};
 
 /// Canonical SQL predicate defining the read-only `Item` projection boundary over unified `entries`.
 ///

@@ -50,13 +50,8 @@ pub use self::{
         DynLoungeTransport, SmartTubeService, TvControlAction, TvControlResult, TvDeviceStatus,
         TvPlayResult, TvQueueResult,
     },
-    sync::{SyncChanges, SyncStatus},
+    sync::SyncStatus,
 };
-// Re-exported for Web UI board reader fallback card rendering and rank session types.
-#[allow(unused_imports)]
-pub use self::boards::BoardReaderFallbackReason;
-#[allow(unused_imports)]
-pub use self::catalog::RankSessionSelection;
 
 use self::{
     audio_queue::AudioQueueService,
@@ -72,20 +67,14 @@ use self::{
 };
 use crate::{
     config::Config,
-    content::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     db::{
-        ActiveStartedEntry, ActivityEntry, CatalogEntry, CollectionSummary, ComparisonRecord,
-        ConsumptionLogRow, ConsumptionLogView, Db, ExportCollectionEntry,
-        ExportCollectionGenerator, Feed, Item, ItemFilter, ItemStatusFilter, ItemTag, Tag,
-        WantSearchMatch,
+        ActiveStartedEntry, CatalogEntry, CollectionSummary, ConsumptionLogView, Db, Item,
+        ItemFilter, ItemStatusFilter, WantSearchMatch,
     },
     domain::EntryKind,
     ingest::{DynFeedFetcher, FeedPollLocks, MAX_CONCURRENT_POLLS, MediaIngestContext},
     media::{MediaStore, ytdlp::DynVideoDownloader},
-    util::{
-        cache::SyncBoundedLruCache, clock::now_utc, media_urls::youtube_thumbnail_url,
-        task_tracker::TaskTracker,
-    },
+    util::{cache::SyncBoundedLruCache, task_tracker::TaskTracker},
 };
 
 /// A currently active, unfinished entry surfaced in "Continue Reading & Listening" and Queue:
@@ -149,69 +138,6 @@ pub struct WorkspaceSearchResults {
     pub want_entries: Vec<WantSearchMatch>,
     pub inbox_items: Vec<Item>,
     pub diary_logs: Vec<ConsumptionLogView>,
-}
-
-/// Runs one-time content-layer database maintenance tasks (`normalize_legacy_html_summaries` and
-/// `backfill_missing_thumbnails`) using `HtmlSanitizer` outside the `db` module.
-pub async fn run_content_startup_maintenance(db: &Db) {
-    const NORMALIZE_SUMMARIES_TASK: &str = "normalize_legacy_html_summaries";
-    const BACKFILL_THUMBNAILS_TASK: &str = "backfill_missing_thumbnails";
-
-    db.run_maintenance_task_once(NORMALIZE_SUMMARIES_TASK, async {
-        db.items().normalize_legacy_html_summaries(normalize_legacy_summary).await.map(|_| ())
-    })
-    .await;
-    db.run_maintenance_task_once(BACKFILL_THUMBNAILS_TASK, async {
-        db.items().backfill_missing_thumbnails(extract_backfill_thumbnail).await.map(|_| ())
-    })
-    .await;
-}
-
-#[must_use]
-pub fn normalize_legacy_summary(
-    raw_summary: &str,
-    base_url: Option<&url::Url>,
-) -> (String, Option<String>) {
-    let excerpt = HtmlSanitizer::plain_text_excerpt(raw_summary, MAX_SUMMARY_CHARS);
-    let thumb = if excerpt == raw_summary {
-        None
-    } else {
-        HtmlSanitizer::extract_first_image_url_with_base(raw_summary, base_url)
-    };
-    (excerpt, thumb)
-}
-
-#[must_use]
-pub fn extract_backfill_thumbnail(
-    content_html: Option<&str>,
-    base_url: Option<&url::Url>,
-) -> Option<String> {
-    content_html
-        .and_then(|html| HtmlSanitizer::extract_first_image_url_with_base(html, base_url))
-        .or_else(|| base_url.and_then(youtube_thumbnail_url))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExportBundle {
-    pub version: String,
-    pub exported_at: DateTime<Utc>,
-    pub feeds: Vec<Feed>,
-    pub items: Vec<Item>,
-    pub tags: Vec<Tag>,
-    pub item_tags: Vec<ItemTag>,
-    pub activity: Vec<ActivityEntry>,
-    #[serde(default)]
-    pub entries: Vec<CatalogEntry>,
-    #[serde(default)]
-    pub collections: Vec<CollectionSummary>,
-    #[serde(default)]
-    pub collection_entries: Vec<ExportCollectionEntry>,
-    #[serde(default)]
-    pub consumption_log: Vec<ConsumptionLogRow>,
-    #[serde(default)]
-    pub comparisons: Vec<ComparisonRecord>,
-    #[serde(default)]
-    pub collection_generators: Vec<ExportCollectionGenerator>,
 }
 
 struct ActiveRefreshGuard {
@@ -674,26 +600,5 @@ impl RocheService {
             fetcher: &self.fetcher,
             auto_download_videos: self.config.media.auto_download_videos,
         }
-    }
-
-    pub async fn export_data(&self) -> Result<ExportBundle, AppError> {
-        const MAX_EXPORT_ROWS: usize = 5_000;
-        let snap = self.db.load_export_snapshot(MAX_EXPORT_ROWS).await?;
-
-        Ok(ExportBundle {
-            version: "1.0".to_owned(),
-            exported_at: now_utc(),
-            feeds: snap.feeds,
-            items: snap.items,
-            tags: snap.tags,
-            item_tags: snap.item_tags,
-            activity: snap.activity,
-            entries: snap.catalog.entries,
-            collections: snap.catalog.collections,
-            collection_entries: snap.catalog.collection_entries,
-            consumption_log: snap.catalog.consumption_log,
-            comparisons: snap.catalog.comparisons,
-            collection_generators: snap.catalog.collection_generators,
-        })
     }
 }

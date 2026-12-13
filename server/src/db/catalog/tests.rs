@@ -1,10 +1,10 @@
+use roche_core::identity::{deterministic_auto_consumption_log_id, deterministic_catalog_entry_id};
 use url::Url;
 
 use super::*;
-use crate::db::{
-    Db, FeedType, MediaType,
-    sync::{deterministic_auto_consumption_log_id, deterministic_catalog_entry_id},
-    types::{CollectionRole, ConsumptionStatus, EntryKind},
+use crate::{
+    db::{Db, FeedType, MediaType},
+    domain::{CollectionRole, ConsumptionStatus, EntryKind},
 };
 
 #[test]
@@ -737,7 +737,7 @@ async fn test_merge_manual_collections_migrates_or_tombstones_generators() {
         .await
         .unwrap();
     catalog.set_collection_generator_enabled(&dup3.id, true).await.unwrap();
-    catalog.merge_entries(&dup3.id, crate::db::STARRED_COLLECTION_ID).await.unwrap();
+    catalog.merge_entries(&dup3.id, roche_core::identity::STARRED_COLLECTION_ID).await.unwrap();
 
     let dup3_gen_row: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM collection_generators WHERE collection_id = ?")
@@ -748,7 +748,7 @@ async fn test_merge_manual_collections_migrates_or_tombstones_generators() {
     assert!(dup3_gen_row.is_none());
     let starred_gen_row: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM collection_generators WHERE collection_id = ?")
-            .bind(crate::db::STARRED_COLLECTION_ID)
+            .bind(roche_core::identity::STARRED_COLLECTION_ID)
             .fetch_optional(db.pool())
             .await
             .unwrap();
@@ -778,7 +778,7 @@ async fn test_local_consumption_log_clears_stale_tombstone() {
         .unwrap();
 
     let event_ts = crate::util::clock::now_utc();
-    let log_id = crate::db::deterministic_consumption_log_id(
+    let log_id = roche_core::identity::deterministic_consumption_log_id(
         &book.id,
         event_ts.timestamp_millis(),
         ConsumptionStatus::Consumed.as_str(),
@@ -1023,107 +1023,6 @@ async fn test_collection_hex_color_validation_normalization_and_tolerant_read() 
 }
 
 #[tokio::test]
-async fn test_export_catalog_snapshot_includes_full_graph_and_excludes_merged() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-    let catalog = db.catalog();
-
-    let list = catalog
-        .create_manual_collection(
-            "Sci-Fi Canon",
-            Some("scifi_canon"),
-            CollectionRole::List,
-            Some("Best speculative works"),
-            Some("#3B82F6"),
-        )
-        .await
-        .unwrap();
-    let book1 = catalog
-        .upsert_entry(&UpsertEntryInput {
-            kind: Some(EntryKind::Book),
-            title: "Dune".to_owned(),
-            creators: vec!["Frank Herbert".to_owned()],
-            release_year: Some(1965),
-            identifiers: vec![EntryIdentifier {
-                scheme: "isbn".to_owned(),
-                value: "9780441172719".to_owned(),
-            }],
-            metadata: Some(serde_json::json!({ "pages": 412 })),
-            parent_collection_id: Some(list.id.clone()),
-            parent_position: Some(1.0),
-            ..UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-    let book2 = catalog
-        .upsert_entry(&UpsertEntryInput {
-            kind: Some(EntryKind::Book),
-            title: "Solaris".to_owned(),
-            creators: vec!["Stanislaw Lem".to_owned()],
-            release_year: Some(1961),
-            parent_collection_id: Some(list.id.clone()),
-            parent_position: Some(2.0),
-            ..UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-    let dup_book = catalog
-        .upsert_entry(&UpsertEntryInput {
-            kind: Some(EntryKind::Book),
-            title: "Dune Duplicate".to_owned(),
-            ..UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-    catalog.merge_entries(&dup_book.id, &book1.id).await.unwrap();
-
-    catalog
-        .log_consumption(&book1.id, ConsumptionStatus::Consumed, Some("Classic"), None)
-        .await
-        .unwrap();
-    catalog
-        .append_comparison(None, &[vec![book1.id.clone()], vec![book2.id.clone()]], None)
-        .await
-        .unwrap();
-    catalog.update_collection_generator(&list.id, Some(true), Some(&book2.id), None).await.unwrap();
-
-    let snap = catalog.export_catalog_snapshot().await.unwrap();
-    assert!(snap.entries.iter().any(|e| {
-        e.id == book1.id
-            && e.release_year == Some(1965)
-            && e.creators == vec!["Frank Herbert".to_owned()]
-            && e.metadata["pages"] == 412
-            && e.identifiers.iter().any(|i| i.scheme == "isbn" && i.value == "9780441172719")
-    }));
-    assert!(
-        !snap.entries.iter().any(|e| e.id == dup_book.id),
-        "merged duplicate tombstones must be excluded from catalog export entries"
-    );
-
-    let exported_list = snap.collections.iter().find(|c| c.id == list.id).unwrap();
-    let live_list = catalog.get_collection_summary(&list.id).await.unwrap();
-    assert_eq!(exported_list.color, Some(crate::db::HexColor::parse("#3b82f6").unwrap()));
-    assert!(exported_list.has_generator);
-    assert_eq!(exported_list.member_count, live_list.member_count);
-    assert_eq!(exported_list.member_count, 2);
-    assert_eq!(exported_list.comparison_count, 1);
-
-    assert!(snap.collection_entries.iter().any(|ce| {
-        ce.collection_id == list.id && ce.entry_id == book1.id && ce.position == Some(1.0)
-    }));
-    assert!(snap.consumption_log.iter().any(|cl| {
-        cl.entry_id == book1.id
-            && cl.status == ConsumptionStatus::Consumed
-            && cl.notes.as_deref() == Some("Classic")
-    }));
-    assert_eq!(snap.comparisons.len(), 1);
-    assert_eq!(snap.comparisons[0].ordering, vec![vec![book1.id.clone()], vec![book2.id.clone()]]);
-    assert_eq!(snap.collection_generators.len(), 1);
-    assert_eq!(snap.collection_generators[0].collection_id, list.id);
-    assert!(snap.collection_generators[0].enabled);
-    assert_eq!(snap.collection_generators[0].current_entry_id.as_deref(), Some(book2.id.as_str()));
-}
-
-#[tokio::test]
 async fn test_load_collection_preview_thumbnails_honors_dynamic_creator_filter() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
@@ -1203,7 +1102,7 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
     // 2. Protected system collections cannot be mutated via upsert_entry or batch
     let sys_err = catalog
         .upsert_entry(&UpsertEntryInput {
-            id: Some(crate::db::STARRED_COLLECTION_ID.to_owned()),
+            id: Some(roche_core::identity::STARRED_COLLECTION_ID.to_owned()),
             kind: Some(EntryKind::Movie),
             title: "Overwrite Starred".to_owned(),
             ..UpsertEntryInput::default()
@@ -1335,7 +1234,11 @@ async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
         .await
         .unwrap();
     catalog
-        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &want_article.id, None)
+        .add_collection_entry(
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+            &want_article.id,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(db.items().toggle_star(&want_article.id).await.unwrap(), Some(true));
@@ -1456,7 +1359,7 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
     // System collections and manual lists cannot be edited via update_entry
     let sys_err = catalog
         .update_entry(
-            crate::db::STARRED_COLLECTION_ID,
+            roche_core::identity::STARRED_COLLECTION_ID,
             &crate::db::UpdateEntryInput {
                 title: Some("Hacked".to_owned()),
                 ..crate::db::UpdateEntryInput::default()
@@ -1832,11 +1735,15 @@ async fn test_list_active_started_entries_edge_cases_and_want_entry_ids_in() {
 
     // 6. `want_entry_ids_in` returns matches in visible Want queues while ignoring `up_next`
     catalog
-        .add_collection_entry(crate::db::WANT_TO_READ_COLLECTION_ID, &dup_started.id, None)
+        .add_collection_entry(
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+            &dup_started.id,
+            None,
+        )
         .await
         .unwrap();
     catalog
-        .add_collection_entry(crate::db::UP_NEXT_COLLECTION_ID, &tz_finished.id, None)
+        .add_collection_entry(roche_core::identity::UP_NEXT_COLLECTION_ID, &tz_finished.id, None)
         .await
         .unwrap();
     let matched = catalog

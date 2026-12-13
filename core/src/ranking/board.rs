@@ -33,8 +33,9 @@ impl RankBoard {
     }
 
     /// Creates a board from explicit tie buckets, dropping empty buckets.
+    #[cfg(test)]
     #[must_use]
-    pub fn from_buckets(buckets: Vec<Vec<String>>) -> Self {
+    fn from_buckets(buckets: Vec<Vec<String>>) -> Self {
         let clean: Vec<Vec<String>> = buckets.into_iter().filter(|b| !b.is_empty()).collect();
         let selected_id = clean.first().and_then(|b| b.first()).cloned().unwrap_or_default();
         Self { buckets: clean, selected_id }
@@ -69,8 +70,9 @@ impl RankBoard {
         0
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn is_all_tied(&self) -> bool {
+    fn is_all_tied(&self) -> bool {
         self.buckets.len() == 1 && self.len() >= 2
     }
 
@@ -128,7 +130,8 @@ impl RankBoard {
         }
     }
 
-    pub fn select_entry_id(&mut self, entry_id: &str) -> bool {
+    #[cfg(test)]
+    pub(crate) fn select_entry_id(&mut self, entry_id: &str) -> bool {
         if self.find_coords(entry_id).is_some() {
             entry_id.clone_into(&mut self.selected_id);
             true

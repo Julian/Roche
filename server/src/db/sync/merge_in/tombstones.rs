@@ -1,17 +1,17 @@
 use chrono::{DateTime, Utc};
-use roche_core::{boards::BoardType, crdt::tombstone_beats_record, identity::board_natural_key};
-use sqlx::SqliteConnection;
-
-use super::super::{
-    SyncRepo,
-    activity::SyncTombstone,
+use roche_core::{
+    boards::BoardType,
+    crdt::tombstone_beats_record,
     hlc::{clamp_incoming_timestamp, resolve_or_synthesize_hlc},
     identity::{
-        canonicalize_sync_url, collection_entry_natural_key, deterministic_feed_id,
-        deterministic_item_id, feed_natural_key, is_protected_system_collection_id,
-        item_natural_key, tag_natural_key,
+        board_natural_key, canonicalize_sync_url, collection_entry_natural_key,
+        deterministic_feed_id, deterministic_item_id, feed_natural_key,
+        is_protected_system_collection_id, item_natural_key, tag_natural_key,
     },
 };
+use sqlx::SqliteConnection;
+
+use super::super::{SyncRepo, activity::SyncTombstone};
 use super::MergeContext;
 use crate::db::{
     ActivityAction, ActivityEntityType, DbResult as Result, FeedRepo, ItemRepo, WriteTx,

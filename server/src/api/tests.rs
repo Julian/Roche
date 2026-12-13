@@ -182,29 +182,11 @@ async fn test_auth_required_and_rfc9457_problem_details_on_all_errors() {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // List paired devices and revoke device token
-    let list_devices_request = Request::builder()
-        .uri("/api/v1/auth/devices")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap();
-    let list_devices_response = app.clone().oneshot(list_devices_request).await.unwrap();
-    assert_eq!(list_devices_response.status(), StatusCode::OK);
-    let dev_body: serde_json::Value = serde_json::from_slice(
-        &to_bytes(list_devices_response.into_body(), usize::MAX).await.unwrap(),
-    )
-    .unwrap();
-    let dev_id = dev_body["devices"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(dev_body["devices"][0]["device_name"], "my-mac");
-
-    let revoke_request = Request::builder()
-        .method("DELETE")
-        .uri(format!("/api/v1/auth/devices/{dev_id}"))
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap();
-    let revoke_response = app.clone().oneshot(revoke_request).await.unwrap();
-    assert_eq!(revoke_response.status(), StatusCode::NO_CONTENT);
+    // Revoke device token via AuthRepo and verify revoked bearer token returns 401 + token-invalid URN
+    let devices = db.auth().list_devices().await.unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_name, "my-mac");
+    assert!(db.auth().revoke_device(&devices[0].id).await.unwrap());
 
     // Revoked token is now rejected with 401 + token-invalid URN
     let post_revoke_request = Request::builder()
@@ -295,7 +277,7 @@ async fn test_feeds_crud_refresh_and_conflict() {
 
     // Verify refreshed item appears under feed items with feed_title and content_html
     let req = Request::builder()
-        .uri(format!("/api/v1/feeds/{feed_id}/items"))
+        .uri(format!("/api/v1/items/inbox?feed_id={feed_id}"))
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -309,16 +291,17 @@ async fn test_feeds_crud_refresh_and_conflict() {
     assert_eq!(body["items"][0]["content_html"], "Summary");
 
     // Verify feed unread_count is 1 after refresh
-    let feed_get_request = Request::builder()
-        .uri(format!("/api/v1/feeds/{feed_id}"))
+    let feed_list_request = Request::builder()
+        .uri("/api/v1/feeds")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
-    let feed_get_response = app.clone().oneshot(feed_get_request).await.unwrap();
-    let feed_get_body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(feed_get_response.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert_eq!(feed_get_body["unread_count"], 1);
+    let feed_list_response = app.clone().oneshot(feed_list_request).await.unwrap();
+    let feed_list_body: serde_json::Value = serde_json::from_slice(
+        &to_bytes(feed_list_response.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(feed_list_body["feeds"][0]["unread_count"], 1);
 
     // Invalid poll_interval is rejected with 400 Bad Request
     let bad_patch = Request::builder()
@@ -359,7 +342,7 @@ async fn test_feeds_crud_refresh_and_conflict() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn test_items_save_archive_tags_and_export() {
+async fn test_items_save_dismiss_and_tags() {
     let (app, auth) = setup_app().await;
 
     // Save manual item with tags (including duplicate tag name to verify deduplication)
@@ -445,19 +428,19 @@ async fn test_items_save_archive_tags_and_export() {
         serde_json::from_slice(&to_bytes(get_res.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(get_body["read_progress"], 0.75);
 
-    // Reject invalid query filter status on GET /api/v1/items?status=bogus
+    // Reject invalid query filter status on GET /api/v1/items/inbox?status=bogus
     let bad_query = Request::builder()
-        .uri("/api/v1/items?status=bogus")
+        .uri("/api/v1/items/inbox?status=bogus")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
     let bad_query_res = app.clone().oneshot(bad_query).await.unwrap();
     assert_eq!(bad_query_res.status(), StatusCode::BAD_REQUEST);
 
-    // Archive item
+    // Dismiss item
     let req = Request::builder()
         .method("POST")
-        .uri(format!("/api/v1/items/{item_id}/archive"))
+        .uri(format!("/api/v1/items/{item_id}/dismiss"))
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -468,32 +451,18 @@ async fn test_items_save_archive_tags_and_export() {
     assert_eq!(body["status"], "archived");
     assert!(body["read_at"].is_string());
 
-    // Filter items by status=archived
+    // Filter items by status=archived via inbox endpoint
     let req = Request::builder()
-        .uri("/api/v1/items?status=archived")
+        .uri("/api/v1/items/inbox?status=archived")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
-    let res = app.clone().oneshot(req).await.unwrap();
+    let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body: serde_json::Value =
         serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
     assert_eq!(body["items"][0]["read_progress"], 0.75);
-
-    // Export data includes item_tags and non-empty activity log
-    let export_request = Request::builder()
-        .uri("/api/v1/export/data")
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let export_response = app.oneshot(export_request).await.unwrap();
-    assert_eq!(export_response.status(), StatusCode::OK);
-    let exp_body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(export_response.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert_eq!(exp_body["item_tags"].as_array().unwrap().len(), 2);
-    assert!(exp_body["activity"].as_array().unwrap().len() >= 2);
 }
 
 #[tokio::test]
@@ -529,7 +498,7 @@ async fn test_media_serving_and_inbox_projections() {
     // Star the item and verify ?is_favorite=true filter + thumbnail_media_id + duration projection
     db.items().update(&item.id, None, Some(true), None, ReadAtPatch::Unchanged).await.unwrap();
     let list_request = Request::builder()
-        .uri("/api/v1/items?is_favorite=true")
+        .uri("/api/v1/items/inbox?is_favorite=true")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -907,7 +876,7 @@ async fn test_feed_type_auto_inference_when_omitted() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn test_incremental_sync_changes_pagination_and_updated_after() {
+async fn test_sync_status_inbox_pagination_and_dismiss_batch() {
     let (app, auth) = setup_app().await;
 
     // 1. Initial sync status has latest_activity_id = 0
@@ -957,45 +926,9 @@ async fn test_incremental_sync_changes_pagination_and_updated_after() {
     let save_response = app.clone().oneshot(save_request).await.unwrap();
     assert_eq!(save_response.status(), StatusCode::CREATED);
 
-    // 3. Paginate /api/v1/sync/changes with limit=2
-    let first_changes_request = Request::builder()
-        .uri("/api/v1/sync/changes?since_id=0&limit=2")
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let first_changes_response = app.clone().oneshot(first_changes_request).await.unwrap();
-    assert_eq!(first_changes_response.status(), StatusCode::OK);
-    let changes_page1: serde_json::Value = serde_json::from_slice(
-        &to_bytes(first_changes_response.into_body(), usize::MAX).await.unwrap(),
-    )
-    .unwrap();
-    let page1_arr = changes_page1["changes"].as_array().unwrap();
-    assert_eq!(page1_arr.len(), 2);
-    assert_eq!(changes_page1["has_more"], true);
-    assert_eq!(page1_arr[0]["entity_type"], "feed");
-    assert_eq!(page1_arr[0]["action"], "create");
-    assert_eq!(page1_arr[1]["entity_type"], "feed");
-    assert_eq!(page1_arr[1]["action"], "update");
-    let cursor = changes_page1["next_since_id"].as_i64().unwrap();
-    assert_eq!(cursor, page1_arr[1]["id"].as_i64().unwrap());
-
-    let next_changes_request = Request::builder()
-        .uri(format!("/api/v1/sync/changes?since_id={cursor}&limit=10"))
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let next_changes_response = app.clone().oneshot(next_changes_request).await.unwrap();
-    let changes_page2: serde_json::Value = serde_json::from_slice(
-        &to_bytes(next_changes_response.into_body(), usize::MAX).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(changes_page2["has_more"], false);
-    assert_eq!(changes_page2["changes"].as_array().unwrap().len(), 2);
-    assert_eq!(changes_page2["next_since_id"], changes_page2["latest_activity_id"]);
-
-    // 4. Verify pagination metadata & updated_after on GET /api/v1/items
+    // 3. Verify pagination metadata on GET /api/v1/items/inbox
     let paged_items_request = Request::builder()
-        .uri("/api/v1/items?page=1&per_page=1")
+        .uri("/api/v1/items/inbox?page=1&per_page=1")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -1009,31 +942,10 @@ async fn test_incremental_sync_changes_pagination_and_updated_after() {
     assert_eq!(items_p1["has_more"], true);
     assert_eq!(items_p1["items"].as_array().unwrap().len(), 1);
 
-    let future_request = Request::builder()
-        .uri("/api/v1/items?updated_after=2099-01-01T00:00:00Z")
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let future_response = app.clone().oneshot(future_request).await.unwrap();
-    assert_eq!(future_response.status(), StatusCode::OK);
-    let future_body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(future_response.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert_eq!(future_body["items"].as_array().unwrap().len(), 0);
-    assert_eq!(future_body["has_more"], false);
-
-    let invalid_ts_request = Request::builder()
-        .uri("/api/v1/items?updated_after=not-a-timestamp")
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let invalid_ts_response = app.clone().oneshot(invalid_ts_request).await.unwrap();
-    assert_eq!(invalid_ts_response.status(), StatusCode::BAD_REQUEST);
-
-    // 5. Verify POST /api/v1/items/archive-batch rejects empty request and archives unread items
+    // 4. Verify POST /api/v1/items/dismiss-batch rejects empty request and dismisses unread inbox items
     let empty_batch_request = Request::builder()
         .method("POST")
-        .uri("/api/v1/items/archive-batch")
+        .uri("/api/v1/items/dismiss-batch")
         .header(header::AUTHORIZATION, &auth)
         .header("content-type", "application/json")
         .body(Body::from("{}"))
@@ -1043,7 +955,7 @@ async fn test_incremental_sync_changes_pagination_and_updated_after() {
 
     let batch_archive_request = Request::builder()
         .method("POST")
-        .uri("/api/v1/items/archive-batch")
+        .uri("/api/v1/items/dismiss-batch")
         .header(header::AUTHORIZATION, &auth)
         .header("content-type", "application/json")
         .body(Body::from(r#"{"all_unread":true}"#))
@@ -1229,7 +1141,7 @@ async fn peer_sync_endpoint_replicates_feeds_items_tags_and_tombstones() {
                 "hlc": hlc_1
             },
             {
-                "collection_id": crate::db::STARRED_COLLECTION_ID,
+                "collection_id": roche_core::identity::STARRED_COLLECTION_ID,
                 "entry_id": "local-item-1",
                 "added_at": "2026-06-01T12:05:00Z",
                 "hlc": hlc_1
@@ -1667,9 +1579,12 @@ async fn test_per_ip_pairing_rate_limit_isolates_attacker_from_legitimate_ip() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
-    let (app, auth) = setup_app().await;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
-    let seed_batch = serde_json::json!({
+    let seed_batch: crate::db::CatalogBatchInput = serde_json::from_value(serde_json::json!({
         "collections": [{
             "ref_key": "col:pool",
             "title": "Album Backlog",
@@ -1686,15 +1601,9 @@ async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
             {"ref_key": "a2", "kind": "album", "title": "Time Out", "creators": ["Dave Brubeck"]},
             {"ref_key": "a3", "kind": "album", "title": "Mingus Ah Um", "creators": ["Charles Mingus"]}
         ]
-    });
-    let seed_req = Request::builder()
-        .method("POST")
-        .uri("/api/v1/catalog/batch")
-        .header(header::AUTHORIZATION, &auth)
-        .header("content-type", "application/json")
-        .body(Body::from(seed_batch.to_string()))
-        .unwrap();
-    assert_eq!(app.clone().oneshot(seed_req).await.unwrap().status(), StatusCode::OK);
+    }))
+    .unwrap();
+    db.catalog().apply_batch(&seed_batch).await.unwrap();
 
     // 1. Enable collection generator -> draws an active album; finishing draws next
     let enable_request = Request::builder()
@@ -1793,9 +1702,9 @@ async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
         "Peer sync finishing the active drawn entry must advance collection generator to a new draw"
     );
 
-    // 4. Ranked albums endpoint reflects `first_album_id > second_album_id` with S and D tiers
+    // 4. Ranked albums detail endpoint reflects `first_album_id > second_album_id` with S and D tiers
     let ranked_request = Request::builder()
-        .uri("/api/v1/catalog/lists/albums")
+        .uri("/api/v1/catalog/lists/albums/detail")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -1804,7 +1713,7 @@ async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
     let list_body: serde_json::Value =
         serde_json::from_slice(&to_bytes(ranked_response.into_body(), usize::MAX).await.unwrap())
             .unwrap();
-    let rows = list_body["rows"].as_array().unwrap();
+    let rows = list_body["view"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["entry"]["id"], first_album_id);
     assert_eq!(rows[0]["tier"], "S");
@@ -1865,7 +1774,10 @@ async fn test_oversized_payload_returns_rfc9457_problem_details_413() {
 
 #[tokio::test]
 async fn test_ambiguous_lookup_and_item_ssrf_problem_details() {
-    let (app, auth) = setup_app().await;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
 
     // SSRF on POST /api/v1/items/save returns 400 + ssrf-blocked URN
     let ssrf_item_request = Request::builder()
@@ -1888,30 +1800,22 @@ async fn test_ambiguous_lookup_and_item_ssrf_problem_details() {
     assert_eq!(ssrf_problem["type"], "urn:roche:problem:ssrf-blocked");
 
     // Seed two distinct movies with identical title "Solaris" into the want-to-watch queue
+    let svc = crate::service::CatalogService::new(&db);
     for (director, year, tmdb_id) in
         [("Andrei Tarkovsky", 1972, "593"), ("Steven Soderbergh", 2002, "2103")]
     {
-        let want_request = Request::builder()
-            .method("POST")
-            .uri("/api/v1/catalog/want")
-            .header(header::AUTHORIZATION, &auth)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "queue": "movies",
-                    "entry": {
-                        "kind": "movie",
-                        "title": "Solaris",
-                        "creators": [director],
-                        "release_year": year,
-                        "identifiers": [{"scheme": "tmdb", "value": tmdb_id}],
-                    }
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        let want_response = app.clone().oneshot(want_request).await.unwrap();
-        assert_eq!(want_response.status(), StatusCode::CREATED);
+        let input = crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Movie),
+            title: "Solaris".to_owned(),
+            creators: vec![director.to_owned()],
+            release_year: Some(year),
+            identifiers: vec![crate::db::EntryIdentifier {
+                scheme: "tmdb".to_owned(),
+                value: tmdb_id.to_owned(),
+            }],
+            ..Default::default()
+        };
+        svc.want_resolved_or_upsert(&input, None, Some("movies")).await.unwrap();
     }
 
     // Resolving "Solaris" in the movies queue fails with 409 + ambiguous-lookup + candidates array
@@ -2099,153 +2003,6 @@ async fn test_api_item_patch_respects_reader_auto_read_threshold() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn test_export_data_includes_legacy_and_unified_catalog_fields_backward_compatibly() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("export-test", 32).await.unwrap();
-    let auth = format!("Bearer {token}");
-    let service = RocheService::new(db.clone(), FakeFeedFetcher, crate::config::Config::default());
-    let app = ApiRoutes::router_with_service(service.clone());
-
-    // Seed legacy feed + saved item + tag
-    let feed_url = Url::parse("https://example.com/export-feed.xml").unwrap();
-    let feed = db
-        .feeds()
-        .create(crate::db::FeedType::Rss, &feed_url, Some("Export Feed"), None)
-        .await
-        .unwrap();
-    let item_url = Url::parse("https://example.com/export-article").unwrap();
-    let (saved_item, _) = db
-        .items()
-        .save_manual_with_tags(&item_url, "Exported Post", &["rust".to_owned()])
-        .await
-        .unwrap();
-
-    // Seed unified catalog entities: manual list, two entries, consumption log, comparison, generator
-    let catalog = db.catalog();
-    let canon = catalog
-        .create_manual_collection(
-            "Film Canon",
-            Some("film_canon"),
-            crate::db::CollectionRole::List,
-            Some("Great films"),
-            Some("#10B981"),
-        )
-        .await
-        .unwrap();
-    let m1 = catalog
-        .upsert_entry(&crate::db::UpsertEntryInput {
-            kind: Some(crate::db::EntryKind::Movie),
-            title: "Stalker".to_owned(),
-            creators: vec!["Andrei Tarkovsky".to_owned()],
-            release_year: Some(1979),
-            parent_collection_id: Some(canon.id.clone()),
-            parent_position: Some(1.0),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let m2 = catalog
-        .upsert_entry(&crate::db::UpsertEntryInput {
-            kind: Some(crate::db::EntryKind::Movie),
-            title: "Mirror".to_owned(),
-            creators: vec!["Andrei Tarkovsky".to_owned()],
-            release_year: Some(1975),
-            parent_collection_id: Some(canon.id.clone()),
-            parent_position: Some(2.0),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    catalog
-        .log_consumption(&m1.id, crate::db::ConsumptionStatus::Consumed, Some("Masterpiece"), None)
-        .await
-        .unwrap();
-    catalog
-        .append_comparison(None, &[vec![m1.id.clone()], vec![m2.id.clone()]], None)
-        .await
-        .unwrap();
-    catalog.update_collection_generator(&canon.id, Some(true), Some(&m2.id), None).await.unwrap();
-
-    // 1. Verify RocheService::export_data directly
-    let direct_bundle = service.export_data().await.unwrap();
-    assert_eq!(direct_bundle.version, "1.0");
-    assert_eq!(direct_bundle.feeds.len(), 1);
-    assert_eq!(direct_bundle.feeds[0].id, feed.id);
-    assert!(direct_bundle.items.iter().any(|i| i.id == saved_item.id));
-    assert!(direct_bundle.tags.iter().any(|t| t.name == "rust"));
-    assert!(direct_bundle.entries.iter().any(|e| e.id == m1.id && e.release_year == Some(1979)));
-    assert!(direct_bundle.collections.iter().any(|c| {
-        c.id == canon.id && c.color.as_ref().map(crate::domain::HexColor::as_str) == Some("#10b981")
-    }));
-    assert!(
-        direct_bundle
-            .collection_entries
-            .iter()
-            .any(|ce| { ce.collection_id == canon.id && ce.entry_id == m1.id })
-    );
-    assert!(
-        direct_bundle
-            .consumption_log
-            .iter()
-            .any(|cl| { cl.entry_id == m1.id && cl.notes.as_deref() == Some("Masterpiece") })
-    );
-    assert_eq!(direct_bundle.comparisons.len(), 1);
-    assert_eq!(direct_bundle.collection_generators.len(), 1);
-    assert_eq!(direct_bundle.collection_generators[0].collection_id, canon.id);
-
-    // 2. Verify GET /api/v1/export/data emits all legacy + unified catalog JSON keys and roundtrips
-    let export_request = Request::builder()
-        .uri("/api/v1/export/data")
-        .header(header::AUTHORIZATION, &auth)
-        .body(Body::empty())
-        .unwrap();
-    let export_response = app.oneshot(export_request).await.unwrap();
-    assert_eq!(export_response.status(), StatusCode::OK);
-    let bytes = to_bytes(export_response.into_body(), usize::MAX).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    for key in [
-        "version",
-        "exported_at",
-        "feeds",
-        "items",
-        "tags",
-        "item_tags",
-        "activity",
-        "entries",
-        "collections",
-        "collection_entries",
-        "consumption_log",
-        "comparisons",
-        "collection_generators",
-    ] {
-        assert!(json.get(key).is_some(), "export JSON missing expected key '{key}'");
-    }
-    let roundtripped: crate::service::ExportBundle = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(roundtripped.comparisons.len(), 1);
-    assert_eq!(roundtripped.collection_generators.len(), 1);
-
-    // 3. Verify backward compatibility: legacy export JSON without catalog keys still deserializes
-    let legacy_json = serde_json::json!({
-        "version": "1.0",
-        "exported_at": "2026-01-01T00:00:00Z",
-        "feeds": [],
-        "items": [],
-        "tags": [],
-        "item_tags": [],
-        "activity": []
-    });
-    let legacy_bundle: crate::service::ExportBundle = serde_json::from_value(legacy_json).unwrap();
-    assert_eq!(legacy_bundle.version, "1.0");
-    assert_eq!(legacy_bundle.entries.len(), 0);
-    assert_eq!(legacy_bundle.collections.len(), 0);
-    assert_eq!(legacy_bundle.collection_entries.len(), 0);
-    assert_eq!(legacy_bundle.consumption_log.len(), 0);
-    assert_eq!(legacy_bundle.comparisons.len(), 0);
-    assert_eq!(legacy_bundle.collection_generators.len(), 0);
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_sync_peer_binding_diary_crud_enrich_and_workspace_search() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
@@ -2343,7 +2100,7 @@ async fn test_sync_peer_binding_diary_crud_enrich_and_workspace_search() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/search?q=Broadcast")
+                .uri("/api/v1/search/rich?q=Broadcast")
                 .header(header::AUTHORIZATION, &auth_a)
                 .body(Body::empty())
                 .unwrap(),
@@ -2354,7 +2111,7 @@ async fn test_sync_peer_binding_diary_crud_enrich_and_workspace_search() {
     let search_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(search_resp.into_body(), 64 * 1024).await.unwrap())
             .unwrap();
-    assert_eq!(search_json["catalog_entries"].as_array().unwrap().len(), 1);
+    assert_eq!(search_json["results"]["catalog_entries"].as_array().unwrap().len(), 1);
 
     let del_resp = app
         .oneshot(
@@ -2489,7 +2246,6 @@ async fn test_route_attached_timeout_policies() {
         ("HEAD", "/api/v1/media/missing-id", true, None),
         ("GET", "/api/v1/items/missing-id/audio", true, None),
         ("HEAD", "/api/v1/items/missing-id/audio", true, None),
-        ("DELETE", "/api/v1/media/missing-id", true, std_t),
         ("GET", "/api/v1/feeds", true, std_t),
         ("GET", "/api/v1/auth/session", false, std_t),
         ("GET", "/health", false, std_t),
@@ -2497,16 +2253,11 @@ async fn test_route_attached_timeout_policies() {
         ("POST", "/api/v1/import/opml", true, long_t),
         ("POST", "/api/v1/sync/peer", true, long_t),
         ("GET", "/api/v1/sync/collection-memberships", true, long_t),
-        ("POST", "/api/v1/catalog/batch", true, long_t),
         ("POST", "/api/v1/refresh-all", true, long_t),
-        ("POST", "/api/v1/feeds/refresh-all", true, long_t),
         ("POST", "/api/v1/feeds/missing-id/refresh", true, long_t),
-        ("POST", "/api/v1/boards/refresh-all", true, long_t),
         ("POST", "/api/v1/boards/missing-id/refresh", true, long_t),
         ("GET", "/api/v1/export/feeds", true, long_t),
-        ("GET", "/api/v1/export/data", true, long_t),
         ("GET", "/api/v1/items/missing-id/reader", true, long_t),
-        ("GET", "/api/v1/boards/missing-id/items/ext-1/reader", true, long_t),
         ("GET", "/api/v1/boards/missing-id/items/ext-1/reader-view", true, long_t),
         ("POST", "/api/v1/catalog/entries/missing-id/enrich", true, long_t),
         ("POST", "/api/v1/catalog/entries/missing-id/refresh-metadata", true, long_t),
@@ -2529,7 +2280,6 @@ async fn test_route_attached_timeout_policies() {
     // routes remain auth-protected and timeout-exempt.
     for (method, uri, expected) in [
         ("GET", "/api/v1/feeds", std_t),
-        ("DELETE", "/api/v1/media/missing-id", std_t),
         ("POST", "/api/v1/sync/peer", long_t),
         ("GET", "/api/v1/sync/collection-memberships", long_t),
         ("GET", "/api/v1/media/missing-id", None),
@@ -2548,7 +2298,7 @@ async fn test_route_attached_timeout_policies() {
         );
     }
 
-    // Merged `GET` + `DELETE` method router on `/api/v1/media/{id}` must preserve RFC 9457 405.
+    // Unsupported method on `/api/v1/media/{id}` must preserve RFC 9457 405.
     let resp_405 = app
         .oneshot(
             Request::builder()
@@ -2640,12 +2390,12 @@ async fn test_api_feed_type_toggle_item_audio_filters_and_progress_source() {
     .await
     .unwrap();
 
-    // 1. GET /api/v1/items?podcast_only=true returns ONLY explicit podcast episode
+    // 1. GET /api/v1/items/inbox?podcast_only=true returns ONLY explicit podcast episode
     let pod_res = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/items?podcast_only=true")
+                .uri("/api/v1/items/inbox?podcast_only=true")
                 .header(header::AUTHORIZATION, &auth)
                 .body(Body::empty())
                 .unwrap(),
@@ -2659,12 +2409,12 @@ async fn test_api_feed_type_toggle_item_audio_filters_and_progress_source() {
     assert_eq!(pod_items.len(), 1);
     assert_eq!(pod_items[0]["id"].as_str(), Some(ep.id.as_str()));
 
-    // 2. GET /api/v1/items?has_audio=true returns BOTH podcast episode and narrated RSS article
+    // 2. GET /api/v1/items/inbox?has_audio=true returns BOTH podcast episode and narrated RSS article
     let audio_res = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/items?has_audio=true")
+                .uri("/api/v1/items/inbox?has_audio=true")
                 .header(header::AUTHORIZATION, &auth)
                 .body(Body::empty())
                 .unwrap(),
@@ -3072,74 +2822,6 @@ ET\n";
         .await
         .unwrap();
     assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn test_catalog_list_api_unclamped_pagination_and_strict_tier_validation() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
-    let token = TokenManager::new(db.auth()).create("test-suite", 32).await.unwrap();
-    let auth = format!("Bearer {token}");
-    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
-
-    let svc = crate::service::CatalogService::new(&db);
-    let b1 = svc
-        .upsert_entry(&crate::db::UpsertEntryInput {
-            kind: Some(crate::db::EntryKind::Book),
-            title: "Dune".to_owned(),
-            ..crate::db::UpsertEntryInput::default()
-        })
-        .await
-        .unwrap();
-    svc.log_consumption(&b1.id, crate::db::ConsumptionStatus::Consumed, None, None).await.unwrap();
-
-    // Out-of-range page returns empty rows rather than clamping to page 1.
-    let page99 = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/v1/catalog/lists/books?page=99&limit=10")
-                .header(header::AUTHORIZATION, &auth)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(page99.status(), StatusCode::OK);
-    let body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(page99.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(body["rows"].as_array().unwrap().len(), 0);
-
-    // Invalid multi-char or non-tier values return 400 Bad Request.
-    for bad_tier in ["songs", "Z", "SA"] {
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(format!("/api/v1/catalog/lists/books?tier={bad_tier}"))
-                    .header(header::AUTHORIZATION, &auth)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "expected 400 for tier={bad_tier}");
-    }
-
-    // Container kind in diary API returns 400 Bad Request.
-    let bad_diary = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/v1/catalog/diary?kind=artist")
-                .header(header::AUTHORIZATION, &auth)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bad_diary.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

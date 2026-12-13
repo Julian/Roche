@@ -1,5 +1,5 @@
 use crate::{
-    boards::{hacker_news::HN_WEB_HOST, is_valid_hn_item_id},
+    boards::{HN_WEB_HOST, is_valid_hn_item_id},
     domain::EntryKind,
     identity_norm::{
         extract_spotify_web_entity_and_id, is_wikipedia_host, normalize_identifier_scheme,

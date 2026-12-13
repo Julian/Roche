@@ -4,13 +4,14 @@ use std::{
 };
 
 use anyhow::Result;
+use roche_core::hrw::{
+    DEFAULT_ONLINE_PEER_WEIGHT, MAX_PEER_WEIGHT, MIN_PEER_WEIGHT, NetworkTier, SERVER_PEER_ID,
+    compute_throughput_weight, should_peer_poll_feed, update_throughput_ewma,
+};
 use tokio::sync::Semaphore;
 
 use crate::{
-    db::{
-        Board, DEFAULT_ONLINE_PEER_WEIGHT, Db, Feed, MAX_PEER_WEIGHT, MIN_PEER_WEIGHT, NetworkTier,
-        SERVER_PEER_ID, compute_throughput_weight, should_peer_poll_feed, update_throughput_ewma,
-    },
+    db::{Board, Db, Feed},
     ingest::{
         BoardIngester, FeedConditionalCache, FeedFetcher, FeedIngester, FeedPollGuard,
         FeedPollLocks, HttpFeedFetcher, MAX_CONCURRENT_POLLS, MediaIngestContext,

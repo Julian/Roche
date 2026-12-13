@@ -3,11 +3,12 @@ use std::{
     future::Future,
 };
 
+#[cfg(test)]
+use super::ranking::RankedCollectionView;
 use super::{
     CatalogService,
     ranking::{
-        RankedCollectionView, RankedEntryRow, count_relevant_comparisons_with_set,
-        split_compared_bands_around_zero_by,
+        RankedEntryRow, count_relevant_comparisons_with_set, split_compared_bands_around_zero_by,
     },
 };
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
         MAX_K_DEFAULT, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, Score, SelectedCluster,
-        rescale_to_quantiles_with_uncompared, select_cluster_prioritized_refs, tier_label,
+        rescale_to_quantiles_with_uncompared, select_cluster_prioritized, tier_label,
     },
     service::AppError,
 };
@@ -340,7 +341,7 @@ impl CatalogService<'_> {
 
     /// Selects the next uncovered cluster together with its selection-priority order
     /// (`[seed, most_confusable, ...]`) from an already-computed [`RankedCollectionView`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub async fn select_uncovered_cluster_prioritized_from_ranked_view<F>(
         &self,
         ranked: &RankedCollectionView,
@@ -375,6 +376,7 @@ impl CatalogService<'_> {
         .unwrap_or_default())
     }
 
+    #[cfg(test)]
     pub async fn select_next_cluster(
         &self,
         slug_or_id: &str,
@@ -804,7 +806,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
 ) -> Result<Option<A::Output>, AppError> {
     let initial = {
         let mut rng = rand::rng();
-        select_cluster_prioritized_refs(
+        select_cluster_prioritized(
             scores,
             pool_member_ids,
             max_k,
@@ -845,7 +847,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
             }
             let cand = {
                 let mut rng = rand::rng();
-                select_cluster_prioritized_refs(
+                select_cluster_prioritized(
                     scores,
                     &remaining_ids,
                     max_k,
@@ -867,7 +869,7 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
         for _ in 0..max_covered_retries {
             let cand = {
                 let mut rng = rand::rng();
-                select_cluster_prioritized_refs(
+                select_cluster_prioritized(
                     scores,
                     pool_member_ids,
                     max_k,

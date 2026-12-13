@@ -302,7 +302,9 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
             .await
             .unwrap();
         svc.log_consumption(&s.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-        svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &s.id, None).await.unwrap();
+        svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &s.id, None)
+            .await
+            .unwrap();
         song_ids.push(s.id);
     }
     let book = svc
@@ -315,7 +317,9 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
         .await
         .unwrap();
     svc.log_consumption(&book.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-    svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &book.id, None).await.unwrap();
+    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &book.id, None)
+        .await
+        .unwrap();
 
     // Compare two songs so one sits in above-zero, one in below-zero, and 10 in zero-band.
     svc.append_comparison(None, &[vec![song_ids[10].clone()], vec![song_ids[1].clone()]], None)
@@ -1750,7 +1754,9 @@ async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope
             .await
             .unwrap();
         svc1.log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
-        svc1.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e.id, None).await.unwrap();
+        svc1.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e.id, None)
+            .await
+            .unwrap();
         ids.push(e.id);
     }
 
@@ -1877,13 +1883,17 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
         })
         .await
         .unwrap();
-    svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e_keep.id, None).await.unwrap();
-    svc.add_collection_entry(crate::db::STARRED_COLLECTION_ID, &e_dup.id, None).await.unwrap();
+    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_keep.id, None)
+        .await
+        .unwrap();
+    svc.add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e_dup.id, None)
+        .await
+        .unwrap();
     svc.merge_entries(&e_dup.id, &e_keep.id).await.unwrap();
 
     let (hydrated, added) = repo
         .load_entries_with_added_at_by_ids(
-            Some(crate::db::STARRED_COLLECTION_ID),
+            Some(roche_core::identity::STARRED_COLLECTION_ID),
             &[e_keep.id.clone(), e_dup.id.clone(), e_unstarred.id.clone()],
         )
         .await
@@ -2361,17 +2371,16 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     assert_eq!(gen_all.total_matching, 2);
     assert_eq!(gen_all.kind_counts.len(), 2);
 
-    let snapshot = db.catalog().export_catalog_snapshot().await.unwrap();
-    let exported_albums =
-        snapshot.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
-    let exported_gen = snapshot.collections.iter().find(|c| c.id == gen_col.id).unwrap();
-    assert_eq!(exported_albums.member_count, 3);
-    assert_eq!(exported_gen.member_count, 1);
+    let collections = db.catalog().list_collections(false, false).await.unwrap();
+    let albums_col = collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    let gen_summary = collections.iter().find(|c| c.id == gen_col.id).unwrap();
+    assert_eq!(albums_col.member_count, 3);
+    assert_eq!(gen_summary.member_count, 1);
 }
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn test_abandoned_album_not_implied_started_by_child_song_and_export_parity() {
+async fn test_abandoned_album_not_implied_started_by_child_song() {
     use chrono::TimeZone;
     use roche_core::domain::ListStatusFilter;
     let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -2449,12 +2458,11 @@ async fn test_abandoned_album_not_implied_started_by_child_song_and_export_parit
         .unwrap();
     assert_eq!(started.total_matching, 0);
 
-    let snapshot = db.catalog().export_catalog_snapshot().await.unwrap();
-    let exported_albums =
-        snapshot.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
-    let exported_gen = snapshot.collections.iter().find(|c| c.id == gen_col.id).unwrap();
-    assert_eq!(exported_albums.member_count, 0);
-    assert_eq!(exported_gen.member_count, 0);
+    let collections = db.catalog().list_collections(false, false).await.unwrap();
+    let albums_col = collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    let gen_summary = collections.iter().find(|c| c.id == gen_col.id).unwrap();
+    assert_eq!(albums_col.member_count, 0);
+    assert_eq!(gen_summary.member_count, 0);
 
     // Explicitly re-starting the album after abandoning re-engages it directly.
     svc.log_consumption(&album.id, ConsumptionStatus::Started, None, Some(t3)).await.unwrap();
@@ -2485,10 +2493,10 @@ async fn test_abandoned_album_not_implied_started_by_child_song_and_export_parit
         .await
         .unwrap();
     assert_eq!(re_started.total_matching, 1);
-    let snapshot_after = db.catalog().export_catalog_snapshot().await.unwrap();
-    let exported_after =
-        snapshot_after.collections.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
-    assert_eq!(exported_after.member_count, 1);
+    let collections_after = db.catalog().list_collections(false, false).await.unwrap();
+    let albums_after =
+        collections_after.iter().find(|c| c.slug.as_deref() == Some("albums")).unwrap();
+    assert_eq!(albums_after.member_count, 1);
 
     // Consumed + abandoned album remains Engaged (not Started) and matches export.
     svc.log_consumption(&album.id, ConsumptionStatus::Consumed, None, Some(t3)).await.unwrap();

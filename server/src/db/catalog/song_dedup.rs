@@ -6,10 +6,9 @@ use super::{
     CatalogRepo,
     models::{CatalogResult, EntryIdentifier, RawEntryRow, raw_entry_columns},
 };
-use crate::db::{
-    entries_core,
-    sync::SyncRepo,
-    types::{ActivityAction, ActivityEntityType},
+use crate::{
+    db::{entries_core, sync::SyncRepo},
+    domain::{ActivityAction, ActivityEntityType},
 };
 
 /// Lightweight snapshot of a live catalog song used for canonical deduplication planning.
@@ -558,7 +557,10 @@ async fn load_song_comparison_counts_in_tx(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::db::{Db, EntryIdentifier, UpsertEntryInput, types::EntryKind};
+    use crate::{
+        db::{Db, EntryIdentifier, UpsertEntryInput},
+        domain::EntryKind,
+    };
 
     async fn seed_song(
         db: &Db,
