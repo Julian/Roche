@@ -1,5 +1,6 @@
 pub mod arxiv;
 pub mod opml;
+pub mod podcast;
 pub mod rss;
 mod rss_supplemental;
 pub mod youtube;
@@ -9,6 +10,12 @@ use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
 use chrono::{DateTime, SubsecRound, Utc};
 pub use opml::OpmlDocument;
+pub use podcast::{
+    MAX_PODCAST_CHAPTERS, PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
+    extract_podcast_metadata_from_value, merge_podcast_metadata_json, normalize_podcast_chapters,
+    parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+    sanitize_entry_metadata_podcast_fields,
+};
 pub use rss::{RssFeed, RssItem, RssParser};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;

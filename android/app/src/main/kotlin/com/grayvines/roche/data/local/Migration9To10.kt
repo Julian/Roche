@@ -1283,12 +1283,14 @@ internal fun entryKindForItemWire(
     contentType: String,
     audioUrl: String?,
     isPodcastFeed: Boolean = false,
+    videoUrl: String? = null,
 ): String =
     when {
         contentType.equals("podcast", ignoreCase = true) ||
             isPodcastFeed &&
-                (!audioUrl.isNullOrBlank() || contentType.equals("audio", ignoreCase = true)) ->
-            ENTRY_KIND_PODCAST_EPISODE
+                (!audioUrl.isNullOrBlank() ||
+                    !videoUrl.isNullOrBlank() ||
+                    contentType.equals("audio", ignoreCase = true)) -> ENTRY_KIND_PODCAST_EPISODE
         contentType.equals("pdf", ignoreCase = true) ||
             contentType.equals("paper", ignoreCase = true) -> ENTRY_KIND_PAPER
         contentType.equals("video", ignoreCase = true) -> ENTRY_KIND_VIDEO

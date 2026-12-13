@@ -17,7 +17,7 @@ interface InboxDao {
         "SELECT entryId, contentType, " +
             "SUBSTR(contentText, 1, 2048) AS contentText, " +
             "SUBSTR(contentHtml, 1, 2048) AS contentHtml, " +
-            "audioUrl, duration, thumbnailMediaId, fallbackFeedTitle " +
+            "audioUrl, videoUrl, duration, thumbnailMediaId, fallbackFeedTitle " +
             "FROM entry_content"
     )
     suspend fun getAllEntryContentPreviews(): List<EntryContentPreviewRow>

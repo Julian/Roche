@@ -26,7 +26,7 @@ use crate::{
     util::terminal::sanitize_terminal_text,
 };
 
-#[derive(Parser, Debug, Clone, PartialEq, Eq)]
+#[derive(Parser, Debug, Clone, PartialEq)]
 #[command(
     name = "roche",
     version,

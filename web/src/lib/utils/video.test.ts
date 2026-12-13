@@ -20,6 +20,7 @@ import {
   isYouTubeUrl,
   isYouTubeVideoUrl,
   removeItemFromQueue,
+  resolveDirectVideoUrl,
   shouldAutoBackfillYouTube,
   videoExternalHref,
 } from './video';
@@ -524,5 +525,48 @@ describe('video and YouTube utilities', () => {
         button: 1,
       }),
     ).toBe(false);
+  });
+
+  it('resolves validated direct public video enclosure URLs while rejecting YouTube and unsafe schemes', () => {
+    expect(
+      resolveDirectVideoUrl({
+        video_url: 'https://cdn.example.com/episodes/ep1.mp4',
+      }),
+    ).toBe('https://cdn.example.com/episodes/ep1.mp4');
+
+    expect(
+      resolveDirectVideoUrl({
+        detail: { video_url: 'https://cdn.example.com/episodes/ep2.webm' },
+      }),
+    ).toBe('https://cdn.example.com/episodes/ep2.webm');
+
+    expect(
+      resolveDirectVideoUrl({
+        metadata: { video_url: 'https://cdn.example.com/episodes/ep3.m4v' },
+      }),
+    ).toBe('https://cdn.example.com/episodes/ep3.m4v');
+
+    expect(
+      resolveDirectVideoUrl({
+        detail: { metadata: { video_url: 'https://cdn.example.com/episodes/ep4.mp4' } },
+      }),
+    ).toBe('https://cdn.example.com/episodes/ep4.mp4');
+
+    // Rejects YouTube watch links, synthetic local hosts, and non-HTTP schemes
+    expect(
+      resolveDirectVideoUrl({
+        video_url: 'https://www.youtube.com/watch?v=aircAruvnKk',
+        detail: { metadata: { video_url: 'https://cdn.example.com/fallback.mp4' } },
+      }),
+    ).toBe('https://cdn.example.com/fallback.mp4');
+
+    expect(resolveDirectVideoUrl({ video_url: 'javascript:alert(1)' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'https://roche.local/video.mp4' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'http://127.0.0.1:8080/video.mp4' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'http://10.0.0.5/video.mp4' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'http://169.254.169.254/latest' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'https://user:pass@cdn.example.com/ep.mp4' })).toBeNull();
+    expect(resolveDirectVideoUrl({ video_url: 'https://box.tail1234.ts.net/ep.mp4' })).toBeNull();
+    expect(resolveDirectVideoUrl(null)).toBeNull();
   });
 });

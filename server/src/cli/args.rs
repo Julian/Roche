@@ -8,7 +8,7 @@ use figment::{
 
 use crate::{
     db::UpsertEntryInput,
-    domain::{EntryKind, FeedType},
+    domain::{EntryKind, FeedType, NewEpisodesAction},
     service::CatalogService,
 };
 
@@ -62,7 +62,7 @@ impl Provider for CliOverrides {
     }
 }
 
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[derive(Subcommand, Debug, Clone, PartialEq)]
 #[allow(clippy::doc_markdown)]
 pub enum Command {
     /// Run the HTTP server (default)
@@ -442,7 +442,45 @@ impl From<CliFeedType> for FeedType {
     }
 }
 
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliSkipSilence {
+    #[value(alias = "default")]
+    Inherit,
+    On,
+    Off,
+}
+
+impl From<CliSkipSilence> for Option<bool> {
+    fn from(value: CliSkipSilence) -> Self {
+        match value {
+            CliSkipSilence::Inherit => None,
+            CliSkipSilence::On => Some(true),
+            CliSkipSilence::Off => Some(false),
+        }
+    }
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+#[value(rename_all = "snake_case")]
+pub enum CliNewEpisodesAction {
+    Inbox,
+    #[value(alias = "queue-top")]
+    QueueTop,
+    #[value(alias = "queue-bottom")]
+    QueueBottom,
+}
+
+impl From<CliNewEpisodesAction> for NewEpisodesAction {
+    fn from(value: CliNewEpisodesAction) -> Self {
+        match value {
+            CliNewEpisodesAction::Inbox => Self::Inbox,
+            CliNewEpisodesAction::QueueTop => Self::QueueTop,
+            CliNewEpisodesAction::QueueBottom => Self::QueueBottom,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
 #[allow(clippy::doc_markdown)]
 pub enum FeedCommand {
     /// List subscribed feeds (default when no subcommand is given)
@@ -522,6 +560,42 @@ pub enum FeedCommand {
         /// Use only the feed's own content instead of fetching original web pages
         #[arg(long, conflicts_with = "fetch_full_content")]
         no_fetch_full_content: bool,
+        /// Per-podcast playback speed override (0.5..=3.5)
+        #[arg(long, conflicts_with = "clear_playback_speed")]
+        playback_speed: Option<f64>,
+        /// Clear per-podcast playback speed override (inherit global default)
+        #[arg(long, conflicts_with = "playback_speed")]
+        clear_playback_speed: bool,
+        /// Automatically download new podcast episodes for this feed
+        #[arg(long, conflicts_with = "no_auto_download")]
+        auto_download: bool,
+        /// Disable automatic episode downloads for this feed
+        #[arg(long, conflicts_with = "auto_download")]
+        no_auto_download: bool,
+        /// Seconds to skip at the start of each episode (0..=3600)
+        #[arg(long)]
+        skip_intro: Option<i64>,
+        /// Seconds to skip at the end of each episode (0..=3600)
+        #[arg(long)]
+        skip_ending: Option<i64>,
+        /// Per-podcast skip silence override (`inherit`, `on`, `off`)
+        #[arg(long, value_enum)]
+        skip_silence: Option<CliSkipSilence>,
+        /// Action for newly published episodes (`inbox`, `queue_top`, `queue_bottom`)
+        #[arg(long, value_enum)]
+        new_episodes_action: Option<CliNewEpisodesAction>,
+        /// Only include episodes matching this filter (empty to clear). Case-insensitive; separate keywords with spaces or commas, and wrap multi-word phrases in "quotes".
+        #[arg(long)]
+        include_filter: Option<String>,
+        /// Exclude episodes matching this filter (empty to clear). Case-insensitive; separate keywords with spaces or commas, and wrap multi-word phrases in "quotes".
+        #[arg(long)]
+        exclude_filter: Option<String>,
+        /// Minimum episode duration in seconds (1..=86400; 0 to clear)
+        #[arg(long, conflicts_with = "clear_min_duration")]
+        min_duration: Option<i64>,
+        /// Clear minimum episode duration filter
+        #[arg(long, conflicts_with = "min_duration")]
+        clear_min_duration: bool,
         /// Immediately poll the updated feed
         #[arg(long)]
         poll: bool,

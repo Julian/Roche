@@ -6,21 +6,44 @@ use quick_xml::{
 };
 use url::Url;
 
-use super::{MAX_PARSED_FEED_ENTRIES, rss::RssParser};
+use super::{
+    MAX_PARSED_FEED_ENTRIES,
+    podcast::{MAX_PODCAST_CHAPTERS, PodcastChapter, parse_podlove_timestamp_ms},
+    rss::RssParser,
+};
 use crate::{
-    media_urls::is_direct_audio_url,
+    media_urls::{is_direct_audio_url, is_direct_video_url},
     url_guard::{parse_public_url, validate_public_url},
     xml_util,
 };
+
+#[derive(Debug, Clone)]
+pub(super) struct SupplementalEnclosure {
+    pub(super) url: Url,
+    pub(super) mime_type: Option<String>,
+    pub(super) file_size: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnclosureKind {
+    Audio,
+    Video,
+}
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct SupplementalEntryMeta {
     pub(super) entry_id: Option<String>,
     pub(super) entry_link: Option<String>,
-    pub(super) enclosure_url: Option<Url>,
+    pub(super) audio_enclosure: Option<SupplementalEnclosure>,
+    pub(super) video_enclosure: Option<SupplementalEnclosure>,
     pub(super) duration_secs: Option<i64>,
     pub(super) itunes_image_url: Option<String>,
     pub(super) itunes_author: Option<String>,
+    pub(super) chapters: Vec<PodcastChapter>,
+    pub(super) podcastindex_chapter_url: Option<String>,
+    pub(super) podcastindex_transcript_url: Option<String>,
+    pub(super) podcastindex_transcript_type: Option<String>,
+    transcript_priority: u8,
 }
 
 #[derive(Debug, Default)]
@@ -52,11 +75,13 @@ impl ActiveSupplementalTag {
 }
 
 #[derive(Debug, Default)]
-struct SupplementalXmlState {
+struct SupplementalXmlState<'a> {
+    base_url: Option<&'a Url>,
     meta: SupplementalFeedMeta,
     current_entry: Option<SupplementalEntryMeta>,
     source_depth: usize,
     entry_child_depth: usize,
+    psc_chapters_depth: usize,
     current_entry_has_alt_link: bool,
     in_channel_image: bool,
     active_tag: Option<ActiveSupplementalTag>,
@@ -64,7 +89,7 @@ struct SupplementalXmlState {
     entry_limit_reached: bool,
 }
 
-impl SupplementalXmlState {
+impl SupplementalXmlState<'_> {
     fn push_entry(&mut self, entry: SupplementalEntryMeta) {
         if self.meta.entries.len() < MAX_PARSED_FEED_ENTRIES {
             self.meta.entries.push(entry);
@@ -117,6 +142,7 @@ impl SupplementalXmlState {
                 self.current_entry = Some(next_entry);
             }
             self.entry_child_depth = 0;
+            self.psc_chapters_depth = 0;
             self.current_entry_has_alt_link = false;
             self.active_tag = None;
             return;
@@ -128,15 +154,10 @@ impl SupplementalXmlState {
         }
 
         let local = local_tag_name(raw_name);
-        if local.eq_ignore_ascii_case("enclosure")
-            || (local.eq_ignore_ascii_case("link") && is_enclosure_link(tag))
-        {
-            if let Some(ref mut entry) = self.current_entry
-                && entry.enclosure_url.is_none()
-            {
-                entry.enclosure_url = inspect_enclosure_tag(tag);
-            }
-        } else if is_direct_entry_child
+        if self.handle_entry_media_or_podcast_tag(raw_name, local, tag, is_empty) {
+            return;
+        }
+        if is_direct_entry_child
             && is_link_tag(raw_name)
             && let Some(ref mut entry) = self.current_entry
         {
@@ -164,6 +185,66 @@ impl SupplementalXmlState {
         } else if !is_empty {
             self.handle_non_empty_text_or_container_tag(raw_name);
         }
+    }
+
+    fn handle_entry_media_or_podcast_tag(
+        &mut self,
+        raw_name: &str,
+        local: &str,
+        tag: &BytesStart<'_>,
+        is_empty: bool,
+    ) -> bool {
+        if local.eq_ignore_ascii_case("enclosure")
+            || (local.eq_ignore_ascii_case("link") && is_enclosure_link(tag))
+            || is_media_content_tag(raw_name)
+        {
+            if let Some(ref mut entry) = self.current_entry
+                && let Some((kind, enc)) = inspect_enclosure_tag(tag, self.base_url)
+            {
+                match kind {
+                    EnclosureKind::Audio if entry.audio_enclosure.is_none() => {
+                        entry.audio_enclosure = Some(enc);
+                    }
+                    EnclosureKind::Video if entry.video_enclosure.is_none() => {
+                        entry.video_enclosure = Some(enc);
+                    }
+                    EnclosureKind::Audio | EnclosureKind::Video => {}
+                }
+            }
+            return true;
+        }
+        if local.eq_ignore_ascii_case("chapters")
+            && let Some(ref mut entry) = self.current_entry
+        {
+            if let Some(url_str) = extract_attr(tag, "url") {
+                if entry.podcastindex_chapter_url.is_none()
+                    && let Some(resolved) = resolve_supp_link(&url_str, self.base_url)
+                {
+                    entry.podcastindex_chapter_url = Some(resolved);
+                }
+            } else if !is_empty {
+                self.psc_chapters_depth += 1;
+            }
+            return true;
+        }
+        if self.psc_chapters_depth > 0
+            && local.eq_ignore_ascii_case("chapter")
+            && let Some(ref mut entry) = self.current_entry
+        {
+            if entry.chapters.len() < MAX_PODCAST_CHAPTERS
+                && let Some(chapter) = parse_psc_chapter_tag(tag, self.base_url)
+            {
+                entry.chapters.push(chapter);
+            }
+            return true;
+        }
+        if is_podcast_transcript(raw_name)
+            && let Some(ref mut entry) = self.current_entry
+        {
+            record_podcast_transcript(entry, tag, self.base_url);
+            return true;
+        }
+        false
     }
 
     fn handle_non_empty_text_or_container_tag(&mut self, raw_name: &str) {
@@ -194,6 +275,7 @@ impl SupplementalXmlState {
                 self.push_entry(finished);
             }
             self.entry_child_depth = 0;
+            self.psc_chapters_depth = 0;
             self.current_entry_has_alt_link = false;
             self.active_tag = None;
             return;
@@ -201,6 +283,9 @@ impl SupplementalXmlState {
 
         if self.current_entry.is_some() {
             self.entry_child_depth = self.entry_child_depth.saturating_sub(1);
+            if local_tag_name(raw_name).eq_ignore_ascii_case("chapters") {
+                self.psc_chapters_depth = self.psc_chapters_depth.saturating_sub(1);
+            }
         }
         if raw_name.eq_ignore_ascii_case("image") && self.current_entry.is_none() {
             self.in_channel_image = false;
@@ -333,10 +418,13 @@ impl<'a> SupplementalIndex<'a> {
     }
 }
 
-pub(super) fn extract_supplemental_xml_metadata(content: &str) -> SupplementalFeedMeta {
+pub(super) fn extract_supplemental_xml_metadata(
+    content: &str,
+    base_url: Option<&Url>,
+) -> SupplementalFeedMeta {
     let mut reader = Reader::from_str(content);
     reader.config_mut().check_end_names = false;
-    let mut state = SupplementalXmlState::default();
+    let mut state = SupplementalXmlState { base_url, ..SupplementalXmlState::default() };
 
     loop {
         if state.entry_limit_reached && state.current_entry.is_none() {
@@ -436,6 +524,10 @@ fn is_enclosure_link(tag: &BytesStart<'_>) -> bool {
     extract_attr(tag, "rel").is_some_and(|r| r.eq_ignore_ascii_case("enclosure"))
 }
 
+const fn is_media_content_tag(raw: &str) -> bool {
+    raw.eq_ignore_ascii_case("media:content")
+}
+
 const fn is_itunes_image(raw: &str) -> bool {
     raw.eq_ignore_ascii_case("itunes:image")
 }
@@ -449,15 +541,104 @@ const fn is_itunes_author(raw: &str) -> bool {
     raw.eq_ignore_ascii_case("itunes:author")
 }
 
+fn is_podcast_transcript(raw: &str) -> bool {
+    raw.eq_ignore_ascii_case("podcast:transcript")
+        || local_tag_name(raw).eq_ignore_ascii_case("transcript")
+}
+
+fn transcript_mime_priority(mime: Option<&str>) -> u8 {
+    match mime.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+        Some("text/vtt") => 5,
+        Some("application/x-subrip" | "application/srt" | "text/srt") => 4,
+        Some("application/json") => 3,
+        Some("text/plain") => 2,
+        Some("text/html") => 1,
+        _ => 0,
+    }
+}
+
+fn record_podcast_transcript(
+    entry: &mut SupplementalEntryMeta,
+    tag: &BytesStart<'_>,
+    base_url: Option<&Url>,
+) {
+    let Some(url_str) = extract_attr(tag, "url") else {
+        return;
+    };
+    let Some(resolved) = resolve_supp_link(&url_str, base_url) else {
+        return;
+    };
+    let mime = extract_attr(tag, "type")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.len() <= 128);
+    let prio = transcript_mime_priority(mime.as_deref());
+    if entry.podcastindex_transcript_url.is_none() || prio > entry.transcript_priority {
+        entry.podcastindex_transcript_url = Some(resolved);
+        entry.podcastindex_transcript_type = mime;
+        entry.transcript_priority = prio;
+    }
+}
+
+fn parse_psc_chapter_tag(tag: &BytesStart<'_>, base_url: Option<&Url>) -> Option<PodcastChapter> {
+    let start_raw = extract_attr(tag, "start")?;
+    let start_ms = parse_podlove_timestamp_ms(&start_raw)?;
+    let title = extract_attr(tag, "title")?;
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return None;
+    }
+    let link = extract_attr(tag, "href").and_then(|u| resolve_supp_link(&u, base_url));
+    let image_url = extract_attr(tag, "image").and_then(|u| resolve_supp_link(&u, base_url));
+    Some(PodcastChapter { title: clean_title.to_owned(), start_ms, link, image_url })
+}
+
 fn extract_attr(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     xml_util::find_non_empty_attr(tag, name)
 }
 
-fn inspect_enclosure_tag(tag: &BytesStart<'_>) -> Option<Url> {
+fn resolve_enclosure_url(raw: &str, base_url: Option<&Url>) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(url) = parse_public_url(trimmed) {
+        return Some(url);
+    }
+    let joined = base_url?.join(trimmed).ok()?;
+    validate_public_url(&joined).ok()?;
+    Some(joined)
+}
+
+fn inspect_enclosure_tag(
+    tag: &BytesStart<'_>,
+    base_url: Option<&Url>,
+) -> Option<(EnclosureKind, SupplementalEnclosure)> {
     let url_str = extract_attr(tag, "url").or_else(|| extract_attr(tag, "href"))?;
-    let parsed = parse_public_url(&url_str).ok()?;
-    let mime = extract_attr(tag, "type").unwrap_or_default().to_ascii_lowercase();
-    if mime.starts_with("audio/") || is_direct_audio_url(&parsed) { Some(parsed) } else { None }
+    let parsed = resolve_enclosure_url(&url_str, base_url)?;
+    let raw_mime = extract_attr(tag, "type")
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| !m.is_empty() && m.len() <= 128);
+    let raw_medium = extract_attr(tag, "medium").map(|m| m.trim().to_ascii_lowercase());
+    let file_size = extract_attr(tag, "length")
+        .or_else(|| extract_attr(tag, "fileSize"))
+        .and_then(|l| l.trim().parse::<i64>().ok())
+        .filter(|&n| n > 0);
+    let mime_ref = raw_mime.as_deref().unwrap_or("");
+    let medium_ref = raw_medium.as_deref().unwrap_or("");
+    let kind = if mime_ref.starts_with("audio/")
+        || medium_ref == "audio"
+        || is_direct_audio_url(&parsed)
+    {
+        EnclosureKind::Audio
+    } else if mime_ref.starts_with("video/")
+        || medium_ref == "video"
+        || is_direct_video_url(&parsed)
+    {
+        EnclosureKind::Video
+    } else {
+        return None;
+    };
+    Some((kind, SupplementalEnclosure { url: parsed, mime_type: raw_mime, file_size }))
 }
 
 #[cfg(test)]

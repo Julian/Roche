@@ -15,6 +15,7 @@ import com.grayvines.roche.data.settings.extractNormalizedServerHost
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.PodcastFeedSettings
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
 
@@ -55,6 +56,12 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                 performSetFeedIncludeShorts(action.feedId, action.includeShorts)
             is MainAction.SetFeedFetchFullContent ->
                 performSetFeedFetchFullContent(action.feedId, action.fetchFullContent)
+            is MainAction.UpdatePodcastFeedSettings ->
+                performUpdatePodcastSettings(
+                    feedId = action.feedId,
+                    settings = action.settings,
+                    statusMessage = action.statusMessage,
+                )
             is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
             is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action.feedId)
             is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
@@ -284,6 +291,21 @@ internal class MainSyncFeedDelegate(private val host: SyncFeedHost) {
                         "Using feed content for this feed"
                     }
                 host.showStatusMessage(msg)
+            }
+            .onFailure { error -> showFeedUpdateFailure(error) }
+    }
+
+    private suspend fun performUpdatePodcastSettings(
+        feedId: String,
+        settings: PodcastFeedSettings,
+        statusMessage: String?,
+    ) {
+        host.repository
+            .updatePodcastFeedSettings(feedId = feedId, settings = settings)
+            .onSuccess {
+                if (!statusMessage.isNullOrBlank()) {
+                    host.showStatusMessage(statusMessage)
+                }
             }
             .onFailure { error -> showFeedUpdateFailure(error) }
     }

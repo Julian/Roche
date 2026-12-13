@@ -8,7 +8,7 @@ import {
   type FeedBackfillRequest,
   type FeedBackfillResponse,
 } from '../api/types';
-import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './format';
+import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref, safePublicHttpHref } from './format';
 
 export { isYouTubeChannelId, isYouTubeHandle };
 
@@ -32,6 +32,16 @@ export interface VideoLikeItem {
   entry_kind?: EntryKind | null;
   kind?: EntryKind | null;
   url?: string | null;
+  video_url?: string | null;
+}
+
+export interface DirectVideoSourceInput {
+  video_url?: string | null;
+  metadata?: Record<string, unknown> | null;
+  detail?: {
+    video_url?: string | null;
+    metadata?: Record<string, unknown> | null;
+  } | null;
 }
 
 function parseYouTubeUrl(rawUrl: string | null | undefined): URL | null {
@@ -136,6 +146,30 @@ export function isVideoItem(item: VideoLikeItem | null | undefined): boolean {
 export function videoExternalHref(item: VideoLikeItem | null | undefined): string | null {
   if (!isVideoItem(item)) return null;
   return safeHttpHref(item?.url);
+}
+
+/**
+ * Resolves a validated direct public video enclosure URL (e.g. MP4/WebM video podcast stream)
+ * from a reader payload or item detail/metadata, rejecting YouTube watch pages and unsafe schemes.
+ */
+export function resolveDirectVideoUrl(
+  input: DirectVideoSourceInput | null | undefined,
+): string | null {
+  if (!input) return null;
+  const candidates: Array<unknown> = [
+    input.video_url,
+    input.detail?.video_url,
+    input.metadata?.video_url,
+    input.detail?.metadata?.video_url,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const href = safePublicHttpHref(raw);
+    if (href && !isYouTubeUrl(href)) {
+      return href;
+    }
+  }
+  return null;
 }
 
 export function defaultQueueCollectionIdForItem(item: VideoLikeItem | null | undefined): string {

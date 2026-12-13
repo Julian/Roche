@@ -13,7 +13,7 @@ use super::error::{
 };
 use crate::{
     db::{Feed, ItemFilter, ItemPage},
-    domain::FeedType,
+    domain::{FeedType, PodcastFeedSettingsPatch},
     service::{ExportBundle, FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService},
 };
 
@@ -26,6 +26,8 @@ pub(super) struct CreateFeedRequest {
     description: Option<String>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    #[serde(flatten)]
+    podcast_settings: PodcastFeedSettingsPatch,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +39,8 @@ pub(super) struct UpdateFeedRequest {
     feed_type: Option<FeedType>,
     include_shorts: Option<bool>,
     fetch_full_content: Option<bool>,
+    #[serde(flatten)]
+    podcast_settings: PodcastFeedSettingsPatch,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +83,7 @@ pub(super) async fn feeds_create(
     ProblemJson(req): ProblemJson<CreateFeedRequest>,
 ) -> Result<(StatusCode, Json<Feed>), ApiError> {
     let source = FeedService::parse_source(&req.url)?;
+    let podcast_settings = (!req.podcast_settings.is_empty()).then_some(req.podcast_settings);
     let feed = service
         .feeds()
         .create(
@@ -88,6 +93,7 @@ pub(super) async fn feeds_create(
             req.description.as_deref(),
             req.include_shorts,
             req.fetch_full_content,
+            podcast_settings,
         )
         .await?;
     if q.background {
@@ -117,6 +123,7 @@ pub(super) async fn feeds_update(
     } else {
         None
     };
+    let podcast_settings = (!req.podcast_settings.is_empty()).then_some(req.podcast_settings);
     let updated = service
         .feeds()
         .update(
@@ -128,6 +135,7 @@ pub(super) async fn feeds_update(
             req.url.as_deref(),
             req.include_shorts,
             req.fetch_full_content,
+            podcast_settings,
         )
         .await?;
     let should_refresh = previous_feed.as_ref().is_some_and(|prev| {

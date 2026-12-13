@@ -23,6 +23,24 @@ impl ItemRepo<'_> {
         Ok(qb.build_query_as::<Item>().fetch_optional(self.pool).await?)
     }
 
+    /// Loads the parsed `entries.metadata_json` object for a live item, returning `None` when the
+    /// stored JSON is empty (`"{}"`) or missing.
+    pub async fn get_metadata(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT metadata_json FROM entries WHERE id = ? AND merged_into_id IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(self.pool)
+        .await?;
+        let parsed = raw
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "{}")
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(|v| v.as_object().is_some_and(|obj| !obj.is_empty()));
+        Ok(parsed)
+    }
+
     /// Returns the subset of `ids` that currently exist as live reader items (matching `get`).
     pub async fn existing_ids(&self, ids: &[String]) -> Result<HashSet<String>> {
         self.filter_existing_live_ids(ids, false).await

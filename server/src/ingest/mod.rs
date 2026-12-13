@@ -1181,19 +1181,29 @@ impl FeedIngester {
                 let parsed_items = items
                     .into_iter()
                     .filter_map(|item| {
+                        let mut podcast_meta = item.podcast_episode_meta();
                         let raw_url = item.link?;
                         let url = crate::util::media_urls::canonical_arxiv_abstract_url(&raw_url)
                             .unwrap_or(raw_url);
                         let url_ct = classify_url(&url);
                         let content_type = if is_podcast_feed && item.audio_url.is_some() {
                             ContentType::Audio
+                        } else if is_podcast_feed && item.video_url.is_some() {
+                            ContentType::Video
                         } else {
                             url_ct
                         };
                         let audio_url = item.audio_url.map(String::from).or_else(|| {
                             (content_type == ContentType::Audio).then(|| url.as_str().to_owned())
                         });
-                        let duration = audio_url.is_some().then_some(item.duration).flatten();
+                        let video_url = item.video_url.map(String::from);
+                        if podcast_meta.video_url.is_none() {
+                            podcast_meta.video_url.clone_from(&video_url);
+                        }
+                        let podcast_meta = (!podcast_meta.is_empty()).then_some(podcast_meta);
+                        let duration = (audio_url.is_some() || video_url.is_some())
+                            .then_some(item.duration)
+                            .flatten();
                         let clean_desc = if item.description.trim().is_empty() {
                             String::new()
                         } else {
@@ -1232,13 +1242,16 @@ impl FeedIngester {
                         Some(PollItemCandidate {
                             title: item.title,
                             url,
+                            guid: item.guid,
                             creators: item.authors,
                             published_at: item.pub_date,
                             summary,
                             content_html,
                             thumbnail_url,
                             audio_url,
+                            video_url,
                             duration,
+                            podcast_meta,
                             content_type,
                         })
                     })
@@ -1270,12 +1283,15 @@ impl FeedIngester {
                         PollItemCandidate {
                             title: video.title,
                             url: video.watch_url,
+                            guid: None,
                             creators: video.author.into_iter().collect(),
                             published_at: video.published_at,
                             content_html: (!clean_desc.is_empty()).then_some(clean_desc),
                             thumbnail_url,
                             audio_url: None,
+                            video_url: None,
                             duration: None,
+                            podcast_meta: None,
                             summary,
                             content_type: ContentType::Video,
                         }
@@ -1303,12 +1319,15 @@ impl FeedIngester {
                         Some(PollItemCandidate {
                             title: paper.title,
                             url,
+                            guid: None,
                             creators: paper.authors,
                             published_at: paper.published_at,
                             content_html: Some(clean_summary),
                             thumbnail_url: None,
                             audio_url: None,
+                            video_url: None,
                             duration: None,
+                            podcast_meta: None,
                             summary,
                             content_type: ContentType::Paper,
                         })
@@ -1519,13 +1538,16 @@ mod tests {
             .map(|idx| PollItemCandidate {
                 title: format!("Paper {idx}"),
                 url: Url::parse(&format!("https://example.com/paper-{idx}.pdf")).unwrap(),
+                guid: None,
                 creators: Vec::new(),
                 published_at: None,
                 summary: format!("Summary {idx}"),
                 content_html: None,
                 thumbnail_url: None,
                 audio_url: None,
+                video_url: None,
                 duration: None,
+                podcast_meta: None,
                 content_type: ContentType::Pdf,
             })
             .collect();
@@ -2186,6 +2208,7 @@ Second paragraph.</media:description>
                     Some(true),
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -2361,7 +2384,7 @@ Second paragraph.</media:description>
         let db_on = Db::connect("sqlite::memory:").await.unwrap();
         let feed_on = db_on
             .feeds()
-            .create_with_options(FeedType::Rss, &feed_url, None, None, 30, false, true, None)
+            .create_with_options(FeedType::Rss, &feed_url, None, None, 30, false, true, None, None)
             .await
             .unwrap();
         assert!(feed_on.fetch_full_content);

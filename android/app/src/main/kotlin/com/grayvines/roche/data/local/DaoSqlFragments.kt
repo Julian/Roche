@@ -224,6 +224,7 @@ private const val INBOX_COMMON_TAIL_COLUMNS =
         "$FEED_URL_SUBQUERY AS feedUrl, " +
         "es.interactionUpdatedAt AS interactionUpdatedAt, " +
         "ec.audioUrl AS audioUrl, " +
+        "ec.videoUrl AS videoUrl, " +
         "COALESCE(es.inboxState, 'none') AS inboxState, " +
         "e.kind AS entryKind, " +
         "$IS_FINISHED_EXPR AS isFinished, " +
@@ -342,6 +343,13 @@ internal const val FEED_ROW_SELECT =
         "fs.isActive AS isActive, " +
         "fs.autoDownloadEpisodes AS autoDownloadEpisodes, " +
         "fs.customPlaybackSpeed AS customPlaybackSpeed, " +
+        "fs.skipIntroSecs AS skipIntroSecs, " +
+        "fs.skipEndingSecs AS skipEndingSecs, " +
+        "fs.skipSilence AS skipSilence, " +
+        "fs.newEpisodesAction AS newEpisodesAction, " +
+        "fs.includeFilter AS includeFilter, " +
+        "fs.excludeFilter AS excludeFilter, " +
+        "fs.minDurationSecs AS minDurationSecs, " +
         "fs.hlc AS hlc, " +
         "(fs.isLocalDirty OR e.isLocalDirty) AS isLocalDirty, " +
         "fs.includeShorts AS includeShorts, " +

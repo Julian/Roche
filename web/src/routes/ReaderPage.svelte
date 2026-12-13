@@ -7,6 +7,7 @@
     FinishItemResponse,
     ItemDetail,
     ItemReaderPayload,
+    PodcastChapter,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -22,6 +23,7 @@
     safeLocalReturnTo,
     stripMathDelimiters,
   } from '../lib/utils/format';
+  import { extractEpisodeChapters, findActiveChapterIndex } from '../lib/utils/chapters';
   import { highlightCodeBlocks } from '../lib/utils/highlight';
   import {
     addItemToQueue,
@@ -30,7 +32,9 @@
     isVideoItem,
     isYouTubeUrl,
     removeItemFromQueue,
+    resolveDirectVideoUrl,
   } from '../lib/utils/video';
+  import EpisodeChapters from '../components/EpisodeChapters.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -56,6 +60,11 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let videoEl = $state<HTMLVideoElement | null>(null);
+  let videoCurrentTime = $state(-1);
+  let videoPlaying = $state(false);
+  let videoError = $state(false);
+  let pendingVideoSeekSec = $state<number | null>(null);
+  let videoAutoFinishSent = false;
   let tocItems = $state<Array<{ id: string; text: string; level: number }>>([]);
   let activeTocId = $state<string | null>(null);
 
@@ -126,6 +135,7 @@
         !fetchingFull &&
         (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
         !isVideoItem(data.detail) &&
+        !directVideoUrl &&
         pdfMode !== 'pdf' &&
         !player.isItemPlaying(data.detail.id),
     );
@@ -239,17 +249,54 @@
     if (showAuthor && data?.detail.author?.trim().toLowerCase() === lower) return null;
     return name;
   });
+  let directVideoUrl = $derived(resolveDirectVideoUrl(data));
+  let videoSrc = $derived(
+    data?.video_media_id
+      ? `/api/v1/media/${encodeURIComponent(data.video_media_id)}`
+      : directVideoUrl,
+  );
+  let videoPoster = $derived(
+    safeHttpHref(data?.detail.thumbnail_url ?? data?.feed?.thumbnail_url ?? null),
+  );
   let hasAudio = $derived(
     Boolean(
       data &&
         (data.detail.audio_url ||
           data.audio_media_id ||
           data.detail.content_type === 'audio' ||
-          data.detail.entry_kind === 'podcast_episode'),
+          (data.detail.entry_kind === 'podcast_episode' && !videoSrc)),
     ),
   );
   let itemHref = $derived(safeHttpHref(data?.detail.url));
+  let isAudioLoaded = $derived(data ? player.isItemLoaded(data.detail.id) : false);
   let isPlayingAudio = $derived(data ? player.isItemPlaying(data.detail.id) : false);
+  let chapters = $derived.by(() => {
+    if (!data) return [];
+    const structuredSource =
+      data.chapters && data.chapters.length > 0
+        ? { chapters: data.chapters }
+        : (data.metadata ?? data.detail.metadata ?? null);
+    const allowShowNotesFallback = hasAudio || Boolean(videoSrc);
+    const showNotes = allowShowNotesFallback
+      ? (data.content_html ??
+        data.summary_html ??
+        data.detail.content_html ??
+        data.detail.summary ??
+        null)
+      : null;
+    return extractEpisodeChapters(structuredSource, showNotes);
+  });
+  let activeChapterIndex = $derived.by(() => {
+    if (!data || chapters.length === 0) return -1;
+    if (isAudioLoaded && player.track) {
+      return findActiveChapterIndex(chapters, player.track.currentTime);
+    }
+    if (videoSrc && videoCurrentTime >= 0) {
+      return findActiveChapterIndex(chapters, videoCurrentTime);
+    }
+    return -1;
+  });
+  let isChapterMediaPlaying = $derived(isAudioLoaded ? isPlayingAudio : videoPlaying);
   let showProseTools = $derived(Boolean(data?.content_html) && pdfMode !== 'pdf');
   let canFetchFullArticle = $derived(
     Boolean(
@@ -257,6 +304,7 @@
         itemHref &&
         !isVideo &&
         !hasAudio &&
+        !directVideoUrl &&
         !data.pdf_media_id &&
         (data.detail.content_type === 'article' || data.detail.content_type === 'paper'),
     ),
@@ -279,6 +327,12 @@
     autoFinishTriggered = false;
     autoFinishedFromQueue = false;
     lastSentPct = 0;
+    videoCurrentTime = -1;
+    videoPlaying = false;
+    videoError = false;
+    pendingVideoSeekSec = null;
+    videoAutoFinishSent = false;
+    lastVideoPost = 0;
     abortFetchFull();
     clearShortDwellTimer();
     dismissAutoFinishToast();
@@ -310,12 +364,26 @@
   $effect(() => {
     void id;
     suppressAutoFinish = false;
+    videoError = false;
+    pendingVideoSeekSec = null;
+    videoAutoFinishSent = false;
     const initialView = untrack(() => router.route.query.get('view'));
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
     void loadReader(initialView, controller.signal);
     return () => controller.abort();
+  });
+
+  $effect(() => {
+    void directVideoUrl;
+    videoError = false;
+  });
+
+  $effect(() => {
+    if (player.isPlaying && videoEl && !videoEl.paused) {
+      videoEl.pause();
+    }
   });
 
   $effect(() => {
@@ -394,7 +462,7 @@
         sendProgressBeacon(
           data.detail.id,
           Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration)),
-          'reader',
+          'video',
           keepalive,
         );
         return;
@@ -811,14 +879,80 @@
     });
   }
 
+  function seekAndPlayVideo(startSec: number): void {
+    if (!videoEl) return;
+    if (player.isPlaying) {
+      player.pause();
+    }
+    videoError = false;
+    if (videoEl.readyState >= 1) {
+      const clamped =
+        Number.isFinite(videoEl.duration) && videoEl.duration > 0
+          ? Math.max(0, Math.min(startSec, Math.max(0, videoEl.duration - 1)))
+          : startSec;
+      videoEl.currentTime = clamped;
+      videoCurrentTime = clamped;
+      pendingVideoSeekSec = null;
+    } else {
+      pendingVideoSeekSec = startSec;
+      videoCurrentTime = startSec;
+    }
+    void videoEl.play().catch(() => {});
+  }
+
+  function handleSelectChapter(
+    chapter: PodcastChapter,
+    _index: number,
+    triggerEl: HTMLElement,
+  ): void {
+    if (!data) return;
+    const startSec = chapter.start_ms / 1000;
+    if (videoEl && (!hasAudio || !videoEl.paused)) {
+      seekAndPlayVideo(startSec);
+      return;
+    }
+    if (hasAudio) {
+      if (videoEl && !videoEl.paused) {
+        videoEl.pause();
+      }
+      player.playOrToggle({
+        itemId: data.detail.id,
+        title: data.detail.title,
+        feed: data.feed?.title ?? data.detail.feed_title,
+        audioUrl: data.detail.audio_url,
+        artworkUrl: data.detail.thumbnail_url ?? data.feed?.thumbnail_url ?? null,
+        progress: data.detail.read_progress,
+        durationSeconds: data.detail.duration,
+        startTimeSeconds: startSec,
+        triggerEl,
+      });
+      return;
+    }
+    if (videoEl) {
+      seekAndPlayVideo(startSec);
+    }
+  }
+
   let lastVideoPost = 0;
   function handleVideoTimeUpdate(): void {
-    if (!videoEl || !data || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
+    if (!videoEl || !data) return;
+    if (Number.isFinite(videoEl.currentTime)) {
+      videoCurrentTime = videoEl.currentTime;
+    }
+    if (!Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
     const now = Date.now();
     const frac = Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration));
-    if (now - lastVideoPost >= 5_000 || frac >= 0.96) {
+    if (frac >= 0.98) {
+      if (!videoAutoFinishSent) {
+        videoAutoFinishSent = true;
+        lastVideoPost = now;
+        sendProgressBeacon(data.detail.id, frac, 'video', false);
+      }
+      return;
+    }
+    if (now - lastVideoPost >= 5_000) {
       lastVideoPost = now;
-      sendProgressBeacon(data.detail.id, frac, 'reader', false);
+      sendProgressBeacon(data.detail.id, frac, 'video', false);
     }
   }
 </script>
@@ -938,6 +1072,9 @@
                 aria-pressed={isPlayingAudio}
                 onclick={(e) => {
                   if (!data) return;
+                  if (videoEl && !videoEl.paused) {
+                    videoEl.pause();
+                  }
                   player.playOrToggle({
                     itemId: data.detail.id,
                     title: data.detail.title,
@@ -1065,38 +1202,83 @@
         </div>
       {/if}
 
-      {#if data.video_media_id}
+      {#if videoSrc}
         <div class="reader-media-box">
-          <video
-            bind:this={videoEl}
-            controls
-            preload="metadata"
-            src={`/api/v1/media/${encodeURIComponent(data.video_media_id)}`}
-            onloadedmetadata={() => {
-              if (
-                videoEl &&
-                data &&
-                data.detail.read_progress > 0.02 &&
-                data.detail.read_progress < 0.98 &&
-                Number.isFinite(videoEl.duration)
-              ) {
-                videoEl.currentTime = videoEl.duration * data.detail.read_progress;
-              }
-            }}
-            ontimeupdate={handleVideoTimeUpdate}
-            onpause={() => {
-              if (videoEl && data && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
-                sendProgressBeacon(
-                  data.detail.id,
-                  videoEl.currentTime / videoEl.duration,
-                  'reader',
-                  true,
-                );
-              }
-            }}
-          >
-            <track kind="captions" />
-          </video>
+          {#if videoError}
+            <div class="video-error-fallback" role="alert">
+              <p class="video-error-msg">Unable to play video stream in this browser.</p>
+              <a
+                class="btn btn-small btn-ghost"
+                href={directVideoUrl ?? videoSrc}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open video stream ↗<span class="sr-only"> (opens in new tab)</span>
+              </a>
+            </div>
+          {:else}
+            <video
+              bind:this={videoEl}
+              controls
+              preload="metadata"
+              poster={videoPoster ?? undefined}
+              src={videoSrc}
+              onloadedmetadata={() => {
+                if (!videoEl || !data) return;
+                if (pendingVideoSeekSec !== null) {
+                  const target =
+                    Number.isFinite(videoEl.duration) && videoEl.duration > 0
+                      ? Math.max(0, Math.min(pendingVideoSeekSec, Math.max(0, videoEl.duration - 1)))
+                      : pendingVideoSeekSec;
+                  videoEl.currentTime = target;
+                  videoCurrentTime = target;
+                  pendingVideoSeekSec = null;
+                  return;
+                }
+                if (
+                  data.detail.read_progress > 0.02 &&
+                  data.detail.read_progress < 0.98 &&
+                  Number.isFinite(videoEl.duration) &&
+                  videoEl.duration > 0
+                ) {
+                  const resumeSec = videoEl.duration * data.detail.read_progress;
+                  videoEl.currentTime = resumeSec;
+                  videoCurrentTime = resumeSec;
+                }
+              }}
+              onplay={() => {
+                videoPlaying = true;
+                if (player.isPlaying) {
+                  player.pause();
+                }
+              }}
+              ontimeupdate={handleVideoTimeUpdate}
+              onpause={() => {
+                videoPlaying = false;
+                if (videoEl && data && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+                  sendProgressBeacon(
+                    data.detail.id,
+                    videoEl.currentTime / videoEl.duration,
+                    'video',
+                    true,
+                  );
+                }
+              }}
+              onended={() => {
+                videoPlaying = false;
+                if (data && !videoAutoFinishSent) {
+                  videoAutoFinishSent = true;
+                  sendProgressBeacon(data.detail.id, 1, 'video', true);
+                }
+              }}
+              onerror={() => {
+                videoError = true;
+                videoPlaying = false;
+              }}
+            >
+              <track kind="captions" />
+            </video>
+          {/if}
         </div>
       {:else if isVideo}
         <div class="reader-media-box video-hero-card">
@@ -1191,6 +1373,16 @@
         </div>
       {/if}
 
+      {#if chapters.length > 0 && pdfMode !== 'pdf'}
+        <EpisodeChapters
+          itemId={data.detail.id}
+          {chapters}
+          activeIndex={activeChapterIndex}
+          isPlaying={isChapterMediaPlaying}
+          onSelectChapter={handleSelectChapter}
+        />
+      {/if}
+
       <div class="reader-pdf-workspace">
         {#if data.content_html}
           <div bind:this={proseEl} class="reader-prose">
@@ -1200,7 +1392,7 @@
           <div class="reader-prose">
             {@html data.summary_html}
           </div>
-        {:else if !data.pdf_media_id && !data.video_media_id}
+        {:else if !data.pdf_media_id && !videoSrc}
           <p class="empty">
             {isVideo
               ? 'No video description available.'
@@ -1584,6 +1776,20 @@
     max-height: 28rem;
     background: #000;
     display: block;
+  }
+
+  .video-error-fallback {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem 1rem;
+  }
+
+  .video-error-msg {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
   }
 
   .video-hero-card {

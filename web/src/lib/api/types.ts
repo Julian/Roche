@@ -26,6 +26,36 @@ export type ConsumptionStatus = 'consumed' | 'started' | 'abandoned';
 export type CollectionRole = 'list' | 'want' | 'system' | 'feed' | 'tag';
 export type BoardType = 'hacker_news';
 export type BoardOrderMode = 'ranked' | 'chronological';
+export type NewEpisodesAction = 'inbox' | 'queue_top' | 'queue_bottom';
+
+export interface PodcastChapter {
+  title: string;
+  start_ms: number;
+  link?: string | null;
+  image_url?: string | null;
+}
+
+export interface ItemMetadata extends Record<string, unknown> {
+  chapters?: PodcastChapter[];
+  podcastindex_chapter_url?: string;
+  podcastindex_transcript_url?: string;
+  podcastindex_transcript_type?: string;
+  enclosure_mime_type?: string;
+  enclosure_file_size?: number;
+  video_url?: string;
+}
+
+export interface PodcastFeedSettings {
+  auto_download_episodes?: boolean;
+  custom_playback_speed?: number | null;
+  skip_intro_secs?: number;
+  skip_ending_secs?: number;
+  skip_silence?: boolean | null;
+  new_episodes_action?: NewEpisodesAction;
+  include_filter?: string;
+  exclude_filter?: string;
+  min_duration_secs?: number | null;
+}
 
 export type WebLinkIcon =
   | 'wikipedia'
@@ -91,7 +121,7 @@ export interface MediaAsset {
   duration: number | null;
 }
 
-export interface Feed {
+export interface Feed extends PodcastFeedSettings {
   id: string;
   feed_type: FeedType;
   title: string | null;
@@ -108,7 +138,7 @@ export interface Feed {
   created_at: string;
 }
 
-export interface CreateFeedRequest {
+export interface CreateFeedRequest extends PodcastFeedSettings {
   url: string;
   feed_type?: FeedType;
   title?: string | null;
@@ -116,7 +146,7 @@ export interface CreateFeedRequest {
   fetch_full_content?: boolean;
 }
 
-export interface UpdateFeedRequest {
+export interface UpdateFeedRequest extends PodcastFeedSettings {
   url?: string;
   title?: string;
   poll_interval?: number;
@@ -163,6 +193,7 @@ export interface Item {
   published_at: string | null;
   thumbnail_url: string | null;
   audio_url: string | null;
+  video_url?: string | null;
   duration: number | null;
   status: ItemStatus;
   is_favorite: boolean;
@@ -178,6 +209,7 @@ export interface Item {
 export interface ItemDetail extends Item {
   tags: Tag[];
   media: MediaAsset[];
+  metadata?: ItemMetadata | null;
 }
 
 export interface ItemPage {
@@ -525,6 +557,9 @@ export interface ItemReaderPayload {
   pdf_media_id: string | null;
   video_media_id: string | null;
   audio_media_id: string | null;
+  video_url?: string | null;
+  metadata?: ItemMetadata | null;
+  chapters?: PodcastChapter[];
   pdf_mode: 'extracted' | 'pdf' | 'split' | null;
   pdf_unextracted: boolean;
   discussions: ReaderDiscussionLink[];

@@ -35,6 +35,7 @@ internal const val SCHEME_AMAZON_MUSIC = "amazon_music"
 internal const val SCHEME_BANDCAMP = "bandcamp"
 internal const val SCHEME_YOUTUBE = "youtube"
 internal const val SCHEME_HACKER_NEWS = "hacker_news"
+internal const val SCHEME_FEED_GUID = "feed_guid"
 internal const val HACKER_NEWS_ITEM_URL_PREFIX = "https://news.ycombinator.com/item?id="
 
 internal const val YT_MUSIC_ORIGIN = "https://music.youtube.com"
@@ -189,6 +190,18 @@ private const val SPOTIFY_USER_PLAYLIST_PARTS = 4
 private const val SPOTIFY_PLAYLIST_ID_INDEX = 3
 private const val MIN_IMDB_TOKEN_LENGTH = 4
 private const val IMDB_PREFIX_LENGTH = 2
+private const val MAX_FEED_GUID_LENGTH = 512
+
+internal fun feedGuidIdentifierValue(feedId: String, rawGuid: String?): String? {
+    val cleanFeedId = feedId.trim()
+    val trimmedGuid = rawGuid?.trim().orEmpty()
+    if (
+        cleanFeedId.isEmpty() || trimmedGuid.isEmpty() || trimmedGuid.length > MAX_FEED_GUID_LENGTH
+    ) {
+        return null
+    }
+    return "$cleanFeedId:$trimmedGuid"
+}
 
 internal fun normalizeIdentifierScheme(rawScheme: String): String =
     rawScheme.trim().lowercase(Locale.ROOT).replace('-', '_')

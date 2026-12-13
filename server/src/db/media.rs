@@ -8,7 +8,10 @@ use uuid::Uuid;
 use super::{
     ActivityAction, ActivityEntityType, DbResult as Result, MediaType, SyncRepo, WriteLock,
     entries_core,
-    sync::{deterministic_enclosure_media_id, deterministic_entity_uuid},
+    sync::{
+        deterministic_enclosure_media_id, deterministic_entity_uuid,
+        deterministic_video_enclosure_media_id,
+    },
 };
 use crate::util::clock::now_utc;
 
@@ -135,6 +138,52 @@ impl<'a> MediaRepo<'a> {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_enclosure_media_in_tx(
+        conn: &mut SqliteConnection,
+        enc_id: &str,
+        entry_id: &str,
+        media_type: MediaType,
+        remote_url: Option<&str>,
+        file_size: Option<i64>,
+        duration: Option<i64>,
+        created_at: DateTime<Utc>,
+        overwrite: bool,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let clean_url = remote_url.map(str::trim).filter(|s| !s.is_empty());
+        let clean_size = file_size.filter(|&s| s > 0);
+        let clean_dur = duration.filter(|&d| d > 0);
+        if clean_url.is_none() && clean_size.is_none() && clean_dur.is_none() {
+            return Ok(());
+        }
+        let sql = if overwrite {
+            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 remote_url = COALESCE(excluded.remote_url, entry_media.remote_url),
+                 file_size = COALESCE(excluded.file_size, entry_media.file_size),
+                 duration = COALESCE(excluded.duration, entry_media.duration)"
+        } else {
+            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 remote_url = COALESCE(entry_media.remote_url, excluded.remote_url),
+                 file_size = COALESCE(entry_media.file_size, excluded.file_size),
+                 duration = COALESCE(entry_media.duration, excluded.duration)"
+        };
+        sqlx::query(sql)
+            .bind(enc_id)
+            .bind(entry_id)
+            .bind(media_type)
+            .bind(clean_url)
+            .bind(clean_size)
+            .bind(clean_dur)
+            .bind(created_at)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn upsert_audio_enclosure_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
@@ -142,57 +191,102 @@ impl<'a> MediaRepo<'a> {
         duration: Option<i64>,
         created_at: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let clean_url = audio_url.map(str::trim).filter(|s| !s.is_empty());
-        let clean_dur = duration.filter(|&d| d > 0);
-        if clean_url.is_none() && clean_dur.is_none() {
-            return Ok(());
-        }
-        let enc_id = deterministic_enclosure_media_id(entry_id);
-        sqlx::query!(
-            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
-             VALUES (?, ?, 'audio', ?, NULL, NULL, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                 remote_url = COALESCE(entry_media.remote_url, excluded.remote_url),
-                 duration = COALESCE(entry_media.duration, excluded.duration)",
-            enc_id,
-            entry_id,
-            clean_url,
-            clean_dur,
-            created_at as _,
+        Self::upsert_audio_enclosure_with_size_in_tx(
+            conn, entry_id, audio_url, None, duration, created_at,
         )
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
+        .await
     }
 
-    pub(crate) async fn upsert_audio_enclosure_overwrite_in_tx(
+    pub(crate) async fn upsert_audio_enclosure_with_size_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
         audio_url: Option<&str>,
+        file_size: Option<i64>,
         duration: Option<i64>,
         created_at: DateTime<Utc>,
     ) -> std::result::Result<(), sqlx::Error> {
-        let clean_url = audio_url.map(str::trim).filter(|s| !s.is_empty());
-        let clean_dur = duration.filter(|&d| d > 0);
-        if clean_url.is_none() && clean_dur.is_none() {
-            return Ok(());
-        }
         let enc_id = deterministic_enclosure_media_id(entry_id);
-        sqlx::query(
-            "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
-             VALUES (?, ?, 'audio', ?, NULL, NULL, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                 remote_url = COALESCE(excluded.remote_url, entry_media.remote_url),
-                 duration = COALESCE(excluded.duration, entry_media.duration)",
+        Self::upsert_enclosure_media_in_tx(
+            conn,
+            &enc_id,
+            entry_id,
+            MediaType::Audio,
+            audio_url,
+            file_size,
+            duration,
+            created_at,
+            false,
         )
-        .bind(&enc_id)
-        .bind(entry_id)
-        .bind(clean_url)
-        .bind(clean_dur)
-        .bind(created_at)
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
+        .await
+    }
+
+    pub(crate) async fn upsert_audio_enclosure_overwrite_with_size_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        audio_url: Option<&str>,
+        file_size: Option<i64>,
+        duration: Option<i64>,
+        created_at: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let enc_id = deterministic_enclosure_media_id(entry_id);
+        Self::upsert_enclosure_media_in_tx(
+            conn,
+            &enc_id,
+            entry_id,
+            MediaType::Audio,
+            audio_url,
+            file_size,
+            duration,
+            created_at,
+            true,
+        )
+        .await
+    }
+
+    pub(crate) async fn upsert_video_enclosure_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        video_url: Option<&str>,
+        file_size: Option<i64>,
+        duration: Option<i64>,
+        created_at: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let enc_id = deterministic_video_enclosure_media_id(entry_id);
+        Self::upsert_enclosure_media_in_tx(
+            conn,
+            &enc_id,
+            entry_id,
+            MediaType::Video,
+            video_url,
+            file_size,
+            duration,
+            created_at,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn upsert_video_enclosure_overwrite_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        video_url: Option<&str>,
+        file_size: Option<i64>,
+        duration: Option<i64>,
+        created_at: DateTime<Utc>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let enc_id = deterministic_video_enclosure_media_id(entry_id);
+        Self::upsert_enclosure_media_in_tx(
+            conn,
+            &enc_id,
+            entry_id,
+            MediaType::Video,
+            video_url,
+            file_size,
+            duration,
+            created_at,
+            true,
+        )
+        .await
     }
 
     pub async fn has_duration(&self, entry_id: &str) -> Result<bool> {

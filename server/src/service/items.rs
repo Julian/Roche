@@ -24,6 +24,8 @@ pub struct ItemDetail {
     pub item: Item,
     pub tags: Vec<Tag>,
     pub media: Vec<Media>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// Outcome of atomically finishing a reader item (archived + `consumed` diary log).
@@ -54,7 +56,8 @@ impl<'a> ItemService<'a> {
             .ok_or_else(|| AppError::not_found("Item not found"))?;
         let tags = self.service.db.tags().list_for_item(id).await?;
         let media = self.service.db.media().list_for_item(id).await?;
-        Ok(ItemDetail { item, tags, media })
+        let metadata = self.service.db.items().get_metadata(id).await?;
+        Ok(ItemDetail { item, tags, media, metadata })
     }
 
     /// Convenience wrapper for tests calling [`Self::fetch_full_content_with_options`] with default
@@ -996,37 +999,46 @@ mod tests {
                 crate::db::PollItemCandidate {
                     title: "Original Feed Title".to_owned(),
                     url: Url::parse(article_url).unwrap(),
+                    guid: None,
                     creators: vec![],
                     published_at: None,
                     summary: "Nerfed teaser.".to_owned(),
                     content_html: Some("<p>Nerfed teaser.</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 crate::db::PollItemCandidate {
                     title: "Empty Target".to_owned(),
                     url: Url::parse(empty_url).unwrap(),
+                    guid: None,
                     creators: vec![],
                     published_at: None,
                     summary: "Keep me.".to_owned(),
                     content_html: Some("<p>Keep me.</p>".to_owned()),
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: None,
+                    podcast_meta: None,
                     content_type: ContentType::Article,
                 },
                 crate::db::PollItemCandidate {
                     title: "Video Item".to_owned(),
                     url: Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+                    guid: None,
                     creators: vec![],
                     published_at: None,
                     summary: "Video".to_owned(),
                     content_html: None,
                     thumbnail_url: None,
                     audio_url: None,
+                    video_url: None,
                     duration: Some(60),
+                    podcast_meta: None,
                     content_type: ContentType::Video,
                 },
             ],
@@ -1178,6 +1190,7 @@ mod tests {
                 30,
                 false,
                 true,
+                None,
                 None,
             )
             .await

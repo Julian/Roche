@@ -37,6 +37,7 @@ import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.media.fetchFullArticleOnDevice
+import com.grayvines.roche.playback.PodcastEpisodeMetadataPatch
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import java.net.URI
 import java.time.Instant
@@ -63,9 +64,12 @@ internal data class ParsedFeedCandidateItem(
     val thumbnailUrl: String?,
     val contentType: String,
     val audioUrl: String? = null,
+    val videoUrl: String? = null,
     val duration: String? = null,
     val authors: List<String> = listOfNotNull(author?.takeIf { it.isNotBlank() }),
     val isShort: Boolean = false,
+    val guid: String? = null,
+    val podcastMetadata: PodcastEpisodeMetadataPatch? = null,
 )
 
 internal data class ParsedFeedBatch(
@@ -486,46 +490,48 @@ internal object LocalFeedPoller {
         feedType: String,
     ): ParsedFeedCandidateItem? {
         val mediaGroup = entry.firstDirectChildElement(XML_TAG_GROUP)
-        val audioUrl = extractAudioEnclosureUrl(entry, feedUrl, mediaGroup)
-        val alternateHref = extractAtomLink(entry, feedUrl, preferAlternate = true)
-        val rawUrl = extractAtomEntryUrl(entry, feedUrl) ?: audioUrl ?: return null
-        val candidateUrl = alternateHref ?: rawUrl
-        val isYoutubeEntry =
-            feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(candidateUrl)
-        val isShort = isYoutubeEntry && candidateUrl.contains("/shorts/", ignoreCase = true)
+        val audioEnc = extractAudioEnclosure(entry, feedUrl, mediaGroup)
+        val videoEnc = extractVideoEnclosure(entry, feedUrl, mediaGroup)
+        val rawUrl =
+            extractAtomEntryUrl(entry, feedUrl) ?: audioEnc?.url ?: videoEnc?.url ?: return null
+        val candidateUrl = extractAtomLink(entry, feedUrl, preferAlternate = true) ?: rawUrl
+        val isShort =
+            (feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(candidateUrl)) &&
+                candidateUrl.contains("/shorts/", ignoreCase = true)
         val resolvedUrl = resolveAtomEntryUrl(entry, rawUrl, feedType)
         val rawTitle = entry.firstDirectAtomText(XML_TAG_TITLE).orEmpty()
         val authors = extractAtomAuthors(entry)
-        val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
-        val publishedIso = extractElementPublishedIso(entry)
         val (sanitizedHtml, summaryText) =
             extractAtomBodyAndSummary(entry, mediaGroup, resolvedUrl, rawTitle)
         val thumbnailUrl =
             extractItunesImageHref(entry, feedUrl)
                 ?: extractAtomThumbnail(entry, mediaGroup, sanitizedHtml, feedUrl, resolvedUrl)
-        val effectiveAudioUrl = audioUrl ?: resolvedUrl.takeIf(::isDirectAudioUrl)
-        val isPodcastFeed = feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
-        val effectiveType =
-            if (isPodcastFeed && effectiveAudioUrl != null) {
-                CONTENT_TYPE_AUDIO
-            } else {
-                resolveCandidateContentType(feedType, resolvedUrl)
-            }
-        val duration = effectiveAudioUrl?.let { extractPodcastDurationLabel(entry, mediaGroup) }
-
+        val media =
+            resolveCandidateMedia(
+                element = entry,
+                mediaGroup = mediaGroup,
+                feedUrl = feedUrl,
+                feedType = feedType,
+                resolvedUrl = resolvedUrl,
+                audioEnc = audioEnc,
+                videoEnc = videoEnc,
+            )
         return ParsedFeedCandidateItem(
             title = rawTitle.ifBlank { resolvedUrl },
             url = resolvedUrl,
-            author = author,
-            publishedAt = publishedIso,
+            author = authors.takeIf { it.isNotEmpty() }?.joinToString(", "),
+            publishedAt = extractElementPublishedIso(entry),
             summary = summaryText,
             contentHtml = sanitizedHtml,
             thumbnailUrl = thumbnailUrl,
-            contentType = effectiveType,
-            audioUrl = effectiveAudioUrl,
-            duration = duration,
+            contentType = media.contentType,
+            audioUrl = media.audioUrl,
+            videoUrl = media.videoUrl,
+            duration = media.duration,
             authors = authors,
             isShort = isShort,
+            guid = entry.firstDirectChildText("id"),
+            podcastMetadata = media.podcastMetadata,
         )
     }
 
@@ -611,54 +617,61 @@ internal object LocalFeedPoller {
         channelAuthor: String? = null,
     ): ParsedFeedCandidateItem? {
         val mediaGroup = item.firstDirectChildElement(XML_TAG_GROUP)
-        val audioUrl = extractAudioEnclosureUrl(item, feedUrl, mediaGroup)
-        val httpItemUrl = extractRssItemUrl(item, feedUrl, mediaGroup) ?: audioUrl ?: return null
+        val audioEnc = extractAudioEnclosure(item, feedUrl, mediaGroup)
+        val videoEnc = extractVideoEnclosure(item, feedUrl, mediaGroup)
+        val httpItemUrl =
+            extractRssItemUrl(item, feedUrl, mediaGroup)
+                ?: audioEnc?.url
+                ?: videoEnc?.url
+                ?: return null
         val resolvedUrl = canonicalizeEntryUrl(httpItemUrl, feedType)
         val rawTitle =
             item.firstDirectChildText(XML_TAG_TITLE)?.let(::decodeHtmlText)?.trim().orEmpty()
-        val itemAuthors = extractRssAuthors(item)
-        val authors = itemAuthors.ifEmpty {
-            listOfNotNull(channelAuthor?.takeIf { audioUrl != null && it.isNotBlank() })
-        }
-        val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
-        val publishedIso = extractElementPublishedIso(item)
-
-        val primaryHtml = extractRssPrimaryHtml(item, mediaGroup)
-        val sanitizedHtml = sanitizeCandidateHtml(primaryHtml, resolvedUrl)
-        val summarySource = extractRssSummarySource(item, mediaGroup)
-        val summaryText = summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank { rawTitle }
-        val effectiveAudioUrl = audioUrl ?: resolvedUrl.takeIf(::isDirectAudioUrl)
-        val isPodcastFeed = feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
-        val effectiveType =
-            if (isPodcastFeed && effectiveAudioUrl != null) {
-                CONTENT_TYPE_AUDIO
-            } else {
-                resolveCandidateContentType(feedType, resolvedUrl)
+        val hasMediaEnclosure = audioEnc != null || videoEnc != null
+        val authors =
+            extractRssAuthors(item).ifEmpty {
+                listOfNotNull(channelAuthor?.takeIf { hasMediaEnclosure && it.isNotBlank() })
             }
-        val duration = effectiveAudioUrl?.let { extractPodcastDurationLabel(item, mediaGroup) }
-        val thumbnailUrl =
-            extractRssThumbnailUrl(
-                item = item,
+        val sanitizedHtml =
+            sanitizeCandidateHtml(extractRssPrimaryHtml(item, mediaGroup), resolvedUrl)
+        val summaryText =
+            extractRssSummarySource(item, mediaGroup)?.let(::plainTextExcerpt).orEmpty().ifBlank {
+                rawTitle
+            }
+        val media =
+            resolveCandidateMedia(
+                element = item,
                 mediaGroup = mediaGroup,
                 feedUrl = feedUrl,
+                feedType = feedType,
                 resolvedUrl = resolvedUrl,
-                sanitizedHtml = sanitizedHtml,
-                channelArtworkUrl = channelArtworkUrl,
-                isAudio = effectiveAudioUrl != null,
+                audioEnc = audioEnc,
+                videoEnc = videoEnc,
             )
-
         return ParsedFeedCandidateItem(
             title = rawTitle.ifBlank { resolvedUrl },
             url = resolvedUrl,
-            author = author,
-            publishedAt = publishedIso,
+            author = authors.takeIf { it.isNotEmpty() }?.joinToString(", "),
+            publishedAt = extractElementPublishedIso(item),
             summary = summaryText,
             contentHtml = sanitizedHtml,
-            thumbnailUrl = thumbnailUrl,
-            contentType = effectiveType,
-            audioUrl = effectiveAudioUrl,
-            duration = duration,
+            thumbnailUrl =
+                extractRssThumbnailUrl(
+                    item = item,
+                    mediaGroup = mediaGroup,
+                    feedUrl = feedUrl,
+                    resolvedUrl = resolvedUrl,
+                    sanitizedHtml = sanitizedHtml,
+                    channelArtworkUrl = channelArtworkUrl,
+                    isAudio = media.hasMedia,
+                ),
+            contentType = media.contentType,
+            audioUrl = media.audioUrl,
+            videoUrl = media.videoUrl,
+            duration = media.duration,
             authors = authors,
+            guid = item.firstDirectChildText("guid"),
+            podcastMetadata = media.podcastMetadata,
         )
     }
 
@@ -788,10 +801,25 @@ internal fun pickRicherString(first: String?, second: String?): String? {
     }
 }
 
+internal fun resolveCandidateMediaType(
+    feedType: String,
+    resolvedUrl: String,
+    audioUrl: String?,
+    videoUrl: String?,
+): String {
+    val isPodcastFeed = feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
+    return when {
+        isPodcastFeed && !audioUrl.isNullOrBlank() -> CONTENT_TYPE_AUDIO
+        isPodcastFeed && !videoUrl.isNullOrBlank() -> CONTENT_TYPE_VIDEO
+        else -> resolveCandidateContentType(feedType, resolvedUrl)
+    }
+}
+
 internal fun resolveCandidateContentType(feedType: String, itemUrl: String): String =
     when {
         feedType.equals("arxiv", ignoreCase = true) || isArxivUrl(itemUrl) -> "paper"
-        feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(itemUrl) -> "video"
+        feedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) || isYoutubeUrl(itemUrl) ->
+            CONTENT_TYPE_VIDEO
         isDirectAudioUrl(itemUrl) -> CONTENT_TYPE_AUDIO
         else -> "article"
     }
@@ -800,31 +828,7 @@ internal fun extractAudioEnclosureUrl(
     item: Element,
     baseUrl: String,
     mediaGroup: Element? = item.firstDirectChildElement(XML_TAG_GROUP),
-): String? =
-    findEnclosureTagAudioUrl(item, baseUrl)
-        ?: findMediaContentAudioUrl(item, baseUrl)
-        ?: mediaGroup?.let { findMediaContentAudioUrl(it, baseUrl) }
-        ?: findAtomLinkEnclosureAudioUrl(item, baseUrl)
-
-private fun findEnclosureTagAudioUrl(item: Element, baseUrl: String): String? =
-    item.directChildElements(XML_TAG_ENCLOSURE).firstNotNullOfOrNull { enc ->
-        val url = enc.attr(ATTR_URL).ifBlank { enc.attr(ATTR_HREF) }.trim()
-        val type = enc.attr(ATTR_TYPE).lowercase(Locale.ROOT)
-        val isAudio = type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(url)
-        if (url.isNotBlank() && isAudio) resolveRelativeUrl(baseUrl, url) else null
-    }
-
-private fun findMediaContentAudioUrl(parent: Element, baseUrl: String): String? =
-    parent.directChildElements(XML_TAG_CONTENT).firstNotNullOfOrNull { media ->
-        val url = media.attr(ATTR_URL).trim()
-        val medium = media.attr(ATTR_MEDIUM).lowercase(Locale.ROOT)
-        val type = media.attr(ATTR_TYPE).lowercase(Locale.ROOT)
-        val isAudio =
-            medium == CONTENT_TYPE_AUDIO ||
-                type.startsWith(MIME_AUDIO_PREFIX) ||
-                isDirectAudioUrl(url)
-        if (url.isNotBlank() && isAudio) resolveRelativeUrl(baseUrl, url) else null
-    }
+): String? = extractAudioEnclosure(item, baseUrl, mediaGroup)?.url
 
 private fun findNonImageMediaContentUrl(parent: Element, baseUrl: String): String? =
     parent.directChildElements(XML_TAG_CONTENT).firstNotNullOfOrNull { media ->
@@ -834,19 +838,6 @@ private fun findNonImageMediaContentUrl(parent: Element, baseUrl: String): Strin
         val eligible =
             url.isNotBlank() && medium != XML_TAG_IMAGE && !type.startsWith(MIME_IMAGE_PREFIX)
         if (eligible) resolveRelativeUrl(baseUrl, url) else null
-    }
-
-private fun findAtomLinkEnclosureAudioUrl(item: Element, baseUrl: String): String? =
-    item.directChildElements(XML_TAG_LINK).firstNotNullOfOrNull { link ->
-        val rel = link.attr("rel").trim().lowercase(Locale.ROOT)
-        val href = link.attr(ATTR_HREF).trim()
-        val type = link.attr(ATTR_TYPE).lowercase(Locale.ROOT)
-        val isAudio = type.startsWith(MIME_AUDIO_PREFIX) || isDirectAudioUrl(href)
-        if (rel == XML_TAG_ENCLOSURE && href.isNotBlank() && isAudio) {
-            resolveRelativeUrl(baseUrl, href)
-        } else {
-            null
-        }
     }
 
 internal fun extractPodcastDurationLabel(
@@ -1115,9 +1106,9 @@ private const val XML_TAG_AUTHOR = "author"
 private const val XML_TAG_ENCLOSURE = "enclosure"
 private const val XML_TAG_IMAGE = "image"
 private const val CONTENT_TYPE_AUDIO = "audio"
+private const val CONTENT_TYPE_VIDEO = "video"
 internal const val FEED_TYPE_PODCAST = "podcast"
 internal const val FEED_TYPE_YOUTUBE = "youtube"
-private const val MIME_AUDIO_PREFIX = "audio/"
 private const val MIME_IMAGE_PREFIX = "image/"
 private const val ATTR_URL = "url"
 private const val ATTR_HREF = "href"

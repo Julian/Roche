@@ -1040,3 +1040,84 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
     assert!(!consumed.in_want_to_read);
     assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 1);
 }
+
+#[tokio::test]
+async fn test_progress_source_video_auto_finish_rules() {
+    use crate::domain::{EntryTriageState, FeedType, ProgressSource};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    // 1. Video PodcastEpisode: Reader scroll does NOT auto-finish; Video progress >= 0.98 DOES
+    let pod_url = Url::parse("https://vidpod-db.example.com/feed.xml").unwrap();
+    let pod_feed =
+        db.feeds().create(FeedType::Podcast, &pod_url, Some("Video Pod"), None).await.unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Video Pod</title>
+        <item>
+            <title>Video Ep</title>
+            <guid>vid-db-1</guid>
+            <link>https://vidpod-db.example.com/ep/1</link>
+            <enclosure url="https://cdn.vidpod-db.example.com/ep1.mp4" length="1200000" type="video/mp4"/>
+            <itunes:duration>15:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch = crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml).unwrap();
+    let ep_id = db.feeds().record_poll_batch(&pod_feed.id, &batch).await.unwrap()[0].0.clone();
+
+    assert!(
+        items
+            .update_with_source(
+                &ep_id,
+                None,
+                None,
+                Some(1.0),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(items.get(&ep_id).await.unwrap().unwrap().triage_state(), EntryTriageState::New);
+
+    assert!(
+        items
+            .update_with_source(
+                &ep_id,
+                None,
+                None,
+                Some(0.98),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Video),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        items.get(&ep_id).await.unwrap().unwrap().triage_state(),
+        EntryTriageState::Finished
+    );
+
+    // 2. Plain Video: Video progress 1.0 stays New (explicit Finish only)
+    let vid_url = Url::parse("https://www.youtube.com/watch?v=9bZkp7q19f0").unwrap();
+    let plain_vid = items.save_manual_with_tags(&vid_url, "Plain Video", &[]).await.unwrap().0;
+    assert!(
+        items
+            .update_with_source(
+                &plain_vid.id,
+                None,
+                None,
+                Some(1.0),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Video),
+            )
+            .await
+            .unwrap()
+    );
+    let after = items.get(&plain_vid.id).await.unwrap().unwrap();
+    assert!((after.read_progress - 1.0).abs() < 1e-6);
+    assert!(!after.is_finished);
+}

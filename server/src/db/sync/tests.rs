@@ -71,6 +71,7 @@ fn make_feed_sync_entry(
             last_error_by: None,
             consecutive_failures: 0,
             hlc: hlc.to_owned(),
+            ..SyncFeedSource::default()
         }),
     }
 }
@@ -160,6 +161,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
         };
@@ -198,6 +200,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
             is_active: true,
             include_shorts: false,
             fetch_full_content: false,
+            podcast_settings: crate::domain::PodcastFeedSettings::default(),
             created_at: now,
             unread_count: 0,
         };
@@ -228,6 +231,7 @@ fn test_deterministic_uuid_and_hrw_work_splitting() {
         is_active: true,
         include_shorts: false,
         fetch_full_content: false,
+        podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: now,
         unread_count: 0,
     };
@@ -254,25 +258,31 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                     PollItemCandidate {
                         title: "Post 1".to_string(),
                         url: item1_url.clone(),
+                        guid: None,
                         creators: Vec::new(),
                         published_at: None,
                         summary: "Short".to_string(),
                         content_html: Some("<p>Short</p>".to_string()),
                         thumbnail_url: None,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
+                        podcast_meta: None,
                         content_type: ContentType::Article,
                     },
                     PollItemCandidate {
                         title: "Post 2".to_string(),
                         url: item2_url.clone(),
+                        guid: None,
                         creators: Vec::new(),
                         published_at: None,
                         summary: "To be deleted".to_string(),
                         content_html: None,
                         thumbnail_url: None,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
+                        podcast_meta: None,
                         content_type: ContentType::Article,
                     },
                 ],
@@ -336,6 +346,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                         "<p>Much longer full article body from peer</p>".to_string(),
                     ),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -395,6 +406,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
                     content_type: ContentType::Article,
                     content_html: Some("<p>Fetched by phone</p>".to_string()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -610,13 +622,16 @@ async fn test_sync_seq_delta_and_multipage_content_html() {
         .map(|idx| PollItemCandidate {
             title: format!("Article {idx}"),
             url: Url::parse(&format!("https://example.com/article-{idx}")).unwrap(),
+            guid: None,
             creators: Vec::new(),
             published_at: None,
             summary: format!("Summary {idx}"),
             content_html: Some(format!("<p>Body content {idx}</p>")),
             thumbnail_url: None,
             audio_url: None,
+            video_url: None,
             duration: None,
+            podcast_meta: None,
             content_type: ContentType::Article,
         })
         .collect();
@@ -819,13 +834,16 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
         .map(|idx| PollItemCandidate {
             title: format!("Cap Item {idx}"),
             url: Url::parse(&format!("https://example.com/cap-item-{idx}")).unwrap(),
+            guid: None,
             creators: Vec::new(),
             published_at: None,
             summary: format!("Summary {idx}"),
             content_html: Some(format!("<p>Body {idx}</p>")),
             thumbnail_url: None,
             audio_url: None,
+            video_url: None,
             duration: None,
+            podcast_meta: None,
             content_type: ContentType::Article,
         })
         .collect();
@@ -964,6 +982,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
                         content_html: Some("<p>One</p>".to_string()),
                         content_type: ContentType::Article,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
                     }),
                     state: None,
@@ -990,6 +1009,7 @@ async fn test_sync_seq_pagination_and_pruned_cursor_reset() {
                         content_html: Some("<p>Two</p>".to_string()),
                         content_type: ContentType::Article,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
                     }),
                     state: None,
@@ -1736,6 +1756,7 @@ async fn test_peer_sync_preserves_single_consumption_log_and_never_auto_logs_bul
                         content_type: ContentType::Audio,
                         content_html: None,
                         audio_url: Some("https://example.com/ep1.mp3".to_owned()),
+                        video_url: None,
                         duration: Some(1800),
                     }),
                     state: Some(SyncEntryState {
@@ -2099,6 +2120,7 @@ async fn test_deleted_feed_with_history_hides_from_lists_and_inbox_sync_material
                     content_type: ContentType::Article,
                     content_html: Some("<p>Essay body</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -2966,6 +2988,7 @@ fn test_exponential_backoff_cap_and_cross_peer_rescue_prevents_ping_pong() {
         is_active: true,
         include_shorts: false,
         fetch_full_content: false,
+        podcast_settings: crate::domain::PodcastFeedSettings::default(),
         created_at: last_polled,
         unread_count: 0,
     };
@@ -3315,6 +3338,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
                     content_type: ContentType::Article,
                     content_html: Some("<p>stale body</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -3363,6 +3387,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
                     content_type: ContentType::Article,
                     content_html: Some("<p>stale content-only</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: None,
@@ -3419,6 +3444,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
                     content_type: ContentType::Article,
                     content_html: Some("<p>stale feed body</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -3462,6 +3488,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
                     content_type: ContentType::Article,
                     content_html: Some("<p>should stay suppressed</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -3506,6 +3533,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
                     content_type: ContentType::Article,
                     content_html: Some("<p>fresh body</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: Some(SyncEntryState {
@@ -4729,6 +4757,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         last_error_by: None,
                         consecutive_failures: 0,
                         hlc: skewed_hlc.clone(),
+                        ..SyncFeedSource::default()
                     }),
                 },
                 SyncEntryRecord {
@@ -4751,6 +4780,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         content_html: Some("<p>Body</p>".to_owned()),
                         content_type: ContentType::Article,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
                     }),
                     state: Some(SyncEntryState {
@@ -4855,6 +4885,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         last_error_by: None,
                         consecutive_failures: 0,
                         hlc: skewed_hlc.clone(),
+                        ..SyncFeedSource::default()
                     }),
                 },
                 SyncEntryRecord {
@@ -4877,6 +4908,7 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
                         content_html: Some("<p>Body</p>".to_owned()),
                         content_type: ContentType::Article,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
                     }),
                     state: Some(SyncEntryState {
@@ -5271,6 +5303,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                     content_type: ContentType::Audio,
                     content_html: Some("<p>Show notes</p>".to_owned()),
                     audio_url: Some("https://cdn.example.com/audio.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(600),
                 }),
                 state: Some(SyncEntryState {
@@ -5342,6 +5375,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                     last_error_by: None,
                     consecutive_failures: 0,
                     hlc: hlc_t2.clone(),
+                    ..SyncFeedSource::default()
                 }),
             }],
             ..PeerSyncRequest::default()
@@ -5390,6 +5424,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         last_error_by: None,
                         consecutive_failures: 0,
                         hlc: hlc_t3.clone(),
+                        ..SyncFeedSource::default()
                     }),
                 },
                 SyncEntryRecord {
@@ -5412,6 +5447,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         content_type: ContentType::Article,
                         content_html: Some("<p>Show notes</p>".to_owned()),
                         audio_url: None,
+                        video_url: None,
                         duration: None,
                     }),
                     state: None,
@@ -5475,6 +5511,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         last_error_by: None,
                         consecutive_failures: 0,
                         hlc: hlc_t2,
+                        ..SyncFeedSource::default()
                     }),
                 },
                 SyncEntryRecord {
@@ -5497,6 +5534,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
                         content_type: ContentType::Audio,
                         content_html: Some("<p>Show notes</p>".to_owned()),
                         audio_url: Some(ep_url.to_string()),
+                        video_url: None,
                         duration: None,
                     }),
                     state: None,
@@ -5587,6 +5625,7 @@ async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_br
                     last_error_by: None,
                     consecutive_failures: 0,
                     hlc: hlc_t3.clone(),
+                    ..SyncFeedSource::default()
                 }),
             }],
             ..PeerSyncRequest::default()
@@ -5643,6 +5682,7 @@ async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_br
             content_type: ct,
             content_html: Some("<p>Body</p>".to_owned()),
             audio_url: audio_url.map(str::to_owned),
+            video_url: None,
             duration,
         }),
         state: None,
@@ -5815,6 +5855,7 @@ async fn test_sync_narrated_article_preserves_article_kind_and_audio_enclosure()
                     content_type: ContentType::Article,
                     content_html: Some("<p>Essay prose</p>".to_owned()),
                     audio_url: Some("https://cdn.substack.example.com/essay.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(1080),
                 }),
                 state: Some(SyncEntryState {
@@ -5885,6 +5926,7 @@ async fn test_sync_narrated_article_preserves_article_kind_and_audio_enclosure()
                     content_type: ContentType::Article,
                     content_html: Some("<p>Essay prose</p>".to_owned()),
                     audio_url: None,
+                    video_url: None,
                     duration: None,
                 }),
                 state: None,
@@ -5923,6 +5965,7 @@ async fn test_sync_narrated_article_preserves_article_kind_and_audio_enclosure()
                     content_type: ContentType::Article,
                     content_html: Some("<p>Essay prose</p>".to_owned()),
                     audio_url: Some("https://cdn.substack.example.com/essay.mp3".to_owned()),
+                    video_url: None,
                     duration: Some(1080),
                 }),
                 state: None,
@@ -6634,6 +6677,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
             false,
             false,
             Some("https://yt3.googleusercontent.com/ytc/3b1b=s900"),
+            None,
         )
         .await
         .unwrap();
@@ -6655,7 +6699,18 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
     // Toggle include_shorts = true locally -> trigger bumps sync_seq -> incremental sync delivers it
     assert!(
         db.feeds()
-            .update_with_options(&feed.id, None, None, None, None, None, Some(true), None, None)
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None
+            )
             .await
             .unwrap()
     );
@@ -6755,7 +6810,18 @@ async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat()
     // Toggle fetch_full_content = true locally -> trigger bumps sync_seq -> incremental sync delivers it
     assert!(
         db.feeds()
-            .update_with_options(&feed.id, None, None, None, None, None, None, Some(true), None)
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None
+            )
             .await
             .unwrap()
     );
@@ -6843,6 +6909,7 @@ async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_c
             false,
             false,
             Some("https://yt3.googleusercontent.com/ytc/stale-avatar=s900"),
+            None,
         )
         .await
         .unwrap();
@@ -7542,5 +7609,545 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
     assert_eq!(
         empty_candidates_resp.collection_memberships_digest.as_deref(),
         Some(post_snap.digest.as_str())
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
+    use crate::domain::{NewEpisodesAction, PodcastFeedSettingsPatch};
+
+    // 1. Legacy wire compatibility: JSON omitting all 9 podcast settings deserializes as None
+    //    with `has_podcast_settings() == false` so legacy pre-M1 peers never clobber settings.
+    let legacy_json = r#"{"feed_url":"https://pod.example.com/rss.xml","source_type":"podcast","poll_interval":30,"is_active":true,"hlc":"0000000000001-0000-p1"}"#;
+    let legacy: SyncFeedSource = serde_json::from_str(legacy_json).unwrap();
+    assert!(!legacy.has_podcast_settings());
+    assert_eq!(legacy.auto_download_episodes, None);
+    assert_eq!(legacy.custom_playback_speed, None);
+    assert_eq!(legacy.skip_intro_secs, None);
+    assert_eq!(legacy.skip_ending_secs, None);
+    assert_eq!(legacy.skip_silence, None);
+    assert_eq!(legacy.new_episodes_action, None);
+    assert_eq!(legacy.include_filter, None);
+    assert_eq!(legacy.exclude_filter, None);
+    assert_eq!(legacy.min_duration_secs, None);
+
+    // 2. Local update triggers sync_seq bump via migration 032 trigger + outbound emission
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://pod.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Sync Pod"), None).await.unwrap();
+    let (sync1, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-pod".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let seq1 = sync1.sync_seq;
+
+    let patch = PodcastFeedSettingsPatch {
+        auto_download_episodes: Some(true),
+        custom_playback_speed: Some(Some(1.75)),
+        skip_intro_secs: Some(45),
+        skip_ending_secs: Some(60),
+        skip_silence: Some(Some(true)),
+        new_episodes_action: Some(NewEpisodesAction::QueueTop),
+        include_filter: Some("interview".to_owned()),
+        exclude_filter: Some("bonus".to_owned()),
+        min_duration_secs: Some(Some(900)),
+    };
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&patch)
+            )
+            .await
+            .unwrap()
+    );
+
+    let (sync2, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-pod".to_owned(),
+            since_seq: seq1,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(sync2.sync_seq > seq1, "migration 032 trigger must bump sync_seq");
+    let emitted =
+        sync2.entries.iter().find(|e| e.id == feed.id).unwrap().feed_source.as_ref().unwrap();
+    assert!(emitted.has_podcast_settings());
+    assert_eq!(emitted.auto_download_episodes, Some(true));
+    assert_eq!(emitted.custom_playback_speed, Some(1.75));
+    assert_eq!(emitted.skip_intro_secs, Some(45));
+    assert_eq!(emitted.skip_ending_secs, Some(60));
+    assert_eq!(emitted.skip_silence, Some(true));
+    assert_eq!(emitted.new_episodes_action, Some(NewEpisodesAction::QueueTop));
+    assert_eq!(emitted.include_filter.as_deref(), Some("interview"));
+    assert_eq!(emitted.exclude_filter.as_deref(), Some("bonus"));
+    assert_eq!(emitted.min_duration_secs, Some(900));
+
+    // 2b. Legacy pre-M1 peer sending a newer HLC with omitted podcast settings updates poll_interval
+    //     WITHOUT clobbering any of the 9 existing podcast settings!
+    let legacy_newer_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(15), "legacy-peer")
+            .encode();
+    let mut legacy_newer = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &legacy_newer_hlc,
+    );
+    legacy_newer.feed_source.as_mut().unwrap().poll_interval = 90;
+    assert!(!legacy_newer.feed_source.as_ref().unwrap().has_podcast_settings());
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![legacy_newer],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_legacy = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after_legacy.poll_interval, 90);
+    assert!(after_legacy.podcast_settings.auto_download_episodes);
+    assert_eq!(after_legacy.podcast_settings.custom_playback_speed, Some(1.75));
+    assert_eq!(after_legacy.podcast_settings.skip_intro_secs, 45);
+    assert_eq!(after_legacy.podcast_settings.skip_ending_secs, 60);
+    assert_eq!(after_legacy.podcast_settings.skip_silence, Some(true));
+    assert_eq!(after_legacy.podcast_settings.new_episodes_action, NewEpisodesAction::QueueTop);
+    assert_eq!(after_legacy.podcast_settings.include_filter, "interview");
+    assert_eq!(after_legacy.podcast_settings.exclude_filter, "bonus");
+    assert_eq!(after_legacy.podcast_settings.min_duration_secs, Some(900));
+
+    // 3. Incoming newer HLC from M1+ peer wins via LWW (and out-of-range values are sanitized cleanly)
+    let newer_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "android-pod")
+            .encode();
+    let mut incoming = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &newer_hlc,
+    );
+    let fs = incoming.feed_source.as_mut().unwrap();
+    fs.auto_download_episodes = Some(false);
+    fs.custom_playback_speed = Some(9.9); // sanitized to 3.5
+    fs.skip_intro_secs = Some(12);
+    fs.skip_ending_secs = Some(0);
+    fs.skip_silence = Some(false);
+    fs.new_episodes_action = Some(NewEpisodesAction::QueueBottom);
+    fs.include_filter = Some(" deep ".to_owned());
+    fs.exclude_filter = Some(String::new());
+    fs.min_duration_secs = None;
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-pod".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![incoming],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let after_newer = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert!(!after_newer.podcast_settings.auto_download_episodes);
+    assert_eq!(after_newer.podcast_settings.custom_playback_speed, Some(3.5));
+    assert_eq!(after_newer.podcast_settings.skip_intro_secs, 12);
+    assert_eq!(after_newer.podcast_settings.skip_silence, Some(false));
+    assert_eq!(after_newer.podcast_settings.new_episodes_action, NewEpisodesAction::QueueBottom);
+    assert_eq!(after_newer.podcast_settings.include_filter, "deep");
+    assert_eq!(after_newer.podcast_settings.min_duration_secs, None);
+
+    // 4. Older HLC trying to overwrite podcast settings loses via LWW
+    let older_hlc =
+        HlcTimestamp::from_datetime(Utc::now() - chrono::Duration::seconds(60), "android-old")
+            .encode();
+    let mut stale = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &older_hlc,
+    );
+    stale.feed_source.as_mut().unwrap().auto_download_episodes = Some(true);
+    stale.feed_source.as_mut().unwrap().skip_intro_secs = Some(99);
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "android-old".to_owned(),
+            since_seq: sync2.sync_seq,
+            entries: vec![stale],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let after_older = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert!(!after_older.podcast_settings.auto_download_episodes);
+    assert_eq!(after_older.podcast_settings.skip_intro_secs, 12);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_video_podcast_episode_guid_and_chapters_roundtrip() {
+    let peer_a = Db::connect("sqlite::memory:").await.unwrap();
+    let peer_b = Db::connect("sqlite::memory:").await.unwrap();
+
+    let feed_url = Url::parse("https://vidpod-sync.example.com/feed.xml").unwrap();
+    let feed =
+        peer_a.feeds().create(FeedType::Podcast, &feed_url, Some("Video Pod"), None).await.unwrap();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+         xmlns:psc="http://podlove.org/simple-chapters"
+         xmlns:podcast="https://podcastindex.org/namespace/1.0">
+    <channel>
+        <title>Video Pod</title>
+        <item>
+            <title>Synced Video Episode</title>
+            <guid>sync-vid-guid-01</guid>
+            <link>https://vidpod-sync.example.com/ep/1</link>
+            <enclosure url="https://cdn.vidpod-sync.example.com/ep1.mp4" length="204800000" type="video/mp4"/>
+            <itunes:duration>42:00</itunes:duration>
+            <psc:chapters version="1.2">
+                <psc:chapter start="00:00:00" title="Intro"/>
+                <psc:chapter start="00:20:00" title="Demo"/>
+            </psc:chapters>
+            <podcast:transcript url="https://cdn.vidpod-sync.example.com/ep1.vtt" type="text/vtt"/>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch = crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml).unwrap();
+    let inserted = peer_a.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
+    let ep_id = &inserted[0].0;
+
+    // Peer A emits delta -> Peer B merges
+    let (delta_a, _) = peer_a
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let ep_rec = delta_a.entries.iter().find(|e| e.id == *ep_id).unwrap();
+    assert_eq!(ep_rec.kind, EntryKind::PodcastEpisode);
+    assert_eq!(ep_rec.content.as_ref().unwrap().content_type, ContentType::Video);
+    assert_eq!(
+        ep_rec.content.as_ref().unwrap().video_url.as_deref(),
+        Some("https://cdn.vidpod-sync.example.com/ep1.mp4")
+    );
+    assert!(ep_rec.identifiers.iter().any(|i| {
+        i.scheme == roche_core::identity::SCHEME_FEED_GUID
+            && i.value == format!("{}:sync-vid-guid-01", feed.id)
+    }));
+
+    peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: 0,
+            entries: delta_a.entries,
+            collection_entries: delta_a.collection_entries,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Verify Peer B stored PodcastEpisode + Video + video_url + chapters + feed_guid
+    let b_item = peer_b.items().get(ep_id).await.unwrap().unwrap();
+    assert_eq!(b_item.entry_kind, EntryKind::PodcastEpisode);
+    assert_eq!(b_item.content_type, ContentType::Video);
+    assert_eq!(b_item.video_url.as_deref(), Some("https://cdn.vidpod-sync.example.com/ep1.mp4"));
+    assert_eq!(b_item.duration, Some(42 * 60));
+    let b_meta = peer_b.items().get_metadata(ep_id).await.unwrap().unwrap();
+    assert_eq!(b_meta["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(b_meta["enclosure_file_size"], 204_800_000);
+
+    // Peer B emits back out -> video_url round-trips cleanly
+    let (delta_b, _) = peer_b
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-c".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let b_emitted = delta_b.entries.iter().find(|e| e.id == *ep_id).unwrap();
+    assert_eq!(
+        b_emitted.content.as_ref().unwrap().video_url.as_deref(),
+        Some("https://cdn.vidpod-sync.example.com/ep1.mp4")
+    );
+
+    // SSRF video_url in PreparedSyncEntry is stripped cleanly
+    let mut ssrf_rec = b_emitted.clone();
+    ssrf_rec.content.as_mut().unwrap().video_url = Some("http://127.0.0.1/internal.mp4".to_owned());
+    let prepared_ssrf = crate::db::PreparedSyncEntry::from_pre_cleaned_record(ssrf_rec);
+    assert!(prepared_ssrf.clean_video_url.is_none());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_hybrid_video() {
+    use roche_core::identity::SCHEME_FEED_GUID;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://remap.example.com/feed.xml").unwrap();
+    let local_feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Remap Show"), None).await.unwrap();
+
+    // Seed one local episode with GUID under `local_feed.id` AND attach a direct video enclosure
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+        <title>Remap Show</title>
+        <item>
+            <title>Local Ep 1</title>
+            <guid>shared-guid-1</guid>
+            <link>https://remap.example.com/ep/1</link>
+            <enclosure url="https://cdn.remap.example.com/ep1.mp3" length="123456" type="audio/mpeg"/>
+            <itunes:duration>10:00</itunes:duration>
+        </item>
+    </channel>
+    </rss>"#;
+    let batch = crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml).unwrap();
+    let inserted = db.feeds().record_poll_batch(&local_feed.id, &batch).await.unwrap();
+    let local_ep_id = inserted[0].0.clone();
+
+    {
+        let mut tx = crate::db::begin_write(db.pool(), &db.write_lock).await.unwrap();
+        crate::db::MediaRepo::upsert_video_enclosure_in_tx(
+            tx.conn(),
+            &local_ep_id,
+            Some("https://cdn.remap.example.com/ep1.mp4"),
+            Some(50_000_000),
+            Some(600),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 1. [B5] Remote peer sends the same feed under a DIFFERENT UUID + same episode with
+    //    `feed_guid = "{remote_feed_id}:shared-guid-1"`, rotated URL, [B1] SSRF metadata, AND
+    //    [B2] legacy ContentType::Audio with video_url = None (must preserve hybrid video!)
+    let remote_feed_id = "remote-feed-uuid-999";
+    let newer_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(30), "peer-remote")
+            .encode();
+    let remote_feed_rec = make_feed_sync_entry(
+        remote_feed_id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Remap Show"),
+        None,
+        true,
+        None,
+        None,
+        &newer_hlc,
+    );
+    let remote_ep = SyncEntryRecord {
+        id: "remote-ep-uuid-999".to_owned(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Local Ep 1".to_owned(),
+        creators: vec!["Host".to_owned()],
+        url: Some("https://cdn.remap.example.com/dai-v2/ep1.mp3".to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: Some(serde_json::json!({
+            "video_url": "http://127.0.0.1/ssrf.mp4",
+            "podcastindex_chapter_url": "javascript:alert(1)",
+            "podcastindex_transcript_url": "https://cdn.remap.example.com/ep1.vtt",
+            "podcastindex_transcript_type": "text/vtt\r\nEvil: 1",
+            "enclosure_mime_type": "audio/mpeg\nEvil: 1",
+            "enclosure_file_size": -10,
+            "chapters": [
+                {"title": "Intro", "start_ms": 0, "link": "http://169.254.169.254/meta", "image_url": "https://cdn.remap.example.com/ch.jpg"}
+            ]
+        })),
+        identifiers: vec![crate::db::EntryIdentifier {
+            scheme: SCHEME_FEED_GUID.to_owned(),
+            value: format!("{remote_feed_id}:shared-guid-1"),
+        }],
+        merged_into_id: None,
+        created_at: Some(Utc::now()),
+        updated_at: Some(Utc::now()),
+        hlc: newer_hlc.clone(),
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: None,
+            audio_url: Some("https://cdn.remap.example.com/dai-v2/ep1.mp3".to_owned()),
+            video_url: None,
+            duration: Some(600),
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            progress: 0.25,
+            read_at: None,
+            interaction_updated_at: Some(Utc::now()),
+            hlc: newer_hlc.clone(),
+        }),
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-remote".to_owned(),
+            since_seq: 0,
+            entries: vec![remote_feed_rec, remote_ep],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: remote_feed_id.to_owned(),
+                entry_id: "remote-ep-uuid-999".to_owned(),
+                position: None,
+                added_at: Utc::now(),
+                hlc: newer_hlc.clone(),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let items = db.items().list(None, Some(&local_feed.id), None).await.unwrap();
+    assert_eq!(items.len(), 1, "feed_guid remap must deduplicate against local episode");
+    assert_eq!(items[0].id, local_ep_id);
+    assert_eq!(items[0].video_url.as_deref(), Some("https://cdn.remap.example.com/ep1.mp4"));
+    let persisted_meta = db.items().get_metadata(&local_ep_id).await.unwrap().unwrap();
+    assert!(persisted_meta.get("video_url").is_none());
+    assert!(persisted_meta.get("podcastindex_chapter_url").is_none());
+    assert_eq!(
+        persisted_meta["podcastindex_transcript_url"],
+        "https://cdn.remap.example.com/ep1.vtt"
+    );
+    assert!(persisted_meta.get("podcastindex_transcript_type").is_none());
+    // Existing valid local enclosure_mime_type is preserved rather than poisoned by invalid incoming value
+    assert_eq!(persisted_meta["enclosure_mime_type"], "audio/mpeg");
+    assert_eq!(persisted_meta["chapters"][0]["title"], "Intro");
+    assert!(persisted_meta["chapters"][0].get("link").is_none());
+    assert_eq!(persisted_meta["chapters"][0]["image_url"], "https://cdn.remap.example.com/ch.jpg");
+    let stored_guids: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&local_ep_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored_guids, vec![format!("{}:shared-guid-1", local_feed.id)]);
+
+    // 2. [B3] Tombstoned podcast episode carrying non-empty podcast metadata is NOT resurrected
+    let tomb_url = "https://remap.example.com/ep/deleted";
+    let tomb_key = roche_core::identity::item_natural_key(Some(feed_url.as_str()), tomb_url);
+    let tomb_hlc =
+        HlcTimestamp::from_datetime(Utc::now() + chrono::Duration::seconds(120), "server").encode();
+    sqlx::query(
+        "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
+         VALUES ('item', ?, ?, ?)",
+    )
+    .bind(&tomb_key)
+    .bind(Utc::now())
+    .bind(&tomb_hlc)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let stale_deleted_ep = SyncEntryRecord {
+        id: "stale-deleted-ep".to_owned(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Deleted Ep With Chapters".to_owned(),
+        creators: vec!["Host".to_owned()],
+        url: Some(tomb_url.to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: Some(serde_json::json!({
+            "chapters": [{"title": "Ch 1", "start_ms": 0}],
+            "enclosure_mime_type": "audio/mpeg",
+            "enclosure_file_size": 99_000,
+            "played_duration_ms": 5000
+        })),
+        identifiers: vec![crate::db::EntryIdentifier {
+            scheme: SCHEME_FEED_GUID.to_owned(),
+            value: format!("{}:deleted-guid", local_feed.id),
+        }],
+        merged_into_id: None,
+        created_at: Some(Utc::now()),
+        updated_at: Some(Utc::now()),
+        hlc: newer_hlc.clone(),
+        content: Some(SyncEntryContent {
+            content_type: ContentType::Audio,
+            content_html: None,
+            audio_url: Some("https://cdn.remap.example.com/deleted.mp3".to_owned()),
+            video_url: None,
+            duration: Some(300),
+        }),
+        state: Some(SyncEntryState {
+            inbox_state: InboxState::Unread,
+            progress: 0.0,
+            read_at: None,
+            interaction_updated_at: Some(Utc::now()),
+            hlc: newer_hlc.clone(),
+        }),
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-remote".to_owned(),
+            since_seq: 0,
+            entries: vec![stale_deleted_ep],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: local_feed.id.clone(),
+                entry_id: "stale-deleted-ep".to_owned(),
+                position: None,
+                added_at: Utc::now(),
+                hlc: newer_hlc,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let resurrected: Option<String> = sqlx::query_scalar("SELECT id FROM entries WHERE url = ?")
+        .bind(tomb_url)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        resurrected.is_none(),
+        "tombstoned podcast episode with inbox-only metadata must NOT resurrect"
     );
 }

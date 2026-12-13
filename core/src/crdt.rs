@@ -330,7 +330,9 @@ pub fn merge_entry_metadata_json(
                 cur_obj.insert(k.clone(), v.clone());
             }
         }
-        serde_json::Value::Object(cur_obj).to_string()
+        let mut merged = serde_json::Value::Object(cur_obj);
+        crate::feeds::sanitize_entry_metadata_podcast_fields(&mut merged);
+        merged.to_string()
     } else {
         existing_json.to_owned()
     }

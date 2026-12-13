@@ -5,7 +5,9 @@ package com.grayvines.roche.ui.player
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -47,14 +50,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
@@ -65,6 +71,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedItem
@@ -82,6 +89,7 @@ import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.rememberEntryThumbnailBitmap
 import com.grayvines.roche.ui.queue.QueueDragGripHandle
 import com.grayvines.roche.ui.queue.QueueDragReorderState
 import com.grayvines.roche.ui.queue.moveItemInList
@@ -337,6 +345,7 @@ internal fun PlayerContentDrawerSheet(
                                 onAction(MainAction.SeekPlayerToMs(startMs))
                                 onAction(MainAction.SelectPlayerDrawerTab(null))
                             },
+                            onOpenExternalUrl = onOpenExternalUrl,
                         )
                     }
                     PlayerDrawerTab.UP_NEXT -> {
@@ -370,6 +379,7 @@ private fun PlayerChaptersTabBody(
     currentChapterIndex: Int?,
     listState: LazyListState,
     onSelectChapter: (Long) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     if (chapters.isEmpty()) {
@@ -389,37 +399,89 @@ private fun PlayerChaptersTabBody(
     ) {
         itemsIndexed(items = chapters, key = { _, ch -> "${ch.index}_${ch.startMs}" }) { _, chapter
             ->
-            val isCurrent = currentChapterIndex == chapter.index
-            Row(
+            PlayerChapterRow(
+                chapter = chapter,
+                isCurrent = currentChapterIndex == chapter.index,
+                onSelect = { onSelectChapter(chapter.startMs) },
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerChapterRow(
+    chapter: PodcastChapter,
+    isCurrent: Boolean,
+    onSelect: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val safeImageUrl = remember(chapter.imageUrl) { sanitizePublicHttpUrl(chapter.imageUrl) }
+    val safeLink = remember(chapter.link) { sanitizePublicHttpUrl(chapter.link) }
+    val chapterThumb = safeImageUrl?.let {
+        rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = it)
+    }
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RocheShapes.Control)
+                .background(
+                    if (isCurrent) {
+                        colors.accentBlue.copy(alpha = 0.14f)
+                    } else {
+                        Color.Transparent
+                    }
+                )
+                .clickable(onClick = onSelect)
+                .semantics {
+                    role = Role.Button
+                    selected = isCurrent
+                    if (isCurrent) {
+                        stateDescription = "Current chapter"
+                    }
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (chapterThumb != null) {
+            Image(
+                bitmap = chapterThumb,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier =
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RocheShapes.Control)
-                        .background(
-                            if (isCurrent) {
-                                colors.accentBlue.copy(alpha = 0.14f)
-                            } else {
-                                Color.Transparent
-                            }
-                        )
-                        .clickable { onSelectChapter(chapter.startMs) }
-                        .semantics { role = Role.Button }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    Modifier.size(36.dp)
+                        .clip(RocheShapes.Small)
+                        .border(1.dp, colors.border, RocheShapes.Small),
+            )
+        }
+        Text(
+            text = "${chapter.index}. ${chapter.title}",
+            color = if (isCurrent) colors.accentBlue else colors.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = formatPlaybackClock(chapter.startMs),
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+        )
+        if (safeLink != null) {
+            RocheIconActionButton(
+                contentDescription = "Open link for ${chapter.title}",
+                outlined = false,
+                onClick = { onOpenExternalUrl(safeLink) },
+                modifier = Modifier.testTag("chapter_link_btn_${chapter.index}"),
             ) {
                 Text(
-                    text = "${chapter.index}. ${chapter.title}",
-                    color = if (isCurrent) colors.accentBlue else colors.textPrimary,
+                    text = "↗",
+                    color = colors.textSecondary,
                     fontSize = 14.sp,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.weight(1f).padding(end = 10.dp),
-                )
-                Text(
-                    text = formatPlaybackClock(chapter.startMs),
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         }

@@ -4,7 +4,7 @@ use crate::{
     domain::{ContentType, FeedType},
     media_urls::{
         arxiv_pdf_url, extract_youtube_video_id, is_arxiv_host, is_direct_audio_url,
-        is_direct_pdf_url, is_youtube_url,
+        is_direct_pdf_url, is_direct_video_url, is_youtube_url,
     },
 };
 
@@ -12,7 +12,7 @@ use crate::{
 pub fn classify_url(url: &Url) -> ContentType {
     if arxiv_pdf_url(url).is_some() {
         ContentType::Paper
-    } else if extract_youtube_video_id(url).is_some() {
+    } else if extract_youtube_video_id(url).is_some() || is_direct_video_url(url) {
         ContentType::Video
     } else if is_direct_pdf_url(url) {
         ContentType::Pdf

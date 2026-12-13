@@ -16,8 +16,10 @@ import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.data.feeds.FLAG_DECOUPLED_RSS_AUDIO_ENTRIES
+import com.grayvines.roche.data.feeds.FLAG_MIGRATED_PODCAST_PREFS_HLC
 import com.grayvines.roche.data.feeds.FLAG_REPAIRED_IMPLICIT_PODCASTS
 import com.grayvines.roche.data.feeds.decoupleRssAudioEntriesInTx
+import com.grayvines.roche.data.feeds.migrateLegacyPodcastPrefsInTx
 import com.grayvines.roche.data.feeds.repairPodcastDataInTx
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
@@ -101,6 +103,7 @@ internal class CatalogSeeder(
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_MANUAL_WANT_READ, "1"))
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_REPAIRED_IMPLICIT_PODCASTS, "1"))
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_DECOUPLED_RSS_AUDIO_ENTRIES, "1"))
+                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_PODCAST_PREFS_HLC, "1"))
                 dao.upsertLocalSyncFlag(
                     LocalSyncFlagEntity(FLAG_MIGRATED_ALL_ENTRIES_DEFAULT_KIND_LISTS, "1")
                 )
@@ -210,7 +213,9 @@ internal class CatalogSeeder(
     private suspend fun runPodcastRepairsOnce() {
         val needsImplicitRepair = dao.getLocalSyncFlag(FLAG_REPAIRED_IMPLICIT_PODCASTS) == null
         val needsAudioDecouple = dao.getLocalSyncFlag(FLAG_DECOUPLED_RSS_AUDIO_ENTRIES) == null
-        if (!needsImplicitRepair && !needsAudioDecouple) return
+        val needsLegacyPrefsMigration =
+            dao.getLocalSyncFlag(FLAG_MIGRATED_PODCAST_PREFS_HLC) == null
+        if (!needsImplicitRepair && !needsAudioDecouple && !needsLegacyPrefsMigration) return
         val nowIso = nowUtcIso()
         val nodeId = localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
         dao.executeInTransaction {
@@ -221,6 +226,10 @@ internal class CatalogSeeder(
             if (needsAudioDecouple) {
                 decoupleRssAudioEntriesInTx(dao, nowIso, nodeId)
                 dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_DECOUPLED_RSS_AUDIO_ENTRIES, "1"))
+            }
+            if (needsLegacyPrefsMigration) {
+                migrateLegacyPodcastPrefsInTx(dao, nodeId)
+                dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_MIGRATED_PODCAST_PREFS_HLC, "1"))
             }
         }
     }

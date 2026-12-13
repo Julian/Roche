@@ -50,6 +50,11 @@ import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryIdentifierDto
+import com.grayvines.roche.model.NewEpisodesAction
+import com.grayvines.roche.model.sanitizePodcastFilter
+import com.grayvines.roche.model.sanitizePodcastMinDuration
+import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
+import com.grayvines.roche.model.sanitizePodcastSkipSeconds
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 
@@ -962,6 +967,7 @@ internal fun estimateSyncEntryBytes(
     entry: EntryEntity,
     contentHtml: String? = null,
     audioUrl: String? = null,
+    videoUrl: String? = null,
 ): Int {
     val chars =
         entry.title.length +
@@ -971,7 +977,8 @@ internal fun estimateSyncEntryBytes(
             entry.metadataJson.length +
             (contentHtml?.length ?: 0) +
             (entry.thumbnailUrl?.length ?: 0) +
-            (audioUrl?.length ?: 0)
+            (audioUrl?.length ?: 0) +
+            (videoUrl?.length ?: 0)
     return ENTRY_JSON_BASE_BYTES + chars * UTF8_JSON_ESCAPE_FACTOR
 }
 
@@ -981,7 +988,7 @@ private fun estimateSyncEntryBytes(
     unsyncedFeedIds: Set<String>,
 ): Int {
     val content = if (entry.id in unsyncedFeedIds) null else contentsById[entry.id]
-    return estimateSyncEntryBytes(entry, content?.contentHtml, content?.audioUrl)
+    return estimateSyncEntryBytes(entry, content?.contentHtml, content?.audioUrl, content?.videoUrl)
 }
 
 private fun toSyncEntryRecordDto(
@@ -1067,6 +1074,7 @@ private fun toSyncEntryContentDto(content: EntryContentEntity): SyncEntryContent
         contentType = content.contentType,
         contentHtml = content.contentHtml,
         audioUrl = content.audioUrl?.takeIf { isSyncableItemUrl(it) },
+        videoUrl = content.videoUrl?.trim()?.takeIf(::isSyncablePublicUrl),
         duration = parseDurationToSecondsLong(content.duration),
     )
 
@@ -1107,6 +1115,15 @@ private fun toSyncFeedSourceDto(source: FeedSourceEntity): SyncFeedSourceDto =
         hlc = source.hlc,
         includeShorts = source.includeShorts,
         fetchFullContent = source.fetchFullContent,
+        autoDownloadEpisodes = source.autoDownloadEpisodes,
+        customPlaybackSpeed = sanitizePodcastPlaybackSpeed(source.customPlaybackSpeed),
+        skipIntroSecs = sanitizePodcastSkipSeconds(source.skipIntroSecs),
+        skipEndingSecs = sanitizePodcastSkipSeconds(source.skipEndingSecs),
+        skipSilence = source.skipSilence,
+        newEpisodesAction = NewEpisodesAction.fromWireValue(source.newEpisodesAction).wireValue,
+        includeFilter = sanitizePodcastFilter(source.includeFilter),
+        excludeFilter = sanitizePodcastFilter(source.excludeFilter),
+        minDurationSecs = sanitizePodcastMinDuration(source.minDurationSecs),
     )
 
 private data class PreparedOutgoingBoards(

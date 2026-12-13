@@ -41,6 +41,7 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PlayerDrawerTab
@@ -677,6 +678,12 @@ sealed interface MainAction {
     data class SetFeedFetchFullContent(
         val feedId: String,
         val fetchFullContent: Boolean,
+    ) : FeedManagementAction
+
+    data class UpdatePodcastFeedSettings(
+        val feedId: String,
+        val settings: PodcastFeedSettings,
+        val statusMessage: String? = null,
     ) : FeedManagementAction
 
     data class ApplyTagToFeed(val feedId: String, val tagName: String) : FeedManagementAction

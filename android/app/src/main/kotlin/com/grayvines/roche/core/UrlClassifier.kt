@@ -41,6 +41,7 @@ private val YOUTUBE_CHANNEL_PREFIX_SEGMENTS = setOf("c", "user")
 private val FEED_PATH_SUFFIXES = listOf(".xml", ".rss", ".atom", "/rss", "/feed", "/atom")
 private val AUDIO_EXTENSIONS =
     listOf(".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac")
+private val VIDEO_EXTENSIONS = listOf(".mp4", ".m4v", ".webm", ".mov")
 private val YOUTUBE_CHANNEL_ID_REGEX = Regex("""^UC[A-Za-z0-9_-]{22}$""")
 private val YOUTUBE_BARE_HANDLE_REGEX = Regex("""^@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$""")
 private val YOUTUBE_CHANNEL_URL_REGEX =
@@ -230,6 +231,11 @@ internal fun inferFeedTypeWireValue(url: String): String {
 internal fun isDirectAudioUrl(url: String): Boolean {
     val cleanPath = parseUrlParts(url)?.second ?: fallbackCleanPath(url)
     return AUDIO_EXTENSIONS.any { ext -> cleanPath.endsWith(ext) }
+}
+
+internal fun isDirectVideoUrl(url: String): Boolean {
+    val cleanPath = parseUrlParts(url)?.second ?: fallbackCleanPath(url)
+    return VIDEO_EXTENSIONS.any { ext -> cleanPath.endsWith(ext) }
 }
 
 internal fun inferContentTypeWireValue(url: String): String {

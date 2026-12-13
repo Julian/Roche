@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
 use crate::{
@@ -18,13 +18,14 @@ pub const IN_PROGRESS_MIN_PROGRESS: f64 = 0.03;
 /// marked Finished (logging `'consumed'` and clearing it from New / Want queues).
 pub const READER_AUTO_READ_THRESHOLD: f64 = 0.98;
 
-/// Origin of a reading or playback progress update so audio playback completion can be
-/// distinguished from article scrolling on items that have both text and playable audio.
+/// Origin of a reading or playback progress update so audio/video playback completion can be
+/// distinguished from article/show-notes scrolling on items that have both text and playable media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProgressSource {
     Reader,
     Audio,
+    Video,
 }
 
 /// Canonical focused-placement ranking round budget shared across Web and Android.
@@ -40,6 +41,306 @@ pub enum FeedType {
     Podcast,
     Youtube,
     Arxiv,
+}
+
+/// Minimum allowed per-podcast playback speed multiplier.
+pub const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
+/// Maximum allowed per-podcast playback speed multiplier.
+pub const PODCAST_PLAYBACK_SPEED_MAX: f64 = 3.5;
+/// Maximum allowed per-podcast intro/ending skip duration in seconds (1 hour).
+pub const PODCAST_SKIP_SECS_MAX: i64 = 3_600;
+/// Maximum allowed character length for per-podcast include/exclude episode filters.
+pub const PODCAST_FILTER_MAX_CHARS: usize = 1_024;
+/// Maximum allowed per-podcast minimum episode duration filter in seconds (24 hours).
+pub const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
+
+/// Action taken when a new podcast episode arrives on a subscribed podcast feed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
+pub enum NewEpisodesAction {
+    #[default]
+    Inbox,
+    QueueTop,
+    QueueBottom,
+}
+
+impl NewEpisodesAction {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::QueueTop => "queue_top",
+            Self::QueueBottom => "queue_bottom",
+        }
+    }
+}
+
+impl FromStr for NewEpisodesAction {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "inbox" => Ok(Self::Inbox),
+            "queue_top" => Ok(Self::QueueTop),
+            "queue_bottom" => Ok(Self::QueueBottom),
+            other => anyhow::bail!(
+                "Invalid new_episodes_action '{other}': expected 'inbox', 'queue_top', or 'queue_bottom'"
+            ),
+        }
+    }
+}
+
+/// Deserializes a JSON field into `Option<Option<T>>` so callers can distinguish:
+/// - field omitted (`None`)
+/// - field explicitly set to `null` (`Some(None)`)
+/// - field explicitly set to a value (`Some(Some(val))`)
+pub fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+fn round_playback_speed(speed: f64) -> f64 {
+    (speed * 100.0).round() / 100.0
+}
+
+fn validate_podcast_playback_speed(speed: f64) -> Result<f64> {
+    if !speed.is_finite()
+        || !(PODCAST_PLAYBACK_SPEED_MIN..=PODCAST_PLAYBACK_SPEED_MAX).contains(&speed)
+    {
+        anyhow::bail!(
+            "custom_playback_speed must be a finite number between {PODCAST_PLAYBACK_SPEED_MIN} and {PODCAST_PLAYBACK_SPEED_MAX}"
+        );
+    }
+    Ok(round_playback_speed(speed))
+}
+
+fn validate_podcast_skip_secs(secs: i64, field: &str) -> Result<i64> {
+    if !(0..=PODCAST_SKIP_SECS_MAX).contains(&secs) {
+        anyhow::bail!("{field} must be between 0 and {PODCAST_SKIP_SECS_MAX} seconds");
+    }
+    Ok(secs)
+}
+
+fn validate_podcast_filter(raw: &str, field: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > PODCAST_FILTER_MAX_CHARS {
+        anyhow::bail!("{field} must be at most {PODCAST_FILTER_MAX_CHARS} characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_podcast_min_duration_secs(secs: i64) -> Result<Option<i64>> {
+    if secs == 0 {
+        return Ok(None);
+    }
+    if !(1..=PODCAST_MIN_DURATION_SECS_MAX).contains(&secs) {
+        anyhow::bail!(
+            "min_duration_secs must be between 0 and {PODCAST_MIN_DURATION_SECS_MAX} seconds"
+        );
+    }
+    Ok(Some(secs))
+}
+
+fn sanitize_podcast_filter_for_sync(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= PODCAST_FILTER_MAX_CHARS {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(PODCAST_FILTER_MAX_CHARS).collect()
+    }
+}
+
+/// Synced per-podcast feed settings stored on `feed_sources` and exposed flat on `Feed` and
+/// `SyncFeedSource`.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PodcastFeedSettings {
+    #[serde(default)]
+    pub auto_download_episodes: bool,
+    #[serde(default)]
+    pub custom_playback_speed: Option<f64>,
+    #[serde(default)]
+    pub skip_intro_secs: i64,
+    #[serde(default)]
+    pub skip_ending_secs: i64,
+    #[serde(default)]
+    pub skip_silence: Option<bool>,
+    #[serde(default)]
+    pub new_episodes_action: NewEpisodesAction,
+    #[serde(default)]
+    pub include_filter: String,
+    #[serde(default)]
+    pub exclude_filter: String,
+    #[serde(default)]
+    pub min_duration_secs: Option<i64>,
+}
+
+impl PodcastFeedSettings {
+    /// Validates ranges and trims filter strings, rejecting out-of-range values.
+    pub fn validate_and_normalize(self) -> Result<Self> {
+        Ok(Self {
+            auto_download_episodes: self.auto_download_episodes,
+            custom_playback_speed: self
+                .custom_playback_speed
+                .map(validate_podcast_playback_speed)
+                .transpose()?,
+            skip_intro_secs: validate_podcast_skip_secs(self.skip_intro_secs, "skip_intro_secs")?,
+            skip_ending_secs: validate_podcast_skip_secs(
+                self.skip_ending_secs,
+                "skip_ending_secs",
+            )?,
+            skip_silence: self.skip_silence,
+            new_episodes_action: self.new_episodes_action,
+            include_filter: validate_podcast_filter(&self.include_filter, "include_filter")?,
+            exclude_filter: validate_podcast_filter(&self.exclude_filter, "exclude_filter")?,
+            min_duration_secs: self
+                .min_duration_secs
+                .map(validate_podcast_min_duration_secs)
+                .transpose()?
+                .flatten(),
+        })
+    }
+
+    /// Tolerantly clamps and normalizes values received over peer sync so untrusted/older peers
+    /// can never violate SQLite `CHECK` constraints.
+    #[must_use]
+    pub fn sanitize_for_sync(self) -> Self {
+        Self {
+            auto_download_episodes: self.auto_download_episodes,
+            custom_playback_speed: self.custom_playback_speed.filter(|v| v.is_finite()).map(|v| {
+                round_playback_speed(
+                    v.clamp(PODCAST_PLAYBACK_SPEED_MIN, PODCAST_PLAYBACK_SPEED_MAX),
+                )
+            }),
+            skip_intro_secs: self.skip_intro_secs.clamp(0, PODCAST_SKIP_SECS_MAX),
+            skip_ending_secs: self.skip_ending_secs.clamp(0, PODCAST_SKIP_SECS_MAX),
+            skip_silence: self.skip_silence,
+            new_episodes_action: self.new_episodes_action,
+            include_filter: sanitize_podcast_filter_for_sync(&self.include_filter),
+            exclude_filter: sanitize_podcast_filter_for_sync(&self.exclude_filter),
+            min_duration_secs: self
+                .min_duration_secs
+                .filter(|&v| v > 0)
+                .map(|v| v.min(PODCAST_MIN_DURATION_SECS_MAX)),
+        }
+    }
+}
+
+/// Partial update patch for [`PodcastFeedSettings`] supporting explicit `null` clears on nullable
+/// fields (`custom_playback_speed`, `skip_silence`, `min_duration_secs`).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PodcastFeedSettingsPatch {
+    #[serde(default)]
+    pub auto_download_episodes: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub custom_playback_speed: Option<Option<f64>>,
+    #[serde(default)]
+    pub skip_intro_secs: Option<i64>,
+    #[serde(default)]
+    pub skip_ending_secs: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub skip_silence: Option<Option<bool>>,
+    #[serde(default)]
+    pub new_episodes_action: Option<NewEpisodesAction>,
+    #[serde(default)]
+    pub include_filter: Option<String>,
+    #[serde(default)]
+    pub exclude_filter: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub min_duration_secs: Option<Option<i64>>,
+}
+
+impl PodcastFeedSettingsPatch {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.auto_download_episodes.is_none()
+            && self.custom_playback_speed.is_none()
+            && self.skip_intro_secs.is_none()
+            && self.skip_ending_secs.is_none()
+            && self.skip_silence.is_none()
+            && self.new_episodes_action.is_none()
+            && self.include_filter.is_none()
+            && self.exclude_filter.is_none()
+            && self.min_duration_secs.is_none()
+    }
+
+    /// Validates any present fields and normalizes string filters, rejecting out-of-range values.
+    pub fn validate_and_normalize(self) -> Result<Self> {
+        let custom_playback_speed = match self.custom_playback_speed {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(speed)) => Some(Some(validate_podcast_playback_speed(speed)?)),
+        };
+        let min_duration_secs = match self.min_duration_secs {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(secs)) => Some(validate_podcast_min_duration_secs(secs)?),
+        };
+        Ok(Self {
+            auto_download_episodes: self.auto_download_episodes,
+            custom_playback_speed,
+            skip_intro_secs: self
+                .skip_intro_secs
+                .map(|v| validate_podcast_skip_secs(v, "skip_intro_secs"))
+                .transpose()?,
+            skip_ending_secs: self
+                .skip_ending_secs
+                .map(|v| validate_podcast_skip_secs(v, "skip_ending_secs"))
+                .transpose()?,
+            skip_silence: self.skip_silence,
+            new_episodes_action: self.new_episodes_action,
+            include_filter: self
+                .include_filter
+                .as_deref()
+                .map(|s| validate_podcast_filter(s, "include_filter"))
+                .transpose()?,
+            exclude_filter: self
+                .exclude_filter
+                .as_deref()
+                .map(|s| validate_podcast_filter(s, "exclude_filter"))
+                .transpose()?,
+            min_duration_secs,
+        })
+    }
+
+    /// Applies present patch fields onto `base` (assuming this patch has already been validated).
+    #[must_use]
+    pub fn apply_to(&self, mut base: PodcastFeedSettings) -> PodcastFeedSettings {
+        if let Some(v) = self.auto_download_episodes {
+            base.auto_download_episodes = v;
+        }
+        if let Some(v) = self.custom_playback_speed {
+            base.custom_playback_speed = v;
+        }
+        if let Some(v) = self.skip_intro_secs {
+            base.skip_intro_secs = v;
+        }
+        if let Some(v) = self.skip_ending_secs {
+            base.skip_ending_secs = v;
+        }
+        if let Some(v) = self.skip_silence {
+            base.skip_silence = v;
+        }
+        if let Some(v) = self.new_episodes_action {
+            base.new_episodes_action = v;
+        }
+        if let Some(ref v) = self.include_filter {
+            base.include_filter.clone_from(v);
+        }
+        if let Some(ref v) = self.exclude_filter {
+            base.exclude_filter.clone_from(v);
+        }
+        if let Some(v) = self.min_duration_secs {
+            base.min_duration_secs = v;
+        }
+        base
+    }
 }
 
 /// Parsed OPML `<outline>` feed subscription target.
@@ -976,5 +1277,154 @@ mod tests {
                 "expected All default for rule {rule}"
             );
         }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::too_many_lines)]
+    fn test_podcast_feed_settings_validation_and_patch_deserialization() {
+        assert_eq!(NewEpisodesAction::default(), NewEpisodesAction::Inbox);
+        assert_eq!("queue_top".parse::<NewEpisodesAction>().unwrap(), NewEpisodesAction::QueueTop);
+        assert_eq!(
+            "queue-bottom".parse::<NewEpisodesAction>().unwrap(),
+            NewEpisodesAction::QueueBottom
+        );
+        assert!("bogus".parse::<NewEpisodesAction>().is_err());
+
+        // Double-option deserialization distinguishes omitted vs null vs value
+        let omitted: PodcastFeedSettingsPatch = serde_json::from_str("{}").unwrap();
+        assert!(omitted.is_empty());
+        assert_eq!(omitted.custom_playback_speed, None);
+        assert_eq!(omitted.skip_silence, None);
+        assert_eq!(omitted.min_duration_secs, None);
+
+        let cleared: PodcastFeedSettingsPatch = serde_json::from_str(
+            r#"{"custom_playback_speed": null, "skip_silence": null, "min_duration_secs": null}"#,
+        )
+        .unwrap();
+        assert!(!cleared.is_empty());
+        assert_eq!(cleared.custom_playback_speed, Some(None));
+        assert_eq!(cleared.skip_silence, Some(None));
+        assert_eq!(cleared.min_duration_secs, Some(None));
+
+        let set = serde_json::from_str::<PodcastFeedSettingsPatch>(
+            r#"{
+                "auto_download_episodes": true,
+                "custom_playback_speed": 1.75,
+                "skip_intro_secs": 30,
+                "skip_ending_secs": 45,
+                "skip_silence": true,
+                "new_episodes_action": "queue_top",
+                "include_filter": "  interview  ",
+                "exclude_filter": "  trailer  ",
+                "min_duration_secs": 600
+            }"#,
+        )
+        .unwrap()
+        .validate_and_normalize()
+        .unwrap();
+        let applied = set.apply_to(PodcastFeedSettings::default());
+        assert!(applied.auto_download_episodes);
+        assert_eq!(applied.custom_playback_speed, Some(1.75));
+        assert_eq!(applied.skip_intro_secs, 30);
+        assert_eq!(applied.skip_ending_secs, 45);
+        assert_eq!(applied.skip_silence, Some(true));
+        assert_eq!(applied.new_episodes_action, NewEpisodesAction::QueueTop);
+        assert_eq!(applied.include_filter, "interview");
+        assert_eq!(applied.exclude_filter, "trailer");
+        assert_eq!(applied.min_duration_secs, Some(600));
+
+        // Applying explicit nulls clears nullable fields
+        let after_clear = cleared.apply_to(applied);
+        assert_eq!(after_clear.custom_playback_speed, None);
+        assert_eq!(after_clear.skip_silence, None);
+        assert_eq!(after_clear.min_duration_secs, None);
+
+        // Out-of-range values rejected
+        assert!(
+            PodcastFeedSettingsPatch {
+                custom_playback_speed: Some(Some(0.4)),
+                ..Default::default()
+            }
+            .validate_and_normalize()
+            .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch {
+                custom_playback_speed: Some(Some(3.6)),
+                ..Default::default()
+            }
+            .validate_and_normalize()
+            .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch {
+                custom_playback_speed: Some(Some(f64::NAN)),
+                ..Default::default()
+            }
+            .validate_and_normalize()
+            .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch { skip_intro_secs: Some(-1), ..Default::default() }
+                .validate_and_normalize()
+                .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch { skip_ending_secs: Some(3601), ..Default::default() }
+                .validate_and_normalize()
+                .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch { min_duration_secs: Some(Some(-5)), ..Default::default() }
+                .validate_and_normalize()
+                .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch {
+                min_duration_secs: Some(Some(86_401)),
+                ..Default::default()
+            }
+            .validate_and_normalize()
+            .is_err()
+        );
+        assert!(
+            PodcastFeedSettingsPatch {
+                include_filter: Some("a".repeat(PODCAST_FILTER_MAX_CHARS + 1)),
+                ..Default::default()
+            }
+            .validate_and_normalize()
+            .is_err()
+        );
+
+        // 0 clears min_duration_secs to None, and float speeds round cleanly to 2 decimal places
+        let zero_dur_and_f32_speed = PodcastFeedSettingsPatch {
+            custom_playback_speed: Some(Some(f64::from(1.1_f32))),
+            min_duration_secs: Some(Some(0)),
+            ..Default::default()
+        }
+        .validate_and_normalize()
+        .unwrap();
+        assert_eq!(zero_dur_and_f32_speed.custom_playback_speed, Some(Some(1.1)));
+        assert_eq!(zero_dur_and_f32_speed.min_duration_secs, Some(None));
+
+        // Sync sanitization tolerantly clamps out-of-range values and treats <= 0 min_duration as None
+        let sanitized = PodcastFeedSettings {
+            auto_download_episodes: true,
+            custom_playback_speed: Some(f64::from(1.1_f32)),
+            skip_intro_secs: -10,
+            skip_ending_secs: 9999,
+            skip_silence: Some(false),
+            new_episodes_action: NewEpisodesAction::QueueBottom,
+            include_filter: format!("  {}  ", "x".repeat(PODCAST_FILTER_MAX_CHARS + 50)),
+            exclude_filter: " bonus ".to_owned(),
+            min_duration_secs: Some(0),
+        }
+        .sanitize_for_sync();
+        assert_eq!(sanitized.custom_playback_speed, Some(1.1));
+        assert_eq!(sanitized.skip_intro_secs, 0);
+        assert_eq!(sanitized.skip_ending_secs, PODCAST_SKIP_SECS_MAX);
+        assert_eq!(sanitized.include_filter.chars().count(), PODCAST_FILTER_MAX_CHARS);
+        assert_eq!(sanitized.exclude_filter, "bonus");
+        assert_eq!(sanitized.min_duration_secs, None);
     }
 }

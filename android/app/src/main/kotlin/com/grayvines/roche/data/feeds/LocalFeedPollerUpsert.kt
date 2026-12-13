@@ -2,12 +2,14 @@ package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_SAVED_HOST
 import com.grayvines.roche.core.SCHEME_ARXIV
+import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.feedGuidIdentifierValue
 import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isYoutubeUrl
@@ -24,10 +26,12 @@ import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
 import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.model.ItemStatus
 
 private const val CONTENT_TYPE_AUDIO = "audio"
+private const val CONTENT_TYPE_VIDEO = "video"
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
 
@@ -45,14 +49,18 @@ private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
             .toMap()
             .toMutableMap()
     val byId = existingItems.associateBy { it.id }.toMutableMap()
+    val byGuid = HashMap<String, InboxItemRow>()
+
+    fun findByGuid(guidValue: String?): InboxItemRow? = guidValue?.let { byGuid[it] }
 
     fun findLocal(canonicalUrlKey: String, detId: String, matchKey: String?): InboxItemRow? =
         byNaturalUrl[canonicalUrlKey] ?: byId[detId] ?: matchKey?.let { byMatchKey[it] }
 
-    fun put(canonicalUrlKey: String, matchKey: String?, row: InboxItemRow) {
+    fun put(canonicalUrlKey: String, matchKey: String?, guidValue: String?, row: InboxItemRow) {
         byNaturalUrl[canonicalUrlKey] = row
         byId[row.id] = row
         if (matchKey != null) byMatchKey[matchKey] = row
+        if (guidValue != null) byGuid[guidValue] = row
     }
 }
 
@@ -78,6 +86,7 @@ private class PolledUpsertBatch(
     val insertedVideoItems: MutableList<InboxItemRow> = ArrayList(),
     val insertedArticleItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
+    val guidIdentifiers: MutableList<EntryIdentifierEntity> = ArrayList(),
 )
 
 @Suppress("LongParameterList")
@@ -135,10 +144,23 @@ internal suspend fun upsertPolledFeedBatch(
     if (batch.toUpsert.isNotEmpty()) {
         dao.upsertItems(batch.toUpsert, markDirty = markDirty, nodeId = nodeId)
     }
+    if (batch.guidIdentifiers.isNotEmpty()) {
+        persistBackfilledGuidIdents(
+            dao = dao,
+            guidIdentifiers = batch.guidIdentifiers,
+            upsertedIds = batch.toUpsert.mapTo(HashSet()) { it.id },
+            markDirty = markDirty,
+            nowIso = nowIso,
+            nodeId = nodeId,
+        )
+    }
     if (batch.extraLinks.isNotEmpty()) {
         persistExtraFeedLinks(dao, feed.id, batch.extraLinks, nowIso, markDirty, nodeId)
     }
-    val mutated = batch.toUpsert.isNotEmpty() || batch.extraLinks.isNotEmpty()
+    val mutated =
+        batch.toUpsert.isNotEmpty() ||
+            batch.extraLinks.isNotEmpty() ||
+            batch.guidIdentifiers.isNotEmpty()
     return PolledUpsertResult(
         newCount = newCount,
         insertedVideoItems = batch.insertedVideoItems,
@@ -161,62 +183,130 @@ private suspend fun processSinglePolledCandidate(
     val arxivId = extractArxivIdentifier(cleanUrl)
     val matchKey = canonicalizeUrlMatchKey(cleanUrl)
     val detId = deterministicItemId(feed.url, cleanUrl)
+    val guidValue = feedGuidIdentifierValue(feed.id, candidate.guid)
+    val (existingItem, catalogOnly) =
+        resolveExistingPolledTarget(
+            dao,
+            batch,
+            guidValue,
+            cleanUrl,
+            canonicalUrlKey,
+            detId,
+            matchKey,
+        )
+    return when {
+        existingItem != null ->
+            updateExistingPolledItem(
+                dao,
+                existingItem,
+                feed,
+                candidate,
+                canonicalUrlKey,
+                arxivId,
+                matchKey,
+                guidValue,
+                batch,
+            )
+        catalogOnly != null ->
+            adoptCatalogOnlyEntry(
+                dao,
+                catalogOnly,
+                feed,
+                candidate,
+                cleanUrl,
+                canonicalUrlKey,
+                arxivId,
+                matchKey,
+                guidValue,
+                nowIso,
+                batch,
+            )
+        else ->
+            insertNewPolledItem(
+                dao,
+                detId,
+                feed,
+                candidate,
+                cleanUrl,
+                canonicalUrlKey,
+                matchKey,
+                guidValue,
+                nowIso,
+                batch,
+            )
+    }
+}
 
+@Suppress("LongParameterList")
+private suspend fun resolveExistingPolledTarget(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    guidValue: String?,
+    cleanUrl: String,
+    canonicalUrlKey: String,
+    detId: String,
+    matchKey: String?,
+): Pair<InboxItemRow?, EntryEntity?> {
+    val guidTarget = guidValue?.let { resolveGuidMatchedTarget(dao, batch, it) }
+    if (guidTarget != null) return guidTarget
     val localExisting = batch.lookup.findLocal(canonicalUrlKey, detId, matchKey)
     val dedupId = if (localExisting == null) resolveDedupEntryIdInDao(dao, cleanUrl) else null
     val existingItem = localExisting ?: dedupId?.let { dao.getItemById(it) }
     val catalogOnly = if (existingItem == null) dedupId?.let { dao.getEntryById(it) } else null
+    return existingItem to catalogOnly
+}
 
-    return when {
-        existingItem != null -> {
-            updateExistingPolledItem(
-                dao = dao,
-                existingItem = existingItem,
-                feed = feed,
-                candidate = candidate,
-                canonicalUrlKey = canonicalUrlKey,
-                arxivId = arxivId,
-                matchKey = matchKey,
-                batch = batch,
-            )
-        }
-        catalogOnly != null -> {
-            adoptCatalogOnlyEntry(
-                dao = dao,
-                existingEntry = catalogOnly,
-                feed = feed,
-                candidate = candidate,
-                cleanUrl = cleanUrl,
-                canonicalUrlKey = canonicalUrlKey,
-                arxivId = arxivId,
-                matchKey = matchKey,
-                nowIso = nowIso,
-                batch = batch,
-            )
-        }
-        else -> {
-            val dismissedOnBoard =
-                matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
-            val created =
-                buildNewPolledItemEntity(
-                    detId = detId,
-                    feed = feed,
-                    candidate = candidate,
-                    cleanUrl = cleanUrl,
-                    nowIso = nowIso,
-                    dismissedOnBoard = dismissedOnBoard,
-                )
-            batch.toUpsert.add(created)
-            if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
-                batch.insertedVideoItems.add(created)
-            }
-            if (!dismissedOnBoard && created.contentType.equals("article", ignoreCase = true)) {
-                batch.insertedArticleItems.add(created)
-            }
-            batch.lookup.put(canonicalUrlKey, matchKey, created)
-            !dismissedOnBoard
-        }
+private suspend fun resolveGuidMatchedTarget(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    guidValue: String,
+): Pair<InboxItemRow?, EntryEntity?>? {
+    val guidLocal = batch.lookup.findByGuid(guidValue)
+    if (guidLocal != null) return guidLocal to null
+    val guidOwner =
+        dao.getEntryIdByIdentifier(SCHEME_FEED_GUID, guidValue)?.let { ownerId ->
+            followMergedIdInDao(dao, ownerId) ?: ownerId
+        } ?: return null
+    val item = batch.lookup.byId[guidOwner] ?: dao.getItemById(guidOwner)
+    val catalogOnly = if (item == null) dao.getEntryById(guidOwner) else null
+    return if (item != null || catalogOnly != null) item to catalogOnly else null
+}
+
+@Suppress("LongParameterList")
+private suspend fun insertNewPolledItem(
+    dao: RocheDao,
+    detId: String,
+    feed: FeedRow,
+    candidate: ParsedFeedCandidateItem,
+    cleanUrl: String,
+    canonicalUrlKey: String,
+    matchKey: String?,
+    guidValue: String?,
+    nowIso: String,
+    batch: PolledUpsertBatch,
+): Boolean {
+    val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
+    val created =
+        buildNewPolledItemEntity(
+            detId = detId,
+            feed = feed,
+            candidate = candidate,
+            cleanUrl = cleanUrl,
+            nowIso = nowIso,
+            dismissedOnBoard = dismissedOnBoard,
+        )
+    batch.toUpsert.add(created)
+    if (guidValue != null) {
+        batch.guidIdentifiers.add(EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, created.id))
     }
+    if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
+        batch.insertedVideoItems.add(created)
+    }
+    if (!dismissedOnBoard && created.contentType.equals("article", ignoreCase = true)) {
+        batch.insertedArticleItems.add(created)
+    }
+    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, created)
+    return !dismissedOnBoard
 }
 
 @Suppress("LongParameterList")
@@ -228,17 +318,23 @@ private suspend fun updateExistingPolledItem(
     canonicalUrlKey: String,
     arxivId: String?,
     matchKey: String?,
+    guidValue: String?,
     batch: PolledUpsertBatch,
 ): Boolean {
     val hadNoEntryState = dao.getEntryStateById(existingItem.id) == null
     val merged = mergeExistingPolledCandidate(dao, existingItem, feed, candidate, matchKey)
     if (merged != existingItem || hadNoEntryState) batch.toUpsert.add(merged)
+    if (guidValue != null && dao.getEntryIdByIdentifier(SCHEME_FEED_GUID, guidValue) == null) {
+        batch.guidIdentifiers.add(
+            EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, existingItem.id)
+        )
+    }
     val needsExtraLink =
         existingItem.feedId != feed.id || canonicalizeSyncUrl(existingItem.url) != canonicalUrlKey
     if (needsExtraLink) {
         batch.extraLinks.add(PolledFeedExtraLink(existingItem.id, canonicalUrlKey, arxivId))
     }
-    batch.lookup.put(canonicalUrlKey, matchKey, merged)
+    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, merged)
     return hadNoEntryState && merged.inboxState == INBOX_STATE_UNREAD
 }
 
@@ -252,6 +348,7 @@ private suspend fun adoptCatalogOnlyEntry(
     canonicalUrlKey: String,
     arxivId: String?,
     matchKey: String?,
+    guidValue: String?,
     nowIso: String,
     batch: PolledUpsertBatch,
 ): Boolean {
@@ -262,33 +359,22 @@ private suspend fun adoptCatalogOnlyEntry(
     val dismissedOnBoard = matchKey?.let { dao.isUrlMatchKeyDismissedOnActiveBoard(it) } == true
     val shouldBeDismissed = isConsumed || dismissedOnBoard
     val isStarred = dao.hasCollectionMembership(STARRED_COLLECTION_ID, existingEntry.id) > 0
-    val hasCreators =
-        existingEntry.creatorsJson.isNotBlank() && existingEntry.creatorsJson.trim() != "[]"
     val adopted =
-        buildNewPolledItemEntity(
-                detId = existingEntry.id,
-                feed = feed,
-                candidate = candidate,
-                cleanUrl = existingEntry.url?.takeIf { it.isNotBlank() } ?: cleanUrl,
-                nowIso = existingEntry.createdAt.ifBlank { nowIso },
-                dismissedOnBoard = shouldBeDismissed,
-            )
-            .copy(
-                title = existingEntry.title.ifBlank { candidate.title.ifBlank { cleanUrl } },
-                author = if (hasCreators) null else candidate.author,
-                summary =
-                    existingEntry.summary?.takeIf { it.isNotBlank() }
-                        ?: candidate.summary
-                            .takeIf { it.isNotBlank() }
-                            ?.take(MAX_SQLITE_SUMMARY_CHARS),
-                publishedAt =
-                    existingEntry.publishedAt?.takeIf { it.isNotBlank() } ?: candidate.publishedAt,
-                thumbnailUrl =
-                    existingEntry.thumbnailUrl?.takeIf { it.isNotBlank() }
-                        ?: candidate.thumbnailUrl,
-                isFavorite = isStarred,
-            )
+        buildAdoptedPolledRow(
+            existingEntry = existingEntry,
+            feed = feed,
+            candidate = candidate,
+            cleanUrl = cleanUrl,
+            nowIso = nowIso,
+            shouldBeDismissed = shouldBeDismissed,
+            isStarred = isStarred,
+        )
     batch.toUpsert.add(adopted)
+    if (guidValue != null) {
+        batch.guidIdentifiers.add(
+            EntryIdentifierEntity(SCHEME_FEED_GUID, guidValue, existingEntry.id)
+        )
+    }
     if (adopted.duration.isNullOrBlank() && extractYoutubeVideoId(adopted.url) != null) {
         batch.insertedVideoItems.add(adopted)
     }
@@ -296,8 +382,68 @@ private suspend fun adoptCatalogOnlyEntry(
         batch.insertedArticleItems.add(adopted)
     }
     batch.extraLinks.add(PolledFeedExtraLink(existingEntry.id, canonicalUrlKey, arxivId))
-    batch.lookup.put(canonicalUrlKey, matchKey, adopted)
+    batch.lookup.put(canonicalUrlKey, matchKey, guidValue, adopted)
     return !shouldBeDismissed
+}
+
+@Suppress("LongParameterList")
+internal fun buildAdoptedPolledRow(
+    existingEntry: EntryEntity,
+    feed: FeedRow,
+    candidate: ParsedFeedCandidateItem,
+    cleanUrl: String,
+    nowIso: String,
+    shouldBeDismissed: Boolean,
+    isStarred: Boolean,
+): InboxItemRow {
+    val hasCreators =
+        existingEntry.creatorsJson.isNotBlank() && existingEntry.creatorsJson.trim() != "[]"
+    val mergedMetadataJson =
+        mergePolledMetadataJson(existingEntry.metadataJson, candidate, candidate.videoUrl)
+    return buildNewPolledItemEntity(
+            detId = existingEntry.id,
+            feed = feed,
+            candidate = candidate,
+            cleanUrl = existingEntry.url?.takeIf { it.isNotBlank() } ?: cleanUrl,
+            nowIso = existingEntry.createdAt.ifBlank { nowIso },
+            dismissedOnBoard = shouldBeDismissed,
+        )
+        .copy(
+            title = existingEntry.title.ifBlank { candidate.title.ifBlank { cleanUrl } },
+            author = if (hasCreators) null else candidate.author,
+            summary =
+                existingEntry.summary?.takeIf { it.isNotBlank() }
+                    ?: candidate.summary.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_SUMMARY_CHARS),
+            publishedAt =
+                existingEntry.publishedAt?.takeIf { it.isNotBlank() } ?: candidate.publishedAt,
+            thumbnailUrl =
+                existingEntry.thumbnailUrl?.takeIf { it.isNotBlank() } ?: candidate.thumbnailUrl,
+            isFavorite = isStarred,
+            metadataJson = mergedMetadataJson,
+        )
+}
+
+@Suppress("LongParameterList")
+internal suspend fun persistBackfilledGuidIdents(
+    dao: RocheDao,
+    guidIdentifiers: List<EntryIdentifierEntity>,
+    upsertedIds: Set<String>,
+    markDirty: Boolean,
+    nowIso: String,
+    nodeId: String,
+) {
+    val uniqueGuids = guidIdentifiers.distinctBy { it.scheme to it.value }
+    dao.insertEntryIdentifiersIgnore(uniqueGuids)
+    if (!markDirty) return
+    val backfilledOnlyIds = uniqueGuids.map { it.entryId }.filter { it !in upsertedIds }.distinct()
+    if (backfilledOnlyIds.isEmpty()) return
+    dao.executeInTransaction {
+        for (entryId in backfilledOnlyIds) {
+            val existing = dao.getEntryById(entryId) ?: continue
+            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            dao.upsertEntry(existing.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+        }
+    }
 }
 
 @Suppress("LongParameterList")
@@ -372,15 +518,23 @@ private suspend fun mergeExistingPolledCandidate(
 }
 
 @Suppress("LongParameterList")
-private fun buildNewPolledItemEntity(
+internal fun buildNewPolledItemEntity(
     detId: String,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
     cleanUrl: String,
     nowIso: String,
     dismissedOnBoard: Boolean = false,
-): InboxItemRow =
-    InboxItemRow(
+): InboxItemRow {
+    val contentType =
+        resolvePolledContentType(
+            feed = feed,
+            audioUrl = candidate.audioUrl,
+            videoUrl = candidate.videoUrl,
+            fallbackType = candidate.contentType,
+        )
+    val metadataJson = mergePolledMetadataJson("{}", candidate, candidate.videoUrl)
+    return InboxItemRow(
         id = detId,
         feedId = feed.id,
         feedUrl = feed.url,
@@ -391,15 +545,7 @@ private fun buildNewPolledItemEntity(
         summary = candidate.summary.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_SUMMARY_CHARS),
         contentText = null,
         contentHtml = candidate.contentHtml?.take(MAX_SQLITE_HTML_CHARS),
-        contentType =
-            if (
-                feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) &&
-                    !candidate.audioUrl.isNullOrBlank()
-            ) {
-                CONTENT_TYPE_AUDIO
-            } else {
-                candidate.contentType
-            },
+        contentType = contentType,
         status =
             if (dismissedOnBoard) {
                 ItemStatus.ARCHIVED.wireValue
@@ -418,60 +564,93 @@ private fun buildNewPolledItemEntity(
         thumbnailUrl = candidate.thumbnailUrl,
         interactionUpdatedAt = null,
         audioUrl = candidate.audioUrl,
+        videoUrl = candidate.videoUrl,
+        metadataJson = metadataJson,
     )
+}
 
-private fun mergePolledCandidate(
+internal fun mergePolledCandidate(
     existing: InboxItemRow,
     feed: FeedRow,
     candidate: ParsedFeedCandidateItem,
     isUserEdited: Boolean = false,
 ): InboxItemRow {
-    val richerSummary =
-        if (isUserEdited) {
-            existing.summary
-        } else {
-            pickRicherString(existing.summary, candidate.summary)?.take(MAX_SQLITE_SUMMARY_CHARS)
-        }
-    val richerText =
-        existing.contentText
-            ?.takeIf { it.isNotBlank() && it != existing.summary }
-            ?.take(MAX_SQLITE_TEXT_CHARS)
-    val richerHtml =
-        pickRicherString(existing.contentHtml, candidate.contentHtml)?.take(MAX_SQLITE_HTML_CHARS)
-    val mergedAudioUrl = existing.audioUrl?.takeIf { it.isNotBlank() } ?: candidate.audioUrl
     val isPodcastFeed = feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
-    val mergedContentType =
-        if (isPodcastFeed && !mergedAudioUrl.isNullOrBlank()) {
-            CONTENT_TYPE_AUDIO
+    val mergedAudioUrl =
+        if (isPodcastFeed) {
+            candidate.audioUrl?.takeIf { it.isNotBlank() } ?: existing.audioUrl
         } else {
-            existing.contentType
+            existing.audioUrl?.takeIf { it.isNotBlank() } ?: candidate.audioUrl
         }
+    val mergedVideoUrl =
+        if (isPodcastFeed) {
+            candidate.videoUrl?.takeIf { it.isNotBlank() } ?: existing.videoUrl
+        } else {
+            existing.videoUrl?.takeIf { it.isNotBlank() } ?: candidate.videoUrl
+        }
+    val videoUrlRotated = isPodcastFeed && mergedVideoUrl != existing.videoUrl
     return existing.copy(
         feedId = existing.feedId ?: feed.id,
         feedUrl = existing.feedUrl ?: feed.url,
         feedTitle = resolveMergedFeedTitle(existing.feedTitle, feed),
         title = if (isUserEdited) existing.title else existing.title.ifBlank { candidate.title },
-        author =
-            if (isUserEdited) {
-                existing.author
-            } else {
-                existing.author?.takeIf { it.isNotBlank() } ?: candidate.author
-            },
-        publishedAt =
-            if (isUserEdited) {
-                existing.publishedAt
-            } else {
-                existing.publishedAt?.takeIf { it.isNotBlank() } ?: candidate.publishedAt
-            },
-        summary = richerSummary,
-        contentText = richerText,
-        contentHtml = richerHtml,
+        url = resolveMergedPolledUrl(existing, mergedAudioUrl, mergedVideoUrl, isUserEdited),
+        author = pickEditableField(existing.author, candidate.author, isUserEdited),
+        publishedAt = pickEditableField(existing.publishedAt, candidate.publishedAt, isUserEdited),
+        summary = pickMergedSummary(existing.summary, candidate.summary, isUserEdited),
+        contentText =
+            existing.contentText
+                ?.takeIf { it.isNotBlank() && it != existing.summary }
+                ?.take(MAX_SQLITE_TEXT_CHARS),
+        contentHtml =
+            pickRicherString(existing.contentHtml, candidate.contentHtml)
+                ?.take(MAX_SQLITE_HTML_CHARS),
         thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: candidate.thumbnailUrl,
         audioUrl = mergedAudioUrl,
+        videoUrl = mergedVideoUrl,
         duration = resolveMergedDuration(existing.duration, candidate.duration),
-        contentType = mergedContentType,
+        contentType =
+            resolvePolledContentType(feed, mergedAudioUrl, mergedVideoUrl, existing.contentType),
+        metadataJson =
+            mergePolledMetadataJson(
+                existingJson = existing.metadataJson,
+                candidate = candidate,
+                resolvedVideoUrl = mergedVideoUrl,
+                replaceVideoUrl = videoUrlRotated,
+            ),
     )
 }
+
+internal fun resolvePolledContentType(
+    feed: FeedRow,
+    audioUrl: String?,
+    videoUrl: String?,
+    fallbackType: String,
+): String {
+    val isPodcastFeed = feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
+    return when {
+        isPodcastFeed && !audioUrl.isNullOrBlank() -> CONTENT_TYPE_AUDIO
+        isPodcastFeed && !videoUrl.isNullOrBlank() -> CONTENT_TYPE_VIDEO
+        else -> fallbackType
+    }
+}
+
+internal fun pickEditableField(
+    existing: String?,
+    candidate: String?,
+    isUserEdited: Boolean,
+): String? = if (isUserEdited) existing else existing?.takeIf { it.isNotBlank() } ?: candidate
+
+internal fun pickMergedSummary(
+    existing: String?,
+    candidate: String,
+    isUserEdited: Boolean,
+): String? =
+    if (isUserEdited) {
+        existing
+    } else {
+        pickRicherString(existing, candidate)?.take(MAX_SQLITE_SUMMARY_CHARS)
+    }
 
 private fun resolveMergedFeedTitle(existingTitle: String, feed: FeedRow): String =
     existingTitle.takeIf {

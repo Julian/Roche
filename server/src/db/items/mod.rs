@@ -68,7 +68,18 @@ pub(super) fn push_item_select_projection(
         FROM entry_media m
         WHERE m.entry_id = i.id AND m.media_type = 'audio' AND m.remote_url IS NOT NULL
         ORDER BY m.created_at DESC
-        LIMIT 1) AS audio_url, ",
+        LIMIT 1) AS audio_url,
+       COALESCE(
+           (SELECT m.remote_url
+            FROM entry_media m
+            WHERE m.entry_id = i.id
+              AND m.media_type = 'video'
+              AND m.remote_url IS NOT NULL
+              AND m.id LIKE 'enclosure:%'
+            ORDER BY m.created_at DESC
+            LIMIT 1),
+           json_extract(i.metadata_json, '$.video_url')
+       ) AS video_url, ",
     )
     .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
     .push(
@@ -215,6 +226,8 @@ pub struct Item {
     pub thumbnail_url: Option<String>,
     #[serde(default)]
     pub audio_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_url: Option<String>,
     pub content_type: ContentType,
     pub status: ItemStatus,
     #[serde(default)]

@@ -11,7 +11,7 @@ use super::{
 use crate::{
     content::{HtmlSanitizer, HttpFetchError},
     db::{BackfillVideoCandidate, Feed},
-    domain::{FeedType, OpmlOutline},
+    domain::{FeedType, OpmlOutline, PodcastFeedSettingsPatch},
     feeds::{
         FeedSource, OpmlDocument, is_placeholder_feed_title, is_url_placeholder_feed_title,
         parse_youtube_browse_continuation, parse_youtube_browse_html,
@@ -160,6 +160,7 @@ impl FeedService<'_> {
             .map_err(|err| map_source_url_error(&err, "Invalid feed URL", "Invalid feed URL"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
         feed_type: FeedType,
@@ -168,7 +169,13 @@ impl FeedService<'_> {
         description: Option<&str>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
+        podcast_settings: Option<PodcastFeedSettingsPatch>,
     ) -> Result<Feed, AppError> {
+        let validated_podcast_settings = podcast_settings
+            .map(PodcastFeedSettingsPatch::validate_and_normalize)
+            .transpose()
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+
         let (initial_type, validated_url) = source
             .into_feed_url(feed_type)
             .map_err(|e| map_source_url_error(&e, "Invalid feed URL", "Invalid feed URL"))?;
@@ -196,6 +203,7 @@ impl FeedService<'_> {
                 include_shorts.unwrap_or(false),
                 target.feed_type == FeedType::Rss && fetch_full_content.unwrap_or(false),
                 target.channel_avatar_url.as_deref(),
+                validated_podcast_settings.as_ref(),
             )
             .await?;
 
@@ -441,7 +449,7 @@ impl FeedService<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub async fn update(
         &self,
         id: &str,
@@ -452,7 +460,13 @@ impl FeedService<'_> {
         url: Option<&str>,
         include_shorts: Option<bool>,
         fetch_full_content: Option<bool>,
+        podcast_settings: Option<PodcastFeedSettingsPatch>,
     ) -> Result<Feed, AppError> {
+        let validated_podcast_settings = podcast_settings
+            .map(PodcastFeedSettingsPatch::validate_and_normalize)
+            .transpose()
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+
         let clean_title = match title {
             Some(t) => {
                 let trimmed = t.trim();
@@ -549,6 +563,7 @@ impl FeedService<'_> {
                 include_shorts,
                 fetch_full_content,
                 discovered_avatar.as_deref(),
+                validated_podcast_settings.as_ref(),
             )
             .await?
         {
@@ -1457,7 +1472,7 @@ mod tests {
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
         let created = svc
             .feeds()
-            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None)
+            .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None, None)
             .await
             .unwrap();
         assert_eq!(created.feed_type, FeedType::Youtube);
@@ -1495,6 +1510,7 @@ mod tests {
                 Some("https://youtu.be/dQw4w9WgXcQ"),
                 Some(false),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1516,7 +1532,7 @@ mod tests {
         let broken_source = FeedService::parse_source(broken_handle_url).unwrap();
         let err = svc
             .feeds()
-            .create(FeedType::Youtube, broken_source, None, None, None, None)
+            .create(FeedType::Youtube, broken_source, None, None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
@@ -1850,13 +1866,16 @@ mod tests {
                     items: vec![PollItemCandidate {
                         title: "Existing Video Title".to_owned(),
                         url: Url::parse("https://www.youtube.com/watch?v=existingVid1").unwrap(),
+                        guid: None,
                         creators: vec!["3Blue1Brown".to_owned()],
                         published_at: Some(exact_atom_ts),
                         summary: "Original Atom description".to_owned(),
                         content_html: None,
                         thumbnail_url: None,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
+                        podcast_meta: None,
                         content_type: crate::domain::ContentType::Video,
                     }],
                 },
@@ -2201,13 +2220,16 @@ mod tests {
                     items: vec![PollItemCandidate {
                         title: "Shared Video 1".to_owned(),
                         url: Url::parse("https://www.youtube.com/watch?v=sharedVid01").unwrap(),
+                        guid: None,
                         creators: vec!["Resolved Channel Name".to_owned()],
                         published_at: None,
                         summary: String::new(),
                         content_html: None,
                         thumbnail_url: None,
                         audio_url: None,
+                        video_url: None,
                         duration: None,
+                        podcast_meta: None,
                         content_type: crate::domain::ContentType::Video,
                     }],
                 },
@@ -2481,6 +2503,7 @@ mod tests {
                 false,
                 false,
                 Some(avatar_old),
+                None,
             )
             .await
             .unwrap();
@@ -2610,7 +2633,7 @@ mod tests {
         // 1. Subscribing via @handle without an explicit title immediately sets the discovered channel title
         let source = FeedService::parse_source("@3Blue1Brown").unwrap();
         let created =
-            svc.feeds().create(FeedType::Rss, source, None, None, None, None).await.unwrap();
+            svc.feeds().create(FeedType::Rss, source, None, None, None, None, None).await.unwrap();
         assert_eq!(created.title.as_deref(), Some("3Blue1Brown"));
 
         // 2. Backfilling a YouTube feed whose feed_title was poisoned with its URL heals its title
@@ -2684,6 +2707,7 @@ mod tests {
                 FeedType::Rss,
                 FeedService::parse_source("@3Blue1Brown").unwrap(),
                 Some(&url_title),
+                None,
                 None,
                 None,
                 None,

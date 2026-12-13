@@ -12,6 +12,7 @@ data class SyncEntryContentDto(
     @SerialName("content_type") val contentType: String = "article",
     @SerialName("content_html") val contentHtml: String? = null,
     @SerialName("audio_url") val audioUrl: String? = null,
+    @SerialName("video_url") val videoUrl: String? = null,
     val duration: Long? = null,
 )
 
@@ -53,7 +54,27 @@ data class SyncFeedSourceDto(
     val hlc: String = "",
     @SerialName("include_shorts") val includeShorts: Boolean = false,
     @SerialName("fetch_full_content") val fetchFullContent: Boolean = false,
+    @SerialName("auto_download_episodes") val autoDownloadEpisodes: Boolean? = null,
+    @SerialName("custom_playback_speed") val customPlaybackSpeed: Float? = null,
+    @SerialName("skip_intro_secs") val skipIntroSecs: Int? = null,
+    @SerialName("skip_ending_secs") val skipEndingSecs: Int? = null,
+    @SerialName("skip_silence") val skipSilence: Boolean? = null,
+    @SerialName("new_episodes_action") val newEpisodesAction: String? = null,
+    @SerialName("include_filter") val includeFilter: String? = null,
+    @SerialName("exclude_filter") val excludeFilter: String? = null,
+    @SerialName("min_duration_secs") val minDurationSecs: Int? = null,
 )
+
+internal fun SyncFeedSourceDto.hasPodcastSettings(): Boolean =
+    autoDownloadEpisodes != null ||
+        customPlaybackSpeed != null ||
+        skipIntroSecs != null ||
+        skipEndingSecs != null ||
+        skipSilence != null ||
+        newEpisodesAction != null ||
+        includeFilter != null ||
+        excludeFilter != null ||
+        minDurationSecs != null
 
 @Serializable
 @Suppress("LongParameterList")

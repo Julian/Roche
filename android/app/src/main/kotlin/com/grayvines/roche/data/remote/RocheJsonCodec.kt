@@ -69,6 +69,7 @@ internal data class WireItemDto(
     @SerialName("feed_url") val feedUrl: String? = null,
     @SerialName("interaction_updated_at") val interactionUpdatedAt: String? = null,
     @SerialName("audio_url") val audioUrl: String? = null,
+    @SerialName("video_url") val videoUrl: String? = null,
 ) {
     fun toRemoteItemDto(): RemoteItemDto {
         val cleanPublishedAt = publishedAt.nullIfBlank()
@@ -98,6 +99,7 @@ internal data class WireItemDto(
             feedUrl = feedUrl.nullIfBlank(),
             interactionUpdatedAt = interactionUpdatedAt.nullIfBlank(),
             audioUrl = audioUrl.nullIfBlank(),
+            videoUrl = videoUrl.nullIfBlank(),
         )
     }
 }

@@ -190,13 +190,43 @@ impl Db {
 
         let mut reverted_entries = HashSet::new();
         for (entry_id, existing_kind, entry_url) in orphan_audio_entries {
-            let reclassified_ct = entry_url
-                .as_deref()
-                .and_then(|raw| url::Url::parse(raw.trim()).ok())
-                .map_or(ContentType::Article, |parsed| roche_core::classify::classify_url(&parsed));
-            if reclassified_ct == ContentType::Audio {
-                continue;
-            }
+            let has_video_enclosure: bool = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM entry_media
+                 WHERE entry_id = ?
+                   AND media_type = 'video'
+                   AND id LIKE 'enclosure:%'
+                   AND (remote_url IS NOT NULL OR local_path IS NOT NULL)
+                 LIMIT 1",
+            )
+            .bind(&entry_id)
+            .fetch_optional(tx.conn())
+            .await?
+            .is_some();
+
+            let (reclassified_ct, target_kind) = if has_video_enclosure {
+                let kind = if existing_kind == EntryKind::PodcastEpisode {
+                    EntryKind::PodcastEpisode
+                } else {
+                    existing_kind
+                };
+                (ContentType::Video, kind)
+            } else {
+                let ct = entry_url
+                    .as_deref()
+                    .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                    .map_or(ContentType::Article, |parsed| {
+                        roche_core::classify::classify_url(&parsed)
+                    });
+                if ct == ContentType::Audio {
+                    continue;
+                }
+                let kind = if existing_kind == EntryKind::PodcastEpisode {
+                    EntryKind::from_content_type(ct)
+                } else {
+                    existing_kind
+                };
+                (ct, kind)
+            };
             sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
                 .bind(reclassified_ct)
                 .bind(&entry_id)
@@ -212,11 +242,6 @@ impl Db {
             .bind(&entry_id)
             .execute(tx.conn())
             .await?;
-            let target_kind = if existing_kind == EntryKind::PodcastEpisode {
-                EntryKind::from_content_type(reclassified_ct)
-            } else {
-                existing_kind
-            };
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
                 .bind(target_kind)
@@ -253,7 +278,10 @@ impl Db {
                                   OR EXISTS (
                                       SELECT 1 FROM entry_media em
                                       WHERE em.entry_id = ie.id
-                                        AND em.media_type = 'audio'
+                                        AND (
+                                            em.media_type = 'audio'
+                                            OR (em.media_type = 'video' AND em.id LIKE 'enclosure:%')
+                                        )
                                         AND (em.remote_url IS NOT NULL OR em.local_path IS NOT NULL)
                                   )
                                 THEN 1 ELSE 0 END), 0)
