@@ -1,28 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
-  import { formatClockDuration } from '../lib/utils/format';
   import Icons from './Icons.svelte';
-
-  let draggingTime = $state<number | null>(null);
+  import MediaScrubber from './MediaScrubber.svelte';
 
   let playback = $derived(smartTube.activePlayback);
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);
-  let displayTime = $derived(
-    draggingTime !== null ? draggingTime : (playback?.currentTime ?? 0),
-  );
-  let elapsedLabel = $derived(formatClockDuration(displayTime) ?? '0:00');
-  let durationLabel = $derived(duration > 0 ? (formatClockDuration(duration) ?? '0:00') : null);
-  let scrubValueText = $derived(
-    durationLabel ? `${elapsedLabel} of ${durationLabel}` : elapsedLabel,
-  );
-
-  $effect(() => {
-    void playback?.videoId;
-    void playback?.deviceId;
-    draggingTime = null;
-  });
+  let resetKey = $derived(`${playback?.videoId ?? ''}:${playback?.deviceId ?? ''}`);
 
   onMount(() => {
     const onPageHide = () => {
@@ -35,21 +20,6 @@
       window.removeEventListener('pagehide', onPageHide);
     };
   });
-
-  function handleScrubInput(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
-    if (Number.isFinite(val)) {
-      draggingTime = val;
-    }
-  }
-
-  function handleScrubChange(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
-    draggingTime = null;
-    if (Number.isFinite(val)) {
-      smartTube.seekTo(val);
-    }
-  }
 </script>
 
 {#if playback}
@@ -98,22 +68,15 @@
         </button>
 
         <div class="tv-scrub-group">
-          <input
-            type="range"
-            class="tv-scrubber"
-            aria-label="Seek TV playback"
-            aria-valuetext={scrubValueText}
-            min="0"
-            max={Math.max(1, Math.floor(duration || displayTime || 1))}
-            step="1"
-            value={Math.floor(displayTime)}
-            disabled={duration <= 0}
-            oninput={handleScrubInput}
-            onchange={handleScrubChange}
+          <MediaScrubber
+            currentTime={playback.currentTime}
+            {duration}
+            {resetKey}
+            ariaLabel="Seek TV playback"
+            scrubberClass="tv-scrubber"
+            timeClass="tv-time"
+            onSeek={(val) => smartTube.seekTo(val)}
           />
-          <span class="tv-time" aria-live="off">
-            {elapsedLabel}{#if durationLabel} / {durationLabel}{/if}
-          </span>
         </div>
 
         <button
@@ -140,38 +103,6 @@
 {/if}
 
 <style>
-  .tv-bar {
-    pointer-events: auto;
-    background: var(--paper-deep);
-    border-top: 2px solid var(--rule);
-    padding: 0.6rem var(--page-gutter);
-    box-shadow: 0 -6px 24px var(--shadow-art);
-  }
-
-  .player-inner {
-    width: 100%;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.65rem 1.25rem;
-    flex-wrap: wrap;
-  }
-
-  .player-meta {
-    flex: 1 1 13rem;
-    min-width: 0;
-  }
-
-  .player-title {
-    font-family: var(--display);
-    font-size: 0.94rem;
-    color: var(--ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .tv-title-link {
     color: inherit;
     text-decoration: none;
@@ -216,14 +147,6 @@
     min-width: 0;
   }
 
-  .player-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    max-width: 100%;
-  }
-
   .tv-scrub-group {
     display: inline-flex;
     align-items: center;
@@ -232,41 +155,10 @@
     max-width: 100%;
   }
 
-  .tv-scrubber {
-    width: clamp(6rem, 16vw, 13rem);
-    max-width: 100%;
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-
-  @media (pointer: coarse) {
-    .tv-scrubber {
-      min-height: 44px;
-    }
-  }
-
-  .tv-time {
-    font-family: var(--mono);
-    font-size: 0.74rem;
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
   @media (max-width: 600px) {
-    .tv-bar {
-      padding: 0.55rem 1rem;
-    }
-    .player-controls {
-      width: 100%;
-    }
     .tv-scrub-group {
       order: 10;
       flex: 1 1 100%;
-    }
-    .tv-scrubber {
-      flex: 1 1 auto;
-      width: auto;
     }
   }
 </style>

@@ -12,6 +12,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
@@ -21,12 +22,14 @@
     safeHttpHref,
   } from '../lib/utils/format';
   import {
+    advancePaginationState,
     computeNextInboxPage,
     mergeAppendItems,
+    observeIntersection,
     shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
+  import { handleListKeyDown } from '../lib/utils/listNav';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
-  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
 
@@ -63,7 +66,6 @@
   let searchQuery = $state('');
   let selectedIdx = $state(-1);
   let settingsDetailsEl = $state<HTMLDetailsElement | null>(null);
-  let loadMoreSentinelEl = $state<HTMLDivElement | null>(null);
 
   // Add board form
   let addSection = $state('top');
@@ -279,6 +281,7 @@
     void boardId;
     void queryBoardId;
     void viewMode;
+    void refresh.dataRevision;
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -286,98 +289,55 @@
     return () => controller.abort();
   });
 
-  $effect(() => {
-    const el = loadMoreSentinelEl;
-    // Re-observe after zero-fresh advances (and whenever canAutoLoadMore flips false -> true).
-    void consecutiveZeroFresh;
-    if (!el || !canAutoLoadMore || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          void handleLoadMore();
-        }
-      },
-      { rootMargin: '320px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
-
   onMount(() => {
     const unsub = refresh.onRefreshComplete(() => {
       void loadBoardsAndItems();
     });
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen || hasOpenAutoPopover()) return;
-      if (e.key === 'Escape') {
-        if (settingsDetailsEl?.open) {
-          e.preventDefault();
-          settingsDetailsEl.open = false;
-          return;
-        }
-        const target = e.target as HTMLElement | null;
-        if (
-          selectedIdx >= 0 &&
-          !target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
-        ) {
-          e.preventDefault();
-          selectedIdx = -1;
-          return;
-        }
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
-      ) {
-        return;
-      }
-      const list = visibleItems;
-      if (e.key === 'j') {
-        e.preventDefault();
-        if (list.length > 0) {
-          selectedIdx = Math.min(list.length - 1, selectedIdx + 1);
-          scrollRowIntoView(list[selectedIdx]?.external_id);
-        }
-      } else if (e.key === 'k') {
-        e.preventDefault();
-        if (list.length > 0) {
-          selectedIdx = Math.max(0, selectedIdx - 1);
-          scrollRowIntoView(list[selectedIdx]?.external_id);
-        }
-      } else if ((e.key === 'o' || e.key === 'Enter') && selectedIdx >= 0 && list[selectedIdx] && selectedBoard) {
-        if (e.key === 'Enter' && target?.closest('a, button, summary')) {
-          return;
-        }
-        e.preventDefault();
-        const story = list[selectedIdx]!;
-        markFeedBackedStorySeen(story, selectedBoard.id);
-        router.navigate(storyReaderHref(story, selectedBoard.id));
-      } else if (e.key === 'd' && selectedIdx >= 0 && list[selectedIdx]) {
-        const discHref = safeHttpHref(list[selectedIdx]?.discussion_url);
-        if (discHref) {
-          e.preventDefault();
+      handleListKeyDown(e, {
+        items: visibleItems,
+        selectedIdx,
+        modalOpen: modals.anyOpen,
+        setSelectedIdx: (idx) => {
+          selectedIdx = idx;
+        },
+        scrollIntoView: (story) => {
+          document
+            .querySelector(`li.board-row[data-external-id="${CSS.escape(story.external_id)}"]`)
+            ?.scrollIntoView({ block: 'nearest' });
+        },
+        onBeforeEscape: () => {
+          if (settingsDetailsEl?.open) {
+            settingsDetailsEl.open = false;
+            return true;
+          }
+          return false;
+        },
+        onOpen: (story) => {
+          if (!selectedBoard) return;
+          markFeedBackedStorySeen(story, selectedBoard.id);
+          router.navigate(storyReaderHref(story, selectedBoard.id));
+        },
+        onDiscussion: (story) => {
+          const discHref = safeHttpHref(story.discussion_url);
+          if (!discHref) return false;
           window.open(discHref, '_blank', 'noopener,noreferrer');
-        }
-      } else if (e.key === 'e' && selectedIdx >= 0 && list[selectedIdx]) {
-        e.preventDefault();
-        if (viewMode === 'dismissed') {
-          void handleRestore(list[selectedIdx]!);
-        } else {
-          void handleDismiss(list[selectedIdx]!);
-        }
-      } else if (e.key === 's' && selectedIdx >= 0 && list[selectedIdx]) {
-        e.preventDefault();
-        void handleStar(list[selectedIdx]!);
-      } else if (e.key === 'q' && selectedIdx >= 0 && list[selectedIdx]) {
-        e.preventDefault();
-        void handleQueue(list[selectedIdx]!);
-      }
+          return true;
+        },
+        onDismissOrRestore: (story) => {
+          if (viewMode === 'dismissed') {
+            void handleRestore(story);
+          } else {
+            void handleDismiss(story);
+          }
+        },
+        onStar: (story) => {
+          void handleStar(story);
+        },
+        onQueue: (story) => {
+          void handleQueue(story);
+        },
+      });
     };
     const onDocumentClick = (e: MouseEvent) => {
       if (settingsDetailsEl?.open && !settingsDetailsEl.contains(e.target as Node)) {
@@ -394,13 +354,6 @@
       document.removeEventListener('click', onDocumentClick);
     };
   });
-
-  function scrollRowIntoView(extId: string | undefined): void {
-    if (!extId) return;
-    document
-      .querySelector(`li.board-row[data-external-id="${CSS.escape(extId)}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
-  }
 
   async function handleQuickAdd(section: string, title?: string): Promise<void> {
     if (addBusy) return;
@@ -841,22 +794,22 @@
       nextLiveOffset = pageRes.next_live_offset;
       loadMoreFailed = false;
       const stillHasMore = pageRes.has_more_buffered || (!isDismissedView && pageRes.has_more_live);
+      const nextPageState = advancePaginationState({
+        freshCount: merged.fresh.length,
+        hasMore: stillHasMore,
+        requestedPage: requestedBufferedPage,
+        minNextPage: minNextBufferedPage,
+        consecutiveZeroFresh,
+        advanceMinNextPage:
+          useBuffered && !fellThroughToLive && (merged.fresh.length > 0 || pageRes.has_more_buffered),
+      });
+      minNextBufferedPage = nextPageState.minNextPage;
+      consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
       if (merged.fresh.length > 0) {
-        consecutiveZeroFresh = 0;
-        if (useBuffered && !fellThroughToLive) {
-          minNextBufferedPage = Math.max(minNextBufferedPage, requestedBufferedPage);
-        }
         boardStatusAnnouncement = stillHasMore
           ? `Loaded ${merged.fresh.length} more stor${merged.fresh.length === 1 ? 'y' : 'ies'}.`
           : `Loaded ${merged.fresh.length} more stor${merged.fresh.length === 1 ? 'y' : 'ies'}. End of board.`;
-      } else if (stillHasMore) {
-        if (useBuffered && !fellThroughToLive && pageRes.has_more_buffered) {
-          minNextBufferedPage = Math.max(minNextBufferedPage, requestedBufferedPage + 1);
-        }
-        consecutiveZeroFresh += 1;
-      } else {
-        minNextBufferedPage = 1;
-        consecutiveZeroFresh = 0;
+      } else if (!stillHasMore) {
         boardStatusAnnouncement = 'End of board.';
       }
     } catch (err) {
@@ -1100,6 +1053,7 @@
               placeholder="Filter stories…"
               bind:value={searchQuery}
               oninput={syncSearchToUrl}
+              use:registerPageSearch
             />
             {#if !searchQuery}
               <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
@@ -1170,7 +1124,15 @@
       <div class:is-reloading={loading && boards.length > 0} aria-busy={loading}>
       {#if visibleItems.length === 0}
         {#if !loading && !searchQuery.trim() && hasMoreStories}
-          <div class="board-empty-load-more" bind:this={loadMoreSentinelEl}>
+          <div
+            class="board-empty-load-more"
+            use:observeIntersection={{
+              enabled: canAutoLoadMore,
+              rootMargin: '320px 0px',
+              reobserveKey: consecutiveZeroFresh,
+              onIntersect: () => void handleLoadMore(),
+            }}
+          >
             {#if loadingMore}
               <p class="empty" role="status">Loading more stories…</p>
             {:else if loadMoreFailed}
@@ -1347,7 +1309,15 @@
         </ol>
 
         {#if !loading && (viewMode === 'active' || hasMoreBuffered)}
-          <div class="board-load-more" bind:this={loadMoreSentinelEl}>
+          <div
+            class="board-load-more"
+            use:observeIntersection={{
+              enabled: canAutoLoadMore,
+              rootMargin: '320px 0px',
+              reobserveKey: consecutiveZeroFresh,
+              onIntersect: () => void handleLoadMore(),
+            }}
+          >
             {#if hasMoreStories}
               <button
                 type="button"
@@ -1687,13 +1657,6 @@
     max-width: var(--prose-measure);
   }
 
-  .inbox-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.32rem;
-    flex-shrink: 0;
-  }
-
   .board-load-more {
     display: flex;
     justify-content: center;
@@ -1719,14 +1682,6 @@
     background: var(--paper-deep);
     border: 1px solid var(--rule);
     border-radius: 2px;
-  }
-
-  .album-kicker {
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    font-weight: 600;
   }
 
   .board-empty-onboarding h2 {

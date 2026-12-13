@@ -1,18 +1,16 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
-  import type { HomePayload, ItemDetail } from '../lib/api/types';
-  import { toast } from '../lib/stores/toast.svelte';
+  import type { HomePayload } from '../lib/api/types';
   import {
     consumptionStatusLabel,
     formatMonthDay,
-    normalizeUrlInput,
     statusBadgeClass,
   } from '../lib/utils/format';
-  import { isVideoItem, videoExternalHref } from '../lib/utils/video';
+  import { videoExternalHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import DrawSleeve from './DrawSleeve.svelte';
   import ItemRow from './ItemRow.svelte';
   import MathTitle from './MathTitle.svelte';
+  import QuickSaveUrlForm from './QuickSaveUrlForm.svelte';
 
   interface Props {
     data: HomePayload;
@@ -34,30 +32,7 @@
     onWtrItemRestored,
   }: Props = $props();
 
-  let quickSaveUrl = $state('');
-  let saveBusy = $state(false);
   let readerIds = $derived(new Set(data.reader_item_ids ?? []));
-
-  async function handleQuickSave(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    const url = normalizeUrlInput(quickSaveUrl);
-    if (!url || saveBusy) return;
-    saveBusy = true;
-    try {
-      const saved = await api.post<ItemDetail>('/api/v1/items/save', { url });
-      quickSaveUrl = '';
-      toast.show(
-        isVideoItem(saved)
-          ? `Saved '${saved.title}' to Video Queue`
-          : `Saved '${saved.title}' to Queue`,
-      );
-      await onWidgetsChanged?.();
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to save URL.', { isError: true });
-    } finally {
-      saveBusy = false;
-    }
-  }
 </script>
 
 <div id="home-rail" class="home-rail">
@@ -82,18 +57,14 @@
       <span class="section-action">All →</span>
     </div>
 
-    <form class="quick-save-form" onsubmit={handleQuickSave}>
-      <label for="home-quick-save-url" class="sr-only">Save URL to reading queue</label>
-      <input
-        id="home-quick-save-url"
-        type="text"
-        placeholder="Add URL to queue…"
-        bind:value={quickSaveUrl}
-      />
-      <button type="submit" class="btn btn-small btn-primary" disabled={saveBusy || !quickSaveUrl.trim()}>
-        Save
-      </button>
-    </form>
+    <QuickSaveUrlForm
+      variant="inline"
+      urlId="home-quick-save-url"
+      urlLabel="Save URL to reading queue"
+      urlPlaceholder="Add URL to queue…"
+      submitLabel="Save"
+      onSaved={() => onWidgetsChanged?.()}
+    />
 
     {#if data.want_to_read_items.length === 0}
       {#if data.want_to_read_total > 0 && data.in_progress.length > 0}
@@ -196,19 +167,6 @@
 </div>
 
 <style>
-  .quick-save-form {
-    display: flex;
-    gap: 0.4rem;
-    margin: 0.65rem 0 0.5rem;
-  }
-
-  .quick-save-form input {
-    flex: 1;
-    min-width: 0;
-    padding: 0.3rem 0.5rem;
-    font-size: 0.84rem;
-  }
-
   .home-diary-list {
     list-style: none;
     padding: 0;

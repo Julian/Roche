@@ -1,13 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_CONSECUTIVE_ZERO_FRESH_PAGES,
+  advancePaginationState,
   computeNextInboxPage,
   computeReloadWindowPerPage,
   mergeAppendItems,
+  observeIntersection,
   shouldAutoLoadMore,
 } from './infiniteScroll';
 
 describe('infiniteScroll helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('guards scroll-triggered pagination against loading, errors, disabled state, and zero-fresh spin', () => {
     const base = {
       hasMore: true,
@@ -87,5 +93,115 @@ describe('infiniteScroll helpers', () => {
     expect(computeReloadWindowPerPage(75, 40)).toBe(80);
     expect(computeReloadWindowPerPage(240, 40)).toBe(200);
     expect(computeReloadWindowPerPage(240, 40, 120)).toBe(120);
+  });
+
+  it('advances minNextPage and consecutiveZeroFresh consistently across fresh, zero-fresh, removal, and end states', () => {
+    expect(
+      advancePaginationState({
+        freshCount: 12,
+        hasMore: true,
+        requestedPage: 2,
+        minNextPage: 1,
+        consecutiveZeroFresh: 1,
+      }),
+    ).toEqual({ minNextPage: 2, consecutiveZeroFresh: 0 });
+
+    expect(
+      advancePaginationState({
+        freshCount: 12,
+        hasMore: true,
+        requestedPage: 3,
+        minNextPage: 2,
+        consecutiveZeroFresh: 0,
+        hadConcurrentRemoval: true,
+      }),
+    ).toEqual({ minNextPage: 2, consecutiveZeroFresh: 0 });
+
+    expect(
+      advancePaginationState({
+        freshCount: 0,
+        hasMore: true,
+        requestedPage: 2,
+        minNextPage: 2,
+        consecutiveZeroFresh: 0,
+      }),
+    ).toEqual({ minNextPage: 3, consecutiveZeroFresh: 1 });
+
+    expect(
+      advancePaginationState({
+        freshCount: 0,
+        hasMore: false,
+        requestedPage: 4,
+        minNextPage: 4,
+        consecutiveZeroFresh: 1,
+      }),
+    ).toEqual({ minNextPage: 1, consecutiveZeroFresh: 0 });
+
+    expect(
+      advancePaginationState({
+        freshCount: 0,
+        hasMore: true,
+        requestedPage: 2,
+        minNextPage: 1,
+        consecutiveZeroFresh: 0,
+        advanceMinNextPage: false,
+      }),
+    ).toEqual({ minNextPage: 1, consecutiveZeroFresh: 1 });
+  });
+
+  it('observes sentinel intersection once per enabled cycle and re-observes on reobserveKey updates', () => {
+    type Cb = (entries: Array<{ isIntersecting: boolean }>) => void;
+    const instances: Array<{
+      cb: Cb;
+      observe: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class MockIntersectionObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+      constructor(public cb: Cb) {
+        instances.push(this);
+      }
+    }
+
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+    const node = {} as HTMLElement;
+    const onIntersect = vi.fn();
+
+    const action = observeIntersection(node, {
+      enabled: true,
+      rootMargin: '320px 0px',
+      reobserveKey: 0,
+      onIntersect,
+    });
+    expect(instances).toHaveLength(1);
+    expect(instances[0]?.observe).toHaveBeenCalledWith(node);
+
+    // Intersecting disconnects and invokes callback
+    instances[0]?.cb([{ isIntersecting: true }]);
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(onIntersect).toHaveBeenCalledTimes(1);
+
+    // Updating reobserveKey while enabled sets up a fresh observer
+    action?.update?.({
+      enabled: true,
+      rootMargin: '320px 0px',
+      reobserveKey: 1,
+      onIntersect,
+    });
+    expect(instances).toHaveLength(2);
+
+    // Disabling disconnects without creating a new observer
+    action?.update?.({
+      enabled: false,
+      rootMargin: '320px 0px',
+      reobserveKey: 1,
+      onIntersect,
+    });
+    expect(instances[1]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(instances).toHaveLength(2);
+
+    action?.destroy?.();
   });
 });

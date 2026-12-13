@@ -333,11 +333,6 @@
   }
 
   .inbox-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.32rem;
-    flex-shrink: 0;
-    flex-wrap: wrap;
     margin-left: auto;
   }
 

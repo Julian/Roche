@@ -1,5 +1,7 @@
 // Lightweight History API router built with Svelte 5 runes.
 
+import { classifyReturnTo, safeDecodeSegment } from './utils/format';
+
 export type NavSection =
   | 'home'
   | 'boards'
@@ -26,14 +28,6 @@ export type RouteMatch =
   | { name: 'rank'; slug: string; query: URLSearchParams }
   | { name: 'not_found'; path: string; query: URLSearchParams };
 
-function decodeSegment(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
 export function canonicalizePath(pathname: string): string {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   if (clean === '/inbox') return '/';
@@ -59,30 +53,50 @@ export function matchRoute(pathname: string, search: string): RouteMatch {
 
   const parts = clean.split('/').filter(Boolean);
   if (parts[0] === 'reader' && parts.length === 2 && parts[1]) {
-    return { name: 'reader', id: decodeSegment(parts[1]), query };
+    return { name: 'reader', id: safeDecodeSegment(parts[1]), query };
   }
   if (parts[0] === 'boards' && parts.length === 2 && parts[1]) {
-    return { name: 'boards', boardId: decodeSegment(parts[1]), query };
+    return { name: 'boards', boardId: safeDecodeSegment(parts[1]), query };
   }
   if (parts[0] === 'boards' && parts.length === 4 && parts[1] && parts[2] === 'read' && parts[3]) {
     return {
       name: 'board_reader',
-      boardId: decodeSegment(parts[1]),
-      externalId: decodeSegment(parts[3]),
+      boardId: safeDecodeSegment(parts[1]),
+      externalId: safeDecodeSegment(parts[3]),
       query,
     };
   }
   if (parts[0] === 'lists' && parts.length === 2 && parts[1]) {
-    return { name: 'list_detail', slug: decodeSegment(parts[1]), query };
+    return { name: 'list_detail', slug: safeDecodeSegment(parts[1]), query };
   }
   if (parts[0] === 'entries' && parts.length === 2 && parts[1]) {
-    return { name: 'entry_detail', id: decodeSegment(parts[1]), query };
+    return { name: 'entry_detail', id: safeDecodeSegment(parts[1]), query };
   }
   if (parts[0] === 'rank' && parts.length === 2 && parts[1]) {
-    return { name: 'rank', slug: decodeSegment(parts[1]), query };
+    return { name: 'rank', slug: safeDecodeSegment(parts[1]), query };
   }
 
   return { name: 'not_found', path: clean, query };
+}
+
+function navSectionForReturnTo(rawReturnTo: string | null, fallback: NavSection): NavSection {
+  switch (classifyReturnTo(rawReturnTo).kind) {
+    case 'home':
+      return 'home';
+    case 'boards':
+      return 'boards';
+    case 'queue':
+      return 'queue';
+    case 'diary':
+      return 'diary';
+    case 'starred':
+      return 'starred';
+    case 'lists':
+    case 'list_detail':
+      return 'lists';
+    default:
+      return fallback;
+  }
 }
 
 export function activeNavForRoute(route: RouteMatch): NavSection {
@@ -96,16 +110,8 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
       return 'feeds';
     case 'lists':
       return 'lists';
-    case 'entry_detail': {
-      const ret = route.query.get('return_to') ?? '';
-      const retPath = ret.split(/[?#]/, 1)[0] ?? '';
-      if (retPath === '/diary' || retPath.startsWith('/diary/')) return 'diary';
-      if (retPath === '/queue' || retPath.startsWith('/queue/')) return 'queue';
-      if (retPath === '/lists/starred' || retPath === '/starred') return 'starred';
-      if (retPath === '/boards' || retPath.startsWith('/boards/')) return 'boards';
-      if (retPath === '/') return 'home';
-      return 'lists';
-    }
+    case 'entry_detail':
+      return navSectionForReturnTo(route.query.get('return_to'), 'lists');
     case 'list_detail':
       return route.slug === 'starred' ? 'starred' : 'lists';
     case 'diary':
@@ -116,14 +122,8 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
       return route.query.get('want') === 'true' || route.slug.startsWith('want:')
         ? 'queue'
         : 'lists';
-    case 'reader': {
-      const ret = route.query.get('return_to') ?? '';
-      if (ret.startsWith('/boards')) return 'boards';
-      if (ret.startsWith('/queue')) return 'queue';
-      if (ret.startsWith('/lists/starred') || ret.startsWith('/starred')) return 'starred';
-      if (ret.startsWith('/lists')) return 'lists';
-      return 'home';
-    }
+    case 'reader':
+      return navSectionForReturnTo(route.query.get('return_to'), 'home');
     case 'search':
     case 'login':
     case 'not_found':

@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
   import type { Item } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
-  import { toast } from '../lib/stores/toast.svelte';
   import { isPlayableAudioItem } from '../lib/utils/audio';
   import {
     clampExcerpt,
@@ -18,10 +16,15 @@
     safeHttpHref,
   } from '../lib/utils/format';
   import {
-    addItemToQueue,
+    dismissItem,
+    finishItem,
+    restoreItem,
+    toggleItemQueue,
+    toggleItemStar,
+  } from '../lib/utils/itemActions';
+  import {
     extractYouTubeVideoId,
     isVideoItem,
-    removeItemFromQueue,
     videoExternalHref,
   } from '../lib/utils/video';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
@@ -161,16 +164,20 @@
 
   async function toggleStar(): Promise<void> {
     if (busyStar) return;
-    const prev = isFavorite;
-    const next = !prev;
-    isFavorite = next;
     busyStar = true;
     try {
-      await api.patch(`/api/v1/items/${encodeURIComponent(item.id)}`, { is_favorite: next });
-      onStarChanged?.(item.id, next);
-    } catch (err) {
-      isFavorite = prev;
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
+      await toggleItemStar(
+        { id: item.id, is_favorite: isFavorite },
+        {
+          onOptimistic: (next) => {
+            isFavorite = next;
+          },
+          onSuccess: (next) => onStarChanged?.(item.id, next),
+          onRevert: (prev) => {
+            isFavorite = prev;
+          },
+        },
+      );
     } finally {
       busyStar = false;
     }
@@ -178,40 +185,20 @@
 
   async function toggleQueue(): Promise<void> {
     if (busyQueue) return;
-    const prev = inQueue;
-    const next = !prev;
-    inQueue = next;
     busyQueue = true;
     try {
-      const shortTitle = clampExcerpt(item.title, 48);
-      if (next) {
-        await addItemToQueue(item.id, item);
-        toast.show(
-          isVideo ? `Added '${shortTitle}' to Video Queue` : `Added '${shortTitle}' to Queue`,
-          {
-            onUndo: async () => {
-              await removeItemFromQueue(item.id, item);
-              inQueue = false;
-              onQueueChanged?.(item.id, false);
-            },
+      await toggleItemQueue(
+        { ...item, in_want_to_read: inQueue },
+        {
+          onOptimistic: (next) => {
+            inQueue = next;
           },
-        );
-      } else {
-        await removeItemFromQueue(item.id, item);
-        toast.show(`Removed '${shortTitle}' from Queue`, {
-          onUndo: async () => {
-            await addItemToQueue(item.id, item);
-            inQueue = true;
-            onQueueChanged?.(item.id, true);
+          onChanged: (next) => onQueueChanged?.(item.id, next),
+          onRevert: (prev) => {
+            inQueue = prev;
           },
-        });
-      }
-      onQueueChanged?.(item.id, next);
-    } catch (err) {
-      inQueue = prev;
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
-        isError: true,
-      });
+        },
+      );
     } finally {
       busyQueue = false;
     }
@@ -221,20 +208,9 @@
     if (busyTriage) return;
     busyTriage = true;
     try {
-      const shortTitle = clampExcerpt(item.title, 48);
-      await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/dismiss`);
-      audioQueue.pruneLocal(item.id);
-      onTriageRemoved?.(item.id, 'dismiss');
-      toast.show(`Dismissed '${shortTitle}'`, {
-        onUndo: async () => {
-          await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
-          void audioQueue.load(true);
-          onTriageRestored?.();
-        },
-      });
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss item.', {
-        isError: true,
+      await dismissItem(item, {
+        onRemoved: () => onTriageRemoved?.(item.id, 'dismiss'),
+        onRestored: () => onTriageRestored?.(),
       });
     } finally {
       busyTriage = false;
@@ -245,12 +221,8 @@
     if (busyTriage) return;
     busyTriage = true;
     try {
-      await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
-      onTriageRemoved?.(item.id, 'restore');
-      toast.show('Put back to Inbox');
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to restore item.', {
-        isError: true,
+      await restoreItem(item, {
+        onRestored: () => onTriageRemoved?.(item.id, 'restore'),
       });
     } finally {
       busyTriage = false;
@@ -261,34 +233,12 @@
     if (busyTriage) return;
     busyTriage = true;
     try {
-      const shortTitle = clampExcerpt(item.title, 48);
-      const res = await api.post<{ rank_slug?: string | null }>(
-        `/api/v1/items/${encodeURIComponent(item.id)}/finish`,
-        {},
-      );
-      audioQueue.pruneLocal(item.id);
-      onFinished?.(item.id);
-      if (queueMode && res.rank_slug) {
-        onFinishedRankTarget?.(item.id, { rankSlug: res.rank_slug, focusId: item.id });
-      } else {
-        onTriageRemoved?.(item.id, 'finish');
-      }
-      toast.show(
-        isVideo
-          ? `Marked '${shortTitle}' watched & logged to Diary`
-          : `Marked '${shortTitle}' finished & logged to Diary`,
-        {
-          onUndo: async () => {
-            await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, { requeue: true });
-            void audioQueue.load(true);
-            onFinishedRankTarget?.(item.id, null);
-            onTriageRestored?.();
-          },
-        },
-      );
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to finish item.', {
-        isError: true,
+      await finishItem(item, {
+        queueMode,
+        onFinished: () => onFinished?.(item.id),
+        onFinishedRankTarget: (target) => onFinishedRankTarget?.(item.id, target),
+        onRemoved: () => onTriageRemoved?.(item.id, 'finish'),
+        onRestored: () => onTriageRestored?.(),
       });
     } finally {
       busyTriage = false;
@@ -842,11 +792,6 @@
   }
 
   .inbox-controls {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.32rem;
-    flex-shrink: 0;
     margin-left: auto;
   }
 

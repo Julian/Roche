@@ -3,6 +3,8 @@
   import { api, ApiError, buildQuery } from '../lib/api/client';
   import type { CatalogEntry, ListDetailPayload, ListStatusFilter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { ALL_SEARCHABLE_KINDS, entryKindLabel, parseCsvList } from '../lib/utils/format';
   import DrawSleeve from '../components/DrawSleeve.svelte';
@@ -178,6 +180,7 @@
     void tierParam;
     void kindParam;
     void qParam;
+    void refresh.dataRevision;
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
@@ -361,14 +364,18 @@
           </div>
         {/if}
 
-        <form class="list-search-form" onsubmit={handleSearchSubmit}>
+        <form class="list-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
           <label for="roche-list-search" class="sr-only">Filter works in list</label>
           <input
             id="roche-list-search"
             type="search"
             placeholder="Filter list…"
             bind:value={localFilter}
+            use:registerPageSearch
           />
+          {#if !localFilter}
+            <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+          {/if}
         </form>
       </div>
 
@@ -615,7 +622,8 @@
 
   .list-search-form input {
     width: 12.5rem;
-    padding: 0.28rem 0.55rem;
+    padding-block: 0.28rem;
+    padding-left: 0.55rem;
     font-size: 0.84rem;
   }
 

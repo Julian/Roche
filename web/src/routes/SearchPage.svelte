@@ -2,6 +2,8 @@
   import { api, ApiError } from '../lib/api/client';
   import type { RichSearchPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import {
     consumptionStatusLabel,
     entryKindLabel,
@@ -61,6 +63,7 @@
   }
 
   $effect(() => {
+    void refresh.dataRevision;
     const query = qParam;
     draft = query;
     const controller = new AbortController();
@@ -94,6 +97,7 @@
         class="search-input"
         placeholder="Search works, lists, queue, inbox, diary…"
         bind:value={draft}
+        use:registerPageSearch
       />
       {#if !draft}
         <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

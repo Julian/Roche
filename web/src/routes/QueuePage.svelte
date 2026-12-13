@@ -1,20 +1,18 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, ApiError } from '../lib/api/client';
-  import type { EntryKind, ItemDetail, QueuesPayload, QuickLogResponse } from '../lib/api/types';
+  import type { EntryKind, QueuesPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
-    LOGGABLE_KINDS,
     entryKindLabel,
     extractDisplayHost,
     formatClockDuration,
     formatShortDate,
-    normalizeUrlInput,
-    parseCsvList,
   } from '../lib/utils/format';
   import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
   import {
@@ -38,11 +36,12 @@
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import MathTitle from '../components/MathTitle.svelte';
+  import QuickLogForm from '../components/QuickLogForm.svelte';
+  import QuickSaveUrlForm from '../components/QuickSaveUrlForm.svelte';
 
   let data = $state<QueuesPayload | null>(null);
   let loading = $state(true);
   let errorMsg = $state<string | null>(null);
-  let busy = $state(false);
   let busyEntryIds = $state<Record<string, boolean>>({});
   let finishedRows = $state<Record<string, FinishedRowTarget>>({});
   let loadController: AbortController | null = null;
@@ -76,18 +75,6 @@
     if (selectedKind !== 'all') sp.set('kind', selectedKind);
     router.replaceSearch(sp);
   }
-
-  // Quick Save URL form
-  let saveUrl = $state('');
-  let saveTitle = $state('');
-
-  // Quick Add to Queue form
-  let addTitle = $state('');
-  let addKind = $state<EntryKind>('movie');
-  let addCreators = $state('');
-  let addYear = $state('');
-  let addAction = $state<'want' | 'started' | 'consumed'>('want');
-  let addRankAfter = $state(false);
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let inProgressBadgeById = $derived.by(() => {
@@ -316,8 +303,13 @@
         void loadQueues(sort, true);
       }
     });
+    const unsubInvalidated = refresh.onDataInvalidated(() => {
+      void audioQueue.load(true);
+      void loadQueues(sort, true);
+    });
     return () => {
       unsub();
+      unsubInvalidated();
       loadController?.abort();
     };
   });
@@ -442,67 +434,6 @@
       setEntryBusy(entryId, false);
     }
   }
-
-  async function handleSaveUrl(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    const url = normalizeUrlInput(saveUrl);
-    if (!url || busy) return;
-    busy = true;
-    try {
-      const saved = await api.post<ItemDetail>('/api/v1/items/save', {
-        url,
-        title: saveTitle.trim() || null,
-      });
-      saveUrl = '';
-      saveTitle = '';
-      toast.show(`Saved '${saved.title}' to Queue`);
-      await loadQueues(sort, true);
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to save URL.', { isError: true });
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handleAddWork(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    const title = addTitle.trim();
-    if (!title || busy) return;
-    busy = true;
-    try {
-      const yr = addYear.trim() ? Number.parseInt(addYear.trim(), 10) : null;
-      const res = await api.post<QuickLogResponse>('/api/v1/catalog/quick-log', {
-        title,
-        kind: addKind,
-        action: addAction,
-        creators: parseCsvList(addCreators),
-        release_year: yr && Number.isFinite(yr) ? yr : null,
-        rank_after: addAction !== 'started' && addRankAfter,
-      });
-      addTitle = '';
-      addCreators = '';
-      addYear = '';
-      toast.show(
-        res.action === 'want'
-          ? `Added '${res.entry.title}' to ${res.queue_title ?? 'Queue'}`
-          : res.action === 'started'
-            ? `Started '${res.entry.title}'`
-            : `Logged '${res.entry.title}' to Diary`,
-      );
-      if (res.rank_slug) {
-        const wantQ = res.rank_want ? 'want=true&' : '';
-        router.navigate(
-          `/rank/${encodeURIComponent(res.rank_slug)}?${wantQ}focus=${encodeURIComponent(res.entry.id)}`,
-        );
-      } else {
-        await loadQueues(sort, true);
-      }
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to save item.', { isError: true });
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <div class="layout-rail">
@@ -549,6 +480,7 @@
                   placeholder="Filter queue by title, author, or site…"
                   bind:value={filterQuery}
                   oninput={syncUrl}
+                  use:registerPageSearch
                 />
                 {#if !filterQuery}
                   <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
@@ -945,65 +877,35 @@
   <aside class="queue-rail" aria-label="Add to queue">
     <section class="rail-block rail-card">
       <h3 class="mt-0">Quick Save URL</h3>
-      <form class="rail-form" onsubmit={handleSaveUrl}>
-        <div class="field">
-          <label for="queue-save-url">URL</label>
-          <input
-            id="queue-save-url"
-            type="text"
-            required
-            placeholder="https://example.org/essay"
-            bind:value={saveUrl}
-          />
-        </div>
-        <div class="field">
-          <label for="queue-save-title">Title (optional)</label>
-          <input id="queue-save-title" type="text" placeholder="Auto-detected" bind:value={saveTitle} />
-        </div>
-        <button type="submit" class="btn btn-primary btn-small" disabled={busy}>Save to Queue</button>
-      </form>
+      <QuickSaveUrlForm
+        variant="rail"
+        urlId="queue-save-url"
+        titleId="queue-save-title"
+        showTitle
+        onSaved={() => loadQueues(sort, true)}
+      />
     </section>
 
     <section class="rail-block rail-card">
       <details class="editorial-panel rail-editorial-panel" open data-default-open>
         <summary>+ Add to Queue or Log</summary>
-        <form class="rail-form" onsubmit={handleAddWork}>
-          <div class="field">
-            <label for="queue-add-title">Title</label>
-            <input id="queue-add-title" type="text" required placeholder="e.g. Stalker" bind:value={addTitle} />
-          </div>
-          <div class="field">
-            <label for="queue-add-kind">Type</label>
-            <select id="queue-add-kind" bind:value={addKind}>
-              {#each LOGGABLE_KINDS as k (k.value)}
-                <option value={k.value}>{k.label}</option>
-              {/each}
-            </select>
-          </div>
-          <div class="field">
-            <label for="queue-add-action">Action</label>
-            <select id="queue-add-action" bind:value={addAction}>
-              <option value="want">Queue</option>
-              <option value="started">Started (In Progress)</option>
-              <option value="consumed">Finished (Diary)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="queue-add-creators">Creators</label>
-            <input id="queue-add-creators" type="text" placeholder="Andrei Tarkovsky" bind:value={addCreators} />
-          </div>
-          <div class="field">
-            <label for="queue-add-year">Year</label>
-            <input id="queue-add-year" type="number" min="1000" max="2100" placeholder="1979" bind:value={addYear} />
-          </div>
-          {#if addAction !== 'started'}
-            <div class="field field-check">
-              <input id="queue-add-rank" type="checkbox" bind:checked={addRankAfter} />
-              <label for="queue-add-rank">Rank immediately</label>
-            </div>
-          {/if}
-          <button type="submit" class="btn btn-primary btn-small" disabled={busy}>Save</button>
-        </form>
+        <QuickLogForm
+          idPrefix="queue-add"
+          defaultKind="movie"
+          defaultAction="want"
+          actionLabel="Action"
+          actionOptions={[
+            { value: 'want', label: 'Queue' },
+            { value: 'started', label: 'Started (In Progress)' },
+            { value: 'consumed', label: 'Finished (Diary)' },
+          ]}
+          defaultRankAfter={false}
+          hideRankWhenDisabled
+          titlePlaceholder="e.g. Stalker"
+          creatorsPlaceholder="Andrei Tarkovsky"
+          yearPlaceholder="1979"
+          onSaved={() => loadQueues(sort, true)}
+        />
       </details>
     </section>
   </aside>
@@ -1180,11 +1082,7 @@
   }
 
   .inbox-controls {
-    display: flex;
-    align-items: center;
     gap: 0.35rem;
-    flex-shrink: 0;
-    flex-wrap: wrap;
   }
 
   @media (max-width: 640px) {

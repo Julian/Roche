@@ -3,6 +3,7 @@
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { theme } from '../lib/stores/theme.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { pageSearch, registerGlobalSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import Icons from './Icons.svelte';
@@ -17,30 +18,11 @@
     { section: 'diary', href: '/diary', label: 'Diary' },
   ];
 
-  const LOCAL_SEARCH_SELECTOR =
-    '#page-search-input, #roche-inbox-search, #roche-board-search, #queue-filter-input';
-
   let searchOpen = $state(false);
   let searchValue = $state('');
   let navEl = $state<HTMLElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
-  let hasMountedLocalSearch = $state(false);
-  let hideGlobalSearchKbd = $derived(router.route.name === 'rank' || hasMountedLocalSearch);
-
-  $effect(() => {
-    void router.route.name;
-    void router.navVersion;
-    if (typeof document === 'undefined') return;
-    const syncLocalSearchPresence = () => {
-      hasMountedLocalSearch = Boolean(document.querySelector(LOCAL_SEARCH_SELECTOR));
-    };
-    syncLocalSearchPresence();
-    const mainEl = document.getElementById('roche-main');
-    if (!mainEl || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(syncLocalSearchPresence);
-    observer.observe(mainEl, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  });
+  let hideGlobalSearchKbd = $derived(router.route.name === 'rank' || pageSearch.hasActivePageSearch);
   let castActive = $derived(smartTube.isConnected || chromecast.isConnected);
   let castLabel = $derived.by(() => {
     const tvName = smartTube.activeDevice?.name ?? null;
@@ -106,6 +88,7 @@
         name="q"
         placeholder="Search…"
         autocomplete="off"
+        use:registerGlobalSearch
       />
       {#if !hideGlobalSearchKbd}
         <kbd class="search-kbd" aria-hidden="true">/</kbd>

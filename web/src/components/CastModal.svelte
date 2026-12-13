@@ -1,12 +1,11 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import Icons from './Icons.svelte';
+  import ModalDialog from './ModalDialog.svelte';
 
-  let dialogEl = $state<HTMLDialogElement | null>(null);
   let pairingCode = $state('');
   let deviceName = $state('');
   let pairing = $state(false);
@@ -15,33 +14,11 @@
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
-  $effect(() => {
-    if (!dialogEl) return;
-    if (modals.castModalOpen) {
-      errorMsg = null;
-      statusMsg = null;
-      confirmingRemoveId = null;
-      if (!dialogEl.open) {
-        dialogEl.showModal();
-      }
-      untrack(() => {
-        void smartTube.loadDevices();
-      });
-    } else if (dialogEl.open) {
-      dialogEl.close();
-    }
-  });
-
-  function handleDialogClose(): void {
-    if (modals.castModalOpen) {
-      modals.closeCastModal();
-    }
-  }
-
-  function handleBackdropClick(e: MouseEvent): void {
-    if (e.target === dialogEl) {
-      modals.closeCastModal();
-    }
+  function handleOpen(): void {
+    errorMsg = null;
+    statusMsg = null;
+    confirmingRemoveId = null;
+    void smartTube.loadDevices();
   }
 
   async function handlePairSubmit(e: SubmitEvent): Promise<void> {
@@ -97,27 +74,16 @@
   }
 </script>
 
-<dialog
+<ModalDialog
+  open={modals.castModalOpen}
   id="roche-cast-dialog"
-  bind:this={dialogEl}
-  class="roche-modal"
-  aria-labelledby="roche-cast-title"
-  onclose={handleDialogClose}
-  onclick={handleBackdropClick}
+  titleId="roche-cast-title"
+  title="Cast & TV"
+  closeLabel="Close Cast & TV settings"
+  bodyClass="cast-modal-body"
+  onOpen={handleOpen}
+  onClose={() => modals.closeCastModal()}
 >
-  <div class="roche-modal-head">
-    <h2 id="roche-cast-title">Cast &amp; TV</h2>
-    <button
-      type="button"
-      class="btn btn-small btn-ghost js-modal-close"
-      aria-label="Close Cast & TV settings"
-      onclick={() => modals.closeCastModal()}
-    >
-      ×
-    </button>
-  </div>
-
-  <div class="roche-modal-body cast-modal-body">
     {#if errorMsg}
       <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>
     {/if}
@@ -286,11 +252,10 @@
         {/if}
       {/if}
     </section>
-  </div>
-</dialog>
+</ModalDialog>
 
 <style>
-  .cast-modal-body {
+  :global(.cast-modal-body) {
     display: flex;
     flex-direction: column;
     gap: 1.15rem;

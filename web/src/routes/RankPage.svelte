@@ -4,6 +4,7 @@
   import type { CatalogEntry, RankSessionPayload, RankSubmitResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { safeHttpHref } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
@@ -170,6 +171,7 @@
 
   $effect(() => {
     void router.navVersion;
+    void refresh.dataRevision;
     void slug;
     void wantParam;
     void focusParam;
@@ -1088,14 +1090,6 @@
     border-radius: 2px;
     padding: 1.35rem 1.5rem;
     max-width: 44rem;
-  }
-
-  .album-kicker {
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    font-weight: 600;
   }
 
   .settled-title {

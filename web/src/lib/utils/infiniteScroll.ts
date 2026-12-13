@@ -1,3 +1,5 @@
+import type { ActionReturn } from 'svelte/action';
+
 export const MAX_CONSECUTIVE_ZERO_FRESH_PAGES = 2;
 
 export interface AutoLoadMoreGuardInput {
@@ -83,4 +85,105 @@ export function computeReloadWindowPerPage(
   const safeLoaded = Math.max(0, Math.floor(loadedCount));
   const rounded = Math.ceil(safeLoaded / safePerPage) * safePerPage;
   return Math.min(safeMax, Math.max(safePerPage, rounded));
+}
+
+export interface AdvancePaginationInput {
+  freshCount: number;
+  hasMore: boolean;
+  requestedPage: number;
+  minNextPage: number;
+  consecutiveZeroFresh: number;
+  hadConcurrentRemoval?: boolean;
+  advanceMinNextPage?: boolean;
+}
+
+/**
+ * Updates `minNextPage` and `consecutiveZeroFresh` after merging a paginated batch.
+ */
+export function advancePaginationState(input: AdvancePaginationInput): {
+  minNextPage: number;
+  consecutiveZeroFresh: number;
+} {
+  const shouldAdvancePage = input.advanceMinNextPage ?? true;
+  if (input.freshCount > 0) {
+    const nextMinPage = shouldAdvancePage
+      ? input.hadConcurrentRemoval
+        ? Math.max(1, input.requestedPage - 1)
+        : Math.max(input.minNextPage, input.requestedPage)
+      : input.minNextPage;
+    return { minNextPage: nextMinPage, consecutiveZeroFresh: 0 };
+  }
+  if (input.hasMore) {
+    const nextMinPage = shouldAdvancePage
+      ? input.hadConcurrentRemoval
+        ? Math.max(1, input.requestedPage - 1)
+        : Math.max(input.minNextPage, input.requestedPage + 1)
+      : input.minNextPage;
+    return {
+      minNextPage: nextMinPage,
+      consecutiveZeroFresh: input.consecutiveZeroFresh + 1,
+    };
+  }
+  return { minNextPage: 1, consecutiveZeroFresh: 0 };
+}
+
+export interface ObserveIntersectionParams {
+  enabled: boolean;
+  onIntersect: () => void;
+  rootMargin?: string;
+  reobserveKey?: unknown;
+}
+
+/**
+ * Svelte action that observes a sentinel element with IntersectionObserver while `enabled`
+ * is true, disconnecting immediately upon intersection and re-observing whenever `enabled`
+ * turns back on or `reobserveKey` changes.
+ */
+export function observeIntersection(
+  node: HTMLElement,
+  initialParams: ObserveIntersectionParams,
+): ActionReturn<ObserveIntersectionParams> {
+  let current = initialParams;
+  let observer: IntersectionObserver | null = null;
+
+  const disconnect = (): void => {
+    observer?.disconnect();
+    observer = null;
+  };
+
+  const setup = (): void => {
+    disconnect();
+    if (!current.enabled || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          disconnect();
+          current.onIntersect();
+        }
+      },
+      { rootMargin: current.rootMargin ?? '320px 0px' },
+    );
+    observer = obs;
+    obs.observe(node);
+  };
+
+  setup();
+
+  return {
+    update(next: ObserveIntersectionParams) {
+      const needsReobserve =
+        next.enabled !== current.enabled ||
+        next.rootMargin !== current.rootMargin ||
+        next.reobserveKey !== current.reobserveKey;
+      current = next;
+      if (needsReobserve) {
+        setup();
+      }
+    },
+    destroy() {
+      disconnect();
+    },
+  };
 }
