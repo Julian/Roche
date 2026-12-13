@@ -860,6 +860,8 @@ private const val HEADER_COOKIE = "Cookie"
 private const val HEADER_PROXY_AUTHORIZATION = "Proxy-Authorization"
 private const val HEADER_CONTENT_TYPE = "Content-Type"
 private const val HEADER_CONTENT_LENGTH = "Content-Length"
+private const val HEADER_TRANSFER_ENCODING = "Transfer-Encoding"
+private const val HEADER_CONTENT_ENCODING = "Content-Encoding"
 internal const val HEADER_RETRY_AFTER = "Retry-After"
 private const val CONTENT_TYPE_JSON = "application/json"
 private const val HEADER_YOUTUBE_LOUNGE_TOKEN = "X-YouTube-LoungeId-Token"
@@ -870,7 +872,13 @@ private val CROSS_ORIGIN_SENSITIVE_HEADERS =
         HEADER_PROXY_AUTHORIZATION,
         HEADER_YOUTUBE_LOUNGE_TOKEN,
     )
-private val PAYLOAD_HEADERS = listOf(HEADER_CONTENT_TYPE, HEADER_CONTENT_LENGTH)
+private val PAYLOAD_HEADERS =
+    listOf(
+        HEADER_CONTENT_TYPE,
+        HEADER_CONTENT_LENGTH,
+        HEADER_TRANSFER_ENCODING,
+        HEADER_CONTENT_ENCODING,
+    )
 internal const val HTTP_OK_START = 200
 internal const val HTTP_OK_END = 299
 private const val HTTP_ENGINE_CALLBACK_THREADS = 2
@@ -953,26 +961,41 @@ internal fun buildRedirectedRequest(
     )
 }
 
+internal fun shouldRetainRedirectHeader(
+    name: String,
+    sameOrigin: Boolean,
+    dropPayloadHeaders: Boolean,
+): Boolean {
+    val allowedOrigin =
+        sameOrigin || CROSS_ORIGIN_SENSITIVE_HEADERS.none { it.equals(name, ignoreCase = true) }
+    val allowedPayload =
+        !dropPayloadHeaders || PAYLOAD_HEADERS.none { it.equals(name, ignoreCase = true) }
+    return allowedOrigin && allowedPayload
+}
+
 internal fun filterRedirectHeaders(
     headers: Map<String, String>,
     sameOrigin: Boolean,
     dropPayloadHeaders: Boolean,
-): Map<String, String> {
-    if (sameOrigin && !dropPayloadHeaders) return headers
-    return headers.filterKeys { key ->
-        val allowedOrigin =
-            sameOrigin || CROSS_ORIGIN_SENSITIVE_HEADERS.none { it.equals(key, ignoreCase = true) }
-        val allowedPayload =
-            !dropPayloadHeaders || PAYLOAD_HEADERS.none { it.equals(key, ignoreCase = true) }
-        allowedOrigin && allowedPayload
+): Map<String, String> =
+    if (sameOrigin && !dropPayloadHeaders) {
+        headers
+    } else {
+        headers.filterKeys { key ->
+            shouldRetainRedirectHeader(key, sameOrigin, dropPayloadHeaders)
+        }
     }
-}
 
 internal fun resolveRedirectUrl(baseUrl: String, location: String): String? = runCatching {
+    val cleanBase = baseUrl.trim().replace(" ", "%20")
+    val cleanLoc = location.trim().replace(" ", "%20")
     val resolved =
-        URI.create(baseUrl.trim().replace(" ", "%20"))
-            .resolve(location.trim().replace(" ", "%20"))
-            .toString()
+        if (cleanLoc.startsWith("?")) {
+            val baseWithoutQuery = cleanBase.substringBefore('#').substringBefore('?')
+            URI.create("$baseWithoutQuery$cleanLoc").toString()
+        } else {
+            URI.create(cleanBase).resolve(cleanLoc).toString()
+        }
     resolved.takeIf(::isHttpOrHttpsUrl)
 }
     .getOrNull()

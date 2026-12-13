@@ -1,13 +1,12 @@
 package com.grayvines.roche.ui
 
-import androidx.media3.common.C
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
+import com.grayvines.roche.data.remote.PublicPinnedDns
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.tailnetServerApi
 import com.grayvines.roche.media.BitmapLoader
@@ -22,11 +21,13 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.playback.AUDIO_HTTP_CONNECT_TIMEOUT_MS
+import com.grayvines.roche.playback.AUDIO_HTTP_READ_TIMEOUT_MS
 import com.grayvines.roche.playback.AudioPlaybackMetadata
-import com.grayvines.roche.playback.SafeRedirectHttpDataSource
+import com.grayvines.roche.playback.ROCHE_AUDIO_USER_AGENT
 import com.grayvines.roche.playback.buildMedia3Metadata
+import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.parseChaptersFromEpisodeNotes
-import com.grayvines.roche.playback.resolveSafeHttpPlaybackUrl
 import com.grayvines.roche.reader.formatLatexAltToHtml
 import com.grayvines.roche.reader.parsePreprocessedHtmlBody
 import com.grayvines.roche.ui.player.computeSliderThumbCenterX
@@ -47,15 +48,10 @@ import com.grayvines.roche.ui.shell.reduceUiAction
 import com.grayvines.roche.ui.shell.resolveActivePlayerEntry
 import com.grayvines.roche.ui.shell.scopeOriginTab
 import com.grayvines.roche.ui.shell.selectedFeedId
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
-import java.net.URL
+import java.net.Proxy
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -67,6 +63,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -80,151 +84,118 @@ class UiReviewFixesTest {
     @TempDir lateinit var tempDir: File
 
     @Test
-    fun `SafeRedirectHttpDataSource reads Content-Range before disconnect and returns 0L on EOF HTTP 416`() {
-        var fakeConn: FakeHttpURLConnection? = null
+    fun `Audio OkHttpDataSource factory uses hardened public client and preserves Range headers across redirects`() {
+        val audioClient = createAudioOkHttpClient()
+        assertEquals(Proxy.NO_PROXY, audioClient.proxy)
+        assertFalse(audioClient.followRedirects)
+        assertFalse(audioClient.followSslRedirects)
+        assertTrue(audioClient.dns is PublicPinnedDns)
+        assertEquals(AUDIO_HTTP_CONNECT_TIMEOUT_MS, audioClient.connectTimeoutMillis)
+        assertEquals(AUDIO_HTTP_READ_TIMEOUT_MS, audioClient.readTimeoutMillis)
+
         val dataSource =
-            SafeRedirectHttpDataSource(
-                openConnection = { url ->
-                    FakeHttpURLConnection(
-                            url = url,
-                            code = 416,
-                            headers = mapOf("Content-Range" to listOf("bytes */1024")),
-                            clearHeadersOnDisconnect = true,
-                        )
-                        .also { fakeConn = it }
-                },
-                validateUrl = { it },
-            )
+            OkHttpDataSource.Factory(audioClient)
+                .setUserAgent(ROCHE_AUDIO_USER_AGENT)
+                .createDataSource()
+        assertNotNull(dataSource)
 
-        val (openedLength, finalUrl) =
-            dataSource.openStreamForUrl(
-                rawUrl = "https://pod.example.com/episode.mp3",
-                position = 1024L,
-                length = 512L,
-            )
-        assertEquals(0L, openedLength)
-        assertEquals("https://pod.example.com/episode.mp3", finalUrl)
-        assertEquals(1, fakeConn?.disconnectCalls?.get())
-        assertEquals(C.RESULT_END_OF_INPUT, dataSource.read(ByteArray(16), 0, 16))
-        dataSource.close()
-
-        val outOfRangeErr = runCatching {
-            dataSource.openStreamForUrl(
-                rawUrl = "https://pod.example.com/episode.mp3",
-                position = 2048L,
-                length = 512L,
-            )
+        val seenRanges = mutableListOf<String?>()
+        val rangedBase =
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    seenRanges += req.header("Range")
+                    if (req.url.toString() == "https://pod.example.com/ep.mp3") {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(302)
+                            .message("Found")
+                            .header("Location", "https://cdn.example.com/ep.mp3")
+                            .body(ResponseBody.EMPTY)
+                            .build()
+                    } else {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(416)
+                            .message("Range Not Satisfiable")
+                            .header("Content-Range", "bytes */1024")
+                            .body(ResponseBody.EMPTY)
+                            .build()
+                    }
+                }
+                .build()
+        val rangedClient =
+            createAudioOkHttpClient(baseClient = rangedBase, isCleartextPermitted = { false })
+        val req =
+            Request.Builder()
+                .url("https://pod.example.com/ep.mp3")
+                .header("Range", "bytes=1024-1535")
+                .build()
+        rangedClient.newCall(req).execute().use { res ->
+            assertEquals(416, res.code)
+            assertEquals("bytes */1024", res.header("Content-Range"))
+            assertEquals("https://cdn.example.com/ep.mp3", res.request.url.toString())
         }
-            .exceptionOrNull()
-        assertTrue(outOfRangeErr is DataSourceException)
-        assertEquals(
-            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
-            (outOfRangeErr as DataSourceException).reason,
-        )
+        assertEquals(listOf("bytes=1024-1535", "bytes=1024-1535"), seenRanges)
     }
 
     @Test
-    fun `SafeRedirectHttpDataSource disconnects HttpURLConnection on connect outputStream and responseCode errors`() {
-        val connectFailConn =
-            FakeHttpURLConnection(
-                url = URL("https://pod.example.com/connect-fail.mp3"),
-                code = 200,
-                connectError = IOException("connect timeout"),
-            )
-        val dsConnect =
-            SafeRedirectHttpDataSource(
-                openConnection = { connectFailConn },
-                validateUrl = { it },
-            )
-        assertTrue(
-            runCatching { dsConnect.openValidatedUrl("https://pod.example.com/connect-fail.mp3") }
-                .exceptionOrNull() is IOException
-        )
-        assertEquals(1, connectFailConn.disconnectCalls.get())
-
-        val outputFailConn =
-            FakeHttpURLConnection(
-                url = URL("https://pod.example.com/body-fail.mp3"),
-                code = 200,
-                outputWriteError = IOException("broken pipe"),
-            )
-        val dsBody =
-            SafeRedirectHttpDataSource(
-                openConnection = { outputFailConn },
-                validateUrl = { it },
-            )
-        assertTrue(
-            runCatching {
-                dsBody.openValidatedUrl(
-                    rawUrl = "https://pod.example.com/body-fail.mp3",
-                    httpMethod = "POST",
-                    httpBody = byteArrayOf(1, 2, 3),
-                )
-            }
-                .exceptionOrNull() is IOException
-        )
-        assertEquals(1, outputFailConn.disconnectCalls.get())
-
-        val responseCodeFailConn =
-            FakeHttpURLConnection(
-                url = URL("https://pod.example.com/code-fail.mp3"),
-                code = 200,
-                responseCodeError = IOException("reset by peer"),
-            )
-        val dsCode =
-            SafeRedirectHttpDataSource(
-                openConnection = { responseCodeFailConn },
-                validateUrl = { it },
-            )
-        assertTrue(
-            runCatching { dsCode.openValidatedUrl("https://pod.example.com/code-fail.mp3") }
-                .exceptionOrNull() is IOException
-        )
-        assertEquals(1, responseCodeFailConn.disconnectCalls.get())
-    }
-
-    @Test
-    fun `SafeRedirectHttpDataSource disables auto-redirects and blocks private redirect hops pre-connect`() {
+    fun `Audio OkHttp client closes intermediate redirect response bodies and blocks private redirect hops pre-connect`() {
         val publicAddr = InetAddress.getByAddress("pod.example.com", byteArrayOf(93, -72, -40, 34))
         val privateAddr = InetAddress.getByAddress("internal.local", byteArrayOf(127, 0, 0, 1))
         val connectedUrls = mutableListOf<String>()
-        val followRedirectsSettings = mutableListOf<Boolean>()
-
-        val dataSource =
-            SafeRedirectHttpDataSource(
-                openConnection = { url ->
-                    connectedUrls += url.toString()
-                    FakeHttpURLConnection(
-                        url = url,
-                        code = 302,
-                        headers = mapOf("Location" to listOf("https://internal.local/secret.mp3")),
-                        onConnect = { conn ->
-                            followRedirectsSettings += conn.instanceFollowRedirects
-                        },
-                    )
-                },
-                validateUrl = { url ->
-                    resolveSafeHttpPlaybackUrl(
-                        rawUrl = url,
-                        resolveAddresses = { host ->
-                            if (host == "internal.local") {
-                                arrayOf(privateAddr)
-                            } else {
-                                arrayOf(publicAddr)
-                            }
-                        },
-                        isCleartextPermitted = { false },
-                    )
-                },
+        val closedRedirectBodies = AtomicInteger(0)
+        val dns =
+            PublicPinnedDns(
+                resolveAddresses = { host ->
+                    if (host == "internal.local") arrayOf(privateAddr) else arrayOf(publicAddr)
+                }
             )
+        val base =
+            OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val req = chain.request()
+                        dns.lookup(req.url.host)
+                        connectedUrls += req.url.toString()
+                        val trackingBody =
+                            object : ResponseBody() {
+                                override fun contentType() = null
+
+                                override fun contentLength(): Long = 0L
+
+                                override fun source(): BufferedSource = Buffer()
+
+                                override fun close() {
+                                    closedRedirectBodies.incrementAndGet()
+                                }
+                            }
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(302)
+                            .message("Found")
+                            .header("Location", "https://internal.local/secret.mp3")
+                            .body(trackingBody)
+                            .build()
+                    }
+                )
+                .build()
+        val audioClient =
+            createAudioOkHttpClient(baseClient = base, dns = dns, isCleartextPermitted = { false })
 
         val err = runCatching {
-            dataSource.openValidatedUrl("https://pod.example.com/start.mp3")
+            audioClient
+                .newCall(Request.Builder().url("https://pod.example.com/start.mp3").build())
+                .execute()
+                .close()
         }
             .exceptionOrNull()
         assertTrue(err is IOException)
         assertEquals(listOf("https://pod.example.com/start.mp3"), connectedUrls)
-        assertEquals(listOf(false), followRedirectsSettings)
+        assertEquals(1, closedRedirectBodies.get())
     }
 
     @Test
@@ -707,70 +678,5 @@ class UiReviewFixesTest {
                 next.run()
             }
         }
-    }
-
-    private class FakeHttpURLConnection(
-        url: URL,
-        private val code: Int,
-        private val headers: Map<String, List<String>> = emptyMap(),
-        private val body: ByteArray = ByteArray(0),
-        private val clearHeadersOnDisconnect: Boolean = false,
-        private val connectError: IOException? = null,
-        private val outputWriteError: IOException? = null,
-        private val responseCodeError: IOException? = null,
-        private val onConnect: (HttpURLConnection) -> Unit = {},
-    ) : HttpURLConnection(url) {
-        val disconnectCalls = AtomicInteger(0)
-        private var disconnected = false
-
-        override fun connect() {
-            onConnect(this)
-            connectError?.let { throw it }
-            connected = true
-        }
-
-        override fun disconnect() {
-            disconnectCalls.incrementAndGet()
-            disconnected = true
-        }
-
-        override fun usingProxy(): Boolean = false
-
-        override fun getResponseCode(): Int {
-            responseCodeError?.let { throw it }
-            return code
-        }
-
-        override fun getResponseMessage(): String = "OK"
-
-        override fun getHeaderField(name: String?): String? {
-            if (clearHeadersOnDisconnect && disconnected) return null
-            return headers.entries
-                .firstOrNull { it.key.equals(name, ignoreCase = true) }
-                ?.value
-                ?.firstOrNull()
-        }
-
-        override fun getHeaderFields(): MutableMap<String, MutableList<String>> {
-            if (clearHeadersOnDisconnect && disconnected) return mutableMapOf()
-            return headers.mapValues { it.value.toMutableList() }.toMutableMap()
-        }
-
-        override fun getInputStream(): InputStream = ByteArrayInputStream(body)
-
-        override fun getOutputStream(): OutputStream =
-            object : OutputStream() {
-                private val delegate = ByteArrayOutputStream()
-
-                override fun write(b: Int) {
-                    outputWriteError?.let { throw it }
-                    delegate.write(b)
-                }
-
-                override fun write(b: ByteArray, off: Int, len: Int) {
-                    outputWriteError?.let { throw it }
-                    delegate.write(b, off, len)
-                }
-            }
     }
 }

@@ -2,27 +2,41 @@
 
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
+import java.net.ConnectException
 import java.net.InetAddress
-import java.net.URL
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.UnknownHostException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPOutputStream
-import javax.net.ssl.HandshakeCompletedListener
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLParameters
-import javax.net.ssl.SSLSession
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
+import javax.net.SocketFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -32,194 +46,217 @@ class PinnedPublicHttpTransportTest {
     @TempDir lateinit var tempDir: File
 
     @Test
-    fun `PinnedIpSslSocketFactory equality separates virtual hosts sharing a CDN IP and blocks private IPs`() {
-        val delegate = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val cdnIp = InetAddress.getByName("93.184.216.34")
-        val otherIp = InetAddress.getByName("93.184.216.35")
+    fun `PublicPinnedDns blocks private mixed empty or non-public hosts and createPublicOkHttpClient hardens defaults`() {
+        val pub1 = InetAddress.getByName("93.184.216.34")
+        val pub2 = InetAddress.getByName("93.184.216.35")
+        val pub3 = InetAddress.getByName("93.184.216.36")
+        val pub4 = InetAddress.getByName("93.184.216.37")
+        val pub5 = InetAddress.getByName("93.184.216.38")
+        val privateIp = InetAddress.getByName("10.0.0.5")
+        val loopbackIp = InetAddress.getByName("127.0.0.1")
+        val tailnetIp = InetAddress.getByName("100.64.0.9")
 
-        val hostA1 = PinnedIpSslSocketFactory(delegate, cdnIp, "alpha.example.com", 443, 5_000)
-        val hostA2 = PinnedIpSslSocketFactory(delegate, cdnIp, "alpha.example.com", 443, 10_000)
-        val hostB = PinnedIpSslSocketFactory(delegate, cdnIp, "beta.example.com", 443, 5_000)
-        val hostAPort = PinnedIpSslSocketFactory(delegate, cdnIp, "alpha.example.com", 8443, 5_000)
-        val hostAIp2 = PinnedIpSslSocketFactory(delegate, otherIp, "alpha.example.com", 443, 5_000)
-
-        assertEquals(hostA1, hostA2)
-        assertEquals(hostA1.hashCode(), hostA2.hashCode())
-        assertNotEquals(hostA1, hostB)
-        assertNotEquals(hostA1, hostAPort)
-        assertNotEquals(hostA1, hostAIp2)
-
-        val privateFactory =
-            PinnedIpSslSocketFactory(
-                delegate = delegate,
-                pinnedAddress = InetAddress.getByName("127.0.0.1"),
-                expectedHost = "evil.example.com",
-                targetPort = 443,
-                connectTimeoutMs = 1_000,
+        var resolverCalled = false
+        val guardedDns =
+            PublicPinnedDns(
+                resolveAddresses = {
+                    resolverCalled = true
+                    arrayOf(pub1)
+                }
             )
-        assertThrows(IOException::class.java) { privateFactory.createSocket() }
-    }
-
-    @Test
-    fun `PinnedHostnameVerifier verifies against expectedHost instead of IP literal`() {
-        var verifiedHost: String? = null
-        val verifier =
-            PinnedHostnameVerifier(expectedHost = "feeds.example.com") { hostname, _ ->
-                verifiedHost = hostname
-                hostname == "feeds.example.com"
+        listOf(
+                "localhost",
+                "internal.local",
+                "roche.tail9876.ts.net",
+                "127.0.0.1",
+                "::1",
+                "10.0.0.5",
+                "",
+            )
+            .forEach { badHost ->
+                assertThrows(UnknownHostException::class.java) { guardedDns.lookup(badHost) }
             }
-        val fakeSession =
-            java.lang.reflect.Proxy.newProxyInstance(
-                SSLSession::class.java.classLoader,
-                arrayOf(SSLSession::class.java),
-            ) { _, _, _ ->
-                null
-            } as SSLSession
+        assertFalse(resolverCalled)
 
-        assertTrue(verifier.verify("93.184.216.34", fakeSession))
-        assertEquals("feeds.example.com", verifiedHost)
-        assertEquals(
-            PinnedHostnameVerifier("feeds.example.com"),
-            PinnedHostnameVerifier("feeds.example.com"),
-        )
-        assertNotEquals(
-            PinnedHostnameVerifier("feeds.example.com"),
-            PinnedHostnameVerifier("other.example.com"),
-        )
+        // Mixed public + private DNS response (even past the 4-IP cap) must be rejected completely
+        val mixedDns =
+            PublicPinnedDns(
+                resolveAddresses = {
+                    arrayOf(pub1, pub2, pub3, pub4, privateIp)
+                }
+            )
+        assertThrows(UnknownHostException::class.java) { mixedDns.lookup("rebind.example.com") }
+
+        val loopbackDns = PublicPinnedDns(resolveAddresses = { arrayOf(loopbackIp) })
+        assertThrows(UnknownHostException::class.java) { loopbackDns.lookup("loop.example.com") }
+
+        val tailnetDns = PublicPinnedDns(resolveAddresses = { arrayOf(tailnetIp) })
+        assertThrows(UnknownHostException::class.java) { tailnetDns.lookup("ts.example.com") }
+
+        val emptyDns = PublicPinnedDns(resolveAddresses = { emptyArray() })
+        assertThrows(UnknownHostException::class.java) { emptyDns.lookup("empty.example.com") }
+
+        // Caps validated public IPs to MAX_PINNED_ADDRESS_ATTEMPTS while preserving order
+        val multiDns = PublicPinnedDns(resolveAddresses = { arrayOf(pub1, pub2, pub3, pub4, pub5) })
+        assertEquals(listOf(pub1, pub2, pub3, pub4), multiDns.lookup("cdn.example.com"))
+
+        // Hardening overrides an unhardened OkHttpClient's proxy, redirects, and DNS
+        val unsafeClient =
+            OkHttpClient.Builder().followRedirects(true).followSslRedirects(true).build()
+        val hardened = createPublicOkHttpClient(baseClient = unsafeClient)
+        assertEquals(Proxy.NO_PROXY, hardened.proxy)
+        assertFalse(hardened.followRedirects)
+        assertFalse(hardened.followSslRedirects)
+        assertTrue(hardened.dns is PublicPinnedDns)
+        assertTrue(hardened.interceptors.firstOrNull() is PublicUrlRedirectInterceptor)
     }
 
     @Test
-    fun `buildPinnedIpConnectionUrl and buildHostHeaderValue handle IPv4 IPv6 ports and percent encoding`() {
-        val ipv4 = InetAddress.getByName("93.184.216.34")
-        val ipv6 = InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946")
-
-        val defaultHttps =
-            ResolvedPublicTarget(
-                canonicalUrl = "https://feeds.example.com/a%20b/rss.xml?x=1&y=2",
-                scheme = "https",
-                asciiHost = "feeds.example.com",
-                port = 443,
-                addresses = listOf(ipv4, ipv6),
-            )
-        assertEquals(
-            "https://93.184.216.34/a%20b/rss.xml?x=1&y=2",
-            buildPinnedIpConnectionUrl(defaultHttps, ipv4).toString(),
-        )
-        assertEquals(
-            "https://[2606:2800:220:1:248:1893:25c8:1946]/a%20b/rss.xml?x=1&y=2",
-            buildPinnedIpConnectionUrl(defaultHttps, ipv6).toString(),
-        )
-        assertEquals("feeds.example.com", buildHostHeaderValue(defaultHttps))
-
-        val customPort =
-            ResolvedPublicTarget(
-                canonicalUrl = "https://feeds.example.com:8443/feed",
-                scheme = "https",
-                asciiHost = "feeds.example.com",
-                port = 8443,
-                addresses = listOf(ipv4),
-            )
-        assertEquals(
-            "https://93.184.216.34:8443/feed",
-            buildPinnedIpConnectionUrl(customPort, ipv4).toString(),
-        )
-        assertEquals("feeds.example.com:8443", buildHostHeaderValue(customPort))
-    }
-
-    @Test
-    fun `PinnedPublicHttpTransport follows redirects strips cross-origin auth fails over IPs and throws on redirect overflow`() =
+    fun `OkHttp real connect fails over validated public IPs and blocks DNS rebinding pre-socket`() =
         runTest {
             val badIp = InetAddress.getByName("93.184.216.34")
             val goodIp = InetAddress.getByName("93.184.216.35")
-            val cdnIp = InetAddress.getByName("93.184.216.36")
-            val attemptedConnections = mutableListOf<String>()
-            val seenHeadersByUrl = mutableMapOf<String, Map<String, String>>()
+            val loopbackIp = InetAddress.getByName("127.0.0.1")
+            val receivedHostHeader = CopyOnWriteArrayList<String>()
+
+            ServerSocket(0, 0, InetAddress.getLoopbackAddress()).use { server ->
+                val serverThread =
+                    startSingleResponseHttpServer(server, "<rss/>", receivedHostHeader)
+                val attemptedIps = CopyOnWriteArrayList<String>()
+                val failoverBase =
+                    OkHttpClient.Builder()
+                        .dns(PublicPinnedDns(resolveAddresses = { arrayOf(badIp, goodIp) }))
+                        .socketFactory(
+                            RecordingRedirectSocketFactory(
+                                failIp = badIp,
+                                redirectIp = goodIp,
+                                targetPort = server.localPort,
+                                attemptedIps = attemptedIps,
+                            )
+                        )
+                        .build()
+                val transport =
+                    PinnedPublicHttpTransport(
+                        client = failoverBase,
+                        isCleartextPermitted = { true },
+                    )
+                val response =
+                    transport.execute(HttpRequest("GET", "http://origin.example.com/feed.xml"))
+                assertEquals(200, response.statusCode)
+                assertEquals("<rss/>", response.body)
+                assertEquals(listOf("93.184.216.34", "93.184.216.35"), attemptedIps.toList())
+                assertEquals(listOf("origin.example.com"), receivedHostHeader.toList())
+                serverThread.join(2_000L)
+
+                // Rebound DNS to loopback must fail BEFORE creating or connecting any socket
+                val rebindAttempts = CopyOnWriteArrayList<String>()
+                val rebindBase =
+                    OkHttpClient.Builder()
+                        .dns(PublicPinnedDns(resolveAddresses = { arrayOf(loopbackIp) }))
+                        .socketFactory(
+                            RecordingRedirectSocketFactory(
+                                failIp = badIp,
+                                redirectIp = goodIp,
+                                targetPort = server.localPort,
+                                attemptedIps = rebindAttempts,
+                            )
+                        )
+                        .build()
+                val rebindTransport =
+                    PinnedPublicHttpTransport(
+                        client = rebindBase,
+                        isCleartextPermitted = { true },
+                    )
+                val err = runCatching {
+                    rebindTransport.execute(HttpRequest("GET", "http://rebind.example.com/feed"))
+                }
+                    .exceptionOrNull()
+                assertTrue(err is UnknownHostException)
+                assertTrue(rebindAttempts.isEmpty())
+            }
+        }
+
+    @Test
+    fun `PinnedPublicHttpTransport follows redirects strips cross-origin auth supports POST and enforces maxRedirects`() =
+        runTest {
+            val seenRequests = CopyOnWriteArrayList<CapturedOkHttpRequest>()
+            val mockBase =
+                OkHttpClient.Builder()
+                    .addInterceptor(
+                        Interceptor { chain ->
+                            val req = chain.request()
+                            val urlStr = req.url.toString()
+                            val bodyStr =
+                                req.body?.let { body ->
+                                    Buffer().apply { body.writeTo(this) }.readUtf8()
+                                }
+                            seenRequests.add(
+                                CapturedOkHttpRequest(
+                                    method = req.method,
+                                    url = urlStr,
+                                    headers = flattenOkHttpHeaders(req.headers),
+                                    body = bodyStr,
+                                )
+                            )
+                            when (urlStr) {
+                                "https://origin.example.com/old.xml" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 302,
+                                        headers = mapOf("Location" to "/step2.xml"),
+                                    )
+                                "https://origin.example.com/step2.xml" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 302,
+                                        headers =
+                                            mapOf(
+                                                "Location" to "https://cdn.other.example/final.xml"
+                                            ),
+                                    )
+                                "https://cdn.other.example/final.xml" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = "<rss/>".toByteArray(),
+                                    )
+                                "https://www.youtube.com/api/lounge/bc/bind" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = "ok".toByteArray(),
+                                    )
+                                "https://loop.example.com/start",
+                                "https://loop.example.com/next" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 302,
+                                        headers = mapOf("Location" to "/next"),
+                                    )
+                                "https://missing.example.com/start" ->
+                                    fakeOkHttpResponse(request = req, code = 302)
+                                else -> error("Unexpected URL: $urlStr")
+                            }
+                        }
+                    )
+                    .build()
 
             val transport =
                 PinnedPublicHttpTransport(
-                    resolveTarget = { rawUrl ->
-                        when (rawUrl) {
-                            "https://origin.example.com/old.xml" ->
-                                ResolvedPublicTarget(
-                                    canonicalUrl = rawUrl,
-                                    scheme = "https",
-                                    asciiHost = "origin.example.com",
-                                    port = 443,
-                                    addresses = listOf(badIp, goodIp),
-                                )
-                            "https://origin.example.com/step2.xml" ->
-                                ResolvedPublicTarget(
-                                    canonicalUrl = rawUrl,
-                                    scheme = "https",
-                                    asciiHost = "origin.example.com",
-                                    port = 443,
-                                    addresses = listOf(goodIp),
-                                )
-                            "https://cdn.other.example/final.xml" ->
-                                ResolvedPublicTarget(
-                                    canonicalUrl = rawUrl,
-                                    scheme = "https",
-                                    asciiHost = "cdn.other.example",
-                                    port = 443,
-                                    addresses = listOf(cdnIp),
-                                )
-                            else -> error("Unexpected URL: $rawUrl")
-                        }
-                    },
-                    openConnection = { target, address, _, _ ->
-                        attemptedConnections.add("${target.canonicalUrl}@${address.hostAddress}")
-                        if (address == badIp) {
-                            FakeHttpUrlConnection(
-                                url = URL(target.canonicalUrl),
-                                connectError = IOException("Connection refused"),
-                            )
-                        } else {
-                            when (target.canonicalUrl) {
-                                "https://origin.example.com/old.xml" ->
-                                    FakeHttpUrlConnection(
-                                        url = URL(target.canonicalUrl),
-                                        status = 302,
-                                        responseHeaders = mapOf("Location" to listOf("/step2.xml")),
-                                        onConnect = { headers ->
-                                            seenHeadersByUrl[target.canonicalUrl] = headers
-                                        },
-                                    )
-                                "https://origin.example.com/step2.xml" ->
-                                    FakeHttpUrlConnection(
-                                        url = URL(target.canonicalUrl),
-                                        status = 302,
-                                        responseHeaders =
-                                            mapOf(
-                                                "Location" to
-                                                    listOf("https://cdn.other.example/final.xml")
-                                            ),
-                                        onConnect = { headers ->
-                                            seenHeadersByUrl[target.canonicalUrl] = headers
-                                        },
-                                    )
-                                else ->
-                                    FakeHttpUrlConnection(
-                                        url = URL(target.canonicalUrl),
-                                        status = 200,
-                                        bodyBytes = "<rss/>".toByteArray(),
-                                        onConnect = { headers ->
-                                            seenHeadersByUrl[target.canonicalUrl] = headers
-                                        },
-                                    )
-                            }
-                        }
-                    },
+                    client = mockBase,
+                    isCleartextPermitted = { false },
                 )
-
             val response =
                 transport.execute(
                     HttpRequest(
                         method = "GET",
-                        url = "https://origin.example.com/old.xml",
+                        url = "http://origin.example.com/old.xml",
                         headers =
                             mapOf(
+                                "Host" to "evil.spoofed.example",
                                 "Authorization" to "Bearer top-secret",
                                 "Cookie" to "session=abc",
+                                "X-YouTube-LoungeId-Token" to "lounge-secret",
                                 "Accept" to "application/rss+xml",
                             ),
                     )
@@ -228,43 +265,72 @@ class PinnedPublicHttpTransportTest {
             assertEquals("<rss/>", response.body)
             assertEquals(
                 listOf(
-                    "https://origin.example.com/old.xml@93.184.216.34",
-                    "https://origin.example.com/old.xml@93.184.216.35",
-                    "https://origin.example.com/step2.xml@93.184.216.35",
-                    "https://cdn.other.example/final.xml@93.184.216.36",
+                    "https://origin.example.com/old.xml",
+                    "https://origin.example.com/step2.xml",
+                    "https://cdn.other.example/final.xml",
                 ),
-                attemptedConnections,
+                seenRequests.map { it.url },
             )
-            // Same-origin relative redirect retains auth; cross-origin strips auth & cookie
-            assertEquals(
-                "Bearer top-secret",
-                seenHeadersByUrl["https://origin.example.com/step2.xml"]?.get("Authorization"),
+            // Spoofed Host header is stripped on every hop
+            assertFalse(
+                seenRequests.any { req -> req.headers.keys.any { it.equals("Host", true) } }
             )
-            val finalHeaders = seenHeadersByUrl["https://cdn.other.example/final.xml"].orEmpty()
+            // Same-origin relative redirect retains auth; cross-origin strips auth/cookie/lounge
+            assertEquals("Bearer top-secret", seenRequests[1].headers["Authorization"])
+            assertEquals("lounge-secret", seenRequests[1].headers["X-YouTube-LoungeId-Token"])
+            val finalHeaders = seenRequests[2].headers
             assertFalse(finalHeaders.keys.any { it.equals("Authorization", ignoreCase = true) })
             assertFalse(finalHeaders.keys.any { it.equals("Cookie", ignoreCase = true) })
+            assertFalse(
+                finalHeaders.keys.any { it.equals("X-YouTube-LoungeId-Token", ignoreCase = true) }
+            )
             assertEquals("application/rss+xml", finalHeaders["Accept"])
+
+            // POST preserves explicit form Content-Type and body verbatim (SmartTube)
+            seenRequests.clear()
+            val noRedirectTransport =
+                PinnedPublicHttpTransport(
+                    client = mockBase,
+                    maxRedirects = 0,
+                    isCleartextPermitted = { false },
+                )
+            val postResp =
+                noRedirectTransport.execute(
+                    HttpRequest(
+                        method = "POST",
+                        url = "https://www.youtube.com/api/lounge/bc/bind",
+                        headers =
+                            mapOf(
+                                "Content-Type" to
+                                    "application/x-www-form-urlencoded; charset=UTF-8",
+                                "X-YouTube-LoungeId-Token" to "tok-1",
+                            ),
+                        body = "count=0",
+                    )
+                )
+            assertEquals(200, postResp.statusCode)
+            assertEquals("count=0", seenRequests.single().body)
+            assertEquals(
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                seenRequests.single().headers["Content-Type"],
+            )
+
+            // maxRedirects = 0 blocks any redirect without following
+            seenRequests.clear()
+            val zeroRedirectErr = runCatching {
+                noRedirectTransport.execute(HttpRequest("GET", "https://loop.example.com/start"))
+            }
+                .exceptionOrNull()
+            assertTrue(zeroRedirectErr is IOException)
+            assertEquals("Too many redirects", zeroRedirectErr?.message)
+            assertEquals(1, seenRequests.size)
 
             // Redirect overflow throws IOException("Too many redirects")
             val loopTransport =
                 PinnedPublicHttpTransport(
-                    resolveTarget = { rawUrl ->
-                        ResolvedPublicTarget(
-                            canonicalUrl = rawUrl,
-                            scheme = "https",
-                            asciiHost = "loop.example.com",
-                            port = 443,
-                            addresses = listOf(goodIp),
-                        )
-                    },
-                    openConnection = { target, _, _, _ ->
-                        FakeHttpUrlConnection(
-                            url = URL(target.canonicalUrl),
-                            status = 302,
-                            responseHeaders = mapOf("Location" to listOf("/next")),
-                        )
-                    },
+                    client = mockBase,
                     maxRedirects = 2,
+                    isCleartextPermitted = { false },
                 )
             val overflowErr = runCatching {
                 loopTransport.execute(HttpRequest("GET", "https://loop.example.com/start"))
@@ -272,59 +338,80 @@ class PinnedPublicHttpTransportTest {
                 .exceptionOrNull()
             assertTrue(overflowErr is IOException)
             assertEquals("Too many redirects", overflowErr?.message)
+
+            // Redirect missing Location throws IOException("Redirect missing Location header")
+            val missingLocErr = runCatching {
+                loopTransport.execute(HttpRequest("GET", "https://missing.example.com/start"))
+            }
+                .exceptionOrNull()
+            assertTrue(missingLocErr is IOException)
+            assertEquals(REDIRECT_MISSING_LOCATION_MESSAGE, missingLocErr?.message)
         }
 
     @Test
     fun `PinnedPublicHttpTransport enforces decompressed gzip byte budgets handles 204 and streams atomically`() =
         runTest {
-            val publicIp = InetAddress.getByName("93.184.216.34")
             val smallPlain = "hello gzip world"
             val smallGzipped = gzipCompress(smallPlain.toByteArray())
             val bombGzipped = gzipCompress(ByteArray(4_096) { 'A'.code.toByte() })
             val binaryPayload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
 
+            val mockBase =
+                OkHttpClient.Builder()
+                    .addInterceptor(
+                        Interceptor { chain ->
+                            val req = chain.request()
+                            when (req.url.toString()) {
+                                "https://cdn.example.com/ok.gz" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = smallGzipped,
+                                        headers = mapOf("Content-Encoding" to "gzip"),
+                                    )
+                                "https://cdn.example.com/ok.xgz" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = smallGzipped,
+                                        headers = mapOf("Content-Encoding" to "x-gzip"),
+                                    )
+                                "https://cdn.example.com/bomb.gz" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = bombGzipped,
+                                        headers = mapOf("Content-Encoding" to "gzip"),
+                                    )
+                                "https://cdn.example.com/empty204" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 204,
+                                        headers = mapOf("Content-Encoding" to "gzip"),
+                                    )
+                                "https://cdn.example.com/not-image" ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = "<html>nope</html>".toByteArray(),
+                                        headers = mapOf("Content-Type" to "text/html"),
+                                    )
+                                else ->
+                                    fakeOkHttpResponse(
+                                        request = req,
+                                        code = 200,
+                                        bodyBytes = binaryPayload,
+                                        headers = mapOf("Content-Type" to "image/png"),
+                                    )
+                            }
+                        }
+                    )
+                    .build()
+
             val transport =
                 PinnedPublicHttpTransport(
-                    resolveTarget = { rawUrl ->
-                        ResolvedPublicTarget(
-                            canonicalUrl = rawUrl,
-                            scheme = "https",
-                            asciiHost = "cdn.example.com",
-                            port = 443,
-                            addresses = listOf(publicIp),
-                        )
-                    },
-                    openConnection = { target, _, _, _ ->
-                        when (target.canonicalUrl) {
-                            "https://cdn.example.com/ok.gz" ->
-                                FakeHttpUrlConnection(
-                                    url = URL(target.canonicalUrl),
-                                    status = 200,
-                                    bodyBytes = smallGzipped,
-                                    responseHeaders = mapOf("Content-Encoding" to listOf("gzip")),
-                                )
-                            "https://cdn.example.com/bomb.gz" ->
-                                FakeHttpUrlConnection(
-                                    url = URL(target.canonicalUrl),
-                                    status = 200,
-                                    bodyBytes = bombGzipped,
-                                    responseHeaders = mapOf("Content-Encoding" to listOf("gzip")),
-                                )
-                            "https://cdn.example.com/empty204" ->
-                                FakeHttpUrlConnection(
-                                    url = URL(target.canonicalUrl),
-                                    status = 204,
-                                    bodyBytes = ByteArray(0),
-                                    responseHeaders = mapOf("Content-Encoding" to listOf("gzip")),
-                                )
-                            else ->
-                                FakeHttpUrlConnection(
-                                    url = URL(target.canonicalUrl),
-                                    status = 200,
-                                    bodyBytes = binaryPayload,
-                                )
-                        }
-                    },
+                    client = mockBase,
+                    isCleartextPermitted = { false },
                 )
 
             val gzipOk =
@@ -336,6 +423,17 @@ class PinnedPublicHttpTransportTest {
                     )
                 )
             assertEquals(smallPlain, gzipOk.body)
+
+            val xGzipOk =
+                transport.execute(
+                    HttpRequest(
+                        method = "GET",
+                        url = "https://cdn.example.com/ok.xgz",
+                        maxResponseBytes = 1_024,
+                    )
+                )
+            assertEquals(smallPlain, xGzipOk.body)
+            assertTrue(isGzipContentEncoding(mapOf("Content-Encoding" to "x-gzip")))
 
             // Compressed payload is tiny (~40 bytes) but inflates to 4096 bytes > 256 byte cap!
             val bombErr = runCatching {
@@ -351,6 +449,11 @@ class PinnedPublicHttpTransportTest {
             assertTrue(bombErr is ResponseTooLargeException)
             assertEquals(256L, (bombErr as ResponseTooLargeException).maxBytes)
 
+            // BoundedInputStream rejects oversized gzip wire headers (e.g. huge FNAME field)
+            val oversizedHeaderStream = ByteArrayInputStream(ByteArray(512) { 0x1f.toByte() })
+            val bounded = BoundedInputStream(oversizedHeaderStream, maxBytes = 64L)
+            assertThrows(ResponseTooLargeException::class.java) { bounded.readBytes().let {} }
+
             val empty204 = transport.execute(HttpRequest("GET", "https://cdn.example.com/empty204"))
             assertEquals(204, empty204.statusCode)
             assertEquals("", empty204.body)
@@ -364,6 +467,20 @@ class PinnedPublicHttpTransportTest {
                 )
             )
             assertArrayEquals(binaryPayload, targetFile.readBytes())
+
+            // Image content-type gate rejects HTML responses
+            assertFalse(
+                transport.streamToFile(
+                    request =
+                        HttpRequest(
+                            method = "GET",
+                            url = "https://cdn.example.com/not-image",
+                            requireImageContentType = true,
+                        ),
+                    targetFile = File(tempDir, "rejected.png"),
+                    maxBytes = 1_024L,
+                )
+            )
 
             // Overflow leaves existing file intact and deletes temporary .part files
             assertFalse(
@@ -407,143 +524,111 @@ class PinnedPublicHttpTransportTest {
     }
 
     @Test
-    fun `PinnedSniSslSocket hides Conscrypt setHostname and enforces SNI and HTTPS verification before handshake`() {
-        val fakeConscrypt = FakeConscryptSslSocket()
-        val wrapped =
-            PinnedSniSslSocket(delegate = fakeConscrypt, expectedHost = "feeds.example.com")
-
-        // com.android.okhttp reflects for setHostname(String); wrapper MUST NOT expose it
-        val hasSetHostname =
-            wrapped.javaClass.methods.any {
-                it.name == "setHostname" &&
-                    it.parameterTypes.contentEquals(arrayOf(String::class.java))
-            }
-        assertFalse(hasSetHostname)
-
-        // Attempting to clobber SSLParameters with blank endpoint algo / different SNI is
-        // overridden
-        val hostileParams = SSLParameters()
-        hostileParams.endpointIdentificationAlgorithm = ""
-        hostileParams.serverNames = listOf(SNIHostName("wrong.example.com"))
-        wrapped.sslParameters = hostileParams
-        assertEquals("HTTPS", fakeConscrypt.sslParameters.endpointIdentificationAlgorithm)
-        assertEquals(
-            listOf(SNIHostName("feeds.example.com")),
-            fakeConscrypt.sslParameters.serverNames,
-        )
-
-        // Even if delegate's SSLParameters were mutated directly, startHandshake re-enforces
-        // expectedHost
-        fakeConscrypt.sslParameters = SSLParameters()
-        wrapped.startHandshake()
-        assertTrue(fakeConscrypt.handshakeStarted)
-        assertEquals("HTTPS", fakeConscrypt.endpointAlgoAtHandshake)
-        assertEquals(listOf(SNIHostName("feeds.example.com")), fakeConscrypt.sniAtHandshake)
-
-        // BoundedInputStream rejects oversized gzip wire headers (e.g. huge FNAME field)
-        val oversizedHeaderStream = ByteArrayInputStream(ByteArray(512) { 0x1f.toByte() })
-        val bounded = BoundedInputStream(oversizedHeaderStream, maxBytes = 64L)
-        assertThrows(ResponseTooLargeException::class.java) { bounded.readBytes().let {} }
-        assertTrue(isGzipContentEncoding(mapOf("Content-Encoding" to "x-gzip")))
-
-        // Trailing-dot FQDN is normalized for SNIHostName without throwing IllegalArgumentException
-        val trailingDotSocket = FakeConscryptSslSocket()
-        val trailingWrapped =
-            PinnedSniSslSocket(delegate = trailingDotSocket, expectedHost = "feeds.example.com.")
-        trailingWrapped.startHandshake()
-        assertEquals(
-            listOf(SNIHostName("feeds.example.com")),
-            trailingDotSocket.sniAtHandshake,
-        )
-    }
-
-    @Test
-    fun `PinnedPublicHttpTransport streamToFile propagates CancellationException during connect`() =
+    fun `PinnedPublicHttpTransport streamToFile propagates CancellationException and cancels OkHttp call`() =
         runTest {
-            val publicIp = InetAddress.getByName("93.184.216.34")
-            val cancellingTransport =
+            val enteredInterceptor = CountDownLatch(1)
+            val releaseInterceptor = CountDownLatch(1)
+            val callWasCanceled = AtomicBoolean(false)
+            val blockingBase =
+                OkHttpClient.Builder()
+                    .addInterceptor(
+                        Interceptor { chain ->
+                            enteredInterceptor.countDown()
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                            while (!chain.call().isCanceled() && System.nanoTime() < deadline) {
+                                releaseInterceptor.await(10, TimeUnit.MILLISECONDS)
+                            }
+                            callWasCanceled.set(chain.call().isCanceled())
+                            throw IOException("canceled")
+                        }
+                    )
+                    .build()
+            val transport =
                 PinnedPublicHttpTransport(
-                    resolveTarget = { rawUrl ->
-                        ResolvedPublicTarget(
-                            canonicalUrl = rawUrl,
-                            scheme = "https",
-                            asciiHost = "cdn.example.com",
-                            port = 443,
-                            addresses = listOf(publicIp),
-                        )
-                    },
-                    openConnection = { _, _, _, _ ->
-                        throw kotlinx.coroutines.CancellationException("scroll cancelled")
-                    },
+                    client = blockingBase,
+                    isCleartextPermitted = { false },
                 )
-            val err = runCatching {
-                cancellingTransport.streamToFile(
-                    request = HttpRequest("GET", "https://cdn.example.com/thumb.png"),
-                    targetFile = File(tempDir, "cancelled.png"),
-                    maxBytes = 1024L,
-                )
+            val streamJob =
+                async(Dispatchers.IO) {
+                    transport.streamToFile(
+                        request = HttpRequest("GET", "https://cdn.example.com/thumb.png"),
+                        targetFile = File(tempDir, "cancelled.png"),
+                        maxBytes = 1024L,
+                    )
+                }
+            assertTrue(
+                withContext(Dispatchers.IO) { enteredInterceptor.await(5, TimeUnit.SECONDS) }
+            )
+            streamJob.cancel(CancellationException("scroll cancelled"))
+            releaseInterceptor.countDown()
+            val err = runCatching { streamJob.await() }.exceptionOrNull()
+            assertTrue(err is CancellationException)
+            val waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (!callWasCanceled.get() && System.nanoTime() < waitDeadline) {
+                Thread.yield()
             }
-                .exceptionOrNull()
-            assertTrue(err is kotlinx.coroutines.CancellationException)
+            assertTrue(callWasCanceled.get())
+            assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") })
         }
 }
 
-private class FakeConscryptSslSocket : SSLSocket() {
-    private var params: SSLParameters = SSLParameters()
-    var handshakeStarted: Boolean = false
-    var endpointAlgoAtHandshake: String? = null
-    var sniAtHandshake: List<javax.net.ssl.SNIServerName>? = null
-
-    @Suppress("unused")
-    fun setHostname(host: String) {
-        error("setHostname($host) must never be reachable through PinnedSniSslSocket")
+private fun startSingleResponseHttpServer(
+    server: ServerSocket,
+    body: String,
+    receivedHostHeader: CopyOnWriteArrayList<String>,
+): Thread = Thread {
+    runCatchingIgnoring {
+        server.accept().use { clientSocket ->
+            val reader = clientSocket.getInputStream().bufferedReader()
+            reader
+                .lineSequence()
+                .takeWhile { it.isNotEmpty() }
+                .filter { it.startsWith("Host:", ignoreCase = true) }
+                .forEach { receivedHostHeader.add(it.substringAfter(':').trim()) }
+            val crlf = "\r\n"
+            val response =
+                listOf(
+                        "HTTP/1.1 200 OK",
+                        "Content-Length: ${body.length}",
+                        "Connection: close",
+                        "",
+                        body,
+                    )
+                    .joinToString(crlf)
+            clientSocket.getOutputStream().write(response.toByteArray())
+            clientSocket.getOutputStream().flush()
+        }
+    }
+}
+    .apply {
+        isDaemon = true
+        start()
     }
 
-    override fun getSSLParameters(): SSLParameters = params
+private data class CapturedOkHttpRequest(
+    val method: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: String?,
+)
 
-    override fun setSSLParameters(params: SSLParameters) {
-        this.params = params
+private fun fakeOkHttpResponse(
+    request: Request,
+    code: Int,
+    bodyBytes: ByteArray = ByteArray(0),
+    headers: Map<String, String> = emptyMap(),
+): Response {
+    val builder =
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code == 204) "No Content" else "OK")
+    headers.forEach { (k, v) -> builder.header(k, v) }
+    if (code != 204 && code != 304) {
+        builder.body(bodyBytes.toResponseBody())
     }
-
-    override fun startHandshake() {
-        handshakeStarted = true
-        endpointAlgoAtHandshake = params.endpointIdentificationAlgorithm
-        sniAtHandshake = params.serverNames
-    }
-
-    override fun getSupportedCipherSuites(): Array<String> = emptyArray()
-
-    override fun getEnabledCipherSuites(): Array<String> = emptyArray()
-
-    override fun setEnabledCipherSuites(suites: Array<out String>?) = Unit
-
-    override fun getSupportedProtocols(): Array<String> = emptyArray()
-
-    override fun getEnabledProtocols(): Array<String> = emptyArray()
-
-    override fun setEnabledProtocols(protocols: Array<out String>?) = Unit
-
-    override fun getSession(): SSLSession = error("unused")
-
-    override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener?) = Unit
-
-    override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener?) = Unit
-
-    override fun setUseClientMode(mode: Boolean) = Unit
-
-    override fun getUseClientMode(): Boolean = true
-
-    override fun setNeedClientAuth(need: Boolean) = Unit
-
-    override fun getNeedClientAuth(): Boolean = false
-
-    override fun setWantClientAuth(want: Boolean) = Unit
-
-    override fun getWantClientAuth(): Boolean = false
-
-    override fun setEnableSessionCreation(flag: Boolean) = Unit
-
-    override fun getEnableSessionCreation(): Boolean = true
+    return builder.build()
 }
 
 private fun gzipCompress(raw: ByteArray): ByteArray {
@@ -552,45 +637,44 @@ private fun gzipCompress(raw: ByteArray): ByteArray {
     return bos.toByteArray()
 }
 
-private class FakeHttpUrlConnection(
-    url: URL,
-    private val status: Int = 200,
-    private val bodyBytes: ByteArray = ByteArray(0),
-    private val responseHeaders: Map<String, List<String>> = emptyMap(),
-    private val connectError: IOException? = null,
-    private val onConnect: (Map<String, String>) -> Unit = {},
-) : HttpURLConnection(url) {
-    private val requestProps = LinkedHashMap<String, String>()
-
-    override fun setRequestProperty(key: String?, value: String?) {
-        if (key != null && value != null) {
-            requestProps[key] = value
+private class RecordingRedirectSocketFactory(
+    private val failIp: InetAddress,
+    private val redirectIp: InetAddress,
+    private val targetPort: Int,
+    private val attemptedIps: CopyOnWriteArrayList<String>,
+) : SocketFactory() {
+    override fun createSocket(): Socket =
+        object : Socket() {
+            override fun connect(endpoint: SocketAddress, timeout: Int) {
+                val inet = endpoint as InetSocketAddress
+                attemptedIps.add(inet.address.hostAddress.orEmpty())
+                when (inet.address) {
+                    failIp -> throw ConnectException("Simulated connection refused")
+                    redirectIp ->
+                        super.connect(
+                            InetSocketAddress(InetAddress.getLoopbackAddress(), targetPort),
+                            timeout,
+                        )
+                    else -> throw ConnectException("Unexpected address: ${inet.address}")
+                }
+            }
         }
-    }
 
-    override fun connect() {
-        connectError?.let { throw it }
-        onConnect(LinkedHashMap(requestProps))
-        connected = true
-    }
+    override fun createSocket(host: String, port: Int): Socket = error("unused")
 
-    override fun getResponseCode(): Int = status
+    override fun createSocket(
+        host: String,
+        port: Int,
+        localHost: InetAddress,
+        localPort: Int,
+    ): Socket = error("unused")
 
-    override fun getContentLengthLong(): Long = bodyBytes.size.toLong()
+    override fun createSocket(host: InetAddress, port: Int): Socket = error("unused")
 
-    override fun getHeaderFields(): Map<String, List<String>> = responseHeaders
-
-    override fun getHeaderField(name: String?): String? =
-        responseHeaders.entries
-            .firstOrNull { (k, _) -> k.equals(name, ignoreCase = true) }
-            ?.value
-            ?.lastOrNull()
-
-    override fun getInputStream(): InputStream = ByteArrayInputStream(bodyBytes)
-
-    override fun getErrorStream(): InputStream = ByteArrayInputStream(bodyBytes)
-
-    override fun disconnect() = Unit
-
-    override fun usingProxy(): Boolean = false
+    override fun createSocket(
+        address: InetAddress,
+        port: Int,
+        localAddress: InetAddress,
+        localPort: Int,
+    ): Socket = error("unused")
 }
