@@ -4,6 +4,7 @@
   import type { CreateFeedRequest, Feed, FeedType, UpdateFeedRequest } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -14,12 +15,8 @@
     formatRelativeAge,
     normalizeUrlInput,
   } from '../lib/utils/format';
-  import {
-    backfillYouTubeFeed,
-    formatBackfillToast,
-    isYouTubeChannelInput,
-    type FeedBackfillCursor,
-  } from '../lib/utils/video';
+  import { isYouTubeChannelInput } from '../lib/utils/video';
+  import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
   import {
     buildPodcastCreatePayload,
     buildPodcastUpdatePayload,
@@ -71,8 +68,7 @@
   >({});
   let openEditIds = $state<Set<string>>(new Set());
   let busyIds = $state<Set<string>>(new Set());
-  let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
-  let backfillBusyIds = $state<Set<string>>(new Set());
+  const ytBackfill = new YouTubeBackfillController();
   let loadController: AbortController | null = null;
 
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
@@ -188,9 +184,12 @@
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds();
-    const unsub = refresh.onRefreshComplete(() => void loadFeeds({ preserveOpenDrafts: true }));
+    const reloadInPlace = () => void loadFeeds({ preserveOpenDrafts: true });
+    const unsub = refresh.onRefreshComplete(reloadInPlace);
+    const unsubInvalidated = refresh.onDataInvalidated(reloadInPlace);
     return () => {
       unsub();
+      unsubInvalidated();
       loadController?.abort();
     };
   });
@@ -281,9 +280,7 @@
         feed.url !== updated.url ||
         Boolean(feed.include_shorts) !== Boolean(updated.include_shorts)
       ) {
-        const nextBackfill = { ...backfillByFeed };
-        delete nextBackfill[feed.id];
-        backfillByFeed = nextBackfill;
+        ytBackfill.clearFeed(feed.id);
       }
       const enabledFullContent = !feed.fetch_full_content && Boolean(updated.fetch_full_content);
       const shouldRefresh =
@@ -314,47 +311,17 @@
   }
 
   async function handleBackfillFeed(feed: Feed): Promise<void> {
-    if (backfillBusyIds.has(feed.id) || busyIds.has(feed.id)) return;
-    backfillBusyIds = new Set([...backfillBusyIds, feed.id]);
-    try {
-      const { response, nextCursor } = await backfillYouTubeFeed(
-        feed.id,
-        backfillByFeed[feed.id] ?? null,
-      );
-      backfillByFeed = {
-        ...backfillByFeed,
-        [feed.id]: nextCursor,
-      };
-      toast.show(formatBackfillToast(response));
-      const addedToFeed = response.inserted + (response.linked ?? 0);
-      if (response.inserted > 0) {
-        refresh.adjustUnread(response.inserted);
-      }
-      if (addedToFeed > 0) {
-        await loadFeeds();
-      }
-    } catch (err) {
-      const prev = backfillByFeed[feed.id];
-      backfillByFeed = {
-        ...backfillByFeed,
-        [feed.id]: {
-          continuation: prev?.continuation ?? null,
-          apiKey: prev?.apiKey ?? null,
-          clientVersion: prev?.clientVersion ?? null,
-          hasMore: prev?.hasMore ?? true,
-          loadedOnce: prev?.loadedOnce ?? false,
-          failed: true,
-          consecutiveZeroInserts: prev?.consecutiveZeroInserts ?? 0,
-        },
-      };
-      toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
-        isError: true,
-      });
-    } finally {
-      const next = new Set(backfillBusyIds);
-      next.delete(feed.id);
-      backfillBusyIds = next;
-    }
+    if (busyIds.has(feed.id)) return;
+    await ytBackfill.backfill(feed.id, {
+      onSuccess: async (response, addedToFeed) => {
+        if (response.inserted > 0) {
+          refresh.adjustUnread(response.inserted);
+        }
+        if (addedToFeed > 0) {
+          await loadFeeds();
+        }
+      },
+    });
   }
 
   async function handleRefreshFeed(feed: Feed): Promise<void> {
@@ -399,11 +366,7 @@
     try {
       await api.delete(`/api/v1/feeds/${encodeURIComponent(feed.id)}`);
       feeds = feeds.filter((f) => f.id !== feed.id);
-      if (feed.id in backfillByFeed) {
-        const nextBackfill = { ...backfillByFeed };
-        delete nextBackfill[feed.id];
-        backfillByFeed = nextBackfill;
-      }
+      ytBackfill.clearFeed(feed.id);
       toast.show(`Deleted '${label}'`);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to delete feed.', {
@@ -503,14 +466,20 @@
           <option value="arxiv">arXiv</option>
         </select>
 
-        <label for="roche-feeds-search" class="sr-only">Search feeds</label>
-        <input
-          id="roche-feeds-search"
-          type="search"
-          placeholder="Filter feeds…"
-          bind:value={searchQuery}
-          oninput={syncUrl}
-        />
+        <div class="search-kbd-wrap">
+          <label for="roche-feeds-search" class="sr-only">Search feeds</label>
+          <input
+            id="roche-feeds-search"
+            type="search"
+            placeholder="Filter feeds…"
+            bind:value={searchQuery}
+            oninput={syncUrl}
+            use:registerPageSearch
+          />
+          {#if !searchQuery}
+            <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -538,8 +507,8 @@
         {#each filteredFeeds as feed (feed.id)}
           {@const draft = editDrafts[feed.id]}
           {@const busy = busyIds.has(feed.id)}
-          {@const backfilling = backfillBusyIds.has(feed.id)}
-          {@const backfillCursor = backfillByFeed[feed.id]}
+          {@const backfilling = ytBackfill.isBusy(feed.id)}
+          {@const backfillCursor = ytBackfill.cursorFor(feed.id)}
           {@const title = feedLabel(feed)}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
@@ -902,8 +871,13 @@
 
   .feeds-toolbar-right input,
   .feeds-toolbar-right select {
-    padding: 0.28rem 0.55rem;
+    padding-block: 0.28rem;
+    padding-left: 0.55rem;
     font-size: 0.84rem;
+  }
+
+  .feeds-toolbar-right select {
+    padding-right: 0.55rem;
   }
 
   .feeds-empty-filter {

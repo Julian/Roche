@@ -10,6 +10,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     ALL_SEARCHABLE_KINDS,
@@ -22,12 +23,12 @@
     formatIsoDateInput,
     formatShortDate,
     formatTrackDuration,
-    listSlugLabel,
     normalizeUrlInput,
     parseCsvList,
     releaseTypeLabel,
     releaseTypePluralLabel,
     releaseTypeSortRank,
+    returnToEntryBackLabel,
     safeHttpHref,
     safeLocalReturnTo,
     statusBadgeClass,
@@ -35,6 +36,7 @@
   } from '../lib/utils/format';
   import { hasOpenAutoPopover } from '../lib/utils/popover';
   import CreatorLinks from '../components/CreatorLinks.svelte';
+  import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
   import ExternalLinks from '../components/ExternalLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -94,9 +96,6 @@
   // Merge duplicate preview
   let mergeQuery = $state('');
 
-  // Per-log edit drafts
-  let logDrafts = $state<Record<string, { status: ConsumptionStatus; date: string; notes: string }>>({});
-
   let mergePreviewParam = $derived(router.route.query.get('merge_preview') ?? '');
   let editQueryParam = $derived(
     router.route.query.get('edit') === '1' || router.route.query.get('edit') === 'true',
@@ -108,36 +107,15 @@
   let backHref = $derived(
     safeReturnTo || (defaultListSlug ? `/lists/${encodeURIComponent(defaultListSlug)}` : '/lists'),
   );
-  function safeDecodeSegment(raw: string): string {
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  }
-
   let backLabel = $derived.by(() => {
     if (safeReturnTo) {
-      const pathOnly = safeReturnTo.split(/[?#]/, 1)[0] ?? '';
-      if (pathOnly === '/') return 'Home';
-      if (pathOnly === '/queue' || pathOnly.startsWith('/queue/')) return 'Queue';
-      if (pathOnly === '/diary' || pathOnly.startsWith('/diary/')) return 'Diary';
-      if (pathOnly === '/search' || pathOnly.startsWith('/search/')) return 'Search';
-      if (pathOnly === '/lists/starred' || pathOnly === '/starred') return 'Starred';
-      if (pathOnly === '/lists') return 'All Lists';
-      if (pathOnly.startsWith('/lists/')) {
-        const slug = safeDecodeSegment(pathOnly.slice('/lists/'.length).split('/', 1)[0] ?? '');
-        return listSlugLabel(slug);
-      }
-      if (pathOnly === '/boards' || pathOnly.startsWith('/boards/')) return 'Boards';
-      if (pathOnly.startsWith('/entries/') && data) {
-        const refId = safeDecodeSegment(pathOnly.slice('/entries/'.length).split('/', 1)[0] ?? '');
-        const related =
-          data.detail.parents.find((p) => p.id === refId) ??
-          data.detail.children.find((c) => c.id === refId);
-        if (related) return related.title;
-      }
-      return 'Back';
+      return returnToEntryBackLabel(safeReturnTo, (refId) => {
+        if (!data) return undefined;
+        return (
+          data.detail.parents.find((p) => p.id === refId)?.title ??
+          data.detail.children.find((c) => c.id === refId)?.title
+        );
+      });
     }
     if (defaultListSlug && data) return entryKindListTitle(data.detail.entry.kind);
     return 'All Lists';
@@ -296,15 +274,6 @@
     editArxiv = e.identifiers.find((i) => i.scheme === 'arxiv')?.value ?? '';
     editIsbn = e.identifiers.find((i) => i.scheme === 'isbn')?.value ?? '';
     addListSlug = payload.available_manual_lists[0]?.slug ?? payload.available_manual_lists[0]?.id ?? '';
-    const drafts: typeof logDrafts = {};
-    for (const log of payload.detail.log_history) {
-      drafts[log.id] = {
-        status: log.status,
-        date: formatIsoDateInput(log.ts),
-        notes: log.notes ?? '',
-      };
-    }
-    logDrafts = drafts;
   }
 
   async function openEditDrawer(): Promise<void> {
@@ -463,9 +432,17 @@
         closeEditDrawer(true);
       }
     };
+    const unsubInvalidated = refresh.onDataInvalidated(() => {
+      if (editOpen) {
+        pendingEnrichReload = true;
+      } else {
+        void loadEntry(false);
+      }
+    });
     window.addEventListener('keydown', onKeyDown);
     return () => {
       destroyed = true;
+      unsubInvalidated();
       loadController?.abort();
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -620,30 +597,6 @@
     }
   }
 
-  async function handleUpdateLog(e: SubmitEvent, logId: string): Promise<void> {
-    e.preventDefault();
-    const formEl = e.currentTarget as HTMLFormElement | null;
-    const draft = logDrafts[logId];
-    if (!draft || busy) return;
-    const orig = data?.detail.log_history.find((l) => l.id === logId);
-    const dateChanged = Boolean(draft.date && draft.date !== formatIsoDateInput(orig?.ts));
-    busy = true;
-    try {
-      await api.patch(`/api/v1/catalog/diary/${encodeURIComponent(logId)}`, {
-        status: draft.status,
-        ts: dateChanged ? `${draft.date}T12:00:00Z` : undefined,
-        notes: draft.notes.trim() || null,
-      });
-      formEl?.closest('details')?.removeAttribute('open');
-      toast.show('Updated diary entry');
-      await loadEntry(false);
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update log.', { isError: true });
-    } finally {
-      busy = false;
-    }
-  }
-
   async function handleDeleteLog(logId: string): Promise<void> {
     if (busy) return;
     busy = true;
@@ -792,6 +745,57 @@
   }
 </script>
 
+{#snippet discoArt(thumbnailUrl: string | null | undefined, cardTitle: string)}
+  {#if hasValidImage(thumbnailUrl)}
+    <img
+      class="disco-art"
+      src={thumbnailUrl}
+      alt=""
+      loading="lazy"
+      referrerpolicy="no-referrer"
+      onerror={() => markImageFailed(thumbnailUrl)}
+    />
+  {:else}
+    <div class="disco-art disco-art-placeholder" aria-hidden="true">
+      {faviconInitial(cardTitle)}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet libraryDiscoCard(
+  child: CatalogEntry,
+  releaseType: string,
+  tier: 'S' | 'A' | 'B' | 'C' | 'D' | undefined,
+  includeDataAttr = false,
+)}
+  <li class="disco-card">
+    <a
+      class="disco-link"
+      href={entryLinkWithReturn(child.id)}
+      data-disco-entry-id={includeDataAttr ? child.id : undefined}
+    >
+      {@render discoArt(child.thumbnail_url, child.title)}
+      <div class="disco-body">
+        <div class="disco-title">
+          <MathTitle html={data?.child_title_html[child.id]} text={child.title} />
+        </div>
+        <div class="disco-sub byline-tabular">
+          {formatReleaseMeta(releaseType, child.release_year, child.kind)}
+        </div>
+        <div class="disco-footer">
+          {#if tier}
+            <span class="tier-pill tier-{tier}">
+              <span class="sr-only">Tier </span>{tier}
+            </span>
+          {:else}
+            <span class="disco-status">In library</span>
+          {/if}
+        </div>
+      </div>
+    </a>
+  </li>
+{/snippet}
+
 {#if errorMsg}
   <div class="notice notice-error" role="alert">{errorMsg}</div>
 {:else if loading && !data}
@@ -820,7 +824,7 @@
           {#if data.can_refresh}
             <button
               type="button"
-              class="btn btn-small btn-quiet"
+              class="btn btn-small btn-ghost btn-quiet"
               disabled={refreshing}
               aria-busy={refreshing}
               onclick={() => void handleRefreshMetadata()}
@@ -834,7 +838,7 @@
           <button
             bind:this={editTriggerBtn}
             type="button"
-            class="btn btn-small btn-quiet"
+            class="btn btn-small btn-ghost btn-quiet"
             aria-expanded={editOpen}
             aria-controls={editOpen ? 'entry-edit-drawer' : undefined}
             aria-label="Edit entry metadata"
@@ -1227,46 +1231,7 @@
             <ul class="discography-grid">
               {#each visibleDiscography as item (item.key)}
                 {#if item.source === 'library' && item.child}
-                  {@const child = item.child}
-                  <li class="disco-card">
-                    <a
-                      class="disco-link"
-                      href={entryLinkWithReturn(child.id)}
-                      data-disco-entry-id={child.id}
-                    >
-                      {#if hasValidImage(child.thumbnail_url)}
-                        <img
-                          class="disco-art"
-                          src={child.thumbnail_url}
-                          alt=""
-                          loading="lazy"
-                          referrerpolicy="no-referrer"
-                          onerror={() => markImageFailed(child.thumbnail_url)}
-                        />
-                      {:else}
-                        <div class="disco-art disco-art-placeholder" aria-hidden="true">
-                          {faviconInitial(child.title)}
-                        </div>
-                      {/if}
-                      <div class="disco-body">
-                        <div class="disco-title">
-                          <MathTitle html={data.child_title_html[child.id]} text={child.title} />
-                        </div>
-                        <div class="disco-sub byline-tabular">
-                          {formatReleaseMeta(item.release_type, child.release_year, child.kind)}
-                        </div>
-                        <div class="disco-footer">
-                          {#if item.tier}
-                            <span class="tier-pill tier-{item.tier}">
-                              <span class="sr-only">Tier </span>{item.tier}
-                            </span>
-                          {:else}
-                            <span class="disco-status">In library</span>
-                          {/if}
-                        </div>
-                      </div>
-                    </a>
-                  </li>
+                  {@render libraryDiscoCard(item.child, item.release_type, item.tier, true)}
                 {:else if item.external}
                   {@const album = item.external}
                   {@const isAdding = Boolean(addingKeys[item.key])}
@@ -1280,20 +1245,7 @@
                       aria-label={`Add ${album.title} (${typeLbl}${album.release_year ? `, ${album.release_year}` : ''}) to library`}
                       onclick={() => void handleAddExternalAlbum(album, item.key)}
                     >
-                      {#if hasValidImage(album.thumbnail_url)}
-                        <img
-                          class="disco-art"
-                          src={album.thumbnail_url}
-                          alt=""
-                          loading="lazy"
-                          referrerpolicy="no-referrer"
-                          onerror={() => markImageFailed(album.thumbnail_url)}
-                        />
-                      {:else}
-                        <div class="disco-art disco-art-placeholder" aria-hidden="true">
-                          {faviconInitial(album.title)}
-                        </div>
-                      {/if}
+                      {@render discoArt(album.thumbnail_url, album.title)}
                       <div class="disco-body">
                         <div class="disco-title">{album.title}</div>
                         <div class="disco-sub byline-tabular">
@@ -1325,42 +1277,7 @@
             </div>
             <ul class="discography-grid">
               {#each artistOtherWorks as child (child.id)}
-                {@const tier = data.child_tiers[child.id]}
-                <li class="disco-card">
-                  <a class="disco-link" href={entryLinkWithReturn(child.id)}>
-                    {#if hasValidImage(child.thumbnail_url)}
-                      <img
-                        class="disco-art"
-                        src={child.thumbnail_url}
-                        alt=""
-                        loading="lazy"
-                        referrerpolicy="no-referrer"
-                        onerror={() => markImageFailed(child.thumbnail_url)}
-                      />
-                    {:else}
-                      <div class="disco-art disco-art-placeholder" aria-hidden="true">
-                        {faviconInitial(child.title)}
-                      </div>
-                    {/if}
-                    <div class="disco-body">
-                      <div class="disco-title">
-                        <MathTitle html={data.child_title_html[child.id]} text={child.title} />
-                      </div>
-                      <div class="disco-sub byline-tabular">
-                        {formatReleaseMeta(child.kind, child.release_year, child.kind)}
-                      </div>
-                      <div class="disco-footer">
-                        {#if tier}
-                          <span class="tier-pill tier-{tier}">
-                            <span class="sr-only">Tier </span>{tier}
-                          </span>
-                        {:else}
-                          <span class="disco-status">In library</span>
-                        {/if}
-                      </div>
-                    </div>
-                  </a>
-                </li>
+                {@render libraryDiscoCard(child, child.kind, data.child_tiers[child.id])}
               {/each}
             </ul>
           </section>
@@ -1373,42 +1290,7 @@
           </div>
           <ul class="discography-grid">
             {#each data.detail.children.slice(0, 100) as child (child.id)}
-              {@const tier = data.child_tiers[child.id]}
-              <li class="disco-card">
-                <a class="disco-link" href={entryLinkWithReturn(child.id)}>
-                  {#if hasValidImage(child.thumbnail_url)}
-                    <img
-                      class="disco-art"
-                      src={child.thumbnail_url}
-                      alt=""
-                      loading="lazy"
-                      referrerpolicy="no-referrer"
-                      onerror={() => markImageFailed(child.thumbnail_url)}
-                    />
-                  {:else}
-                    <div class="disco-art disco-art-placeholder" aria-hidden="true">
-                      {faviconInitial(child.title)}
-                    </div>
-                  {/if}
-                  <div class="disco-body">
-                    <div class="disco-title">
-                      <MathTitle html={data.child_title_html[child.id]} text={child.title} />
-                    </div>
-                    <div class="disco-sub byline-tabular">
-                      {formatReleaseMeta(child.kind, child.release_year, child.kind)}
-                    </div>
-                    <div class="disco-footer">
-                      {#if tier}
-                        <span class="tier-pill tier-{tier}">
-                          <span class="sr-only">Tier </span>{tier}
-                        </span>
-                      {:else}
-                        <span class="disco-status">In library</span>
-                      {/if}
-                    </div>
-                  </div>
-                </a>
-              </li>
+              {@render libraryDiscoCard(child, child.kind, data.child_tiers[child.id])}
             {/each}
           </ul>
           {#if data.detail.children.length > 100}
@@ -1466,7 +1348,6 @@
           {#if data.detail.log_history.length > 0}
             <ul class="rail-simple-list mb-md">
               {#each data.detail.log_history as log (log.id)}
-                {@const draft = logDrafts[log.id]}
                 {@const logStatusText = consumptionStatusLabel(log.status)}
                 {@const logDateText = formatShortDate(log.ts)}
                 <li class="log-hist-row">
@@ -1511,30 +1392,16 @@
                   {#if log.notes}
                     <p class="log-notes">{log.notes}</p>
                   {/if}
-                  {#if draft}
-                    <details class="log-edit-details">
-                      <summary>Edit<span class="sr-only"> {logStatusText} log from {logDateText}</span></summary>
-                      <form class="rail-form mt-sm" onsubmit={(e) => void handleUpdateLog(e, log.id)}>
-                        <div class="field">
-                          <label for={`log-st-${log.id}`}>Status</label>
-                          <select id={`log-st-${log.id}`} bind:value={draft.status}>
-                            <option value="consumed">Finished</option>
-                            <option value="started">Started</option>
-                            <option value="abandoned">Skipped</option>
-                          </select>
-                        </div>
-                        <div class="field">
-                          <label for={`log-dt-${log.id}`}>Date</label>
-                          <input id={`log-dt-${log.id}`} type="date" bind:value={draft.date} />
-                        </div>
-                        <div class="field">
-                          <label for={`log-nt-${log.id}`}>Notes</label>
-                          <textarea id={`log-nt-${log.id}`} class="textarea-compact" bind:value={draft.notes}></textarea>
-                        </div>
-                        <button type="submit" class="btn btn-primary btn-small" disabled={busy}>Save</button>
-                      </form>
-                    </details>
-                  {/if}
+                  <DiaryLogEditForm
+                    logId={log.id}
+                    status={log.status}
+                    ts={log.ts}
+                    notes={log.notes}
+                    idPrefix="log"
+                    summarySrText={`${logStatusText} log from ${logDateText}`}
+                    disabled={busy}
+                    onSaved={() => loadEntry(false)}
+                  />
                 </li>
               {/each}
             </ul>
@@ -1702,18 +1569,6 @@
     display: flex;
     align-items: center;
     gap: 0.25rem;
-  }
-
-  .btn-quiet {
-    background: transparent;
-    border-color: transparent;
-    color: var(--ink-faint);
-  }
-
-  .btn-quiet:hover:not(:disabled) {
-    background: var(--paper-deep);
-    border-color: var(--rule-soft);
-    color: var(--ink);
   }
 
   .refresh-icon-wrap {
@@ -2185,13 +2040,6 @@
     margin: 0.3rem 0 0;
     color: var(--ink-soft);
     max-width: var(--prose-measure);
-  }
-
-  .log-edit-details summary {
-    cursor: pointer;
-    font-size: 0.76rem;
-    color: var(--ink-faint);
-    margin-top: 0.25rem;
   }
 
   .inline-confirm {

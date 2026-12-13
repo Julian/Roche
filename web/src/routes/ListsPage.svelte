@@ -3,6 +3,8 @@
   import { api, ApiError, buildQuery } from '../lib/api/client';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { ALL_SEARCHABLE_KINDS, entryKindLabel, isDynamicCollection } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
@@ -107,6 +109,7 @@
   });
 
   $effect(() => {
+    void refresh.dataRevision;
     searchQ = qParam;
     searchKind = kindParam;
     const controller = new AbortController();
@@ -153,6 +156,54 @@
     router.navigate(`/lists${qs}`);
   }
 </script>
+
+{#snippet listRow(col: CollectionSummary, showMeta: boolean)}
+  {@const slug = col.slug ?? col.id}
+  {@const thumbs = data?.previews[col.id] ?? []}
+  {@const gen = showMeta ? data?.generators[col.id] : undefined}
+  <li class="list-row">
+    <div class="list-row-main">
+      <div class="list-row-head">
+        <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
+          {col.title}
+        </a>
+        <span class="list-count-badge">
+          {#if gen && gen.total_pool > 0}
+            {Math.min(gen.consumed_count + gen.abandoned_count, gen.total_pool)} / {gen.total_pool}
+          {:else}
+            {col.member_count}
+          {/if}
+        </span>
+        {#if gen?.enabled}
+          <span class="badge">Draw Active</span>
+        {/if}
+      </div>
+      {#if showMeta && col.summary}
+        <p class="list-row-summary">{col.summary}</p>
+      {/if}
+      {#if viewMode === 'previews' && thumbs.length > 0}
+        <div class="preview-strip">
+          {#each thumbs as [title, thumbUrl], thumbIdx (`${thumbIdx}-${thumbUrl}`)}
+            <img
+              class="preview-thumb"
+              src={thumbUrl}
+              alt={title}
+              loading="lazy"
+              referrerpolicy="no-referrer"
+            />
+          {/each}
+        </div>
+      {/if}
+    </div>
+    <div class="list-row-actions">
+      {#if col.member_count >= 2}
+        <a class="btn btn-small btn-ghost" href={`/rank/${encodeURIComponent(slug)}`}>
+          Rank{col.comparison_count > 0 ? ` · ${col.comparison_count}` : ''}
+        </a>
+      {/if}
+    </div>
+  </li>
+{/snippet}
 
 <div class="layout-rail">
   <section class="lists-main" id="roche-lists-main" data-lists-view={viewMode} aria-label="Lists">
@@ -286,54 +337,7 @@
     {:else}
       <ul class="lists-active-list">
         {#each manualLists as col (col.id)}
-          {@const slug = col.slug ?? col.id}
-          {@const thumbs = data?.previews[col.id] ?? []}
-          {@const gen = data?.generators[col.id]}
-          <li class="list-row">
-            <div class="list-row-main">
-              <div class="list-row-head">
-                <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
-                  {col.title}
-                </a>
-                <span class="list-count-badge">
-                  {#if gen && gen.total_pool > 0}
-                    {Math.min(gen.consumed_count + gen.abandoned_count, gen.total_pool)} / {gen.total_pool}
-                  {:else}
-                    {col.member_count}
-                  {/if}
-                </span>
-                {#if gen?.enabled}
-                  <span class="badge">Draw Active</span>
-                {/if}
-              </div>
-              {#if col.summary}
-                <p class="list-row-summary">{col.summary}</p>
-              {/if}
-              {#if viewMode === 'previews' && thumbs.length > 0}
-                <div class="preview-strip">
-                  {#each thumbs as [title, thumbUrl], thumbIdx (`${thumbIdx}-${thumbUrl}`)}
-                    <img
-                      class="preview-thumb"
-                      src={thumbUrl}
-                      alt={title}
-                      loading="lazy"
-                      referrerpolicy="no-referrer"
-                    />
-                  {/each}
-                </div>
-              {/if}
-            </div>
-            <div class="list-row-actions">
-              {#if col.member_count >= 2}
-                <a
-                  class="btn btn-small btn-ghost"
-                  href={`/rank/${encodeURIComponent(slug)}`}
-                >
-                  Rank{col.comparison_count > 0 ? ` · ${col.comparison_count}` : ''}
-                </a>
-              {/if}
-            </div>
-          </li>
+          {@render listRow(col, true)}
         {/each}
       </ul>
     {/if}
@@ -347,38 +351,7 @@
       {#if mediaActive.length > 0}
         <ul class="lists-active-list">
           {#each mediaActive as col (col.id)}
-            {@const slug = col.slug ?? col.id}
-            {@const thumbs = data?.previews[col.id] ?? []}
-            <li class="list-row">
-              <div class="list-row-main">
-                <div class="list-row-head">
-                  <a class="list-row-title" href={`/lists/${encodeURIComponent(slug)}`}>
-                    {col.title}
-                  </a>
-                  <span class="list-count-badge">{col.member_count}</span>
-                </div>
-                {#if viewMode === 'previews' && thumbs.length > 0}
-                  <div class="preview-strip">
-                    {#each thumbs as [title, thumbUrl], thumbIdx (`${thumbIdx}-${thumbUrl}`)}
-                      <img
-                        class="preview-thumb"
-                        src={thumbUrl}
-                        alt={title}
-                        loading="lazy"
-                        referrerpolicy="no-referrer"
-                      />
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-              <div class="list-row-actions">
-                {#if col.member_count >= 2}
-                  <a class="btn btn-small btn-ghost" href={`/rank/${encodeURIComponent(slug)}`}>
-                    Rank{col.comparison_count > 0 ? ` · ${col.comparison_count}` : ''}
-                  </a>
-                {/if}
-              </div>
-            </li>
+            {@render listRow(col, false)}
           {/each}
         </ul>
       {/if}
@@ -405,12 +378,19 @@
       <form class="rail-form" onsubmit={handleSearchSubmit}>
         <div class="field">
           <label for="catalog-search-q">Title or Creator</label>
-          <input
-            id="catalog-search-q"
-            type="search"
-            placeholder="e.g. Design"
-            bind:value={searchQ}
-          />
+          <div class="search-kbd-wrap w-full">
+            <input
+              id="catalog-search-q"
+              class="w-full"
+              type="search"
+              placeholder="e.g. Design"
+              bind:value={searchQ}
+              use:registerPageSearch
+            />
+            {#if !searchQ}
+              <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+            {/if}
+          </div>
         </div>
         <div class="field">
           <label for="catalog-search-kind">Type</label>

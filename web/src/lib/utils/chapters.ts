@@ -1,5 +1,5 @@
 import type { PodcastChapter } from '../api/types';
-import { safePublicHttpHref } from './format';
+import { formatClockDuration, safePublicHttpHref } from './format';
 
 const BLOCK_END_TAG_RE = /<\/(?:p|div|li|h[1-6]|tr|blockquote|section|article|ul|ol)\s*>/gi;
 const LINE_BREAK_TAG_RE = /<br\s*\/?>/gi;
@@ -185,12 +185,5 @@ export function formatChapterTimestamp(startMs: number): string {
   if (!Number.isFinite(startMs) || startMs <= 0) {
     return '0:00';
   }
-  const totalSec = Math.floor(startMs / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return formatClockDuration(Math.floor(startMs / 1000)) ?? '0:00';
 }

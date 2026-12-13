@@ -3,6 +3,7 @@ import type { SyncStatus } from '../api/types';
 import { toast } from './toast.svelte';
 
 type RefreshCompleteListener = (deltaUnread: number) => void;
+type DataInvalidationListener = () => void;
 
 const MAX_POLL_ERRORS = 4;
 
@@ -11,10 +12,12 @@ class RefreshStore {
   activeCount = $state(0);
   unreadCount = $state(0);
   pendingReloadDelta = $state<number | null>(null);
+  dataRevision = $state(0);
   #timer: ReturnType<typeof setTimeout> | null = null;
   #baselineUnread: number | null = null;
   #errorCount = 0;
   #listeners = new Set<RefreshCompleteListener>();
+  #invalidationListeners = new Set<DataInvalidationListener>();
 
   syncInitial(isRefreshing: boolean, activeCount: number, unreadCount: number): void {
     this.unreadCount = unreadCount;
@@ -35,6 +38,22 @@ class RefreshStore {
   onRefreshComplete(cb: RefreshCompleteListener): () => void {
     this.#listeners.add(cb);
     return () => this.#listeners.delete(cb);
+  }
+
+  onDataInvalidated(cb: DataInvalidationListener): () => void {
+    this.#invalidationListeners.add(cb);
+    return () => this.#invalidationListeners.delete(cb);
+  }
+
+  /**
+   * Notifies active routes to re-fetch in place without unmounting component trees
+   * or discarding scroll position / open disclosures / unsaved forms.
+   */
+  invalidateData(): void {
+    this.dataRevision += 1;
+    for (const cb of this.#invalidationListeners) {
+      cb();
+    }
   }
 
   startPolling(baselineUnread?: number): void {

@@ -4,10 +4,10 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { formatClockDuration } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import AudioQueueList from './AudioQueueList.svelte';
   import Icons from './Icons.svelte';
+  import MediaScrubber from './MediaScrubber.svelte';
   import PlaybackSettingsPopover from './PlaybackSettingsPopover.svelte';
 
   let audioEl = $state<HTMLAudioElement | null>(null);
@@ -17,7 +17,6 @@
   let speedTriggerEl = $state<HTMLButtonElement | null>(null);
   let drawerOpen = $state(false);
   let settingsOpen = $state(false);
-  let draggingTime = $state<number | null>(null);
 
   let speedButtonTitle = $derived.by(() => {
     const parts = [`Playback settings · ${formatSpeedDisplay(player.rate)}`];
@@ -38,21 +37,12 @@
         ? chromecast.duration
         : 0,
   );
-  let castDisplayTime = $derived(
-    draggingTime !== null ? draggingTime : (player.track?.currentTime ?? chromecast.currentTime ?? 0),
-  );
-  let castElapsedLabel = $derived(formatClockDuration(castDisplayTime) ?? '0:00');
-  let castDurationLabel = $derived(
-    castDuration > 0 ? (formatClockDuration(castDuration) ?? '0:00') : null,
-  );
-  let castValueText = $derived(
-    castDurationLabel ? `${castElapsedLabel} of ${castDurationLabel}` : castElapsedLabel,
-  );
+  let castCurrentTime = $derived(player.track?.currentTime ?? chromecast.currentTime ?? 0);
+  let castResetKey = $derived(`${player.track?.itemId ?? ''}:${chromecast.isConnected ? '1' : '0'}`);
 
   $effect(() => {
     void player.track?.itemId;
     void chromecast.isConnected;
-    draggingTime = null;
     if (!player.track) {
       closeDrawer(false);
       closeSettings(false);
@@ -142,21 +132,6 @@
       window.removeEventListener('pagehide', onPageHide);
     };
   });
-
-  function handleCastScrubInput(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
-    if (Number.isFinite(val)) {
-      draggingTime = val;
-    }
-  }
-
-  function handleCastScrubChange(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
-    draggingTime = null;
-    if (Number.isFinite(val)) {
-      player.seekTo(val);
-    }
-  }
 </script>
 
 <aside
@@ -213,23 +188,15 @@
             {player.isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> cast audio</span>
           </button>
 
-          <input
-            type="range"
-            class="cast-scrubber"
-            aria-label="Seek cast audio"
-            aria-valuetext={castValueText}
-            min="0"
-            max={Math.max(1, Math.floor(castDuration || castDisplayTime || 1))}
-            step="1"
-            value={Math.floor(castDisplayTime)}
-            disabled={castDuration <= 0}
-            oninput={handleCastScrubInput}
-            onchange={handleCastScrubChange}
+          <MediaScrubber
+            currentTime={castCurrentTime}
+            duration={castDuration}
+            resetKey={castResetKey}
+            ariaLabel="Seek cast audio"
+            scrubberClass="cast-scrubber"
+            timeClass="cast-time"
+            onSeek={(val) => player.seekTo(val)}
           />
-
-          <span class="cast-time" aria-live="off">
-            {castElapsedLabel}{#if castDurationLabel} / {castDurationLabel}{/if}
-          </span>
 
           <span class="badge badge-cast" title={chromecast.deviceName ?? 'Chromecast'}>
             {chromecast.deviceName ?? 'Chromecast'}
@@ -384,15 +351,6 @@
 </aside>
 
 <style>
-  .player-bar {
-    position: relative;
-    pointer-events: auto;
-    background: var(--paper-deep);
-    border-top: 2px solid var(--rule);
-    padding: 0.6rem var(--page-gutter);
-    box-shadow: 0 -6px 24px var(--shadow-art);
-  }
-
   .up-next-drawer {
     position: fixed;
     inset: auto var(--page-gutter) calc(var(--bottom-dock-height, 4rem) + 0.5rem) auto;
@@ -497,27 +455,7 @@
   }
 
   .player-inner {
-    width: 100%;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 0.75rem 1.25rem;
-    flex-wrap: wrap;
-  }
-
-  .player-meta {
-    flex: 1 1 13rem;
-    min-width: 0;
-  }
-
-  .player-title {
-    font-family: var(--display);
-    font-size: 0.94rem;
-    color: var(--ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .player-sub {
@@ -531,14 +469,6 @@
   .player-error {
     font-size: 0.76rem;
     color: var(--accent);
-  }
-
-  .player-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    max-width: 100%;
   }
 
   .player-controls audio {
@@ -558,29 +488,11 @@
     max-width: 100%;
   }
 
-  .cast-scrubber {
-    width: clamp(6rem, 16vw, 13rem);
-    max-width: 100%;
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-
   @media (pointer: coarse) {
-    .cast-scrubber {
-      min-height: 44px;
-    }
     .player-controls .btn,
     .up-next-full-link {
       min-height: 44px;
     }
-  }
-
-  .cast-time {
-    font-family: var(--mono);
-    font-size: 0.74rem;
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
   }
 
   .badge-cast {
@@ -604,15 +516,9 @@
   }
 
   @media (max-width: 600px) {
-    .player-bar {
-      padding: 0.55rem 1rem;
-    }
     .up-next-drawer {
       inset: auto 0.75rem calc(var(--bottom-dock-height, 4rem) + 0.5rem) 0.75rem;
       width: auto;
-    }
-    .player-controls {
-      width: 100%;
     }
     .player-controls audio {
       order: 10;
@@ -622,10 +528,6 @@
     .cast-transport {
       order: 10;
       flex: 1 1 100%;
-    }
-    .cast-scrubber {
-      flex: 1 1 auto;
-      width: auto;
     }
   }
 </style>

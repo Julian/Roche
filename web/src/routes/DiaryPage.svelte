@@ -3,26 +3,24 @@
   import { api, ApiError, buildQuery } from '../lib/api/client';
   import type {
     ConsumptionLogView,
-    ConsumptionStatus,
     DiaryPagePayload,
-    EntryKind,
-    QuickLogResponse,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
-    LOGGABLE_KINDS,
     consumptionStatusLabel,
     entryKindLabel,
-    formatIsoDateInput,
     formatMonthDay,
     formatMonthYear,
-    parseCsvList,
     statusBadgeClass,
   } from '../lib/utils/format';
   import CreatorLinks from '../components/CreatorLinks.svelte';
+  import DiaryLogEditForm from '../components/DiaryLogEditForm.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import Pagination from '../components/Pagination.svelte';
+  import QuickLogForm from '../components/QuickLogForm.svelte';
 
   let data = $state<DiaryPagePayload | null>(null);
   let loading = $state(true);
@@ -36,17 +34,6 @@
     destroyed = true;
     loadController?.abort();
   });
-
-  // Per-row edit drafts
-  let drafts = $state<Record<string, { status: ConsumptionStatus; date: string; notes: string }>>({});
-
-  // Quick log rail form
-  let qlTitle = $state('');
-  let qlKind = $state<EntryKind>('album');
-  let qlCreators = $state('');
-  let qlYear = $state('');
-  let qlNotes = $state('');
-  let qlRankAfter = $state(true);
 
   let yearParam = $derived(router.route.query.get('year') ?? '');
   let statusParam = $derived.by(() => {
@@ -137,15 +124,6 @@
       );
       if (destroyed || activeSignal.aborted) return;
       data = payload;
-      const nextDrafts: typeof drafts = {};
-      for (const e of payload.entries) {
-        nextDrafts[e.id] = {
-          status: e.status,
-          date: formatIsoDateInput(e.ts),
-          notes: e.notes ?? '',
-        };
-      }
-      drafts = nextDrafts;
       router.setTitle('Diary');
     } catch (err) {
       if (destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
@@ -162,34 +140,13 @@
     void statusParam;
     void kindParam;
     void pageParam;
+    void refresh.dataRevision;
     loadController?.abort();
     const controller = new AbortController();
     loadController = controller;
     void loadDiary(controller.signal);
     return () => controller.abort();
   });
-
-  async function handleSaveLog(e: SubmitEvent, logId: string): Promise<void> {
-    e.preventDefault();
-    const d = drafts[logId];
-    if (!d || busy) return;
-    const orig = data?.entries.find((item) => item.id === logId);
-    const dateChanged = Boolean(d.date && d.date !== formatIsoDateInput(orig?.ts));
-    busy = true;
-    try {
-      await api.patch(`/api/v1/catalog/diary/${encodeURIComponent(logId)}`, {
-        status: d.status,
-        ts: dateChanged ? `${d.date}T12:00:00Z` : undefined,
-        notes: d.notes.trim() || null,
-      });
-      toast.show('Updated diary entry');
-      await loadDiary();
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', { isError: true });
-    } finally {
-      busy = false;
-    }
-  }
 
   async function handleDeleteLog(logId: string, title: string): Promise<void> {
     if (!window.confirm(`Delete diary log for '${title}'?`)) return;
@@ -200,41 +157,6 @@
       await loadDiary();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to delete entry.', { isError: true });
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handleQuickLog(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    const title = qlTitle.trim();
-    if (!title || busy) return;
-    busy = true;
-    try {
-      const yr = qlYear.trim() ? Number.parseInt(qlYear.trim(), 10) : null;
-      const res = await api.post<QuickLogResponse>('/api/v1/catalog/quick-log', {
-        title,
-        kind: qlKind,
-        action: 'consumed',
-        creators: parseCsvList(qlCreators),
-        release_year: yr && Number.isFinite(yr) ? yr : null,
-        notes: qlNotes.trim() || null,
-        rank_after: qlRankAfter,
-      });
-      qlTitle = '';
-      qlCreators = '';
-      qlYear = '';
-      qlNotes = '';
-      toast.show(`Logged '${res.entry.title}' to Diary`);
-      if (res.rank_slug) {
-        router.navigate(
-          `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(res.entry.id)}`,
-        );
-      } else {
-        await loadDiary();
-      }
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to log work.', { isError: true });
     } finally {
       busy = false;
     }
@@ -270,14 +192,18 @@
         {/each}
       </div>
 
-      <div class="diary-search-wrap">
+      <div class="diary-search-wrap search-kbd-wrap">
         <label for="roche-diary-search" class="sr-only">Filter diary entries</label>
         <input
           id="roche-diary-search"
           type="search"
           placeholder="Filter page…"
           bind:value={localFilter}
+          use:registerPageSearch
         />
+        {#if !localFilter}
+          <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
+        {/if}
       </div>
     </div>
 
@@ -350,7 +276,6 @@
           <ul class="diary-list">
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
-              {@const draft = drafts[log.id]}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
 
@@ -388,34 +313,16 @@
                   {#if log.notes}
                     <p class="diary-notes">{log.notes}</p>
                   {/if}
-                  {#if draft}
-                    <details class="diary-edit-details">
-                      <summary>Edit</summary>
-                      <form class="rail-form mt-sm" onsubmit={(e) => void handleSaveLog(e, log.id)}>
-                        <div class="form-grid">
-                          <div class="field">
-                            <label for={`de-st-${log.id}`}>Status</label>
-                            <select id={`de-st-${log.id}`} bind:value={draft.status}>
-                              <option value="consumed">Finished</option>
-                              <option value="started">Started</option>
-                              <option value="abandoned">Skipped</option>
-                            </select>
-                          </div>
-                          <div class="field">
-                            <label for={`de-dt-${log.id}`}>Date</label>
-                            <input id={`de-dt-${log.id}`} type="date" bind:value={draft.date} />
-                          </div>
-                        </div>
-                        <div class="field">
-                          <label for={`de-nt-${log.id}`}>Notes</label>
-                          <textarea id={`de-nt-${log.id}`} class="textarea-compact" bind:value={draft.notes}></textarea>
-                        </div>
-                        <button type="submit" class="btn btn-primary btn-small" disabled={busy}>
-                          Save
-                        </button>
-                      </form>
-                    </details>
-                  {/if}
+                  <DiaryLogEditForm
+                    logId={log.id}
+                    status={log.status}
+                    ts={log.ts}
+                    notes={log.notes}
+                    idPrefix="de"
+                    grid
+                    disabled={busy}
+                    onSaved={() => loadDiary()}
+                  />
                 </div>
 
                 <button
@@ -485,37 +392,14 @@
 
     <section class="rail-block rail-card">
       <h3 class="mt-0">Quick Log</h3>
-      <form class="rail-form" onsubmit={handleQuickLog}>
-        <div class="field">
-          <label for="diary-ql-title">Title</label>
-          <input id="diary-ql-title" type="text" required placeholder="e.g. Kind of Blue" bind:value={qlTitle} />
-        </div>
-        <div class="field">
-          <label for="diary-ql-kind">Type</label>
-          <select id="diary-ql-kind" bind:value={qlKind}>
-            {#each LOGGABLE_KINDS as k (k.value)}
-              <option value={k.value}>{k.label}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="diary-ql-creators">Creators</label>
-          <input id="diary-ql-creators" type="text" placeholder="Miles Davis" bind:value={qlCreators} />
-        </div>
-        <div class="field">
-          <label for="diary-ql-year">Year</label>
-          <input id="diary-ql-year" type="number" min="1000" max="2100" placeholder="1959" bind:value={qlYear} />
-        </div>
-        <div class="field">
-          <label for="diary-ql-notes">Notes</label>
-          <textarea id="diary-ql-notes" class="textarea-compact" bind:value={qlNotes}></textarea>
-        </div>
-        <div class="field field-check">
-          <input id="diary-ql-rank" type="checkbox" bind:checked={qlRankAfter} />
-          <label for="diary-ql-rank">Rank immediately</label>
-        </div>
-        <button type="submit" class="btn btn-primary btn-small" disabled={busy}>Log Finished</button>
-      </form>
+      <QuickLogForm
+        idPrefix="diary-ql"
+        fixedAction="consumed"
+        showNotes
+        submitLabel="Log Finished"
+        disabled={busy}
+        onSaved={() => loadDiary()}
+      />
     </section>
   </aside>
 </div>
@@ -532,7 +416,8 @@
 
   .diary-search-wrap input {
     width: 12rem;
-    padding: 0.28rem 0.55rem;
+    padding-block: 0.28rem;
+    padding-left: 0.55rem;
     font-size: 0.84rem;
   }
 
@@ -611,13 +496,6 @@
     font-size: 0.86rem;
     color: var(--ink-soft);
     max-width: var(--prose-measure);
-  }
-
-  .diary-edit-details summary {
-    cursor: pointer;
-    font-size: 0.76rem;
-    color: var(--ink-faint);
-    margin-top: 0.28rem;
   }
 
   .pace-bars {

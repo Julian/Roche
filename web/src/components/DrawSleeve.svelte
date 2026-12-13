@@ -302,14 +302,6 @@
     margin-bottom: 0.65rem;
   }
 
-  .album-kicker {
-    font-size: 0.72rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    font-weight: 600;
-  }
-
   .album-kicker a {
     color: inherit;
     text-decoration: none;

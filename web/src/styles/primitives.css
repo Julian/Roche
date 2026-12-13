@@ -613,6 +613,14 @@ ul.inbox-list {
   pointer-events: none;
 }
 
+.inbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
 .inbox-controls-subtle {
   opacity: 0.85;
   transition: opacity 120ms ease;
@@ -775,6 +783,65 @@ li.board-row:focus-within .inbox-controls-subtle {
   margin-left: 0.3em;
   color: var(--accent);
   font-size: 0.85em;
+}
+
+.album-kicker {
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  font-weight: 600;
+}
+
+/* Shared Bottom-Dock Player Bars (AudioPlayerBar & SmartTubeBar) */
+.player-bar {
+  position: relative;
+  pointer-events: auto;
+  background: var(--paper-deep);
+  border-top: 2px solid var(--rule);
+  padding: 0.6rem var(--page-gutter);
+  box-shadow: 0 -6px 24px var(--shadow-art);
+}
+
+.player-inner {
+  width: 100%;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.player-meta {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+
+.player-title {
+  font-family: var(--display);
+  font-size: 0.94rem;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+@media (max-width: 600px) {
+  .player-bar {
+    padding: 0.55rem 1rem;
+  }
+  .player-controls {
+    width: 100%;
+  }
 }
 
 /* Native <dialog> Modals */

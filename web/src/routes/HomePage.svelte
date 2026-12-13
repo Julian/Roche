@@ -4,25 +4,33 @@
   import type { Feed, HomePayload, InboxPagePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
+  import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
-  import { hasOpenAutoPopover } from '../lib/utils/popover';
   import {
+    advancePaginationState,
     computeNextInboxPage,
     computeReloadWindowPerPage,
     mergeAppendItems,
+    observeIntersection,
     shouldAutoLoadMore,
   } from '../lib/utils/infiniteScroll';
   import {
-    backfillYouTubeFeed,
-    formatBackfillToast,
+    dismissItem,
+    finishItem,
+    restoreItem,
+    toggleItemQueue,
+    toggleItemStar,
+  } from '../lib/utils/itemActions';
+  import { handleListKeyDown } from '../lib/utils/listNav';
+  import {
     isVideoItem,
     shouldAutoBackfillYouTube,
     videoExternalHref,
-    type FeedBackfillCursor,
   } from '../lib/utils/video';
+  import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import HomeRail from '../components/HomeRail.svelte';
   import HomeSidebar, {
@@ -58,10 +66,8 @@
   let searchDraft = $state('');
   let selectedIdx = $state(-1);
   let batchBusy = $state(false);
-  let backfillByFeed = $state<Record<string, FeedBackfillCursor>>({});
-  let backfillBusyIds = $state<Set<string>>(new Set());
-  let streamSentinelEl = $state<HTMLDivElement | null>(null);
-  let backfillSentinelEl = $state<HTMLDivElement | null>(null);
+  const ytBackfill = new YouTubeBackfillController();
+  const kbdActionBusy = new Set<string>();
 
   let widgetsController: AbortController | null = null;
   let feedsTagsController: AbortController | null = null;
@@ -83,8 +89,8 @@
   let qParam = $derived(router.route.query.get('q') ?? '');
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
-  let activeBackfillCursor = $derived(activeFeed ? (backfillByFeed[activeFeed.id] ?? null) : null);
-  let activeBackfillBusy = $derived(activeFeed ? backfillBusyIds.has(activeFeed.id) : false);
+  let activeBackfillCursor = $derived(activeFeed ? ytBackfill.cursorFor(activeFeed.id) : null);
+  let activeBackfillBusy = $derived(activeFeed ? ytBackfill.isBusy(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
   let feedThumbnailById = $derived.by(() => {
@@ -413,23 +419,21 @@
       hasMore = pageData.has_more;
       loadMoreFailed = false;
       const hadConcurrentRemoval = removalVersion > removalsAtStart;
+      const nextPageState = advancePaginationState({
+        freshCount: merged.fresh.length,
+        hasMore: pageData.has_more,
+        requestedPage,
+        minNextPage,
+        consecutiveZeroFresh,
+        hadConcurrentRemoval,
+      });
+      minNextPage = nextPageState.minNextPage;
+      consecutiveZeroFresh = nextPageState.consecutiveZeroFresh;
       if (merged.fresh.length > 0) {
-        consecutiveZeroFresh = 0;
-        // Keep minNextPage non-decreasing during right-drift unless a local removal shifted offsets left.
-        minNextPage = hadConcurrentRemoval
-          ? Math.max(1, requestedPage - 1)
-          : Math.max(minNextPage, requestedPage);
         streamStatusAnnouncement = pageData.has_more
           ? `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}.`
           : `Loaded ${merged.fresh.length} more item${merged.fresh.length === 1 ? '' : 's'}. End of stream.`;
-      } else if (pageData.has_more) {
-        minNextPage = hadConcurrentRemoval
-          ? Math.max(1, requestedPage - 1)
-          : Math.max(minNextPage, requestedPage + 1);
-        consecutiveZeroFresh += 1;
-      } else {
-        minNextPage = 1;
-        consecutiveZeroFresh = 0;
+      } else if (!pageData.has_more) {
         streamStatusAnnouncement = 'End of stream.';
       }
       return { freshCount: merged.fresh.length, completed: true };
@@ -498,146 +502,122 @@
     }
   });
 
-  $effect(() => {
-    const el = streamSentinelEl;
-    // Re-observe after zero-fresh advances (and whenever canAutoLoadMore flips false -> true).
-    void consecutiveZeroFresh;
-    if (!el || !canAutoLoadMore || typeof IntersectionObserver === 'undefined') {
-      return;
+  async function runGuardedStreamAction(key: string, fn: () => Promise<void>): Promise<void> {
+    if (kbdActionBusy.has(key)) return;
+    kbdActionBusy.add(key);
+    try {
+      await fn();
+    } finally {
+      kbdActionBusy.delete(key);
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          void loadMoreStream();
-        }
-      },
-      { rootMargin: '360px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
+  }
 
-  $effect(() => {
-    const el = backfillSentinelEl;
-    const feed = activeFeed;
-    if (!el || !feed || !canAutoBackfill || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          void handleBackfillYouTube(feed, { silent: true });
-        }
-      },
-      { rootMargin: '240px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
+  function handleStreamStarAction(item: Item): void {
+    void runGuardedStreamAction(`star:${item.id}`, async () => {
+      await toggleItemStar(item, {
+        onOptimistic: (next) => handleStreamStarChanged(item.id, next),
+        onRevert: (prev) => handleStreamStarChanged(item.id, prev),
+      });
+    });
+  }
+
+  function handleStreamQueueAction(item: Item): void {
+    if (!item.feed_id) return;
+    void runGuardedStreamAction(`queue:${item.id}`, async () => {
+      await toggleItemQueue(item, {
+        onOptimistic: (next) => {
+          items = items.map((i) => (i.id === item.id ? { ...i, in_want_to_read: next } : i));
+        },
+        onChanged: (next) => handleStreamQueueChanged(item.id, next),
+        onRevert: (prev) => {
+          items = items.map((i) => (i.id === item.id ? { ...i, in_want_to_read: prev } : i));
+        },
+      });
+    });
+  }
+
+  function handleStreamPrimaryAction(item: Item): void {
+    const isDismissed = item.status === 'archived' && !item.is_finished;
+    void runGuardedStreamAction(`triage:${item.id}`, async () => {
+      if (isDismissed) {
+        await restoreItem(item, {
+          onRestored: () => handleStreamItemRemoved(item.id, 'restore'),
+        });
+      } else if (!item.is_finished && !item.feed_id) {
+        await finishItem(item, {
+          onRemoved: () => handleStreamItemRemoved(item.id, 'finish'),
+          onRestored: handleStreamItemRestored,
+        });
+      } else if (!item.is_finished) {
+        await dismissItem(item, {
+          onRemoved: () => handleStreamItemRemoved(item.id, 'dismiss'),
+          onRestored: handleStreamItemRestored,
+        });
+      }
+    });
+  }
 
   onMount(() => {
     void Promise.all([loadHomeWidgets(), loadFeedsAndTags()]).finally(() => {
       metaLoaded = true;
     });
-    const unsub = refresh.onRefreshComplete(() => {
+    const reloadInPlace = () => {
       void loadHomeWidgets();
       void loadFeedsAndTags();
       void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
-    });
+    };
+    const unsub = refresh.onRefreshComplete(reloadInPlace);
+    const unsubInvalidated = refresh.onDataInvalidated(reloadInPlace);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modals.anyOpen || hasOpenAutoPopover()) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        target?.closest('input, textarea, select, dialog[open], [contenteditable="true"]')
-      ) {
-        return;
-      }
-      if (e.key === 'Escape' && selectedIdx >= 0) {
-        e.preventDefault();
-        selectedIdx = -1;
-      } else if (e.key === 'j') {
-        e.preventDefault();
-        if (visibleStreamItems.length > 0) {
-          selectedIdx = Math.min(visibleStreamItems.length - 1, selectedIdx + 1);
-          scrollRowIntoView(selectedIdx);
-        }
-      } else if (e.key === 'k') {
-        e.preventDefault();
-        if (visibleStreamItems.length > 0) {
-          selectedIdx = Math.max(0, selectedIdx - 1);
-          scrollRowIntoView(selectedIdx);
-        }
-      } else if (
-        (e.key === 'o' || e.key === 'Enter') &&
-        selectedIdx >= 0 &&
-        visibleStreamItems[selectedIdx]
-      ) {
-        if (e.key === 'Enter' && target?.closest('a, button, summary')) {
-          return;
-        }
-        e.preventDefault();
-        const item = visibleStreamItems[selectedIdx]!;
-        if (
-          smartTube.tryPlayUrl({
-            url: item.url,
-            itemId: item.id,
-            title: item.title,
-            channel: item.feed_title ?? item.author,
-            readProgress: item.read_progress,
-            duration: item.duration,
-          })
-        ) {
-          return;
-        }
-        const extHref = videoExternalHref(item);
-        if (extHref) {
-          window.open(extHref, '_blank', 'noopener,noreferrer');
-        } else {
-          router.navigate(
-            `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`,
-          );
-        }
-      } else if (e.key === 'e' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {
-        e.preventDefault();
-        const item = visibleStreamItems[selectedIdx]!;
-        const sel = `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] .inbox-controls`;
-        const btn =
-          document.querySelector<HTMLButtonElement>(
-            `${sel} button[data-item-action="dismiss"], ${sel} button[data-item-action="restore"]`,
-          ) ??
-          document.querySelector<HTMLButtonElement>(`${sel} button[data-item-action="done"]`);
-        btn?.click();
-      } else if (e.key === 'q' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {
-        e.preventDefault();
-        const item = visibleStreamItems[selectedIdx]!;
-        const btn = document.querySelector<HTMLButtonElement>(
-          `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] button[data-item-action="queue"]`,
-        );
-        btn?.click();
-      } else if (e.key === 'd' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {
-        const item = visibleStreamItems[selectedIdx]!;
-        const discHref = item.discussions.map((d) => safeHttpHref(d.url)).find(Boolean);
-        if (discHref) {
-          e.preventDefault();
+      handleListKeyDown(e, {
+        items: visibleStreamItems,
+        selectedIdx,
+        modalOpen: modals.anyOpen,
+        setSelectedIdx: (idx) => {
+          selectedIdx = idx;
+        },
+        scrollIntoView: (item) => {
+          document
+            .querySelector(`.home-stream-list li[data-item-id="${CSS.escape(item.id)}"]`)
+            ?.scrollIntoView({ block: 'nearest' });
+        },
+        onOpen: (item) => {
+          if (
+            smartTube.tryPlayUrl({
+              url: item.url,
+              itemId: item.id,
+              title: item.title,
+              channel: item.feed_title ?? item.author,
+              readProgress: item.read_progress,
+              duration: item.duration,
+            })
+          ) {
+            return;
+          }
+          const extHref = videoExternalHref(item);
+          if (extHref) {
+            window.open(extHref, '_blank', 'noopener,noreferrer');
+          } else {
+            router.navigate(
+              `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`,
+            );
+          }
+        },
+        onDismissOrRestore: handleStreamPrimaryAction,
+        onQueue: handleStreamQueueAction,
+        onStar: handleStreamStarAction,
+        onDiscussion: (item) => {
+          const discHref = item.discussions.map((d) => safeHttpHref(d.url)).find(Boolean);
+          if (!discHref) return false;
           window.open(discHref, '_blank', 'noopener,noreferrer');
-        }
-      } else if (e.key === 's' && selectedIdx >= 0 && visibleStreamItems[selectedIdx]) {
-        e.preventDefault();
-        const item = visibleStreamItems[selectedIdx]!;
-        const btn = document.querySelector<HTMLButtonElement>(
-          `.home-stream-list li[data-item-id="${CSS.escape(item.id)}"] .inbox-star-btn`,
-        );
-        btn?.click();
-      }
+          return true;
+        },
+      });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       unsub();
+      unsubInvalidated();
       widgetsController?.abort();
       feedsTagsController?.abort();
       streamController?.abort();
@@ -645,14 +625,6 @@
       window.removeEventListener('keydown', onKeyDown);
     };
   });
-
-  function scrollRowIntoView(idx: number): void {
-    const item = visibleStreamItems[idx];
-    if (!item) return;
-    document
-      .querySelector(`.home-stream-list li[data-item-id="${CSS.escape(item.id)}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
-  }
 
   function handleSearchSubmit(e: SubmitEvent): void {
     e.preventDefault();
@@ -702,23 +674,10 @@
     feed: Feed,
     options: { silent?: boolean } = {},
   ): Promise<void> {
-    if (backfillBusyIds.has(feed.id)) return;
-    const silent = Boolean(options.silent);
-    backfillBusyIds = new Set([...backfillBusyIds, feed.id]);
-    try {
-      const { response, nextCursor } = await backfillYouTubeFeed(
-        feed.id,
-        backfillByFeed[feed.id] ?? null,
-      );
-      backfillByFeed = {
-        ...backfillByFeed,
-        [feed.id]: nextCursor,
-      };
-      if (!silent) {
-        toast.show(formatBackfillToast(response));
-      }
-      const addedToFeed = response.inserted + (response.linked ?? 0);
-      if (addedToFeed > 0) {
+    await ytBackfill.backfill(feed.id, {
+      silent: options.silent,
+      onSuccess: async (response, addedToFeed) => {
+        if (addedToFeed <= 0) return;
         const viewingBackfilledStream =
           feedParam === feed.id &&
           !hasNarrowingFilters &&
@@ -744,29 +703,8 @@
           totalUnread += response.inserted;
           refresh.adjustUnread(response.inserted);
         }
-      }
-    } catch (err) {
-      const prev = backfillByFeed[feed.id];
-      backfillByFeed = {
-        ...backfillByFeed,
-        [feed.id]: {
-          continuation: prev?.continuation ?? null,
-          apiKey: prev?.apiKey ?? null,
-          clientVersion: prev?.clientVersion ?? null,
-          hasMore: prev?.hasMore ?? true,
-          loadedOnce: prev?.loadedOnce ?? false,
-          failed: true,
-          consecutiveZeroInserts: prev?.consecutiveZeroInserts ?? 0,
-        },
-      };
-      toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
-        isError: true,
-      });
-    } finally {
-      const next = new Set(backfillBusyIds);
-      next.delete(feed.id);
-      backfillBusyIds = next;
-    }
+      },
+    });
   }
 
   function handleInProgressTriageRemoved(id: string): void {
@@ -1044,16 +982,17 @@
       </div>
 
       <div class="inbox-toolbar-actions">
-        <form class="inbox-search-form" onsubmit={handleSearchSubmit}>
+        <form class="inbox-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
           <label for="roche-inbox-search" class="sr-only">Search stream</label>
           <input
             id="roche-inbox-search"
             type="search"
             placeholder="Search stream…"
             bind:value={searchDraft}
+            use:registerPageSearch
           />
           {#if !searchDraft}
-            <kbd class="stream-search-kbd" aria-hidden="true">/</kbd>
+            <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
           {/if}
         </form>
 
@@ -1130,7 +1069,15 @@
         {#if showInProgress && !hasMore && items.length > 0 && totalUnread > 0}
           <p class="empty">All unread items are currently in progress above.</p>
         {:else if hasMore}
-          <div class="inbox-empty-load-more" bind:this={streamSentinelEl}>
+          <div
+            class="inbox-empty-load-more"
+            use:observeIntersection={{
+              enabled: canAutoLoadMore,
+              rootMargin: '360px 0px',
+              reobserveKey: consecutiveZeroFresh,
+              onIntersect: () => void loadMoreStream(),
+            }}
+          >
             {#if loadingMore}
               <p class="empty" role="status">Loading more…</p>
             {:else if loadMoreFailed}
@@ -1201,7 +1148,15 @@
       {/if}
 
       {#if !waitingInitialPaint && !streamLoading && hasMore && visibleStreamItems.length > 0}
-        <div class="inbox-load-more-footer" bind:this={streamSentinelEl}>
+        <div
+          class="inbox-load-more-footer"
+          use:observeIntersection={{
+            enabled: canAutoLoadMore,
+            rootMargin: '360px 0px',
+            reobserveKey: consecutiveZeroFresh,
+            onIntersect: () => void loadMoreStream(),
+          }}
+        >
           <button
             type="button"
             class="btn btn-ghost inbox-load-more-btn"
@@ -1228,7 +1183,15 @@
 
     {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
       {@const youtubeFeed = activeFeed}
-      <div class="inbox-backfill-footer" bind:this={backfillSentinelEl}>
+      <div
+        class="inbox-backfill-footer"
+        use:observeIntersection={{
+          enabled: canAutoBackfill,
+          rootMargin: '240px 0px',
+          reobserveKey: youtubeFeed.id,
+          onIntersect: () => void handleBackfillYouTube(youtubeFeed, { silent: true }),
+        }}
+      >
         {#if activeBackfillCursor?.loadedOnce && !activeBackfillCursor.hasMore}
           <p class="inbox-backfill-note" role="status">All available videos loaded</p>
         {:else}
@@ -1343,11 +1306,7 @@
   }
 
   .inbox-search-form {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
     margin: 0;
-    max-width: 100%;
   }
 
   .inbox-search-form input {
@@ -1355,24 +1314,6 @@
     max-width: 100%;
     padding: 0.28rem 1.75rem 0.28rem 0.55rem;
     font-size: 0.84rem;
-  }
-
-  .stream-search-kbd {
-    position: absolute;
-    right: 0.42rem;
-    font-family: var(--mono);
-    font-size: 0.68rem;
-    line-height: 1;
-    color: var(--ink-faint);
-    border: 1px solid var(--rule);
-    background: var(--paper);
-    padding: 0.12rem 0.28rem;
-    border-radius: 2px;
-    pointer-events: none;
-  }
-
-  .inbox-search-form:focus-within .stream-search-kbd {
-    opacity: 0;
   }
 
   .tablet-rail-jump {
@@ -1439,9 +1380,6 @@
     .inbox-search-form input {
       width: 100%;
       padding-right: 0.6rem;
-    }
-    .stream-search-kbd {
-      display: none;
     }
   }
 </style>
