@@ -16,10 +16,10 @@ The git `pre-commit` hooks (`.pre-commit-config.yaml`) intentionally stay fast f
   - On macOS, `./android/gradlew` needs access to the JDK and Gradle caches outside the workspace sandbox. If a sandboxed run fails with `Unable to locate a Java Runtime`, retry outside the sandbox — **never** skip Android verification because of sandbox restrictions.
   - If you change Compose UI, navigation, or `androidTest/`, also run `./android/gradlew -p android :app:pixel10ProApi37DebugAndroidTest` (or `connectedDebugAndroidTest`) when an emulator/device is available, or explicitly state that instrumented tests were not run locally.
 
-- **Rust (`core/`, `server/`, `Cargo.toml`, `Cargo.lock`, `.sqlx/`, `deny.toml`)**
+- **Rust (`core/`, `core-ffi/`, `server/`, `Cargo.toml`, `Cargo.lock`, `.sqlx/`, `deny.toml`)**
   ```
   cargo fmt --all -- --check
-  SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings
+  SQLX_OFFLINE=true cargo clippy --workspace --all-targets -- -D warnings
   SQLX_OFFLINE=true cargo test --workspace --locked
   ```
   - When touching `Cargo.toml`, `Cargo.lock`, or `deny.toml`, also run `cargo deny check` and `cargo machete`.
