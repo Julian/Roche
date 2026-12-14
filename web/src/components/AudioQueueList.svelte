@@ -125,6 +125,16 @@
     }
   }
 
+  async function handleMoveToEnd(entryId: string): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      await audioQueue.moveToEnd(entryId);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function handleRemove(entryId: string): Promise<void> {
     if (busy) return;
     busy = true;
@@ -391,6 +401,18 @@
               >
                 <span aria-hidden="true">↓</span>
               </button>
+              {#if idx < audioQueue.items.length - 1}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost btn-quiet aq-action-btn"
+                  title="Move to end"
+                  aria-label={`Move ${item.title} to end of Up Next`}
+                  disabled={busy}
+                  onclick={() => void handleMoveToEnd(item.id)}
+                >
+                  <span aria-hidden="true">⤓</span>
+                </button>
+              {/if}
             {/if}
             <button
               type="button"

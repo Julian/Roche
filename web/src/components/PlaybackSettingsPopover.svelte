@@ -15,9 +15,10 @@
 
   interface Props {
     onClose: () => void;
+    onNavigate?: () => void;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, onNavigate }: Props = $props();
 
   let savingPref = $state(false);
 
@@ -52,7 +53,7 @@
     if (outroRemainingSec > MAX_TRIM_SECS) {
       return `Remaining time exceeds ${MAX_TRIM_SECS}s maximum`;
     }
-    return `Set skip ending to last ${formatTrimClock(outroRemainingSec)}`;
+    return `Set skip outro to last ${formatTrimClock(outroRemainingSec)}`;
   });
   let disabledTrimHint = $derived.by(() => {
     const hints: string[] = [];
@@ -119,7 +120,7 @@
         skip_ending_secs: targetSecs,
       });
       if (updated) {
-        toast.show(`Skip ending set to ${formatTrimClock(targetSecs)}`);
+        toast.show(`Skip outro set to ${formatTrimClock(targetSecs)}`);
       } else {
         player.syncSkipEndingSetting(feedId, prevEndingSecs);
       }
@@ -235,7 +236,7 @@
       <div class="ps-trim-head">
         <h4 class="ps-subheading">Intro &amp; Outro Trim</h4>
         <span class="ps-trim-readout">
-          Intro {formatTrimClock(player.activeSkipIntroSecs)} · Ending {formatTrimClock(player.activeSkipEndingSecs)}
+          Intro {formatTrimClock(player.activeSkipIntroSecs)} · Outro {formatTrimClock(player.activeSkipEndingSecs)}
         </span>
       </div>
 
@@ -275,6 +276,18 @@
       {#if disabledTrimHint}
         <p class="ps-trim-hint">{disabledTrimHint}</p>
       {/if}
+    </div>
+  {/if}
+
+  {#if player.track}
+    <div class="ps-footer">
+      <a
+        class="ps-open-episode-link"
+        href={`/reader/${encodeURIComponent(player.track.itemId)}`}
+        onclick={() => onNavigate?.()}
+      >
+        Open episode notes →
+      </a>
     </div>
   {/if}
 </div>
@@ -418,12 +431,33 @@
     color: var(--ink-faint);
   }
 
+  .ps-footer {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--rule-soft);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .ps-open-episode-link {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.78rem;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .ps-open-episode-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+
   @media (pointer: coarse) {
     .ps-step-btn,
     .ps-preset-pill,
     .ps-trim-actions .btn,
     .ps-close-btn,
-    .ps-remember-row {
+    .ps-remember-row,
+    .ps-open-episode-link {
       min-height: 44px;
     }
     .ps-close-btn {

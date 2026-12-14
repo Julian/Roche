@@ -223,7 +223,7 @@ export function getPodcastFeedBadges(
   } else if (intro > 0) {
     badges.push(`Skip ${intro}s intro`);
   } else if (ending > 0) {
-    badges.push(`Skip ${ending}s end`);
+    badges.push(`Skip ${ending}s outro`);
   }
 
   if (feed.skip_silence === true) {

@@ -1,6 +1,7 @@
 package com.grayvines.roche.model
 
 import com.grayvines.roche.core.DiscussionLink
+import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.core.formatArticleMinutes
@@ -19,6 +20,17 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+internal fun isPlayablePodcastMedia(
+    entryKind: String?,
+    contentType: String?,
+    audioUrl: String?,
+    videoUrl: String?,
+): Boolean =
+    contentType.equals(ContentType.AUDIO.wireValue, ignoreCase = true) ||
+        contentType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) ||
+        !audioUrl.isNullOrBlank() ||
+        entryKind.equals(ENTRY_KIND_PODCAST_EPISODE, ignoreCase = true) && !videoUrl.isNullOrBlank()
 
 internal fun inferContentType(url: String): ContentType =
     ContentType.fromWireValue(inferContentTypeWireValue(url))
@@ -272,9 +284,12 @@ data class InboxEntry(
 ) {
     val isPlayableAudio: Boolean
         get() =
-            contentType == ContentType.AUDIO ||
-                !audioUrl.isNullOrBlank() ||
-                entryKind == EntryKind.PODCAST_EPISODE && !videoUrl.isNullOrBlank()
+            isPlayablePodcastMedia(
+                entryKind = entryKind.wireValue,
+                contentType = contentType.wireValue,
+                audioUrl = audioUrl,
+                videoUrl = videoUrl,
+            )
 
     val isVideo: Boolean
         get() = contentType == ContentType.VIDEO || entryKind == EntryKind.VIDEO

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -244,15 +245,21 @@ internal fun PodcastArtworkBox(
     size: Dp,
     cornerRadius: Dp,
     modifier: Modifier = Modifier,
+    artworkOverrideUrl: String? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    val bitmap =
+    val safeOverrideUrl = sanitizePublicHttpUrl(artworkOverrideUrl)
+    val overrideBitmap = safeOverrideUrl?.let {
+        rememberEntryThumbnailBitmap(primaryKey = null, fallbackKey = it)
+    }
+    val episodeBitmap =
         rememberEntryThumbnailBitmap(
             primaryKey = entry.thumbnailMediaId,
             fallbackKey = entry.effectiveThumbnailUrl ?: entry.faviconUrl,
         )
+    val bitmap = overrideBitmap ?: episodeBitmap
     Box(
         modifier =
             modifier

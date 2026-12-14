@@ -11,6 +11,8 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
+import com.grayvines.roche.playback.SleepTimerMode
+import com.grayvines.roche.playback.formatSleepTimerToast
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
@@ -152,6 +154,7 @@ internal class MainInboxReaderDelegate(
             is MainAction.SetSkipSilence -> performSetSkipSilence(action.enabled)
             is MainAction.SetSmartRewind -> performSetSmartRewind(action.enabled)
             is MainAction.SetSleepTimerMinutes -> performSetSleepTimerMinutes(action.minutes)
+            is MainAction.SetSleepTimerMode -> performSetSleepTimerMode(action.mode)
         }
     }
 
@@ -599,6 +602,11 @@ internal class MainInboxReaderDelegate(
         host.playerController.setSleepTimerMinutes(minutes)
         val msg = if (minutes == null) "Sleep timer off" else "Sleep timer set for ${minutes}m"
         host.showStatusMessage(msg)
+    }
+
+    private fun performSetSleepTimerMode(mode: SleepTimerMode) {
+        host.playerController.setSleepTimerMode(mode)
+        host.showStatusMessage(formatSleepTimerToast(mode))
     }
 
     private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {

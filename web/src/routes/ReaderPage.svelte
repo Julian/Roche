@@ -25,6 +25,13 @@
     stripMathDelimiters,
   } from '../lib/utils/format';
   import { extractEpisodeChapters, findActiveChapterIndex } from '../lib/utils/chapters';
+  import {
+    clampPlaybackSpeed,
+    formatTrimClock,
+    isInsideSkipEndingZone,
+    resolveSkipIntroTarget,
+    shouldTriggerSkipEnding,
+  } from '../lib/utils/playbackTrim';
   import { computeScrollProgress } from '../lib/utils/readerProgress';
   import {
     addItemToQueue,
@@ -63,6 +70,10 @@
   let videoError = $state(false);
   let pendingVideoSeekSec = $state<number | null>(null);
   let videoAutoFinishSent = false;
+  let videoSkipEndingBypassed = false;
+  let videoIntroApplied = false;
+  let pendingVideoIntroOnPlay = false;
+  let expectedVideoInternalSeek: number | null = null;
 
   let triageBusy = $state(false);
   let audioQueueBusy = $state(false);
@@ -121,7 +132,13 @@
 
   function flushProgress(keepalive: boolean): void {
     if (!data) return;
-    if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0 && videoEl.currentTime > 0) {
+    if (
+      !videoAutoFinishSent &&
+      videoEl &&
+      Number.isFinite(videoEl.duration) &&
+      videoEl.duration > 0 &&
+      videoEl.currentTime > 0
+    ) {
       sendProgressBeacon(
         data.detail.id,
         Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration)),
@@ -240,6 +257,18 @@
   let videoPoster = $derived(
     safeHttpHref(data?.detail.thumbnail_url ?? data?.feed?.thumbnail_url ?? null),
   );
+  let isVideoPodcast = $derived(
+    Boolean(data && videoSrc && data.detail.entry_kind === 'podcast_episode'),
+  );
+  let videoFeedId = $derived(data?.detail.feed_id ?? data?.feed?.id ?? null);
+  let videoFeedPref = $derived(isVideoPodcast ? feedPrefs.get(videoFeedId) : null);
+  let effectiveVideoRate = $derived(
+    isVideoPodcast
+      ? clampPlaybackSpeed(videoFeedPref?.custom_playback_speed ?? player.globalRate)
+      : 1,
+  );
+  let videoSkipIntroSecs = $derived(isVideoPodcast ? (videoFeedPref?.skip_intro_secs ?? 0) : 0);
+  let videoSkipEndingSecs = $derived(isVideoPodcast ? (videoFeedPref?.skip_ending_secs ?? 0) : 0);
   let isPlayableAudio = $derived(isPlayableAudioItem(data?.detail, data?.audio_media_id));
   let inAudioQueue = $derived(data ? audioQueue.has(data.detail.id) : false);
   let hasAudio = $derived(
@@ -324,6 +353,10 @@
     videoError = false;
     pendingVideoSeekSec = null;
     videoAutoFinishSent = false;
+    videoSkipEndingBypassed = false;
+    videoIntroApplied = false;
+    pendingVideoIntroOnPlay = false;
+    expectedVideoInternalSeek = null;
     lastVideoPost = 0;
     abortFetchFull();
     shellRef?.clearShortDwell();
@@ -334,6 +367,8 @@
       data = payload;
       if (payload.feed) {
         feedPrefs.syncSingleFeed(payload.feed);
+      } else if (payload.detail.feed_id && !feedPrefs.loaded) {
+        void feedPrefs.ensureLoaded();
       }
       pdfMode = payload.pdf_mode;
       pdfIframeLoaded = payload.pdf_mode === 'pdf' || payload.pdf_mode === 'split';
@@ -702,6 +737,9 @@
       player.pause();
     }
     videoError = false;
+    videoIntroApplied = true;
+    pendingVideoIntroOnPlay = false;
+    expectedVideoInternalSeek = null;
     if (videoEl.readyState >= 1) {
       const clamped =
         Number.isFinite(videoEl.duration) && videoEl.duration > 0
@@ -709,6 +747,13 @@
           : startSec;
       videoEl.currentTime = clamped;
       videoCurrentTime = clamped;
+      if (isVideoPodcast && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+        videoSkipEndingBypassed = isInsideSkipEndingZone(
+          clamped,
+          videoEl.duration,
+          videoSkipEndingSecs,
+        );
+      }
       pendingVideoSeekSec = null;
     } else {
       pendingVideoSeekSec = startSec;
@@ -731,6 +776,8 @@
       artworkUrl: data.detail.thumbnail_url ?? data.feed?.thumbnail_url ?? null,
       progress: data.detail.read_progress,
       durationSeconds: data.detail.duration,
+      isFinished,
+      isArchived: isDismissed || data.detail.status === 'archived',
       ...(startTimeSeconds !== undefined ? { startTimeSeconds } : {}),
       triggerEl,
     });
@@ -756,6 +803,152 @@
     }
   }
 
+  function markVideoEpisodeFinished(opts?: { skippedOutroSecs?: number }): void {
+    if (!data || videoAutoFinishSent) return;
+    videoAutoFinishSent = true;
+    const itemId = data.detail.id;
+    const wasQueued = audioQueue.has(itemId);
+    const snapGen = fetchGen;
+    sendProgressBeacon(itemId, 1, 'video', true);
+    audioQueue.pruneLocal(itemId);
+    data = {
+      ...data,
+      triage_state: 'finished',
+      is_consumed: true,
+      detail: { ...data.detail, is_finished: true, read_progress: 1, in_want_to_read: false },
+    };
+    if (opts?.skippedOutroSecs) {
+      if (videoEl && !videoEl.paused) {
+        videoEl.pause();
+      }
+      videoPlaying = false;
+      toast.show(`Skipped ${formatTrimClock(opts.skippedOutroSecs)} outro · Finished episode`, {
+        onUndo: async () => {
+          const updated = await endpoints.items.unfinish(itemId, { requeue: true });
+          if (!destroyed && fetchGen === snapGen && data && data.detail.id === itemId) {
+            videoAutoFinishSent = false;
+            videoSkipEndingBypassed = true;
+            data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
+          }
+          if (wasQueued) {
+            await audioQueue.add(itemId, 'top', null, { silent: true });
+          }
+          toast.show('Marked unfinished');
+        },
+      });
+    }
+  }
+
+  function applyVideoSkipIntroIfEligible(): void {
+    if (
+      !videoEl ||
+      !data ||
+      !isVideoPodcast ||
+      videoIntroApplied ||
+      videoSkipIntroSecs <= 0 ||
+      data.detail.read_progress >= 0.01
+    ) {
+      return;
+    }
+    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+    if (videoEl.readyState < 1 || dur <= 0) {
+      pendingVideoIntroOnPlay = true;
+      return;
+    }
+    videoIntroApplied = true;
+    pendingVideoIntroOnPlay = false;
+    const introTarget = resolveSkipIntroTarget({
+      skipIntroSecs: videoSkipIntroSecs,
+      durationSecs: dur,
+      progress: data.detail.read_progress,
+    });
+    if (introTarget !== null) {
+      const itemId = data.detail.id;
+      const snapGen = fetchGen;
+      expectedVideoInternalSeek = introTarget;
+      videoEl.currentTime = introTarget;
+      videoCurrentTime = introTarget;
+      toast.show(`Skipped ${formatTrimClock(introTarget)} intro`, {
+        undoLabel: 'Start at 0:00',
+        onUndo: () => {
+          if (!videoEl || destroyed || fetchGen !== snapGen || data?.detail.id !== itemId) {
+            return;
+          }
+          expectedVideoInternalSeek = null;
+          videoEl.currentTime = 0;
+          videoCurrentTime = 0;
+          videoSkipEndingBypassed = false;
+        },
+      });
+    }
+  }
+
+  function handleVideoLoadedMetadata(): void {
+    if (!videoEl || !data) return;
+    if (isVideoPodcast) {
+      videoEl.playbackRate = effectiveVideoRate;
+    }
+    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+    if (pendingVideoSeekSec !== null) {
+      const target =
+        dur > 0
+          ? Math.max(0, Math.min(pendingVideoSeekSec, Math.max(0, dur - 1)))
+          : pendingVideoSeekSec;
+      expectedVideoInternalSeek = target;
+      videoEl.currentTime = target;
+      videoCurrentTime = target;
+      videoIntroApplied = true;
+      pendingVideoIntroOnPlay = false;
+      if (isVideoPodcast && dur > 0) {
+        videoSkipEndingBypassed = isInsideSkipEndingZone(target, dur, videoSkipEndingSecs);
+      }
+      pendingVideoSeekSec = null;
+      return;
+    }
+    if (
+      data.detail.read_progress >= 0.01 &&
+      data.detail.read_progress < 0.98 &&
+      dur > 0
+    ) {
+      const resumeSec = dur * data.detail.read_progress;
+      expectedVideoInternalSeek = resumeSec;
+      videoEl.currentTime = resumeSec;
+      videoCurrentTime = resumeSec;
+      videoIntroApplied = true;
+      pendingVideoIntroOnPlay = false;
+      if (isVideoPodcast) {
+        videoSkipEndingBypassed = isInsideSkipEndingZone(resumeSec, dur, videoSkipEndingSecs);
+      }
+      return;
+    }
+    if (pendingVideoIntroOnPlay && videoEl.currentTime < 1) {
+      applyVideoSkipIntroIfEligible();
+    }
+  }
+
+  function handleVideoSeeked(): void {
+    if (!videoEl || !data) return;
+    const ct = videoEl.currentTime;
+    const dur = videoEl.duration;
+    if (
+      expectedVideoInternalSeek !== null &&
+      Number.isFinite(ct) &&
+      Math.abs(ct - expectedVideoInternalSeek) < 1.5
+    ) {
+      expectedVideoInternalSeek = null;
+      return;
+    }
+    expectedVideoInternalSeek = null;
+    videoIntroApplied = true;
+    pendingVideoIntroOnPlay = false;
+    if (Number.isFinite(ct) && Number.isFinite(dur) && dur > 0) {
+      videoCurrentTime = ct;
+      if (isVideoPodcast) {
+        videoSkipEndingBypassed = isInsideSkipEndingZone(ct, dur, videoSkipEndingSecs);
+      }
+    }
+  }
+
   let lastVideoPost = 0;
   function handleVideoTimeUpdate(): void {
     if (!videoEl || !data) return;
@@ -764,12 +957,30 @@
     }
     if (!Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
     const now = Date.now();
+    if (
+      isVideoPodcast &&
+      !videoAutoFinishSent &&
+      shouldTriggerSkipEnding({
+        currentTimeSecs: videoEl.currentTime,
+        durationSecs: videoEl.duration,
+        skipEndingSecs: videoSkipEndingSecs,
+        bypassed: videoSkipEndingBypassed,
+      })
+    ) {
+      lastVideoPost = now;
+      markVideoEpisodeFinished({ skippedOutroSecs: videoSkipEndingSecs });
+      return;
+    }
     const frac = Math.max(0, Math.min(1, videoEl.currentTime / videoEl.duration));
     if (frac >= 0.98) {
       if (!videoAutoFinishSent) {
-        videoAutoFinishSent = true;
         lastVideoPost = now;
-        sendProgressBeacon(data.detail.id, frac, 'video', false);
+        if (isVideoPodcast) {
+          markVideoEpisodeFinished();
+        } else {
+          videoAutoFinishSent = true;
+          sendProgressBeacon(data.detail.id, frac, 'video', false);
+        }
       }
       return;
     }
@@ -778,6 +989,11 @@
       sendProgressBeacon(data.detail.id, frac, 'video', false);
     }
   }
+
+  $effect(() => {
+    if (!videoEl || !isVideoPodcast) return;
+    videoEl.playbackRate = effectiveVideoRate;
+  });
 </script>
 
 {#snippet compactToolsAutoFetch()}
@@ -830,6 +1046,13 @@
   starLabel="Star item"
   onToggleStar={toggleStar}
   isInQueue={Boolean(data?.detail.in_want_to_read)}
+  queueButtonLabel={isPlayableAudio ? '+ Want List' : '+ Queue'}
+  inQueueButtonLabel={isPlayableAudio ? '✓ Want List' : '✓ In Queue'}
+  queueButtonTitle={isPlayableAudio
+    ? data?.detail.in_want_to_read
+      ? 'Remove from Want queue (reading/media backlog)'
+      : 'Add to Want queue (reading/media backlog)'
+    : undefined}
   onToggleQueue={toggleQueue}
   {isFinished}
   {isDismissed}
@@ -1042,39 +1265,27 @@
             preload="metadata"
             poster={videoPoster ?? undefined}
             src={videoSrc}
-            onloadedmetadata={() => {
-              if (!videoEl || !data) return;
-              if (pendingVideoSeekSec !== null) {
-                const target =
-                  Number.isFinite(videoEl.duration) && videoEl.duration > 0
-                    ? Math.max(0, Math.min(pendingVideoSeekSec, Math.max(0, videoEl.duration - 1)))
-                    : pendingVideoSeekSec;
-                videoEl.currentTime = target;
-                videoCurrentTime = target;
-                pendingVideoSeekSec = null;
-                return;
-              }
-              if (
-                data.detail.read_progress > 0.02 &&
-                data.detail.read_progress < 0.98 &&
-                Number.isFinite(videoEl.duration) &&
-                videoEl.duration > 0
-              ) {
-                const resumeSec = videoEl.duration * data.detail.read_progress;
-                videoEl.currentTime = resumeSec;
-                videoCurrentTime = resumeSec;
-              }
-            }}
+            onloadedmetadata={handleVideoLoadedMetadata}
+            onseeked={handleVideoSeeked}
             onplay={() => {
               videoPlaying = true;
               if (player.isPlaying) {
                 player.pause();
               }
+              if (videoEl && videoEl.currentTime < 1) {
+                applyVideoSkipIntroIfEligible();
+              }
             }}
             ontimeupdate={handleVideoTimeUpdate}
             onpause={() => {
               videoPlaying = false;
-              if (videoEl && data && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+              if (
+                !videoAutoFinishSent &&
+                videoEl &&
+                data &&
+                Number.isFinite(videoEl.duration) &&
+                videoEl.duration > 0
+              ) {
                 sendProgressBeacon(
                   data.detail.id,
                   videoEl.currentTime / videoEl.duration,
@@ -1085,7 +1296,10 @@
             }}
             onended={() => {
               videoPlaying = false;
-              if (data && !videoAutoFinishSent) {
+              if (!data || videoAutoFinishSent) return;
+              if (isVideoPodcast) {
+                markVideoEpisodeFinished();
+              } else {
                 videoAutoFinishSent = true;
                 sendProgressBeacon(data.detail.id, 1, 'video', true);
               }

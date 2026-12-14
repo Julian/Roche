@@ -558,6 +558,7 @@ data class ItemStateRow(
     val readAt: String?,
     val readProgress: Double,
     val audioUrl: String?,
+    val videoUrl: String? = null,
     val inboxState: String = DEFAULT_INBOX_STATE,
     val entryKind: String = DEFAULT_ENTRY_KIND,
     val isFinished: Boolean = false,

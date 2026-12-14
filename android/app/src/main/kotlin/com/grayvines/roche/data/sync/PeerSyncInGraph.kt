@@ -40,6 +40,7 @@ import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.entryHasCatalogHistory
+import com.grayvines.roche.data.local.isArchivedOrFinishedInTx
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
@@ -945,8 +946,8 @@ internal suspend fun foldMergedDuplicateInDao(
     dao.repointIdentifiersToEntry(dupId, canonId)
     mergeFoldedEntryContentInDao(dao = dao, dupId = dupId, canonId = canonId)
     mergeFoldedEntryStateInDao(dao = dao, dupId = dupId, canonId = canonId, nowIso = nowIso)
-    repointMergedMembershipsInDao(dao, dupId, canonId, nowIso, collectionEntryTombstones)
     dao.repointConsumptionLogsToEntry(dupId, canonId)
+    repointMergedMembershipsInDao(dao, dupId, canonId, nowIso, collectionEntryTombstones)
     repointMergedComparisonsInDao(dao, dupId, canonId)
     val generators = batch.generatorsByColId()
     val updatedGenerators = ArrayList<CollectionGeneratorEntity>()
@@ -1079,19 +1080,29 @@ private suspend fun repointMergedMembershipsInDao(
         dao.getMembershipsInvolvingEntry(canonId).associateByTo(HashMap()) {
             it.collectionId to it.entryId
         }
+    val canonArchivedOrFinished =
+        dupMemberships.any {
+            it.collectionId == UP_NEXT_COLLECTION_ID && it.entryId == dupId
+        } && dao.isArchivedOrFinishedInTx(canonId)
     val migrated = ArrayList<CollectionEntryEntity>(dupMemberships.size)
     val clearedTombstoneKeys = ArrayList<String>()
     for (mem in dupMemberships) {
-        planMergedMembershipMigration(
-            mem = mem,
-            dupId = dupId,
-            canonId = canonId,
-            nowIso = nowIso,
-            collectionEntryTombstones = collectionEntryTombstones,
-            existingTargetByKey = existingTargetByKey,
-            migrated = migrated,
-            clearedTombstoneKeys = clearedTombstoneKeys,
-        )
+        val skipUpNext =
+            canonArchivedOrFinished &&
+                mem.collectionId == UP_NEXT_COLLECTION_ID &&
+                mem.entryId == dupId
+        if (!skipUpNext) {
+            planMergedMembershipMigration(
+                mem = mem,
+                dupId = dupId,
+                canonId = canonId,
+                nowIso = nowIso,
+                collectionEntryTombstones = collectionEntryTombstones,
+                existingTargetByKey = existingTargetByKey,
+                migrated = migrated,
+                clearedTombstoneKeys = clearedTombstoneKeys,
+            )
+        }
     }
     dao.deleteMergedDupMemberships(dupId)
     for (natKey in clearedTombstoneKeys) {
@@ -1103,6 +1114,7 @@ private suspend fun repointMergedMembershipsInDao(
     }
 }
 
+@Suppress("LongParameterList")
 private fun planMergedMembershipMigration(
     mem: CollectionEntryEntity,
     dupId: String,
@@ -1128,7 +1140,11 @@ private fun planMergedMembershipMigration(
         when {
             existingTarget == null ->
                 mem.copy(collectionId = targetColId, entryId = targetEntryId, addedAt = nowIso)
-            compareHlc(mem.hlc, existingTarget.hlc) > 0 -> existingTarget.copy(hlc = mem.hlc)
+            compareHlc(mem.hlc, existingTarget.hlc) > 0 ->
+                existingTarget.copy(
+                    position = mem.position ?: existingTarget.position,
+                    hlc = mem.hlc,
+                )
             else -> null
         }
     if (next != null) {

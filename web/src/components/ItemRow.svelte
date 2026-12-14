@@ -255,6 +255,8 @@
       artworkUrl: item.thumbnail_url ?? feedThumbnailUrl,
       progress: item.read_progress,
       durationSeconds: item.duration,
+      isFinished,
+      isArchived: item.status === 'archived',
       triggerEl: e.currentTarget as HTMLElement,
     });
   }
@@ -363,8 +365,20 @@
           class="btn btn-small btn-ghost title-queue-btn"
           class:is-in-queue={inQueue}
           data-item-action="queue"
-          title={inQueue ? 'In Queue (click to remove)' : 'Add to Queue'}
-          aria-label={inQueue ? `Remove ${item.title} from Queue` : `Add ${item.title} to Queue`}
+          title={hasAudio
+            ? inQueue
+              ? 'In Want queue (click to remove)'
+              : 'Add to Want queue (reading/media backlog)'
+            : inQueue
+              ? 'In Queue (click to remove)'
+              : 'Add to Queue'}
+          aria-label={hasAudio
+            ? inQueue
+              ? `Remove ${item.title} from Want queue`
+              : `Add ${item.title} to Want queue`
+            : inQueue
+              ? `Remove ${item.title} from Queue`
+              : `Add ${item.title} to Queue`}
           aria-pressed={inQueue}
           disabled={busyQueue}
           onclick={toggleQueue}

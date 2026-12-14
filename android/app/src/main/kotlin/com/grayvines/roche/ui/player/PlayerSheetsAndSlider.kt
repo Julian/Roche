@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -142,6 +143,7 @@ fun PlaybackSpeedAndPodcastSheet(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
                 )
                 Text(
                     text = scopeLabel,
@@ -229,7 +231,20 @@ fun PlaybackSpeedAndPodcastSheet(
                         onAction(MainAction.SetRememberPodcastSpeed(feed.id, enabled))
                     },
                 )
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                PlayerPodcastTrimSection(
+                    feed = feed,
+                    playerState = playerState,
+                    onAction = onAction,
+                )
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
+
+            PlayerSkipSilenceSection(
+                feed = feed,
+                playerState = playerState,
+                onAction = onAction,
+            )
 
             SettingToggleRow(
                 title = "Smart Rewind",
@@ -238,20 +253,7 @@ fun PlaybackSpeedAndPodcastSheet(
                 onCheckedChange = { enabled -> onAction(MainAction.SetSmartRewind(enabled)) },
             )
 
-            PlayerSkipSilenceSection(
-                feed = feed,
-                playerState = playerState,
-                onAction = onAction,
-            )
-
             if (feed != null) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-                PlayerPodcastTrimSection(
-                    feed = feed,
-                    playerState = playerState,
-                    onAction = onAction,
-                )
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
                 SettingToggleRow(
                     title = "Always download new episodes",
                     subtitle = "Automatically cache new episodes from ${feed.title} on this device",

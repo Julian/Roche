@@ -31,6 +31,7 @@ import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.PlayerDrawerTab
+import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.boards.BoardReaderUiState
@@ -326,6 +327,8 @@ sealed interface MainAction {
     data class SetSmartRewind(val enabled: Boolean) : PlaybackMutation
 
     data class SetSleepTimerMinutes(val minutes: Int?) : PlaybackMutation
+
+    data class SetSleepTimerMode(val mode: SleepTimerMode) : PlaybackMutation
 
     data class SetFeedAutoDownload(
         val feedId: String,

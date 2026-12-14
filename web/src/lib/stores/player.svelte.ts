@@ -96,6 +96,7 @@ class AudioPlayerStore {
   #pendingSkipIntroSecs: number | null = null;
   #pendingFreshStartForPrefs = false;
   #skipEndingBypassed = false;
+  #restoredTimePendingOutroCheck: number | null = null;
   #userAdjustedRateForTrack = false;
   #returnFocusEl: HTMLElement | null = null;
   #finishListeners = new Set<FinishListener>();
@@ -130,9 +131,10 @@ class AudioPlayerStore {
       onMediaEnded: () => {
         if (!this.track || !chromecast.isConnected) return;
         const finishedId = this.track.itemId;
+        const wasQueued = audioQueue.has(finishedId);
         this.isPlaying = false;
         this.syncMediaSessionPlaybackState();
-        this.markFinishedFromAudio(finishedId);
+        this.markFinishedFromAudio(finishedId, { wasQueued });
         this.advanceOnEpisodeEnded(finishedId);
       },
     });
@@ -184,13 +186,30 @@ class AudioPlayerStore {
         this.#pendingSeekFraction = null;
         this.#pendingSkipIntroSecs = null;
         this.#pendingFreshStartForPrefs = false;
-        this.#skipEndingBypassed = false;
+        const restoredPref = feedPrefs.get(this.track.feedId);
+        if (restoredPref && this.track.duration > 0) {
+          this.#skipEndingBypassed =
+            restoredPref.skip_ending_secs > 0 &&
+            isInsideSkipEndingZone(
+              this.track.currentTime,
+              this.track.duration,
+              restoredPref.skip_ending_secs,
+            );
+          this.#restoredTimePendingOutroCheck = null;
+        } else {
+          this.#skipEndingBypassed = false;
+          this.#restoredTimePendingOutroCheck =
+            this.track.currentTime > 0 ? this.track.currentTime : null;
+        }
         if (this.#audioEl) {
           this.#audioEl.playbackRate = this.rate;
           const targetHref = new URL(this.track.src, window.location.origin).href;
           if (this.#audioEl.src !== targetHref) {
             this.#audioEl.src = this.track.src;
           }
+        }
+        if (this.track.feedId && !feedPrefs.loaded && typeof fetch === 'function') {
+          void this.hydrateRestoredOutroBypass(this.track.itemId, this.track.feedId);
         }
         this.syncMediaSessionMetadata();
       }
@@ -215,6 +234,7 @@ class AudioPlayerStore {
     opts?: {
       startTimeSeconds?: number | null;
       triggerEl?: HTMLElement | null;
+      skipAutoEnqueue?: boolean;
     },
   ): void {
     this.playOrToggle({
@@ -226,7 +246,10 @@ class AudioPlayerStore {
       artworkUrl: item.thumbnail_url,
       progress: item.read_progress,
       durationSeconds: item.duration,
+      isFinished: item.is_finished,
+      isArchived: item.status === 'archived',
       startTimeSeconds: opts?.startTimeSeconds,
+      skipAutoEnqueue: opts?.skipAutoEnqueue,
       triggerEl: opts?.triggerEl,
     });
   }
@@ -240,6 +263,9 @@ class AudioPlayerStore {
     artworkUrl?: string | null;
     progress?: number;
     durationSeconds?: number | null;
+    isFinished?: boolean;
+    isArchived?: boolean;
+    skipAutoEnqueue?: boolean;
     startTimeSeconds?: number | null;
     triggerEl?: HTMLElement | null;
   }): void {
@@ -343,6 +369,7 @@ class AudioPlayerStore {
     this.#lastPostTs = 0;
     this.#userAdjustedRateForTrack = false;
     this.#skipEndingBypassed = false;
+    this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
     this.#expectedInternalSeekTarget = null;
@@ -353,6 +380,7 @@ class AudioPlayerStore {
 
     const estDuration = opts.durationSeconds ?? 0;
     let startSec = 0;
+    let castImmediateIntroSkip: number | null = null;
     if (explicitStartSec !== null) {
       startSec = explicitStartSec;
       this.#pendingSeekTime = explicitStartSec > 0 ? explicitStartSec : null;
@@ -376,6 +404,11 @@ class AudioPlayerStore {
           explicitStartSec: null,
         });
         startSec = previewTarget ?? 0;
+        if (chromecast.isConnected && previewTarget !== null) {
+          castImmediateIntroSkip = previewTarget;
+          this.#pendingSkipIntroSecs = null;
+          this.#pendingFreshStartForPrefs = false;
+        }
       } else {
         const resumableFrac =
           opts.progress && opts.progress >= 0.01 && opts.progress < 0.98 ? opts.progress : null;
@@ -400,6 +433,15 @@ class AudioPlayerStore {
     };
     this.persist();
 
+    if (
+      !opts.skipAutoEnqueue &&
+      !opts.isFinished &&
+      !opts.isArchived &&
+      typeof fetch === 'function'
+    ) {
+      void this.autoEnqueueAtTopIfNeeded(opts.itemId);
+    }
+
     if (feedId && !feedPrefs.loaded && typeof fetch === 'function') {
       void this.hydrateFeedPrefsForTrack(opts.itemId, feedId);
     }
@@ -409,6 +451,9 @@ class AudioPlayerStore {
       if (this.#audioEl) {
         this.#audioEl.src = src;
         this.#audioEl.playbackRate = this.rate;
+      }
+      if (castImmediateIntroSkip !== null) {
+        this.notifyIntroSkipped(opts.itemId, castImmediateIntroSkip);
       }
       void this.loadCurrentTrackOnCast();
       this.syncMediaSessionMetadata();
@@ -425,6 +470,39 @@ class AudioPlayerStore {
       this.#audioEl.play().catch(() => {
         this.errorMessage = 'Tap Play on the audio controls to start listening.';
       });
+    }
+  }
+
+  private async autoEnqueueAtTopIfNeeded(itemId: string): Promise<void> {
+    if (!audioQueue.loaded) {
+      await audioQueue.load();
+    }
+    if (!audioQueue.loaded) return;
+    if (this.track?.itemId !== itemId) return;
+    if (audioQueue.has(itemId)) return;
+    await audioQueue.add(itemId, 'top', null, { silent: true });
+  }
+
+  private async hydrateRestoredOutroBypass(expectedItemId: string, feedId: string): Promise<void> {
+    await feedPrefs.ensureLoaded();
+    if (this.track?.itemId !== expectedItemId) return;
+    const pref = feedPrefs.get(feedId);
+    if (!pref || pref.skip_ending_secs <= 0) return;
+    const dur =
+      this.#audioEl && Number.isFinite(this.#audioEl.duration) && this.#audioEl.duration > 0
+        ? this.#audioEl.duration
+        : this.track.duration;
+    const ct =
+      this.#restoredTimePendingOutroCheck ??
+      this.#pendingSeekTime ??
+      (this.#audioEl && this.#audioEl.readyState >= 1 && Number.isFinite(this.#audioEl.currentTime)
+        ? this.#audioEl.currentTime
+        : this.track.currentTime);
+    if (dur > 0) {
+      this.#restoredTimePendingOutroCheck = null;
+      if (isInsideSkipEndingZone(ct, dur, pref.skip_ending_secs)) {
+        this.#skipEndingBypassed = true;
+      }
     }
   }
 
@@ -647,6 +725,7 @@ class AudioPlayerStore {
   seekBy(deltaSeconds: number): void {
     if (!this.track) return;
     this.#expectedInternalSeekTarget = null;
+    this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
     if (chromecast.isConnected) {
@@ -677,6 +756,7 @@ class AudioPlayerStore {
   seekTo(seconds: number): void {
     if (!this.track || !Number.isFinite(seconds)) return;
     this.#expectedInternalSeekTarget = null;
+    this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
     if (chromecast.isConnected) {
@@ -721,6 +801,7 @@ class AudioPlayerStore {
       return;
     }
     this.#expectedInternalSeekTarget = null;
+    this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
     if (Number.isFinite(ct) && Number.isFinite(dur) && dur > 0) {
@@ -739,6 +820,7 @@ class AudioPlayerStore {
     }
     this.#closing = true;
     this.track = null;
+    this.#restoredTimePendingOutroCheck = null;
     this.isPlaying = false;
     this.errorMessage = null;
     this.#autoFinishSentFor = null;
@@ -782,6 +864,9 @@ class AudioPlayerStore {
         this.#expectedInternalSeekTarget = target;
         this.#audioEl.currentTime = target;
         this.track.currentTime = target;
+        if (isInsideSkipEndingZone(target, this.#audioEl.duration, this.activeSkipEndingSecs)) {
+          this.#skipEndingBypassed = true;
+        }
         this.#pendingSeekTime = null;
         this.#pendingSeekFraction = null;
         this.#pendingSkipIntroSecs = null;
@@ -859,7 +944,8 @@ class AudioPlayerStore {
     this.syncMediaSessionPlaybackState();
     if (this.track) {
       const finishedId = this.track.itemId;
-      this.markFinishedFromAudio(finishedId);
+      const wasQueued = audioQueue.has(finishedId);
+      this.markFinishedFromAudio(finishedId, { wasQueued });
       this.advanceOnEpisodeEnded(finishedId);
     }
   }
@@ -927,13 +1013,27 @@ class AudioPlayerStore {
     }
   }
 
+  private notifyIntroSkipped(itemId: string, introSec: number): void {
+    if (introSec <= 0) return;
+    toast.show(`Skipped ${formatTrimClock(introSec)} intro`, {
+      undoLabel: 'Start at 0:00',
+      onUndo: () => {
+        if (this.track?.itemId === itemId) {
+          this.seekTo(0);
+        }
+      },
+    });
+  }
+
   private applyInternalIntroSeek(targetSec: number): void {
     if (!this.track) return;
+    const itemId = this.track.itemId;
     if (chromecast.isConnected) {
       this.track.currentTime = targetSec;
       chromecast.seekTo(targetSec);
       this.persist();
       this.syncMediaSessionPositionState();
+      this.notifyIntroSkipped(itemId, targetSec);
       return;
     }
     if (this.#audioEl) {
@@ -943,6 +1043,7 @@ class AudioPlayerStore {
     this.track.currentTime = targetSec;
     this.persist();
     this.syncMediaSessionPositionState();
+    this.notifyIntroSkipped(itemId, targetSec);
   }
 
   private updateSkipEndingBypass(currentTimeSecs: number, durationSecs: number): void {
@@ -975,6 +1076,7 @@ class AudioPlayerStore {
         chromecast.seekTo(introTarget);
         this.persist();
         this.syncMediaSessionPositionState();
+        this.notifyIntroSkipped(this.track.itemId, introTarget);
         return;
       }
     }
@@ -1041,6 +1143,12 @@ class AudioPlayerStore {
         this.syncMediaSessionPositionState();
       }
       const skipEndingSecs = this.activeSkipEndingSecs;
+      if (this.#restoredTimePendingOutroCheck !== null && skipEndingSecs > 0) {
+        if (isInsideSkipEndingZone(this.#restoredTimePendingOutroCheck, dur, skipEndingSecs)) {
+          this.#skipEndingBypassed = true;
+        }
+        this.#restoredTimePendingOutroCheck = null;
+      }
       if (
         this.#autoFinishSentFor !== this.track.itemId &&
         shouldTriggerSkipEnding({
@@ -1070,16 +1178,36 @@ class AudioPlayerStore {
     }
   }
 
+  private async undoAutoFinishedEpisode(itemId: string, wasQueued: boolean): Promise<void> {
+    if (this.#autoFinishSentFor === itemId) {
+      this.#autoFinishSentFor = null;
+    }
+    if (this.track?.itemId === itemId) {
+      this.#skipEndingBypassed = true;
+    }
+    await endpoints.items.unfinish(itemId, {
+      requeue: true,
+    });
+    if (wasQueued) {
+      await audioQueue.add(itemId, 'top', null, { silent: true });
+    }
+    toast.show('Marked unfinished');
+  }
+
   private handleSkipEndingTriggered(finishedId: string, skipEndingSecs: number): void {
+    const wasQueued = audioQueue.has(finishedId);
     const nextItem = audioQueue.nextAfter(finishedId);
     const trimLabel = formatTrimClock(skipEndingSecs);
-    this.markFinishedFromAudio(finishedId, { suppressToast: true });
-    if (audioQueue.has(finishedId)) {
+    this.markFinishedFromAudio(finishedId, { suppressToast: true, wasQueued });
+    if (wasQueued) {
       void audioQueue.remove(finishedId, { silent: true });
     }
+    const onUndo = () => this.undoAutoFinishedEpisode(finishedId, wasQueued);
     if (nextItem && nextItem.id !== finishedId) {
       this.playItem(nextItem);
-      toast.show(`Skipped ${trimLabel} outro · Up next: ${clampExcerpt(nextItem.title, 48)}`);
+      toast.show(`Skipped ${trimLabel} outro · Up next: ${clampExcerpt(nextItem.title, 48)}`, {
+        onUndo,
+      });
       return;
     }
 
@@ -1095,12 +1223,7 @@ class AudioPlayerStore {
     this.syncMediaSessionPlaybackState();
     this.syncMediaSessionPositionState();
     toast.show(`Skipped ${trimLabel} outro · Finished episode`, {
-      onUndo: async () => {
-        await endpoints.items.unfinish(finishedId, {
-          requeue: true,
-        });
-        toast.show('Marked unfinished');
-      },
+      onUndo,
     });
   }
 
@@ -1115,8 +1238,12 @@ class AudioPlayerStore {
     }
   }
 
-  private markFinishedFromAudio(itemId: string, opts?: { suppressToast?: boolean }): void {
+  private markFinishedFromAudio(
+    itemId: string,
+    opts?: { suppressToast?: boolean; wasQueued?: boolean },
+  ): void {
     if (this.#autoFinishSentFor === itemId) return;
+    const wasQueued = opts?.wasQueued ?? audioQueue.has(itemId);
     this.#autoFinishSentFor = itemId;
     this.#lastPostedProgress = 1;
     this.#lastPostTs = Date.now();
@@ -1126,12 +1253,7 @@ class AudioPlayerStore {
     }
     if (!opts?.suppressToast) {
       toast.show('Finished episode & logged to Diary', {
-        onUndo: async () => {
-          await endpoints.items.unfinish(itemId, {
-            requeue: true,
-          });
-          toast.show('Marked unfinished');
-        },
+        onUndo: () => this.undoAutoFinishedEpisode(itemId, wasQueued),
       });
     }
   }

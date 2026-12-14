@@ -961,4 +961,166 @@ mod tests {
             "older synced Consumed log must preserve newer UP_NEXT re-enqueue"
         );
     }
+
+    #[tokio::test]
+    async fn test_merge_entries_up_next_tombstone_lww_position_and_terminal_canonical() {
+        use roche_core::hlc::HlcTimestamp;
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (_feed_id, eps) = seed_podcast_episodes(&db).await;
+        let (canon1, dup1, canon2, dup2) = (&eps[0], &eps[1], &eps[2], &eps[3]);
+
+        // Case 1: Tombstoned UP_NEXT removal on canonical is NOT resurrected by merging a stale dup
+        db.audio_queue().add_to_audio_queue(canon1, AudioQueuePlacement::End, None).await.unwrap();
+        db.audio_queue().add_to_audio_queue(dup1, AudioQueuePlacement::End, None).await.unwrap();
+        let stale_dup_hlc =
+            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(120), "peer-stale")
+                .encode();
+        sqlx::query(
+            "UPDATE collection_entries SET hlc = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(&stale_dup_hlc)
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(dup1)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // Removing canon1 records a fresh tombstone newer than stale_dup_hlc
+        db.audio_queue().remove_from_audio_queue(canon1).await.unwrap();
+
+        db.catalog().merge_entries(dup1, canon1).await.unwrap();
+        let canon1_in_queue: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(canon1)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            canon1_in_queue.is_none(),
+            "stale queued dup must NOT resurrect a tombstoned UP_NEXT removal on canonical"
+        );
+
+        // Case 2: Newer-HLC dup UP_NEXT position overwrites older canonical position cleanly
+        db.audio_queue().add_to_audio_queue(canon2, AudioQueuePlacement::End, None).await.unwrap();
+        db.audio_queue().add_to_audio_queue(dup2, AudioQueuePlacement::End, None).await.unwrap();
+        let older_canon_hlc =
+            HlcTimestamp::from_datetime(now_utc() - chrono::Duration::seconds(60), "peer-old")
+                .encode();
+        let newer_dup_hlc =
+            HlcTimestamp::from_datetime(now_utc() + chrono::Duration::seconds(60), "peer-new")
+                .encode();
+        sqlx::query(
+            "UPDATE collection_entries SET position = 9.0, hlc = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(&older_canon_hlc)
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(canon2)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE collection_entries SET position = 1.5, hlc = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(&newer_dup_hlc)
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(dup2)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        db.catalog().merge_entries(dup2, canon2).await.unwrap();
+        let (merged_pos, merged_hlc): (Option<f64>, String) = sqlx::query_as(
+            "SELECT position, hlc FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(canon2)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(merged_pos, Some(1.5));
+        assert_eq!(merged_hlc, newer_dup_hlc);
+
+        // Case 3: Merging a queued dup onto an already-finished or archived/dismissed canonical
+        //         does NOT create a zombie UP_NEXT row
+        let feed2_url = Url::parse("https://mergepod2.example.com/feed.xml").unwrap();
+        let feed2 = db
+            .feeds()
+            .create(FeedType::Podcast, &feed2_url, Some("Merge Pod 2"), None)
+            .await
+            .unwrap();
+        let xml2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel>
+            <title>Merge Pod 2</title>
+            <item>
+                <title>Finished Canon</title>
+                <guid>m2-1</guid>
+                <enclosure url="https://cdn.mergepod2.example.com/1.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+                <title>Queued Dup 1</title>
+                <guid>m2-2</guid>
+                <enclosure url="https://cdn.mergepod2.example.com/2.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+                <title>Dismissed Canon</title>
+                <guid>m2-3</guid>
+                <enclosure url="https://cdn.mergepod2.example.com/3.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+            <item>
+                <title>Queued Dup 2</title>
+                <guid>m2-4</guid>
+                <enclosure url="https://cdn.mergepod2.example.com/4.mp3" length="1000" type="audio/mpeg"/>
+            </item>
+        </channel>
+        </rss>"#;
+        let batch2 =
+            crate::ingest::FeedIngester::parse_feed_content(FeedType::Podcast, xml2).unwrap();
+        let ids2: Vec<String> = db
+            .feeds()
+            .record_poll_batch(&feed2.id, &batch2)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let (fin_canon, fin_dup, dism_canon, dism_dup) = (&ids2[0], &ids2[1], &ids2[2], &ids2[3]);
+
+        db.items().finish_reader_item(fin_canon, None).await.unwrap();
+        db.audio_queue().add_to_audio_queue(fin_dup, AudioQueuePlacement::End, None).await.unwrap();
+        db.catalog().merge_entries(fin_dup, fin_canon).await.unwrap();
+        let fin_zombie: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(fin_canon)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            fin_zombie.is_none(),
+            "merging queued dup into finished canonical must not create zombie UP_NEXT"
+        );
+
+        db.items().dismiss(dism_canon).await.unwrap();
+        db.audio_queue()
+            .add_to_audio_queue(dism_dup, AudioQueuePlacement::End, None)
+            .await
+            .unwrap();
+        db.catalog().merge_entries(dism_dup, dism_canon).await.unwrap();
+        let dism_zombie: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(UP_NEXT_COLLECTION_ID)
+        .bind(dism_canon)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            dism_zombie.is_none(),
+            "merging queued dup into dismissed/archived canonical must not create zombie UP_NEXT"
+        );
+    }
 }

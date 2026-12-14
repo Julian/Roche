@@ -111,7 +111,9 @@
 
   <div class="form-grid podcast-select-grid">
     <div class="field">
-      <label for={`${idPrefix}-skip-silence`}>Skip Silence</label>
+      <label for={`${idPrefix}-skip-silence`}>
+        Skip Silence <span class="podcast-inline-note">(on mobile devices)</span>
+      </label>
       <select id={`${idPrefix}-skip-silence`} bind:value={draft.skip_silence}>
         <option value="inherit">Global default</option>
         <option value="off">Off</option>
@@ -149,7 +151,7 @@
     </div>
 
     <div class="field">
-      <label for={`${idPrefix}-skip-ending`}>Skip Ending (s)</label>
+      <label for={`${idPrefix}-skip-ending`}>Skip Outro (s)</label>
       <div class="skip-input-row">
         <input
           id={`${idPrefix}-skip-ending`}
@@ -199,7 +201,7 @@
       </div>
 
       <p id={`${idPrefix}-keywords-hint`} class="podcast-field-hint podcast-keywords-hint">
-        Case-insensitive; separate keywords with spaces or commas, and wrap multi-word phrases in "quotes".
+        Case-insensitive title match (any keyword). Separate with commas or spaces with "quotes". Exclude overrides include; applies to new episodes.
       </p>
 
       <div class="field">

@@ -16,11 +16,29 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
+
+internal fun reconcilePendingTextEmit(
+    pendingEmits: ArrayDeque<String>,
+    incomingValue: String,
+    currentStateText: String,
+): Boolean {
+    val matchIndex = pendingEmits.indexOf(incomingValue)
+    if (matchIndex >= 0) {
+        repeat(matchIndex + 1) { pendingEmits.removeFirst() }
+        return false
+    }
+    if (currentStateText != incomingValue) {
+        pendingEmits.clear()
+        return true
+    }
+    return false
+}
 
 @Composable
 internal fun rememberSyncedTextFieldState(
@@ -28,10 +46,11 @@ internal fun rememberSyncedTextFieldState(
     onValueChange: (String) -> Unit,
 ): TextFieldState {
     val state = rememberTextFieldState(initialText = value)
+    val pendingEmits = remember(state) { ArrayDeque<String>() }
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     LaunchedEffect(value) {
-        if (state.text.toString() != value) {
+        if (reconcilePendingTextEmit(pendingEmits, value, state.text.toString())) {
             state.setTextAndPlaceCursorAtEnd(value)
         }
     }
@@ -39,6 +58,7 @@ internal fun rememberSyncedTextFieldState(
         snapshotFlow { state.text.toString() }
             .collect { current ->
                 if (current != latestValue) {
+                    pendingEmits.addLast(current)
                     latestOnValueChange(current)
                 }
             }

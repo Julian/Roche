@@ -2,9 +2,11 @@ use chrono::{DateTime, Utc};
 use roche_core::{
     crdt::{
         EntryStateSnapshot, merge_entry_state_for_duplicate_fold, rewrite_ordering_after_merge,
+        tombstone_beats_record,
     },
     identity::{
-        canonical_ordering_json, deterministic_auto_consumption_log_id, deterministic_comparison_id,
+        UP_NEXT_COLLECTION_ID, canonical_ordering_json, collection_entry_natural_key,
+        deterministic_auto_consumption_log_id, deterministic_comparison_id,
     },
 };
 use sqlx::SqliteConnection;
@@ -404,20 +406,7 @@ impl CatalogRepo<'_> {
         }
 
         // Move collection memberships (both as member and as parent collection)
-        let ce_member_hlc = tx.next_hlc().await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
-             SELECT collection_id, ?, position, ?, ?
-             FROM collection_entries
-             WHERE entry_id = ? AND collection_id != ?",
-        )
-        .bind(canon_resolved)
-        .bind(now)
-        .bind(&ce_member_hlc)
-        .bind(dup_resolved)
-        .bind(canon_resolved)
-        .execute(tx.conn())
-        .await?;
+        Self::migrate_duplicate_member_collections_in_tx(tx, dup_resolved, canon_resolved).await?;
         sqlx::query!("DELETE FROM collection_entries WHERE entry_id = ?", dup_resolved)
             .execute(tx.conn())
             .await?;
@@ -688,6 +677,126 @@ impl CatalogRepo<'_> {
             now,
         )
         .await?;
+
+        Ok(())
+    }
+
+    async fn is_canonical_terminal_for_up_next_in_tx(
+        conn: &mut SqliteConnection,
+        canon_resolved: &str,
+        dup_resolved: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 WHERE
+                EXISTS (
+                    SELECT 1 FROM consumption_log
+                    WHERE entry_id IN (?, ?) AND status = 'consumed'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM entry_state es
+                    WHERE es.entry_id = ?
+                      AND (
+                          es.inbox_state = 'dismissed'
+                          OR (
+                              es.inbox_state = 'none'
+                              AND es.read_at IS NOT NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM collection_entries ce_w
+                                  JOIN collection_specs cs_w
+                                    ON cs_w.collection_id = ce_w.collection_id
+                                  WHERE ce_w.entry_id = es.entry_id
+                                    AND cs_w.collection_role = 'want'
+                              )
+                          )
+                      )
+                )",
+        )
+        .bind(canon_resolved)
+        .bind(dup_resolved)
+        .bind(canon_resolved)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    async fn migrate_duplicate_member_collections_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let dup_memberships: Vec<(String, Option<f64>, DateTime<Utc>, String)> = sqlx::query_as(
+            "SELECT collection_id, position, added_at, hlc
+             FROM collection_entries
+             WHERE entry_id = ? AND collection_id != ?",
+        )
+        .bind(dup_resolved)
+        .bind(canon_resolved)
+        .fetch_all(tx.conn())
+        .await?;
+
+        if dup_memberships.is_empty() {
+            return Ok(());
+        }
+
+        let has_up_next = dup_memberships.iter().any(|(cid, _, _, _)| cid == UP_NEXT_COLLECTION_ID);
+        let canon_is_terminal_for_up_next = if has_up_next {
+            Self::is_canonical_terminal_for_up_next_in_tx(tx.conn(), canon_resolved, dup_resolved)
+                .await?
+        } else {
+            false
+        };
+
+        for (collection_id, dup_pos, dup_added_at, dup_hlc) in dup_memberships {
+            if collection_id == UP_NEXT_COLLECTION_ID && canon_is_terminal_for_up_next {
+                continue;
+            }
+
+            let effective_hlc =
+                if dup_hlc.trim().is_empty() { tx.next_hlc().await? } else { dup_hlc };
+            let nat_key = collection_entry_natural_key(&collection_id, canon_resolved);
+            let tomb_hlc: Option<String> = sqlx::query_scalar(
+                "SELECT hlc FROM sync_tombstones
+                 WHERE entity_type = 'collection_entry' AND natural_key = ?",
+            )
+            .bind(&nat_key)
+            .fetch_optional(tx.conn())
+            .await?;
+            if let Some(ref thlc) = tomb_hlc {
+                if tombstone_beats_record(thlc, &effective_hlc) {
+                    continue;
+                }
+                SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key)
+                    .await?;
+            }
+
+            sqlx::query(
+                "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(collection_id, entry_id) DO UPDATE SET
+                     position = CASE
+                         WHEN excluded.hlc > collection_entries.hlc
+                         THEN COALESCE(excluded.position, collection_entries.position)
+                         ELSE COALESCE(collection_entries.position, excluded.position)
+                     END,
+                     added_at = CASE
+                         WHEN excluded.hlc > collection_entries.hlc THEN excluded.added_at
+                         ELSE collection_entries.added_at
+                     END,
+                     hlc = CASE
+                         WHEN excluded.hlc > collection_entries.hlc THEN excluded.hlc
+                         ELSE collection_entries.hlc
+                     END
+                 WHERE excluded.hlc > collection_entries.hlc
+                    OR (collection_entries.position IS NULL AND excluded.position IS NOT NULL)",
+            )
+            .bind(&collection_id)
+            .bind(canon_resolved)
+            .bind(dup_pos)
+            .bind(dup_added_at)
+            .bind(&effective_hlc)
+            .execute(tx.conn())
+            .await?;
+        }
 
         Ok(())
     }

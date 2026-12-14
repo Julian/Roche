@@ -37,6 +37,7 @@ import com.grayvines.roche.media.resolveCachedAudioFile
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.model.isPlayablePodcastMedia
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -592,8 +593,12 @@ internal data class ArchiveTransition(
 )
 
 internal fun isAudioItemState(state: ItemStateRow): Boolean =
-    state.contentType.equals(AUDIO_CONTENT_TYPE, ignoreCase = true) ||
-        !state.audioUrl.isNullOrBlank()
+    isPlayablePodcastMedia(
+        entryKind = state.entryKind,
+        contentType = state.contentType,
+        audioUrl = state.audioUrl,
+        videoUrl = state.videoUrl,
+    )
 
 internal fun buildArchiveTransition(
     current: ItemStateRow,

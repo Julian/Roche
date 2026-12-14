@@ -11,6 +11,7 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.ui.components.reconcilePendingTextEmit
 import com.grayvines.roche.ui.player.computeOneTapTrimPreview
 import com.grayvines.roche.ui.player.formatTrimSecondsLabel
 import java.io.File
@@ -164,7 +165,10 @@ class PodcastPlaybackTrimAndAutomationTest {
                 // Per-podcast skipSilence=true overrides global false; skipIntro=20s applied
                 assertTrue(orchestrator.playAudioEntry(controller, "ep-1"))
                 assertTrue(controller.state.value.skipSilenceEnabled)
+                assertFalse(controller.state.value.globalSkipSilenceEnabled)
                 assertEquals(20_000L, controller.state.value.positionMs)
+                assertEquals(listOf("Skipped 20s intro"), messages)
+                messages.clear()
 
                 // Live feed settings update applies speed + skipSilence, null falls back
                 orchestrator.syncActiveFeedPlaybackSettings(
@@ -296,10 +300,120 @@ class PodcastPlaybackTrimAndAutomationTest {
         }
 
     @Test
+    fun `sleep timer EndOfEpisode and EndOfChapter pause cleanly without auto-advancing`() =
+        runTest {
+            val backend = FakeTrimAudioBackend()
+            val completedIds = ArrayList<String>()
+            val messages = ArrayList<String>()
+            val controller =
+                PodcastPlayerController(
+                    scope = backgroundScope,
+                    backend = backend,
+                    onEpisodeCompleted = { _, id -> completedIds.add(id) },
+                    onPlaybackError = { messages.add(it) },
+                )
+            val chaptersJson =
+                """{"chapters":[{"title":"Intro","start_ms":0},{"title":"Main","start_ms":120000}]}"""
+            val ep =
+                sampleEpisode("ep-ch", duration = "10:00", readProgress = 0.0)
+                    .copy(metadataJson = chaptersJson)
+            controller.playEntry(
+                entry = ep,
+                sourceUriOrPath = "https://cdn.example.com/ch.mp3",
+                speed = 1.0f,
+                skipSilenceEnabled = false,
+                hasNextQueuedAudio = true,
+            )
+            controller.handleBackendPrepared("ep-ch", 600_000L)
+            controller.cancelAutoTickerForTest()
+
+            // Arm EndOfChapter while in chapter 1; advancing into chapter 2 pauses cleanly
+            controller.setSleepTimerMode(SleepTimerMode.EndOfChapter)
+            assertEquals("Ch", controller.state.value.sleepTimerBadgeLabel)
+            backend.positionMs = 125_000L
+            assertFalse(controller.advanceSingleTick(1))
+            assertFalse(controller.state.value.isPlaying)
+            assertEquals(SleepTimerMode.Off, controller.state.value.sleepTimerMode)
+            assertTrue(messages.contains("Sleep timer: paused at end of chapter"))
+
+            // Arm EndOfEpisode; episode completion runs onEpisodeCompleted and sets pause flag
+            controller.togglePlayPause(smartRewindEnabled = false)
+            controller.cancelAutoTickerForTest()
+            controller.setSleepTimerMode(SleepTimerMode.EndOfEpisode)
+            assertEquals("EoE", controller.state.value.sleepTimerBadgeLabel)
+            controller.handleActiveEpisodeFinished()
+            assertFalse(controller.state.value.isPlaying)
+            assertEquals(SleepTimerMode.Off, controller.state.value.sleepTimerMode)
+            assertEquals(listOf("ep-ch"), completedIds)
+            assertTrue(controller.consumePauseAfterCompletion())
+            assertTrue(messages.contains("Sleep timer: paused at end of episode"))
+            controller.releaseController()
+        }
+
+    @Test
+    fun `orchestrator EndOfEpisode finishes episode removes from Up Next without auto-advancing`() =
+        runTest {
+            val env = TestRocheEnv(tempDir)
+            try {
+                seedTrimPodcast(env)
+                val backend = FakeTrimAudioBackend()
+                val messages = ArrayList<String>()
+                val orchestrator = PodcastPlaybackOrchestrator(env.repository, env.settings)
+                val controller =
+                    PodcastPlayerController(
+                        scope = backgroundScope,
+                        backend = backend,
+                        onPlaybackError = { messages.add(it) },
+                    )
+                controller.hasBackgroundObserver = true
+
+                assertTrue(orchestrator.playAudioEntry(controller, "ep-1"))
+                controller.handleBackendPrepared("ep-1", 600_000L)
+                controller.cancelAutoTickerForTest()
+                messages.clear()
+
+                controller.setSleepTimerMode(SleepTimerMode.EndOfEpisode)
+                controller.handleActiveEpisodeFinished()
+                orchestrator.handleAudioEpisodeCompleted(controller, "ep-1")
+
+                val finishedEp = env.repository.inbox.loadInboxEntriesByIds(listOf("ep-1")).single()
+                assertTrue(finishedEp.isFinished)
+                assertEquals(listOf("ep-2"), env.repository.audioQueue.getQueueEntryIds())
+                assertNull(controller.state.value.currentEntryId)
+                assertFalse(controller.state.value.isPlaying)
+                assertEquals(listOf("Sleep timer: paused at end of episode"), messages)
+                controller.releaseController()
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun `reconcilePendingTextEmit ignores rapid-typing echoes and syncs genuine external edits`() {
+        val pending = ArrayDeque<String>()
+        pending.addLast("a")
+        pending.addLast("ab")
+        // Stale echo "a" while state is already "ab" drains without overwriting state
+        assertFalse(reconcilePendingTextEmit(pending, incomingValue = "a", currentStateText = "ab"))
+        assertEquals(listOf("ab"), pending.toList())
+        // Matching echo "ab" drains cleanly
+        assertFalse(
+            reconcilePendingTextEmit(pending, incomingValue = "ab", currentStateText = "ab")
+        )
+        assertTrue(pending.isEmpty())
+        // Genuine external reset (e.g. Clear button -> "") syncs state and clears queue
+        pending.addLast("abc")
+        assertTrue(reconcilePendingTextEmit(pending, incomingValue = "", currentStateText = "abc"))
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
     fun `computeOneTapTrimPreview formatTrimSecondsLabel and skipped outro messages handle bounds`() {
         assertEquals("0s", formatTrimSecondsLabel(0))
         assertEquals("00:45", formatTrimSecondsLabel(45))
         assertEquals("01:00:00", formatTrimSecondsLabel(3_600))
+        assertEquals("Skipped 30s intro", formatSkippedIntroMessage(30))
+        assertEquals("Skipped 01:30 intro", formatSkippedIntroMessage(90))
         assertEquals("Skipped 30s outro", formatSkippedOutroMessage(30))
         assertEquals("Skipped 02:00 outro", formatSkippedOutroMessage(120))
         assertEquals("Skipped 01:00:00 outro", formatSkippedOutroMessage(3_600))

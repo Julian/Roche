@@ -13,18 +13,27 @@ import com.grayvines.roche.data.local.getAudioQueueEntryIds
 import com.grayvines.roche.data.local.setItemStatusAndReadAt
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.remote.HttpResponse
+import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.media.MAX_AUTO_DOWNLOAD_PER_FEED
+import com.grayvines.roche.media.MediaStorageLayout
+import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.resolveOfflineAudioUrl
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
+import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 class PodcastPollerAutomationAndCacheTest {
+    @TempDir lateinit var tempDir: File
     private val fetcher = PublicWebFetcher()
 
     @Test
@@ -230,6 +239,102 @@ class PodcastPollerAutomationAndCacheTest {
                     "https://cdn.example.com/8.mp4",
                     resolveOfflineAudioUrl(null, videoRow),
                 )
+            }
+        }
+
+    @Test
+    fun `autoDownloadNewEpisodes skips cellular and offline networks but downloads on Wi-Fi`() =
+        runTest {
+            val env = TestRocheEnv(tempDir)
+            try {
+                val dao = env.database.dao()
+                val feed =
+                    buildPodcastFeed(
+                        id = "pod-wifi",
+                        settings = PodcastFeedSettings(autoDownloadEpisodes = true),
+                    )
+                dao.upsertFeed(feed, markDirty = false)
+                dao.upsertItem(
+                    buildAudioRow("ep-wifi", feed.id, "Ep WiFi", "https://pod.example.com/w"),
+                    markDirty = false,
+                )
+                var currentTier = NetworkTier.CELLULAR
+                val fakeFetcher =
+                    PublicWebFetcher(
+                        transport = {
+                            HttpResponse(
+                                statusCode = 200,
+                                body = "",
+                                bodyBytes = ByteArray(128) { 1 },
+                            )
+                        }
+                    )
+                val cacheMgr =
+                    OfflineCacheManager(
+                        dao = dao,
+                        serverApi =
+                            tailnetServerApi { HttpResponse(statusCode = 200, body = "{}") },
+                        settings = env.settings,
+                        writeLock = env.database.writeLock,
+                        publicWebFetcher = fakeFetcher,
+                        cacheDir = tempDir,
+                        networkTierProvider = NetworkTierProvider { currentTier },
+                    )
+                cacheMgr.autoDownloadNewEpisodes()
+                assertFalse(dao.getItemById("ep-wifi")!!.isCachedOffline)
+
+                currentTier = NetworkTier.OFFLINE
+                cacheMgr.autoDownloadNewEpisodes()
+                assertFalse(dao.getItemById("ep-wifi")!!.isCachedOffline)
+
+                currentTier = NetworkTier.WIFI
+                cacheMgr.autoDownloadNewEpisodes()
+                assertTrue(dao.getItemById("ep-wifi")!!.isCachedOffline)
+                assertTrue(MediaStorageLayout(tempDir).audioEnclosureFile("ep-wifi")!!.isFile)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun `finishing or dismissing a cached video-only podcast episode evicts its offline file`() =
+        runTest {
+            val env = TestRocheEnv(tempDir)
+            try {
+                val repo =
+                    mockRepository(
+                        database = env.database,
+                        settings = env.settings,
+                        transport = { HttpResponse(statusCode = 200, body = "{}") },
+                        cacheDir = tempDir,
+                    )
+                val dao = env.database.dao()
+                dao.upsertFeed(buildPodcastFeed(id = "pod-vid"), markDirty = false)
+                for (id in listOf("vid-fin", "vid-arch")) {
+                    dao.upsertItem(
+                        buildAudioRow(id, "pod-vid", "Video $id", "https://pod.example.com/$id")
+                            .copy(
+                                contentType = "video",
+                                audioUrl = null,
+                                videoUrl = "https://cdn.example.com/$id.mp4",
+                                isCachedOffline = true,
+                            ),
+                        markDirty = false,
+                    )
+                    MediaStorageLayout(tempDir)
+                        .audioEnclosureFile(id, createParent = true)!!
+                        .writeBytes(ByteArray(64) { 7 })
+                }
+
+                repo.inbox.markFeedItemFinished("vid-fin")
+                assertFalse(dao.getItemById("vid-fin")!!.isCachedOffline)
+                assertFalse(MediaStorageLayout(tempDir).audioEnclosureFile("vid-fin")!!.exists())
+
+                repo.inbox.setArchiveStateWithSnapshot("vid-arch", archived = true)
+                assertFalse(dao.getItemById("vid-arch")!!.isCachedOffline)
+                assertFalse(MediaStorageLayout(tempDir).audioEnclosureFile("vid-arch")!!.exists())
+            } finally {
+                env.close()
             }
         }
 
