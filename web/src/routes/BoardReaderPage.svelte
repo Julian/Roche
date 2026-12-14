@@ -1,10 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, ApiError } from '../lib/api/client';
-  import type {
-    BoardPromoteViewResponse,
-    BoardReaderRichPayload,
-  } from '../lib/api/types';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { BoardReaderRichPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -123,10 +121,7 @@
     autoFinishTriggered = false;
     shellRef?.clearShortDwell();
     try {
-      const payload = await api.get<BoardReaderRichPayload>(
-        `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/reader-view`,
-        activeSignal,
-      );
+      const payload = await endpoints.boards.readerView(boardId, externalId, activeSignal);
       if (destroyed || activeSignal.aborted) return;
       data = payload;
       router.setTitle(stripMathDelimiters(payload.view.item.title));
@@ -180,10 +175,7 @@
     }
     autoFinishTriggered = true;
     try {
-      const res = await api.post<BoardPromoteViewResponse>(
-        `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/promote-view`,
-        { action: 'finish' },
-      );
+      const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
       if (destroyed) return;
       const entryId = res.result.entry_id;
       if (data) {
@@ -206,9 +198,7 @@
       toast.show('Marked finished', {
         onUndo: async () => {
           try {
-            await api.post(`/api/v1/items/${encodeURIComponent(entryId)}/unfinish`, {
-              requeue: false,
-            });
+            await endpoints.items.unfinish(entryId, { requeue: false });
             suppressAutoFinish = true;
             if (data) {
               data = {
@@ -236,15 +226,10 @@
     try {
       if (linkedEntryId) {
         const next = !isStarred;
-        await api.patch(`/api/v1/items/${encodeURIComponent(linkedEntryId)}`, {
-          is_favorite: next,
-        });
+        await endpoints.items.update(linkedEntryId, { is_favorite: next });
         data = { ...data, view: { ...data.view, item: { ...item, is_favorite: next } } };
       } else {
-        const res = await api.post<BoardPromoteViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/promote-view`,
-          { action: 'star' },
-        );
+        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'star' });
         data = {
           ...data,
           view: {
@@ -280,10 +265,7 @@
         data = { ...data, view: { ...data.view, item: { ...item, in_want_to_read: false } } };
         toast.show('Removed from Queue', {
           onUndo: async () => {
-            await api.post<BoardPromoteViewResponse>(
-              `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/promote-view`,
-              { action: 'queue' },
-            );
+            await endpoints.boards.promoteView(snapBoardId, snapExternalId, { action: 'queue' });
             if (data && data.view.item.external_id === snapExternalId) {
               data = {
                 ...data,
@@ -293,10 +275,7 @@
           },
         });
       } else {
-        const res = await api.post<BoardPromoteViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/promote-view`,
-          { action: 'queue' },
-        );
+        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'queue' });
         data = {
           ...data,
           view: {
@@ -325,17 +304,12 @@
     try {
       if (isFinished && linkedEntryId) {
         if (!window.confirm('Undo Finished and remove this item from your Diary?')) return;
-        await api.post(`/api/v1/items/${encodeURIComponent(linkedEntryId)}/unfinish`, {
-          requeue: false,
-        });
+        await endpoints.items.unfinish(linkedEntryId, { requeue: false });
         suppressAutoFinish = true;
         data = { ...data, view: { ...data.view, item: { ...item, is_finished: false } } };
         toast.show('Marked unfinished');
       } else {
-        const res = await api.post<BoardPromoteViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/promote-view`,
-          { action: 'finish' },
-        );
+        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
         data = {
           ...data,
           rank_slug: res.rank_slug ?? data.rank_slug,
@@ -376,10 +350,7 @@
     busy = true;
     try {
       if (isDismissed) {
-        await api.post(
-          `/api/v1/boards/${encodeURIComponent(boardId)}/items/${encodeURIComponent(externalId)}/undismiss-view`,
-          { url: item.url },
-        );
+        await endpoints.boards.undismissView(boardId, externalId, { url: item.url });
         data = {
           ...data,
           view: {
@@ -400,17 +371,11 @@
         const snapExternalId = externalId;
         const snapUrl = item.url;
         const snapReturnTo = returnTo;
-        await api.post(
-          `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/dismiss-view`,
-          { url: snapUrl },
-        );
+        await endpoints.boards.dismissView(snapBoardId, snapExternalId, { url: snapUrl });
         router.navigate(snapReturnTo);
         toast.show('Dismissed story', {
           onUndo: async () => {
-            await api.post(
-              `/api/v1/boards/${encodeURIComponent(snapBoardId)}/items/${encodeURIComponent(snapExternalId)}/undismiss-view`,
-              { url: snapUrl },
-            );
+            await endpoints.boards.undismissView(snapBoardId, snapExternalId, { url: snapUrl });
             router.navigate(
               `/boards/${encodeURIComponent(snapBoardId)}/read/${encodeURIComponent(snapExternalId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
             );

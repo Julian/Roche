@@ -9,6 +9,7 @@ const IGNORED_WEB_MUSIC_SCHEMES: [&str; 7] =
     ["youtube_music", "apple_music", "tidal", "deezer", "qobuz", "amazon_music", "bandcamp"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum WebLinkIcon {
     Wikipedia,
@@ -40,6 +41,7 @@ impl WebLinkIcon {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WebExternalLink {
     pub label: String,
     pub href: String,

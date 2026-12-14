@@ -1,4 +1,9 @@
-import type { Feed, NewEpisodesAction, PodcastFeedSettings } from '../api/types';
+import type {
+  Feed,
+  NewEpisodesAction,
+  PodcastFeedSettings,
+  PodcastFeedSettingsPatch,
+} from '../api/types';
 
 export const PODCAST_SPEED_PRESETS = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] as const;
 export const MIN_PLAYBACK_SPEED = 0.5;
@@ -53,7 +58,9 @@ function normalizeNewEpisodesAction(action: unknown): NewEpisodesAction {
   return 'inbox';
 }
 
-export function podcastSettingsDraftFromFeed(feed: PodcastFeedSettings): PodcastSettingsDraft {
+export function podcastSettingsDraftFromFeed(
+  feed: Partial<PodcastFeedSettings>,
+): PodcastSettingsDraft {
   const speed =
     typeof feed.custom_playback_speed === 'number' && Number.isFinite(feed.custom_playback_speed)
       ? String(Math.round(feed.custom_playback_speed * 100) / 100)
@@ -125,9 +132,7 @@ export function formatSpeedLabel(speed: number): string {
  * Always emits explicit `null` for cleared nullable settings (`custom_playback_speed`,
  * `skip_silence`, `min_duration_secs`) so the server clears them back to defaults.
  */
-export function buildPodcastUpdatePayload(
-  draft: PodcastSettingsDraft,
-): Required<PodcastFeedSettings> {
+export function buildPodcastUpdatePayload(draft: PodcastSettingsDraft): PodcastFeedSettings {
   return {
     auto_download_episodes: Boolean(draft.auto_download_episodes),
     custom_playback_speed: parsePlaybackSpeedInput(draft.custom_playback_speed),
@@ -145,9 +150,9 @@ export function buildPodcastUpdatePayload(
  * Builds the optional podcast settings slice for `POST /api/v1/feeds`.
  * Omits settings left at their defaults so default subscriptions stay minimal.
  */
-export function buildPodcastCreatePayload(draft: PodcastSettingsDraft): PodcastFeedSettings {
+export function buildPodcastCreatePayload(draft: PodcastSettingsDraft): PodcastFeedSettingsPatch {
   const normalized = buildPodcastUpdatePayload(draft);
-  const out: PodcastFeedSettings = {};
+  const out: PodcastFeedSettingsPatch = {};
   if (normalized.auto_download_episodes) {
     out.auto_download_episodes = true;
   }
@@ -189,7 +194,7 @@ export function countActivePodcastFilters(
 }
 
 export function getPodcastFeedBadges(
-  feed: Pick<Feed, 'feed_type' | keyof PodcastFeedSettings>,
+  feed: Pick<Feed, 'feed_type'> & Partial<PodcastFeedSettings>,
 ): string[] {
   if (feed.feed_type !== 'podcast') return [];
   const badges: string[] = [];

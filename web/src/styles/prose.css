@@ -301,12 +301,17 @@
   margin-bottom: 0.4rem;
 }
 
-/* Warm editorial syntax tokens */
+/* Warm editorial syntax tokens (all backed by WCAG AA >= 4.5:1 tokens on --paper-deep) */
 .syn-cm { color: var(--ink-faint); font-style: italic; }
 .syn-kw { color: var(--accent); font-weight: 600; }
 .syn-str { color: var(--tier-A); }
 .syn-num { color: var(--tier-B); }
 .syn-fn { color: var(--link); }
+.syn-ty { color: var(--tier-S); }
+.syn-attr { color: var(--tier-C); }
+.syn-op { color: var(--ink-soft); }
+.syn-add { color: var(--tier-A); }
+.syn-del { color: var(--tier-D); }
 
 /* Native HTML5 MathML editorial styling */
 math {

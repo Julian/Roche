@@ -1,4 +1,5 @@
-import { api, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { toast } from '../stores/toast.svelte';
@@ -18,7 +19,7 @@ export async function toggleItemStar(
   const next = !prev;
   callbacks.onOptimistic?.(next);
   try {
-    await api.patch(`/api/v1/items/${encodeURIComponent(item.id)}`, { is_favorite: next });
+    await endpoints.items.update(item.id, { is_favorite: next });
     callbacks.onSuccess?.(next);
     return true;
   } catch (err) {
@@ -84,12 +85,12 @@ export async function dismissItem(
 ): Promise<boolean> {
   try {
     const shortTitle = clampExcerpt(item.title, 48);
-    await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/dismiss`);
+    await endpoints.items.dismiss(item.id);
     audioQueue.pruneLocal(item.id);
     callbacks.onRemoved?.();
     toast.show(`Dismissed '${shortTitle}'`, {
       onUndo: async () => {
-        await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
+        await endpoints.items.markNew(item.id);
         void audioQueue.load(true);
         callbacks.onRestored?.();
       },
@@ -108,7 +109,7 @@ export async function restoreItem(
   callbacks: { onRestored?: () => void } = {},
 ): Promise<boolean> {
   try {
-    await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/mark-new`);
+    await endpoints.items.markNew(item.id);
     callbacks.onRestored?.();
     toast.show('Put back to Inbox');
     return true;
@@ -133,10 +134,7 @@ export async function finishItem(
   const isVideo = isVideoItem(item);
   try {
     const shortTitle = clampExcerpt(item.title, 48);
-    const res = await api.post<{ rank_slug?: string | null }>(
-      `/api/v1/items/${encodeURIComponent(item.id)}/finish`,
-      {},
-    );
+    const res = await endpoints.items.finish(item.id, {});
     audioQueue.pruneLocal(item.id);
     callbacks.onFinished?.();
     if (callbacks.queueMode && res.rank_slug) {
@@ -150,7 +148,7 @@ export async function finishItem(
         : `Marked '${shortTitle}' finished & logged to Diary`,
       {
         onUndo: async () => {
-          await api.post(`/api/v1/items/${encodeURIComponent(item.id)}/unfinish`, {
+          await endpoints.items.unfinish(item.id, {
             requeue: true,
           });
           void audioQueue.load(true);

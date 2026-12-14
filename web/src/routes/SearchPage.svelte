@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { RichSearchPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -46,10 +47,7 @@
     errorMsg = null;
     router.setTitle(`Search: ${query}`);
     try {
-      const payload = await api.get<RichSearchPayload>(
-        `/api/v1/search/rich?q=${encodeURIComponent(query)}&limit=24`,
-        signal,
-      );
+      const payload = await endpoints.home.searchRich(query, 24, signal);
       if (signal.aborted) return;
       data = payload;
     } catch (err) {

@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type {
     CatalogEntry,
     ConsumptionStatus,
     DiscographyAlbum,
     EntryDetailRichPayload,
     EntryKind,
+    EntryQueueToggleOutcome,
+    UpdateEntryRequest,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -314,11 +317,9 @@
     loading = true;
     errorMsg = null;
     try {
-      const qs = mergePreviewParam
-        ? `?merge_preview=${encodeURIComponent(mergePreviewParam)}`
-        : '';
-      const payload = await api.get<EntryDetailRichPayload>(
-        `/api/v1/catalog/entries/${encodeURIComponent(id)}/detail${qs}`,
+      const payload = await endpoints.catalog.entryDetail(
+        id,
+        { merge_preview: mergePreviewParam || undefined },
         activeSignal,
       );
       if (destroyed || activeSignal.aborted) return;
@@ -342,7 +343,7 @@
   async function runBackgroundEnrich(entryId: string): Promise<void> {
     enrichingEntryId = entryId;
     try {
-      await api.post(`/api/v1/catalog/entries/${encodeURIComponent(entryId)}/enrich`);
+      await endpoints.catalog.enrichEntry(entryId);
       if (!destroyed && id === entryId) {
         if (editOpen) {
           pendingEnrichReload = true;
@@ -456,7 +457,7 @@
       const isEditingArtist = editKind === 'artist';
       const yr = editReleaseYear.trim() ? Number.parseInt(editReleaseYear.trim(), 10) : null;
       const cleanUrl = editUrl.trim() ? normalizeUrlInput(editUrl) : null;
-      const body: Record<string, unknown> = {
+      const body: UpdateEntryRequest = {
         kind: editKind,
         title: editTitle.trim(),
         summary: editSummary.trim() || null,
@@ -470,7 +471,7 @@
         body.arxiv_id = editArxiv.trim() || null;
         body.isbn = editIsbn.trim() || null;
       }
-      await api.patch(`/api/v1/catalog/entries/${encodeURIComponent(data.detail.entry.id)}`, body);
+      await endpoints.catalog.updateEntry(data.detail.entry.id, body);
       closeEditDrawer(true);
       toast.show('Saved metadata');
       await loadEntry(false);
@@ -490,9 +491,9 @@
     let toggled = false;
     try {
       if (wasStarred) {
-        await api.delete(`/api/v1/catalog/lists/starred/entries/${encodeURIComponent(entryId)}`);
+        await endpoints.catalog.removeListEntry('starred', entryId);
       } else {
-        await api.post('/api/v1/catalog/lists/starred/entries', { entry_id: entryId });
+        await endpoints.catalog.addListEntry('starred', { entry_id: entryId });
       }
       toggled = true;
       await loadEntry(false);
@@ -508,7 +509,7 @@
         toast.show(`Removed '${entryTitle}' from Starred`, {
           onUndo: async () => {
             if (busy) return;
-            await api.post('/api/v1/catalog/lists/starred/entries', { entry_id: entryId });
+            await endpoints.catalog.addListEntry('starred', { entry_id: entryId });
             if (!destroyed && id === entryId) {
               await loadEntry(false);
             }
@@ -524,12 +525,9 @@
     if (!data || busy) return;
     const entryId = data.detail.entry.id;
     busy = true;
-    let res: { in_queue: boolean; queue_title: string } | null = null;
+    let res: EntryQueueToggleOutcome | null = null;
     try {
-      res = await api.post<{ in_queue: boolean; queue_title: string }>(
-        `/api/v1/catalog/entries/${encodeURIComponent(entryId)}/queue-toggle`,
-        {},
-      );
+      res = await endpoints.catalog.toggleEntryQueue(entryId, {});
       await loadEntry(false);
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', { isError: true });
@@ -543,7 +541,7 @@
         toast.show(`Removed from ${res.queue_title}`, {
           onUndo: async () => {
             if (busy) return;
-            await api.post(`/api/v1/catalog/entries/${encodeURIComponent(entryId)}/queue-toggle`, {});
+            await endpoints.catalog.toggleEntryQueue(entryId, {});
             if (!destroyed && id === entryId) {
               await loadEntry(false);
             }
@@ -558,7 +556,7 @@
     refreshing = true;
     failedImages = {};
     try {
-      await api.post(`/api/v1/catalog/entries/${encodeURIComponent(data.detail.entry.id)}/refresh-metadata`);
+      await endpoints.catalog.refreshEntryMetadata(data.detail.entry.id);
       await loadEntry(false);
       toast.show('Metadata refreshed');
     } catch (err) {
@@ -575,7 +573,7 @@
     if (!data || busy) return;
     busy = true;
     try {
-      await api.post('/api/v1/catalog/log', {
+      await endpoints.catalog.logConsumption({
         entry_id: data.detail.entry.id,
         status: logStatus,
         notes: logNotes.trim() || null,
@@ -601,7 +599,7 @@
     if (busy) return;
     busy = true;
     try {
-      await api.delete(`/api/v1/catalog/diary/${encodeURIComponent(logId)}`);
+      await endpoints.catalog.deleteDiaryLog(logId);
       confirmDeleteLogId = null;
       toast.show('Deleted diary entry');
       await loadEntry(false);
@@ -617,7 +615,7 @@
     if (!data || !addListSlug || busy) return;
     busy = true;
     try {
-      await api.post(`/api/v1/catalog/lists/${encodeURIComponent(addListSlug)}/entries`, {
+      await endpoints.catalog.addListEntry(addListSlug, {
         entry_id: data.detail.entry.id,
       });
       toast.show('Added to list');
@@ -635,9 +633,7 @@
     busy = true;
     let removed = false;
     try {
-      await api.delete(
-        `/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/entries/${encodeURIComponent(entryId)}`,
-      );
+      await endpoints.catalog.removeListEntry(listSlug, entryId);
       removed = true;
       await loadEntry(false);
     } catch (err) {
@@ -651,7 +647,7 @@
       toast.show(`Removed from ${listTitle}`, {
         onUndo: async () => {
           if (busy) return;
-          await api.post(`/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/entries`, {
+          await endpoints.catalog.addListEntry(listSlug, {
             entry_id: entryId,
           });
           if (!destroyed && id === entryId) {
@@ -671,7 +667,7 @@
       const identifiers = album.apple_music_id
         ? [{ scheme: 'apple_music', value: album.apple_music_id }]
         : [];
-      const created = await api.post<{ id: string; title: string }>('/api/v1/catalog/entries', {
+      const created = await endpoints.catalog.upsertEntry({
         kind: 'album',
         title: album.title,
         creators: [artistTitle],
@@ -725,9 +721,7 @@
     if (!data || busy) return;
     busy = true;
     try {
-      await api.post(`/api/v1/catalog/entries/${encodeURIComponent(data.detail.entry.id)}/merge`, {
-        canonical_id: canonicalId,
-      });
+      await endpoints.catalog.mergeEntry(data.detail.entry.id, canonicalId);
       confirmMergeId = null;
       toast.show(`Merged into '${canonicalTitle}'`);
       router.navigate(`/entries/${encodeURIComponent(canonicalId)}`, { replace: true });

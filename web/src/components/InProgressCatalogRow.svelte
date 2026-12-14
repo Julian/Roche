@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
-  import type { CatalogEntry, EntryLogResponse } from '../lib/api/types';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { CatalogEntry } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { smartTube } from '../lib/stores/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -80,10 +81,10 @@
     if (busy) return;
     busy = true;
     try {
-      const res = await api.post<EntryLogResponse>(
-        `/api/v1/catalog/entries/${encodeURIComponent(entry.id)}/log`,
-        { status: 'consumed', rank_after: queueMode },
-      );
+      const res = await endpoints.catalog.logEntry(entry.id, {
+        status: 'consumed',
+        rank_after: queueMode,
+      });
       toast.show(`Finished '${entry.title}' & logged to Diary`);
       if (queueMode && res.rank_slug) {
         const focusId = res.logged.entry.id || entry.id;
@@ -108,10 +109,10 @@
     }
     busy = true;
     try {
-      await api.post<EntryLogResponse>(
-        `/api/v1/catalog/entries/${encodeURIComponent(entry.id)}/log`,
-        { status: 'abandoned', rank_after: false },
-      );
+      await endpoints.catalog.logEntry(entry.id, {
+        status: 'abandoned',
+        rank_after: false,
+      });
       toast.show(`Skipped '${entry.title}'`);
       await onResolved?.(entry.id, 'abandoned');
     } catch (err) {

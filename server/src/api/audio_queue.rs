@@ -8,15 +8,19 @@ use super::error::{ApiError, ProblemJson, ProblemPath};
 use crate::service::{AudioQueueResponse, RocheService};
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct AddAudioQueueItemRequest {
     entry_id: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     placement: AudioQueuePlacement,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     active_entry_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ReorderAudioQueueRequest {
     entry_ids: Vec<String>,
 }

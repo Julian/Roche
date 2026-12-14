@@ -47,8 +47,30 @@ quick-xml = "0.42"
 # Validation
 url = { version = "2", features = ["serde"] }
 
-# HTML parsing & sanitization
+# HTML parsing, sanitization & server-side syntax highlighting
 ammonia = "4"
+arborium = { version = "2.18", default-features = false, features = [
+    "lang-bash",
+    "lang-c",
+    "lang-cpp",
+    "lang-css",
+    "lang-diff",
+    "lang-go",
+    "lang-html",
+    "lang-java",
+    "lang-javascript",
+    "lang-json",
+    "lang-kotlin",
+    "lang-markdown",
+    "lang-python",
+    "lang-rust",
+    "lang-sql",
+    "lang-toml",
+    "lang-tsx",
+    "lang-typescript",
+    "lang-xml",
+    "lang-yaml",
+] }
 html5ever = "0.40"
 
 # Utilities
@@ -71,7 +93,9 @@ zstd = { version = "0.14", default-features = false }
 mime_guess = { version = "2", default-features = false }
 
 [dev-dependencies]
+roche-core = { version = "0.1.0", path = "../core", features = ["sqlx", "ts"] }
 tower = { version = "0.5", features = ["util"] }
+ts-rs = { version = "12", features = ["chrono-impl", "no-serde-warnings", "serde-json-impl", "url-impl"] }
 
 [lints]
 workspace = true

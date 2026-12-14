@@ -1,0 +1,310 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt::Write as _,
+    path::PathBuf,
+};
+
+use roche_core::{
+    boards::{BoardOrderMode, BoardType, DiscussionLink},
+    domain::{
+        AudioQueuePlacement, CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier,
+        EntryKind, EntryTriageState, FeedType, HexColor, InboxState, ItemSortField, ItemStatus,
+        ItemStatusFilter, ListStatusFilter, MediaType, NewEpisodesAction, PodcastFeedSettings,
+        PodcastFeedSettingsPatch, ProgressSource, SortOrder,
+    },
+    feeds::{PodcastChapter, PodcastEpisodeMeta},
+    ranking::Score,
+};
+use ts_rs::{Config, TS};
+
+use super::{
+    audio_queue::{AddAudioQueueItemRequest, ReorderAudioQueueRequest},
+    auth::{SessionStatusResponse, WebLoginRequest, WebLoginResponse},
+    boards::{BoardsListResponse, UpdateBoardRequest},
+    catalog::{
+        AddCollectionEntryRequest, CreateCollectionRequest, GeneratorAdvanceRequest,
+        GeneratorAdvanceResponse, GeneratorUpdateRequest, LogConsumptionRequest, MergeEntryRequest,
+        UpdateDiaryLogRequest, UpdateEntryRequest,
+    },
+    feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
+    items::{
+        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, ItemMediaListResponse,
+        SaveItemRequest, UpdateItemRequest,
+    },
+    tags::TagsListResponse,
+    tv::{
+        ControlTvRequest, PairTvDeviceRequest, PlayTvRequest, QueueTvRequest, TvDevicesResponse,
+        TvPairResponse,
+    },
+    views::{
+        BoardDismissViewRequest, BoardDismissViewResponse, BoardPromoteViewResponse,
+        BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
+        DiaryPagePayload, EntryDetailRichPayload, EntryLogRequest, EntryLogResponse,
+        EntryParentListLink, EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest,
+        FinishItemResponse, HomePayload, InboxPagePayload, ItemReaderPayload, ListDetailPayload,
+        ListsOverviewPayload, PdfMode, QueuesPayload, RankSessionPayload, RankSubmitRequest,
+        RankSubmitResponse, ReaderDiscussionLink, RefreshAllResponse, ResolveAddListEntryRequest,
+        RichSearchPayload, UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
+    },
+};
+use crate::{
+    db::{
+        Board, BoardItemState, BoardItemView, BoardPromoteAction, CatalogEntry,
+        CollectionGeneratorState, CollectionSummary, ComparisonRecord, ConsumptionLogRow,
+        ConsumptionLogView, EntryDetailView, Feed, Item, ItemPage, Media, Tag, TvDeviceSummary,
+        UpsertEntryInput, WantSearchMatch,
+    },
+    service::{
+        AudioQueueResponse, BoardDismissOutcome, BoardItemsPage, BoardPromoteResult,
+        BoardReaderFallbackReason, BoardReaderView, CreateBoardInput, EntryListAppearance,
+        EntryQueueToggleOutcome, FeedBackfillResult, InProgressRow, ItemDetail, QuickLogInput,
+        QuickLogOutcome, RankedCollectionView, RankedEntryRow, ResolveAddListEntryOutcome,
+        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
+        UpdateFeedInput, WorkspaceSearchResults,
+        enrich::{AlbumTrack, DiscographyAlbum},
+        smarttube::{TvPlaybackState, TvPlaybackStatus},
+    },
+    web::links::{WebExternalLink, WebLinkIcon},
+};
+
+struct GeneratedBundle {
+    content: String,
+    declared_names: HashSet<String>,
+    referenced_names: BTreeSet<String>,
+}
+
+fn push_decl<T: TS + 'static>(cfg: &Config, bundle: &mut GeneratedBundle) {
+    let ident = T::ident(cfg);
+    assert!(
+        bundle.declared_names.insert(ident.clone()),
+        "Duplicate TypeScript declaration generated for `{ident}`"
+    );
+    for dep in T::dependencies(cfg) {
+        bundle.referenced_names.insert(dep.ts_name);
+    }
+    let decl = T::decl(cfg);
+    let _ = writeln!(bundle.content, "export {decl}\n");
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_web_ts_bindings() -> GeneratedBundle {
+    let cfg = Config::new().with_large_int("number");
+    let mut bundle = GeneratedBundle {
+        content: String::from(
+            "// AUTO-GENERATED from Rust DTOs via `ts-rs` (`server/src/api/ts_bindings.rs`).\n\
+             // Do not edit manually. Regenerate with:\n\
+             //   ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date\n\n\
+             export type TierLetter = \"S\" | \"A\" | \"B\" | \"C\" | \"D\";\n\n\
+             export type ItemMetadata = PodcastEpisodeMeta & Record<string, unknown>;\n\n",
+        ),
+        declared_names: HashSet::from(["TierLetter".to_owned(), "ItemMetadata".to_owned()]),
+        referenced_names: BTreeSet::new(),
+    };
+
+    // --- Domain Enums ---
+    push_decl::<EntryKind>(&cfg, &mut bundle);
+    push_decl::<ContentType>(&cfg, &mut bundle);
+    push_decl::<MediaType>(&cfg, &mut bundle);
+    push_decl::<FeedType>(&cfg, &mut bundle);
+    push_decl::<ItemStatus>(&cfg, &mut bundle);
+    push_decl::<ItemStatusFilter>(&cfg, &mut bundle);
+    push_decl::<InboxState>(&cfg, &mut bundle);
+    push_decl::<EntryTriageState>(&cfg, &mut bundle);
+    push_decl::<ConsumptionStatus>(&cfg, &mut bundle);
+    push_decl::<CollectionRole>(&cfg, &mut bundle);
+    push_decl::<ListStatusFilter>(&cfg, &mut bundle);
+    push_decl::<ItemSortField>(&cfg, &mut bundle);
+    push_decl::<SortOrder>(&cfg, &mut bundle);
+    push_decl::<ProgressSource>(&cfg, &mut bundle);
+    push_decl::<BoardType>(&cfg, &mut bundle);
+    push_decl::<BoardOrderMode>(&cfg, &mut bundle);
+    push_decl::<NewEpisodesAction>(&cfg, &mut bundle);
+    push_decl::<AudioQueuePlacement>(&cfg, &mut bundle);
+    push_decl::<WebLinkIcon>(&cfg, &mut bundle);
+    push_decl::<PdfMode>(&cfg, &mut bundle);
+    push_decl::<BoardReaderFallbackReason>(&cfg, &mut bundle);
+    push_decl::<TvPlaybackStatus>(&cfg, &mut bundle);
+    push_decl::<TvControlAction>(&cfg, &mut bundle);
+
+    // --- Core & Shared Wire Models ---
+    push_decl::<HexColor>(&cfg, &mut bundle);
+    push_decl::<PodcastChapter>(&cfg, &mut bundle);
+    push_decl::<PodcastEpisodeMeta>(&cfg, &mut bundle);
+    push_decl::<PodcastFeedSettings>(&cfg, &mut bundle);
+    push_decl::<PodcastFeedSettingsPatch>(&cfg, &mut bundle);
+    push_decl::<WebExternalLink>(&cfg, &mut bundle);
+    push_decl::<DiscussionLink>(&cfg, &mut bundle);
+    push_decl::<EntryIdentifier>(&cfg, &mut bundle);
+    push_decl::<Score>(&cfg, &mut bundle);
+
+    // --- Auth & Sync ---
+    push_decl::<SessionStatusResponse>(&cfg, &mut bundle);
+    push_decl::<WebLoginRequest>(&cfg, &mut bundle);
+    push_decl::<WebLoginResponse>(&cfg, &mut bundle);
+    push_decl::<SyncStatus>(&cfg, &mut bundle);
+    push_decl::<RefreshAllResponse>(&cfg, &mut bundle);
+
+    // --- Tags, Media, Feeds & Items ---
+    push_decl::<Tag>(&cfg, &mut bundle);
+    push_decl::<TagsListResponse>(&cfg, &mut bundle);
+    push_decl::<Media>(&cfg, &mut bundle);
+    push_decl::<ItemMediaListResponse>(&cfg, &mut bundle);
+    push_decl::<Feed>(&cfg, &mut bundle);
+    push_decl::<FeedsListResponse>(&cfg, &mut bundle);
+    push_decl::<CreateFeedRequest>(&cfg, &mut bundle);
+    push_decl::<UpdateFeedInput>(&cfg, &mut bundle);
+    push_decl::<OpmlImportResponse>(&cfg, &mut bundle);
+    push_decl::<BackfillFeedRequest>(&cfg, &mut bundle);
+    push_decl::<FeedBackfillResult>(&cfg, &mut bundle);
+    push_decl::<Item>(&cfg, &mut bundle);
+    push_decl::<ItemDetail>(&cfg, &mut bundle);
+    push_decl::<ItemPage>(&cfg, &mut bundle);
+    push_decl::<InboxPagePayload>(&cfg, &mut bundle);
+    push_decl::<SaveItemRequest>(&cfg, &mut bundle);
+    push_decl::<UpdateItemRequest>(&cfg, &mut bundle);
+    push_decl::<ArchiveBatchRequest>(&cfg, &mut bundle);
+    push_decl::<ArchiveBatchResponse>(&cfg, &mut bundle);
+    push_decl::<AddItemTagRequest>(&cfg, &mut bundle);
+
+    // --- Synced Audio Queue ---
+    push_decl::<AudioQueueResponse>(&cfg, &mut bundle);
+    push_decl::<AddAudioQueueItemRequest>(&cfg, &mut bundle);
+    push_decl::<ReorderAudioQueueRequest>(&cfg, &mut bundle);
+
+    // --- Catalog, Lists, Diary & Ranking ---
+    push_decl::<CatalogEntry>(&cfg, &mut bundle);
+    push_decl::<UpsertEntryInput>(&cfg, &mut bundle);
+    push_decl::<UpdateEntryRequest>(&cfg, &mut bundle);
+    push_decl::<ConsumptionLogRow>(&cfg, &mut bundle);
+    push_decl::<ConsumptionLogView>(&cfg, &mut bundle);
+    push_decl::<ComparisonRecord>(&cfg, &mut bundle);
+    push_decl::<CollectionSummary>(&cfg, &mut bundle);
+    push_decl::<CollectionGeneratorState>(&cfg, &mut bundle);
+    push_decl::<RankedEntryRow>(&cfg, &mut bundle);
+    push_decl::<RankedCollectionView>(&cfg, &mut bundle);
+    push_decl::<EntryDetailView>(&cfg, &mut bundle);
+    push_decl::<EntryListAppearance>(&cfg, &mut bundle);
+    push_decl::<AlbumTrack>(&cfg, &mut bundle);
+    push_decl::<DiscographyAlbum>(&cfg, &mut bundle);
+    push_decl::<EntryParentListLink>(&cfg, &mut bundle);
+    push_decl::<WantSearchMatch>(&cfg, &mut bundle);
+    push_decl::<CreateCollectionRequest>(&cfg, &mut bundle);
+    push_decl::<AddCollectionEntryRequest>(&cfg, &mut bundle);
+    push_decl::<ResolveAddListEntryRequest>(&cfg, &mut bundle);
+    push_decl::<ResolveAddListEntryOutcome>(&cfg, &mut bundle);
+    push_decl::<EntryQueueToggleRequest>(&cfg, &mut bundle);
+    push_decl::<EntryQueueToggleOutcome>(&cfg, &mut bundle);
+    push_decl::<EntryLogRequest>(&cfg, &mut bundle);
+    push_decl::<EntryLogResponse>(&cfg, &mut bundle);
+    push_decl::<LogConsumptionRequest>(&cfg, &mut bundle);
+    push_decl::<UpdateDiaryLogRequest>(&cfg, &mut bundle);
+    push_decl::<MergeEntryRequest>(&cfg, &mut bundle);
+    push_decl::<GeneratorUpdateRequest>(&cfg, &mut bundle);
+    push_decl::<GeneratorAdvanceRequest>(&cfg, &mut bundle);
+    push_decl::<GeneratorAdvanceResponse>(&cfg, &mut bundle);
+    push_decl::<QuickLogInput>(&cfg, &mut bundle);
+    push_decl::<QuickLogOutcome>(&cfg, &mut bundle);
+    push_decl::<WantCompleteRequest>(&cfg, &mut bundle);
+    push_decl::<WantCompleteResponse>(&cfg, &mut bundle);
+
+    // --- Boards ---
+    push_decl::<Board>(&cfg, &mut bundle);
+    push_decl::<BoardsListResponse>(&cfg, &mut bundle);
+    push_decl::<CreateBoardInput>(&cfg, &mut bundle);
+    push_decl::<UpdateBoardRequest>(&cfg, &mut bundle);
+    push_decl::<BoardItemState>(&cfg, &mut bundle);
+    push_decl::<BoardItemView>(&cfg, &mut bundle);
+    push_decl::<BoardItemsPage>(&cfg, &mut bundle);
+    push_decl::<BoardReaderView>(&cfg, &mut bundle);
+    push_decl::<BoardReaderRichPayload>(&cfg, &mut bundle);
+    push_decl::<BoardDismissOutcome>(&cfg, &mut bundle);
+    push_decl::<BoardDismissViewRequest>(&cfg, &mut bundle);
+    push_decl::<BoardDismissViewResponse>(&cfg, &mut bundle);
+    push_decl::<BoardUndismissViewRequest>(&cfg, &mut bundle);
+    push_decl::<BoardUndismissViewResponse>(&cfg, &mut bundle);
+    push_decl::<BoardPromoteAction>(&cfg, &mut bundle);
+    push_decl::<BoardPromoteResult>(&cfg, &mut bundle);
+    push_decl::<BoardPromoteViewResponse>(&cfg, &mut bundle);
+
+    // --- Rich Web BFF View Payloads ---
+    push_decl::<InProgressRow>(&cfg, &mut bundle);
+    push_decl::<HomePayload>(&cfg, &mut bundle);
+    push_decl::<WorkspaceSearchResults>(&cfg, &mut bundle);
+    push_decl::<RichSearchPayload>(&cfg, &mut bundle);
+    push_decl::<ReaderDiscussionLink>(&cfg, &mut bundle);
+    push_decl::<ItemReaderPayload>(&cfg, &mut bundle);
+    push_decl::<FetchFullContentRequest>(&cfg, &mut bundle);
+    push_decl::<FinishItemRequest>(&cfg, &mut bundle);
+    push_decl::<FinishItemResponse>(&cfg, &mut bundle);
+    push_decl::<UnfinishItemRequest>(&cfg, &mut bundle);
+    push_decl::<ListsOverviewPayload>(&cfg, &mut bundle);
+    push_decl::<ListDetailPayload>(&cfg, &mut bundle);
+    push_decl::<EntryDetailRichPayload>(&cfg, &mut bundle);
+    push_decl::<DiaryPagePayload>(&cfg, &mut bundle);
+    push_decl::<QueuesPayload>(&cfg, &mut bundle);
+    push_decl::<RankSessionPayload>(&cfg, &mut bundle);
+    push_decl::<RankSubmitRequest>(&cfg, &mut bundle);
+    push_decl::<RankSubmitResponse>(&cfg, &mut bundle);
+
+    // --- SmartTube / TV Casting ---
+    push_decl::<TvDeviceSummary>(&cfg, &mut bundle);
+    push_decl::<TvPlaybackState>(&cfg, &mut bundle);
+    push_decl::<TvDevicesResponse>(&cfg, &mut bundle);
+    push_decl::<PairTvDeviceRequest>(&cfg, &mut bundle);
+    push_decl::<TvPairResponse>(&cfg, &mut bundle);
+    push_decl::<TvDeviceStatus>(&cfg, &mut bundle);
+    push_decl::<PlayTvRequest>(&cfg, &mut bundle);
+    push_decl::<TvPlayResult>(&cfg, &mut bundle);
+    push_decl::<QueueTvRequest>(&cfg, &mut bundle);
+    push_decl::<TvQueueResult>(&cfg, &mut bundle);
+    push_decl::<ControlTvRequest>(&cfg, &mut bundle);
+    push_decl::<TvControlResult>(&cfg, &mut bundle);
+
+    let normalized = bundle.content.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    bundle.content = format!("{}\n", normalized.trim_end());
+
+    bundle
+}
+
+#[test]
+fn web_ts_bindings_are_up_to_date() {
+    let bundle = render_web_ts_bindings();
+
+    assert!(
+        !bundle.content.contains("bigint"),
+        "Generated TypeScript bindings must map JSON integers to `number`, never `bigint`"
+    );
+
+    let missing: Vec<&String> = bundle
+        .referenced_names
+        .iter()
+        .filter(|name| !bundle.declared_names.contains(*name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Generated TypeScript bindings reference undeclared types: {missing:?}"
+    );
+
+    let generated_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/src/lib/api/types.generated.ts");
+
+    if std::env::var_os("ROCHE_UPDATE_TS_BINDINGS").is_some() {
+        std::fs::write(&generated_path, &bundle.content).unwrap();
+        return;
+    }
+
+    let existing = std::fs::read_to_string(&generated_path).unwrap_or_else(|err| {
+        panic!(
+            "Failed to read {} ({err}). Run `ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date` to generate it.",
+            generated_path.display()
+        )
+    });
+
+    assert!(
+        existing == bundle.content,
+        "`web/src/lib/api/types.generated.ts` is out of date with Rust API DTOs.\n\
+         Run `ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date` to update it."
+    );
+}

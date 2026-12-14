@@ -16,12 +16,14 @@ use super::{
 use crate::util::clock::now_utc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MediaAsset"))]
 #[allow(clippy::struct_field_names)]
 pub struct Media {
     pub id: String,
     pub item_id: String,
     pub media_type: MediaType,
     #[serde(default, skip_serializing)]
+    #[cfg_attr(test, ts(skip))]
     pub path: String,
     pub file_size: Option<i64>,
     pub duration: Option<i64>,

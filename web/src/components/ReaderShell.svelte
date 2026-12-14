@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { ItemDetail, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -262,10 +263,7 @@
     if (!tagItemId || !newTagName.trim() || tagBusy) return;
     tagBusy = true;
     try {
-      const updated = await api.post<ItemDetail>(
-        `/api/v1/items/${encodeURIComponent(tagItemId)}/tags`,
-        { name: newTagName.trim() },
-      );
+      const updated = await endpoints.items.addTag(tagItemId, { name: newTagName.trim() });
       newTagName = '';
       onTagsUpdated?.(updated.tags, updated);
     } catch (err) {
@@ -279,9 +277,7 @@
     if (!tagItemId || tagBusy) return;
     tagBusy = true;
     try {
-      await api.delete(
-        `/api/v1/items/${encodeURIComponent(tagItemId)}/tags/${encodeURIComponent(tagId)}`,
-      );
+      await endpoints.items.removeTag(tagItemId, tagId);
       onTagsUpdated?.(tags.filter((t) => t.id !== tagId));
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to remove tag.', {

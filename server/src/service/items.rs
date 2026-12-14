@@ -18,12 +18,14 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ItemDetail {
     #[serde(flatten)]
     pub item: Item,
     pub tags: Vec<Tag>,
     pub media: Vec<Media>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable, type = "ItemMetadata | null"))]
     pub metadata: Option<serde_json::Value>,
 }
 

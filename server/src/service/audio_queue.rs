@@ -6,6 +6,7 @@ use crate::db::Item;
 
 /// Summary payload returned by all `/api/v1/audio-queue*` endpoints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AudioQueueResponse {
     pub items: Vec<Item>,
     pub total_count: usize,

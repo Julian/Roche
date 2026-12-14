@@ -8,6 +8,10 @@ use url::Url;
 
 use super::{
     HtmlSanitizer,
+    code_highlight::{
+        CodeHighlighter, can_highlight_code_children, detect_shebang_language,
+        extract_language_hint_from_class,
+    },
     html_dom::{
         DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment,
         serialize_nodes,
@@ -291,6 +295,32 @@ struct ReaderHardenState<'a> {
     synthetic_ids: HashMap<String, String>,
     seen_ids: HashSet<String>,
     trim_next_variation_selectors: bool,
+    code_highlighter: Option<CodeHighlighter>,
+}
+
+fn highlight_pre_code_element(
+    code_el: &mut DomElement,
+    pre_lang: Option<&str>,
+    highlighter: &mut Option<CodeHighlighter>,
+) {
+    if !can_highlight_code_children(&code_el.children) {
+        return;
+    }
+    let source = code_el.plain_text();
+    let Some(lang) = code_el
+        .attr("class")
+        .and_then(extract_language_hint_from_class)
+        .or_else(|| pre_lang.map(str::to_owned))
+        .or_else(|| detect_shebang_language(&source).map(str::to_owned))
+    else {
+        return;
+    };
+    code_el.set_attr("class", format!("language-{lang}"));
+    if let Some(nodes) =
+        highlighter.get_or_insert_with(CodeHighlighter::new).highlight_to_dom_nodes(&lang, &source)
+    {
+        code_el.children = nodes;
+    }
 }
 
 fn strip_leading_variation_selectors(raw: &mut String) {
@@ -428,8 +458,22 @@ fn harden_non_img_element(
         if let Some(synth) = inject_id {
             el.attrs.insert(0, ("id".to_owned(), synth));
         }
-    } else if el.tag == "pre" && !el.has_attr("tabindex") {
-        el.attrs.push(("tabindex".to_owned(), "0".to_owned()));
+    } else if el.tag == "pre" {
+        if !el.has_attr("tabindex") {
+            el.attrs.push(("tabindex".to_owned(), "0".to_owned()));
+        }
+        let pre_lang = el.attr("class").and_then(extract_language_hint_from_class);
+        for child in &mut el.children {
+            if let DomNode::Element(code_el) = child
+                && code_el.tag == "code"
+            {
+                highlight_pre_code_element(
+                    code_el,
+                    pre_lang.as_deref(),
+                    &mut state.code_highlighter,
+                );
+            }
+        }
     }
 
     Some(el)
@@ -481,6 +525,7 @@ fn harden_reader_prose_html_with_context(
         synthetic_ids,
         seen_ids: HashSet::new(),
         trim_next_variation_selectors: false,
+        code_highlighter: None,
     };
     let hardened = harden_dom_nodes(nodes, &mut state);
     let mut out = String::with_capacity(clean_html.len() + 64);
@@ -588,5 +633,113 @@ mod tests {
                 "annotation-xml survived reader hardening: {out}"
             );
         }
+    }
+
+    #[test]
+    fn sanitize_and_harden_highlights_tagged_and_shebang_code_blocks_and_leaves_untagged_plain() {
+        let html = r#"
+            <pre class="language-rs"><code>#[derive(Debug)]
+fn main() { let x = 42; }</code></pre>
+            <div class="language-py highlighter-rouge"><pre><code><span class="k">def</span> <span class="nf">hi</span>(): return "ok"</code></pre></div>
+            <pre><code>#!/usr/bin/env bash
+echo "hello"</code></pre>
+            <pre><code>$ ls -la
+plain terminal output without language hint</code></pre>
+            <pre><code class="language-js evil-class">const x = "&lt;script&gt;alert(1)&lt;/script&gt;"; --i;</code></pre>
+        "#;
+        let out = sanitize_and_harden_reader_html(html, None, None);
+
+        // Rust block normalized to language-rust, highlighted, attribute not treated as comment.
+        assert!(out.contains("<code class=\"language-rust\">"), "got: {out}");
+        assert!(out.contains("<span class=\"syn-kw\">fn</span>"), "got: {out}");
+        assert!(out.contains("<span class=\"syn-num\">42</span>"), "got: {out}");
+
+        // Wrapper div language-py propagated into stripped-span code block -> language-python.
+        assert!(out.contains("<code class=\"language-python\">"), "got: {out}");
+        assert!(out.contains("<span class=\"syn-kw\">def</span>"), "got: {out}");
+
+        // Shebang block detected as bash and highlighted.
+        assert!(out.contains("<code class=\"language-bash\">"), "got: {out}");
+        assert!(out.contains("<span class=\"syn-str\">\"hello\"</span>"), "got: {out}");
+
+        // Untagged terminal output remains clean plain text inside <code> without any syn-* spans.
+        assert!(
+            out.contains("<pre tabindex=\"0\"><code>$ ls -la\nplain terminal output without language hint</code></pre>"),
+            "untagged block was unexpectedly highlighted: {out}"
+        );
+
+        // JS block stripped untrusted class, escaped <script>, did not misclassify --i as comment.
+        assert!(out.contains("<code class=\"language-javascript\">"), "got: {out}");
+        assert!(!out.contains("evil-class"), "untrusted class survived: {out}");
+        assert!(!out.contains("<script>"), "raw <script> leaked: {out}");
+        assert!(out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "got: {out}");
+    }
+
+    #[test]
+    fn sanitize_and_harden_skips_oversized_code_blocks_safely() {
+        let big = format!(
+            "<pre><code class=\"language-rust\">let s = \"{}\";</code></pre>",
+            "a".repeat(super::super::code_highlight::MAX_HIGHLIGHT_CODE_CHARS + 10)
+        );
+        let out = sanitize_and_harden_reader_html(&big, None, None);
+        assert!(out.contains("<code class=\"language-rust\">let s = \"aaaa"));
+        assert!(!out.contains("syn-"), "oversized code block should not be highlighted");
+    }
+
+    #[test]
+    fn sanitize_and_harden_ignores_natural_language_wrapper_classes_and_allows_shebang() {
+        let html = r#"
+            <div class="lang-en">
+                <pre><code>#!/usr/bin/env bash
+echo hi</code></pre>
+                <pre><code>plain</code></pre>
+            </div>
+            <section data-lang="en"><pre><code>still plain</code></pre></section>
+        "#;
+        let out = sanitize_and_harden_reader_html(html, None, None);
+
+        assert!(
+            !out.contains("language-en"),
+            "natural-language wrapper leaked onto code block: {out}"
+        );
+        assert!(
+            out.contains("<code class=\"language-bash\">"),
+            "shebang highlighting was suppressed by natural-language wrapper: {out}"
+        );
+        assert!(
+            out.contains("<pre tabindex=\"0\"><code>plain</code></pre>"),
+            "plain block should stay unhighlighted without language-en: {out}"
+        );
+        assert!(
+            out.contains("<pre tabindex=\"0\"><code>still plain</code></pre>"),
+            "section data-lang=en leaked onto plain code block: {out}"
+        );
+    }
+
+    #[test]
+    fn sanitize_and_harden_preserves_links_in_code_blocks_and_is_idempotent() {
+        let linked = r#"<pre><code class="language-rust"><a href="https://example.com">fn</a> main() {}</code></pre>"#;
+        let out_linked = sanitize_and_harden_reader_html(linked, None, None);
+        assert!(
+            out_linked.contains("<a href=\"https://example.com/\""),
+            "anchor inside <code> was stripped or flattened: {out_linked}"
+        );
+        assert!(out_linked.contains(">fn</a>"), "anchor text lost: {out_linked}");
+        assert!(
+            !out_linked.contains("syn-"),
+            "code block containing links should not be flattened/re-highlighted: {out_linked}"
+        );
+        assert_eq!(
+            sanitize_and_harden_reader_html(&out_linked, None, None),
+            out_linked,
+            "linked code block hardening should be idempotent"
+        );
+
+        let highlighted =
+            r#"<pre><code class="language-rust">fn main() { let x = 42; }</code></pre>"#;
+        let once = sanitize_and_harden_reader_html(highlighted, None, None);
+        assert!(once.contains("<span class=\"syn-kw\">fn</span>"), "got: {once}");
+        let twice = sanitize_and_harden_reader_html(&once, None, None);
+        assert_eq!(twice, once, "highlighting should be idempotent on already-highlighted HTML");
     }
 }

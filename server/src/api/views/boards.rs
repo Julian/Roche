@@ -15,6 +15,7 @@ use crate::{
 };
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardReaderRichPayload {
     view: BoardReaderView,
     title_html: String,
@@ -75,20 +76,26 @@ pub(in crate::api) async fn board_reader_view_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardDismissViewRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     backfill_offset: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardUndismissViewRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardDismissViewResponse {
     outcome: BoardDismissOutcome,
     visible_count: i64,
@@ -113,6 +120,7 @@ pub(in crate::api) async fn board_dismiss_view_post(
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardUndismissViewResponse {
     state: BoardItemState,
     visible_count: i64,
@@ -134,6 +142,7 @@ pub(in crate::api) async fn board_undismiss_view_post(
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct BoardPromoteViewResponse {
     result: BoardPromoteResult,
     rank_slug: Option<String>,

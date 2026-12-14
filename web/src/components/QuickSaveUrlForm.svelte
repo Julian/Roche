@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
-  import type { ItemDetail } from '../lib/api/types';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { ItemDetail, SaveItemRequest } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
   import { normalizeUrlInput, parseCsvList } from '../lib/utils/format';
   import { isVideoItem } from '../lib/utils/video';
@@ -59,10 +60,10 @@
     submitting = true;
     onError?.(null);
     try {
-      const payload: Record<string, unknown> = { url: normalized };
+      const payload: SaveItemRequest = { url: normalized };
       if (showTitle) payload.title = title.trim() || null;
       if (showTags) payload.tags = parseCsvList(tags);
-      const saved = await api.post<ItemDetail>('/api/v1/items/save', payload);
+      const saved = await endpoints.items.save(payload);
       url = '';
       title = '';
       tags = '';

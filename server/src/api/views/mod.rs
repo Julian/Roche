@@ -11,6 +11,25 @@ use std::collections::{HashMap, HashSet};
 use roche_core::math::render_inline_math_html;
 use url::Url;
 
+#[cfg(test)]
+pub(super) use self::{
+    boards::{
+        BoardDismissViewRequest, BoardDismissViewResponse, BoardPromoteViewResponse,
+        BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
+    },
+    diary::{DiaryPagePayload, QueuesPayload, WantCompleteRequest, WantCompleteResponse},
+    entries::{
+        EntryDetailRichPayload, EntryLogRequest, EntryLogResponse, EntryParentListLink,
+        EntryQueueToggleRequest,
+    },
+    home::{HomePayload, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
+    lists::{ListDetailPayload, ListsOverviewPayload, ResolveAddListEntryRequest},
+    rank::{RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
+    reader::{
+        FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload, PdfMode,
+        ReaderDiscussionLink, UnfinishItemRequest,
+    },
+};
 pub(super) use self::{
     boards::{
         board_dismiss_view_post, board_promote_view_post, board_reader_view_get,

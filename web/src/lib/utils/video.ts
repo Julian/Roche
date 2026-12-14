@@ -1,4 +1,5 @@
-import { api, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import {
   WANT_TO_READ_COLLECTION_ID,
   WANT_TO_READ_SLUG,
@@ -181,9 +182,7 @@ export async function addItemToQueue(
   item: VideoLikeItem | null | undefined,
 ): Promise<string> {
   const collectionId = defaultQueueCollectionIdForItem(item);
-  await api.post(`/api/v1/catalog/lists/${encodeURIComponent(collectionId)}/entries`, {
-    entry_id: itemId,
-  });
+  await endpoints.catalog.addListEntry(collectionId, { entry_id: itemId });
   return collectionId;
 }
 
@@ -242,10 +241,7 @@ export async function backfillYouTubeFeed(
     max_pages: 3,
     skip_known_pages: true,
   };
-  const response = await api.post<FeedBackfillResponse>(
-    `/api/v1/feeds/${encodeURIComponent(feedId)}/backfill`,
-    payload,
-  );
+  const response = await endpoints.feeds.backfill(feedId, payload);
   const addedToFeed = response.inserted + (response.linked ?? 0);
   return {
     response,
@@ -268,15 +264,11 @@ export async function removeItemFromQueue(
 ): Promise<string> {
   const primaryId = defaultQueueCollectionIdForItem(item);
   try {
-    await api.delete(
-      `/api/v1/catalog/lists/${encodeURIComponent(primaryId)}/entries/${encodeURIComponent(itemId)}`,
-    );
+    await endpoints.catalog.removeListEntry(primaryId, itemId);
     return primaryId;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404 && primaryId === WANT_TO_WATCH_VIDEOS_SLUG) {
-      await api.delete(
-        `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_SLUG)}/entries/${encodeURIComponent(itemId)}`,
-      );
+      await endpoints.catalog.removeListEntry(WANT_TO_READ_SLUG, itemId);
       return WANT_TO_READ_SLUG;
     }
     throw err;

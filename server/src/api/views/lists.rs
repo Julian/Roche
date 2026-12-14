@@ -29,6 +29,7 @@ pub(in crate::api) struct ListsOverviewQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ListsOverviewPayload {
     collections: Vec<CollectionSummary>,
     dynamic_collection_ids: HashSet<String>,
@@ -140,6 +141,7 @@ pub(in crate::api) struct ListDetailQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ListDetailPayload {
     view: RankedCollectionView,
     is_dynamic: bool,
@@ -244,13 +246,17 @@ pub(in crate::api) async fn list_detail_get(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ResolveAddListEntryRequest {
     title_or_id: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     kind: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     creators: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     release_year: Option<i32>,
 }
 

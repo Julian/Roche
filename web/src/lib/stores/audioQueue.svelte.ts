@@ -1,4 +1,5 @@
-import { api, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { AudioQueuePlacement, AudioQueueResponse, Item } from '../api/types';
 import { computeRemainingSeconds } from '../utils/format';
 import { toast } from './toast.svelte';
@@ -98,7 +99,7 @@ class AudioQueueStore {
 
     const run = (async () => {
       try {
-        const res = await api.get<AudioQueueResponse>('/api/v1/audio-queue');
+        const res = await endpoints.audioQueue.get();
         if (myLoadGen !== this.#loadGen || snapMutationGen !== this.#mutationGen) {
           return;
         }
@@ -129,7 +130,7 @@ class AudioQueueStore {
     if (!entryId) return false;
     const myGen = ++this.#mutationGen;
     try {
-      const res = await api.post<AudioQueueResponse>('/api/v1/audio-queue/items', {
+      const res = await endpoints.audioQueue.addItem({
         entry_id: entryId,
         placement,
         active_entry_id: activeEntryId,
@@ -169,9 +170,7 @@ class AudioQueueStore {
     this.remainingDurationSecs = nextDur.remaining;
 
     try {
-      const res = await api.delete<AudioQueueResponse>(
-        `/api/v1/audio-queue/items/${encodeURIComponent(entryId)}`,
-      );
+      const res = await endpoints.audioQueue.removeItem(entryId);
       if (myGen === this.#mutationGen) {
         this.applyResponse(res);
       }
@@ -204,7 +203,7 @@ class AudioQueueStore {
     const myGen = ++this.#mutationGen;
     try {
       const placement: AudioQueuePlacement = targetIndex === 0 ? 'top' : 'end';
-      const added = await api.post<AudioQueueResponse>('/api/v1/audio-queue/items', {
+      const added = await endpoints.audioQueue.addItem({
         entry_id: entryId,
         placement,
         active_entry_id: null,
@@ -216,9 +215,7 @@ class AudioQueueStore {
         const without = this.items.map((i) => i.id).filter((id) => id !== entryId);
         const clampedIdx = Math.max(0, Math.min(targetIndex, without.length));
         without.splice(clampedIdx, 0, entryId);
-        const reordered = await api.put<AudioQueueResponse>('/api/v1/audio-queue/order', {
-          entry_ids: without,
-        });
+        const reordered = await endpoints.audioQueue.reorder(without);
         if (myGen === this.#mutationGen) {
           this.applyResponse(reordered);
         }
@@ -261,9 +258,7 @@ class AudioQueueStore {
     this.remainingDurationSecs = nextDur.remaining;
 
     try {
-      const res = await api.put<AudioQueueResponse>('/api/v1/audio-queue/order', {
-        entry_ids: entryIds,
-      });
+      const res = await endpoints.audioQueue.reorder(entryIds);
       if (myGen === this.#mutationGen) {
         this.applyResponse(res);
       }
@@ -333,7 +328,7 @@ class AudioQueueStore {
     this.remainingDurationSecs = 0;
 
     try {
-      const res = await api.delete<AudioQueueResponse>('/api/v1/audio-queue');
+      const res = await endpoints.audioQueue.clear();
       if (myGen === this.#mutationGen) {
         this.applyResponse(res);
       }
@@ -367,7 +362,7 @@ class AudioQueueStore {
     try {
       for (const id of prevIds) {
         try {
-          lastRes = await api.post<AudioQueueResponse>('/api/v1/audio-queue/items', {
+          lastRes = await endpoints.audioQueue.addItem({
             entry_id: id,
             placement: 'end',
             active_entry_id: null,
@@ -380,9 +375,7 @@ class AudioQueueStore {
 
       if (restoredIds.length > 0) {
         try {
-          const reordered = await api.put<AudioQueueResponse>('/api/v1/audio-queue/order', {
-            entry_ids: restoredIds,
-          });
+          const reordered = await endpoints.audioQueue.reorder(restoredIds);
           if (myGen === this.#mutationGen) {
             this.applyResponse(reordered);
           }

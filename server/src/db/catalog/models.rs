@@ -30,6 +30,7 @@ pub fn collection_immutable_reason(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CatalogEntry {
     pub id: String,
     pub kind: EntryKind,
@@ -40,6 +41,7 @@ pub struct CatalogEntry {
     pub release_year: Option<i32>,
     pub summary: Option<String>,
     pub thumbnail_url: Option<String>,
+    #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
     pub metadata: serde_json::Value,
     pub identifiers: Vec<EntryIdentifier>,
     pub merged_into_id: Option<String>,
@@ -206,30 +208,43 @@ impl RawEntryRow {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct UpsertEntryInput {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub id: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub kind: Option<EntryKind>,
     pub title: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub creators: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub url: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub published_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub release_year: Option<i32>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub summary: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub thumbnail_url: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, type = "Record<string, unknown> | null"))]
     pub metadata: Option<serde_json::Value>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub identifiers: Vec<EntryIdentifier>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub parent_collection_id: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub parent_position: Option<f64>,
 }
 
@@ -264,6 +279,7 @@ pub struct UpdateEntryInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CollectionSummary {
     pub id: String,
     pub slug: Option<String>,
@@ -293,6 +309,7 @@ impl CollectionSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConsumptionLogView {
     pub id: String,
     pub entry: CatalogEntry,
@@ -303,6 +320,7 @@ pub struct ConsumptionLogView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConsumptionLogRow {
     pub id: String,
     pub entry_id: String,
@@ -313,6 +331,7 @@ pub struct ConsumptionLogRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ComparisonRecord {
     pub id: String,
     pub ts: DateTime<Utc>,
@@ -322,6 +341,7 @@ pub struct ComparisonRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CollectionGeneratorState {
     pub collection_id: String,
     pub collection_slug: Option<String>,
@@ -407,6 +427,7 @@ impl Default for DiaryQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EntryDetailView {
     pub entry: CatalogEntry,
     pub children: Vec<CatalogEntry>,
@@ -419,6 +440,7 @@ pub struct EntryDetailView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WantSearchMatch {
     pub queue_id: String,
     pub queue_slug: String,

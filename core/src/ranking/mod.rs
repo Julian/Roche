@@ -36,6 +36,7 @@ const TIER_LETTERS: [char; N_QUANTILES] = ['D', 'C', 'B', 'A', 'S'];
 pub const MEAN_TIE_EPSILON: f64 = 1e-5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "RankingScore"))]
 pub struct Score {
     pub mean: f64,
     pub variance: f64,

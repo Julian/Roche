@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { EntryKind, QueuesPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
@@ -262,10 +263,7 @@
       errorMsg = null;
     }
     try {
-      const payload = await api.get<QueuesPayload>(
-        `/api/v1/catalog/queues?sort=${encodeURIComponent(sortMode)}`,
-        controller.signal,
-      );
+      const payload = await endpoints.catalog.queues(sortMode, controller.signal);
       if (controller.signal.aborted) return;
       data = payload;
       finishedRows = {};
@@ -367,14 +365,11 @@
     if (busyEntryIds[entryId]) return;
     setEntryBusy(entryId, true);
     try {
-      const res = await api.post<{ logged?: { entry?: { id?: string } }; rank_slug: string | null }>(
-        `/api/v1/catalog/want/${encodeURIComponent(queueSlug)}/complete/${encodeURIComponent(entryId)}`,
-        { rank_after: true },
-      );
+      const res = await endpoints.catalog.completeWant(queueSlug, entryId, { rank_after: true });
       audioQueue.pruneLocal(entryId);
       toast.show(`Finished '${title}' & logged to Diary`);
       if (res.rank_slug) {
-        const focusId = res.logged?.entry?.id || entryId;
+        const focusId = res.logged.entry.id || entryId;
         finishedRows = {
           ...finishedRows,
           [entryId]: { rankSlug: res.rank_slug, focusId },
@@ -409,15 +404,10 @@
     }
     setEntryBusy(entryId, true);
     try {
-      await api.delete(
-        `/api/v1/catalog/want/${encodeURIComponent(queueSlug)}/${encodeURIComponent(entryId)}`,
-      );
+      await endpoints.catalog.removeWant(queueSlug, entryId);
       toast.show(`Removed '${title}' from queue`, {
         onUndo: async () => {
-          await api.post(
-            `/api/v1/catalog/entries/${encodeURIComponent(entryId)}/queue-toggle`,
-            { queue: queueSlug },
-          );
+          await endpoints.catalog.toggleEntryQueue(entryId, { queue: queueSlug });
           await loadQueues(sort, true);
         },
       });

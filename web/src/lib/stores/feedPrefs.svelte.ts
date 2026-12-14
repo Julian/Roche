@@ -1,4 +1,5 @@
-import { api, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { Feed, FeedType, UpdateFeedRequest } from '../api/types';
 import { clampPlaybackSpeed, clampTrimSeconds } from '../utils/playbackTrim';
 import { toast } from './toast.svelte';
@@ -87,7 +88,7 @@ class FeedPrefsStore {
 
     const run = (async () => {
       try {
-        const res = await api.get<{ feeds: Feed[] }>('/api/v1/feeds');
+        const res = await endpoints.feeds.list();
         if (myLoadGen !== this.#loadGen) {
           return;
         }
@@ -166,10 +167,7 @@ class FeedPrefsStore {
     }
 
     try {
-      const updated = await api.patch<Feed>(
-        `/api/v1/feeds/${encodeURIComponent(feedId)}`,
-        payload,
-      );
+      const updated = await endpoints.feeds.update(feedId, payload);
       if (this.#feedPatchGen.get(feedId) === myFeedGen) {
         this.byId = {
           ...this.byId,

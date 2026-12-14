@@ -1,0 +1,294 @@
+// AUTO-GENERATED from Rust DTOs via `ts-rs` (`server/src/api/ts_bindings.rs`).
+// Do not edit manually. Regenerate with:
+//   ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date
+
+export type TierLetter = "S" | "A" | "B" | "C" | "D";
+
+export type ItemMetadata = PodcastEpisodeMeta & Record<string, unknown>;
+
+export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
+
+export type ContentType = "article" | "video" | "paper" | "audio" | "pdf";
+
+export type MediaType = "video" | "audio" | "pdf" | "thumbnail";
+
+export type FeedType = "rss" | "podcast" | "youtube" | "arxiv";
+
+export type ItemStatus = "unread" | "archived";
+
+export type ItemStatusFilter = "unread" | "finished" | "dismissed" | "archived" | "all";
+
+export type InboxState = "none" | "unread" | "dismissed";
+
+export type EntryTriageState = "new" | "finished" | "dismissed";
+
+export type ConsumptionStatus = "started" | "consumed" | "abandoned";
+
+export type CollectionRole = "list" | "want" | "system" | "tag" | "feed";
+
+export type ListStatusFilter = "engaged" | "consumed" | "started" | "all";
+
+export type ItemSortField = "created_at" | "published_at" | "added_at" | "title" | "relevance";
+
+export type SortOrder = "asc" | "desc";
+
+export type ProgressSource = "reader" | "audio" | "video";
+
+export type BoardType = "hacker_news";
+
+export type BoardOrderMode = "ranked" | "chronological";
+
+export type NewEpisodesAction = "inbox" | "queue_top" | "queue_bottom";
+
+export type AudioQueuePlacement = "top" | "next" | "end";
+
+export type WebLinkIcon = "wikipedia" | "spotify" | "film" | "book" | "paper" | "game" | "rss" | "discussion" | "external";
+
+export type PdfMode = "extracted" | "pdf" | "split";
+
+export type BoardReaderFallbackReason = "self_post_empty" | "pdf" | "video" | "paper" | "fetch_failed" | "unextractable";
+
+export type TvPlaybackStatus = "playing" | "paused" | "buffering" | "idle";
+
+export type TvControlAction = "play" | "pause" | "seek" | "stop" | "next" | "previous" | "volume";
+
+export type HexColor = string;
+
+export type PodcastChapter = { title: string, start_ms: number, link?: string | null, image_url?: string | null, };
+
+export type PodcastEpisodeMeta = { chapters?: Array<PodcastChapter>, podcastindex_chapter_url?: string, podcastindex_transcript_url?: string, podcastindex_transcript_type?: string, enclosure_mime_type?: string, enclosure_file_size?: number, video_url?: string, };
+
+export type PodcastFeedSettings = { auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
+
+export type PodcastFeedSettingsPatch = { auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+
+export type WebExternalLink = { label: string, href: string, icon: WebLinkIcon, };
+
+export type DiscussionLink = { source: string, url: string, external_id?: string | null, label?: string | null, };
+
+export type EntryIdentifier = { scheme: string, value: string, };
+
+export type RankingScore = { mean: number, variance: number, };
+
+export type SessionStatus = { authenticated: boolean, csrf_token: string | null, tailscale_enabled: boolean, tailscale_user: string | null, is_refreshing: boolean, active_refresh_count: number, unread_items_count: number, };
+
+export type WebLoginRequest = { pairing_code: string, device_name?: string | null, };
+
+export type WebLoginResponse = { authenticated: boolean, csrf_token: string, };
+
+export type SyncStatus = { status: string, feeds_count: number, unread_items_count: number, archived_items_count: number, latest_activity_id: number, is_refreshing: boolean, active_refresh_count: number, timestamp: string, };
+
+export type RefreshAllResponse = { feeds_refreshed: number, boards_refreshed: number, total: number, };
+
+export type Tag = { id: string, name: string, color: HexColor | null, created_at: string, unread_count: number, };
+
+export type TagsListResponse = { tags: Array<Tag>, };
+
+export type MediaAsset = { id: string, item_id: string, media_type: MediaType, file_size: number | null, duration: number | null, };
+
+export type ItemMediaListResponse = { media: Array<MediaAsset>, };
+
+export type Feed = { id: string, feed_type: FeedType, url: string, title: string | null, description: string | null, thumbnail_url: string | null, language: string | null, poll_interval: number, last_polled: string | null, last_polled_by: string | null, last_error: string | null, last_error_by: string | null, consecutive_failures: number, is_active: boolean, include_shorts: boolean, fetch_full_content: boolean, created_at: string, unread_count: number, auto_download_episodes: boolean, custom_playback_speed: number | null, skip_intro_secs: number, skip_ending_secs: number, skip_silence: boolean | null, new_episodes_action: NewEpisodesAction, include_filter: string, exclude_filter: string, min_duration_secs: number | null, };
+
+export type FeedsListResponse = { feeds: Array<Feed>, };
+
+export type CreateFeedRequest = { url: string, feed_type?: FeedType, title?: string | null, description?: string | null, include_shorts?: boolean | null, fetch_full_content?: boolean | null, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+
+export type UpdateFeedRequest = { url?: string, title?: string, poll_interval?: number, is_active?: boolean, feed_type?: FeedType, include_shorts?: boolean, fetch_full_content?: boolean, auto_download_episodes?: boolean, custom_playback_speed?: number | null, skip_intro_secs?: number, skip_ending_secs?: number, skip_silence?: boolean | null, new_episodes_action?: NewEpisodesAction, include_filter?: string, exclude_filter?: string, min_duration_secs?: number | null, };
+
+export type OpmlImportResponse = { imported_count: number, feeds: Array<Feed>, };
+
+export type FeedBackfillRequest = { continuation?: string | null, api_key?: string | null, client_version?: string | null, max_pages?: number | null, skip_known_pages?: boolean | null, archive_only?: boolean | null, };
+
+export type FeedBackfillResponse = { feed_id: string, pages_fetched: number, videos_seen: number, inserted: number, linked: number, existing: number, skipped_shorts: number, continuation: string | null, api_key: string | null, client_version: string | null, has_more: boolean, };
+
+export type Item = { id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, };
+
+export type ItemDetail = { tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, };
+
+export type ItemPage = { items: Array<Item>, page: number, per_page: number, has_more: boolean, };
+
+export type InboxPagePayload = { title_html: { [key in string]: string }, items: Array<Item>, page: number, per_page: number, has_more: boolean, };
+
+export type SaveItemRequest = { url: string, title?: string | null, tags?: Array<string>, };
+
+export type UpdateItemRequest = { status?: ItemStatus | null, is_favorite?: boolean | null, read_progress?: number | null, progress_source?: ProgressSource | null, read_at?: string | null, is_read?: boolean | null, };
+
+export type ArchiveBatchRequest = { item_ids?: Array<string>, feed_id?: string | null, all_unread?: boolean, };
+
+export type ArchiveBatchResponse = { archived_count: number, };
+
+export type AddItemTagRequest = { tag_id?: string | null, name?: string | null, };
+
+export type AudioQueueResponse = { items: Array<Item>, total_count: number, total_duration_secs: number, remaining_duration_secs: number, };
+
+export type AddAudioQueueItemRequest = { entry_id: string, placement?: AudioQueuePlacement, active_entry_id?: string | null, };
+
+export type ReorderAudioQueueRequest = { entry_ids: Array<string>, };
+
+export type CatalogEntry = { id: string, kind: EntryKind, title: string, creators: Array<string>, url: string | null, published_at: string | null, release_year: number | null, summary: string | null, thumbnail_url: string | null, metadata: Record<string, unknown>, identifiers: Array<EntryIdentifier>, merged_into_id: string | null, created_at: string, updated_at: string, };
+
+export type UpsertEntryInput = { id?: string | null, kind?: EntryKind | null, title: string, creators?: Array<string>, url?: string | null, published_at?: string | null, release_year?: number | null, summary?: string | null, thumbnail_url?: string | null, metadata?: Record<string, unknown> | null, identifiers?: Array<EntryIdentifier>, parent_collection_id?: string | null, parent_position?: number | null, };
+
+export type UpdateEntryRequest = { kind?: EntryKind | null, title?: string | null, creators?: Array<string> | null, url?: string | null, published_at?: string | null,
+/**
+ * Optional human-friendly date string (e.g. `"2026-10-20"`, `"2026-10"`, `"2026"`) when callers
+ * prefer date strings over RFC3339 `published_at`.
+ */
+published_date?: string | null, release_year?: number | null, summary?: string | null, thumbnail_url?: string | null, doi?: string | null, isbn?: string | null, arxiv_id?: string | null, };
+
+export type ConsumptionLogRow = { id: string, entry_id: string, ts: string, status: ConsumptionStatus, notes: string | null, created_at: string, };
+
+export type ConsumptionLogView = { id: string, entry: CatalogEntry, ts: string, status: ConsumptionStatus, notes: string | null, created_at: string, };
+
+export type ComparisonRecord = { id: string, ts: string, scope_collection_id: string | null, ordering: Array<Array<string>>, created_at: string, };
+
+export type CollectionSummary = { id: string, slug: string | null, title: string, summary: string | null, kind: EntryKind, role: CollectionRole, rule_json: string | null, color: HexColor | null, member_count: number, comparison_count: number, has_generator: boolean, created_at: string, updated_at: string, };
+
+export type CollectionGeneratorState = { collection_id: string, collection_slug: string | null, collection_title: string, enabled: boolean, current_entry: CatalogEntry | null, drawn_at: string | null, updated_at: string, total_pool: number, consumed_count: number, abandoned_count: number, remaining_count: number, };
+
+export type RankedEntryRow = { rank: number, entry: CatalogEntry, score: RankingScore, tier: TierLetter | null, bar_pct: number, added_at: string | null, is_unranked: boolean, };
+
+export type RankedCollectionView = { collection: CollectionSummary, is_priority_scope: boolean, comparison_count: number, rows: Array<RankedEntryRow>, };
+
+export type EntryDetailView = { entry: CatalogEntry, children: Array<CatalogEntry>, parents: Array<CatalogEntry>, log_history: Array<ConsumptionLogRow>, total_log_count: number, has_consumed_log: boolean, };
+
+export type EntryListAppearance = { slug: string, title: string, rank: number | null, total: number, tier: TierLetter | null, };
+
+export type AlbumTrack = { number: number, disc: number, title: string, duration_ms: number | null, artists: Array<string>, spotify_uri: string | null, entry_id: string | null, };
+
+export type DiscographyAlbum = { title: string, release_year: number | null, release_type: string, track_count: number | null, thumbnail_url: string | null, apple_music_id: string | null, };
+
+export type EntryParentListLink = { id: string, slug: string, title: string, has_generator: boolean, is_editable_manual: boolean, };
+
+export type WantSearchMatch = { queue_id: string, queue_slug: string, queue_title: string, entry: CatalogEntry, };
+
+export type CreateCollectionRequest = { title: string, slug?: string | null, role?: CollectionRole, summary?: string | null, color?: string | null, };
+
+export type AddCollectionEntryRequest = { entry_id: string, position?: number | null, };
+
+export type ResolveAddListEntryRequest = { title_or_id: string, kind?: string | null, creators?: Array<string>, release_year?: number | null, };
+
+export type ResolveAddListEntryOutcome = { entry: CatalogEntry, linked_existing: boolean, };
+
+export type EntryQueueToggleRequest = { queue?: string | null, };
+
+export type EntryQueueToggleOutcome = { in_queue: boolean, queue_slug: string, queue_title: string, };
+
+export type EntryLogRequest = { status: string, notes?: string | null, rank_after?: boolean, };
+
+export type EntryLogResponse = { logged: ConsumptionLogView, rank_slug: string | null, };
+
+export type LogConsumptionRequest = { entry_id?: string | null, entry?: UpsertEntryInput | null, status: ConsumptionStatus, notes?: string | null, ts?: string | null, };
+
+export type UpdateDiaryLogRequest = { status?: ConsumptionStatus | null, notes?: string | null, ts?: string | null, };
+
+export type MergeEntryRequest = { canonical_id: string, };
+
+export type GeneratorUpdateRequest = { enabled?: boolean | null, current_entry_id?: string | null, drawn_at?: string | null, };
+
+export type GeneratorAdvanceRequest = { notes?: string | null, };
+
+export type GeneratorAdvanceResponse = { completed_entry: CatalogEntry, generator: CollectionGeneratorState, };
+
+export type QuickLogRequest = { title: string, kind: string, action: string, creators?: Array<string>, release_year?: number | null, identifier?: string | null, notes?: string | null, rank_after?: boolean, };
+
+export type QuickLogResponse = { action: string, entry: CatalogEntry, queue_title: string | null, rank_slug: string | null, rank_want: boolean, };
+
+export type WantCompleteRequest = { rank_after?: boolean, };
+
+export type WantCompleteResponse = { logged: ConsumptionLogView, rank_slug: string | null, };
+
+export type Board = { id: string, adapter_type: BoardType, source_key: string, source_url: string, source_config_json: string, title: string, order_mode: BoardOrderMode, poll_interval: number, is_active: boolean, last_polled_at: string | null, last_polled_by: string | null, last_error: string | null, last_error_by: string | null, consecutive_failures: number, snapshot_fetched_at: string | null, snapshot_hlc: string, created_at: string, updated_at: string, item_count: number, visible_count: number, };
+
+export type BoardsListResponse = { boards: Array<Board>, };
+
+export type CreateBoardRequest = { adapter_type?: BoardType | null, url?: string | null, section?: string | null, source_config?: Record<string, unknown> | null, title?: string | null, order_mode?: BoardOrderMode | null, poll_interval?: number | null, };
+
+export type UpdateBoardRequest = { title?: string | null, order_mode?: BoardOrderMode | null, poll_interval?: number | null, is_active?: boolean | null, };
+
+export type BoardItemState = { board_id: string, external_id: string, seen_at: string | null, dismissed_at: string | null, last_seen_in_snapshot_at: string, updated_at: string, hlc: string, };
+
+export type BoardItemView = { board_id: string, external_id: string, rank: number, title: string, url: string, discussion_url: string | null, author: string | null, domain: string | null, published_at: string | null, score: number | null, comment_count: number | null, summary: string | null, self_text_html: string | null, fetched_at: string, is_seen: boolean, seen_at: string | null, is_dismissed: boolean, dismissed_at: string | null, linked_entry_id: string | null, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, linked_feed_id: string | null, linked_feed_title: string | null, linked_feed_url: string | null, linked_inbox_state: InboxState | null, linked_read_progress: number, dismissed_in_feed: boolean, };
+
+export type BoardItemsPage = { board: Board, items: Array<BoardItemView>, page: number, per_page: number, total_buffered: number, has_more_buffered: boolean, has_more_live: boolean, is_live_page: boolean, next_live_offset: number | null, };
+
+export type BoardReaderView = { board: Board, item: BoardItemView, content_html: string | null, extracted_summary: string | null, thumbnail_url: string | null, is_self_post: boolean, from_cache: boolean, fallback_reason?: BoardReaderFallbackReason | null, linked_entry: Item | null, };
+
+export type BoardReaderRichPayload = { view: BoardReaderView, title_html: string, content_html: string | null, fallback_summary_html: string | null, reading_minutes: number | null, tags: Array<Tag>, can_rank: boolean, rank_slug: string | null, };
+
+export type BoardDismissOutcome = { board_id: string, external_id: string, dismissed_at: string, replacement_item: BoardItemView | null, };
+
+export type BoardDismissViewRequest = { backfill_offset?: number | null, url?: string | null, };
+
+export type BoardDismissViewResponse = { outcome: BoardDismissOutcome, visible_count: number, dismissed_count: number, };
+
+export type BoardUndismissViewRequest = { url?: string | null, };
+
+export type BoardUndismissViewResponse = { state: BoardItemState, visible_count: number, dismissed_count: number, };
+
+export type BoardPromoteAction = { "action": "queue" } | { "action": "star" } | { "action": "finish", notes?: string | null, } | { "action": "tag", tag_id?: string | null, tag_name?: string | null, } | { "action": "list", list_slug_or_id: string, };
+
+export type BoardPromoteResult = { entry_id: string, created_new: boolean, item: Item, board_item: BoardItemView | null, };
+
+export type BoardPromoteViewResponse = { result: BoardPromoteResult, rank_slug: string | null, };
+
+export type InProgressRow = { "source": "item", item: Item, activity_at: string, } | { "source": "catalog", log_id: string, entry: CatalogEntry, ts: string, notes: string | null, activity_at: string, };
+
+export type HomePayload = { in_progress: Array<InProgressRow>, unread_items: Array<Item>, unread_total: number, want_to_read_items: Array<Item>, want_to_read_total: number, other_want_total: number, active_generators: Array<CollectionGeneratorState>, generator_external_links: { [key in string]: Array<WebExternalLink> }, generator_tags: { [key in string]: Array<string> }, recent_diary: Array<ConsumptionLogView>, artist_links: { [key in string]: string }, diary_tiers: Record<string, TierLetter>, reader_item_ids: Array<string>, title_html: { [key in string]: string }, is_refreshing: boolean, };
+
+export type WorkspaceSearchResults = { query: string, catalog_entries: Array<CatalogEntry>, collections: Array<CollectionSummary>, want_entries: Array<WantSearchMatch>, inbox_items: Array<Item>, diary_logs: Array<ConsumptionLogView>, };
+
+export type RichSearchPayload = { results: WorkspaceSearchResults, artist_links: { [key in string]: string }, reader_item_ids: Array<string>, title_html: { [key in string]: string }, };
+
+export type ReaderDiscussionLink = { label: string, url: string, };
+
+export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, title_html: string, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, entry_release_year: number | null, entry_arxiv_id: string | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, chapters?: Array<PodcastChapter>, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, };
+
+export type FetchFullContentRequest = { undo_auto_finish?: boolean, requeue_non_feed?: boolean, };
+
+export type FinishItemRequest = { notes?: string | null, };
+
+export type FinishItemResponse = { item: ItemDetail, has_feed: boolean, rank_slug: string | null, };
+
+export type UnfinishItemRequest = { requeue?: boolean, };
+
+export type ListsOverviewPayload = { collections: Array<CollectionSummary>, dynamic_collection_ids: Array<string>, previews: { [key in string]: Array<[string, string]> }, generators: { [key in string]: CollectionGeneratorState }, generator_external_links: { [key in string]: Array<WebExternalLink> }, search_entries: Array<CatalogEntry> | null, search_truncated: boolean, invalid_kind: string | null, artist_links: { [key in string]: string }, title_html: { [key in string]: string }, };
+
+export type ListDetailPayload = { view: RankedCollectionView, is_dynamic: boolean, status_filter: ListStatusFilter, default_status_filter: ListStatusFilter, total_matching: number, full_total: number, all_total: number, full_tier_counts: [number, number, number, number, number], kind_counts: Array<[EntryKind, number]>, page_num: number, total_pages: number, reader_item_ids: Array<string>, artist_links: { [key in string]: string }, generator: CollectionGeneratorState | null, generator_external_links: Array<WebExternalLink>, generator_tags: Array<string>, title_html: { [key in string]: string }, };
+
+export type EntryDetailRichPayload = { detail: EntryDetailView, needs_enrich: boolean, can_refresh: boolean, appearances: Array<EntryListAppearance>, child_tiers: Record<string, TierLetter>, child_release_types: { [key in string]: string }, artist_subtitle: string | null, has_reader_item: boolean, artist_links: { [key in string]: string }, external_links: Array<WebExternalLink>, tags: Array<string>, tracks: Array<AlbumTrack>, external_discography: Array<DiscographyAlbum>, want_queue_slug: string | null, parent_lists: Array<EntryParentListLink>, available_manual_lists: Array<CollectionSummary>, title_html: string, summary_html: string | null, child_title_html: { [key in string]: string }, merge_preview: EntryDetailView | null, merge_preview_error: string | null, };
+
+export type DiaryPagePayload = { entries: Array<ConsumptionLogView>, total_for_filter: number, total_all_years: number, page_num: number, total_pages: number, year_counts: Array<[number, number]>, non_song_kind_counts: Array<[EntryKind, number]>, has_songs: boolean, cadence_year: number | null, cadence_months: Array<[string, number]>, artist_links: { [key in string]: string }, diary_tiers: Record<string, TierLetter>, title_html: { [key in string]: string }, };
+
+export type QueuesPayload = { in_progress: Array<InProgressRow>, queues: Array<RankedCollectionView>, total_items: number, artist_links: { [key in string]: string }, reader_item_ids: Array<string>, title_html: { [key in string]: string }, entry_durations: { [key in string]: number }, };
+
+export type RankSessionPayload = { collection: CollectionSummary, want: boolean, is_priority_scope: boolean, comparison_count: number, total_rows: number, round: number, skip: number, max_rounds: number, effective_k: number, focus_id: string | null, focus_row: RankedEntryRow | null, cluster: Array<CatalogEntry>, priority_ids: Array<string>, artist_links: { [key in string]: string }, open_urls: { [key in string]: string }, title_html: { [key in string]: string }, settled: boolean, focus_missing: boolean, };
+
+export type RankSubmitRequest = { ordering: Array<Array<string>>, want?: boolean, covered?: string | null, excluded?: string | null, round_excluded?: Array<string>, k?: number | null, };
+
+export type RankSubmitResponse = { comparison: ComparisonRecord, next_covered: string, next_excluded: string, undo_excluded: string | null, want: boolean, };
+
+export type TvDevice = { id: string, name: string, screen_id: string, created_at: string, updated_at: string, };
+
+export type TvPlaybackState = { state: TvPlaybackStatus, video_id: string | null, current_time: number, duration: number, };
+
+export type TvDevicesResponse = { devices: Array<TvDevice>, };
+
+export type PairTvDeviceRequest = { pairing_code: string, name?: string | null, };
+
+export type TvPairResponse = { device: TvDevice, };
+
+export type TvStatusResponse = { device_id: string, online: boolean, playback: TvPlaybackState | null, };
+
+export type PlayTvRequest = { video_id?: string | null, item_id?: string | null, start_seconds?: number | null, };
+
+export type TvPlayResponse = { ok: boolean, video_id: string, playback: TvPlaybackState | null, };
+
+export type QueueTvRequest = { video_id?: string | null, item_id?: string | null, };
+
+export type TvQueueResponse = { ok: boolean, video_id: string, };
+
+export type ControlTvRequest = { action: TvControlAction, position_seconds?: number | null, volume?: number | null, };
+
+export type TvControlResponse = { ok: boolean, playback: TvPlaybackState | null, };

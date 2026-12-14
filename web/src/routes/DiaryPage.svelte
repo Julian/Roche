@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
+  import { ApiError, buildQuery } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type {
     ConsumptionLogView,
     DiaryPagePayload,
@@ -112,14 +113,13 @@
     loading = true;
     errorMsg = null;
     try {
-      const qs = buildQuery({
-        year: yearParam || undefined,
-        status: statusParam || undefined,
-        kind: kindParam || undefined,
-        page: pageParam,
-      });
-      const payload = await api.get<DiaryPagePayload>(
-        `/api/v1/catalog/diary/page${qs}`,
+      const payload = await endpoints.catalog.diaryPage(
+        {
+          year: yearParam || undefined,
+          status: statusParam || undefined,
+          kind: kindParam || undefined,
+          page: pageParam,
+        },
         activeSignal,
       );
       if (destroyed || activeSignal.aborted) return;
@@ -152,7 +152,7 @@
     if (!window.confirm(`Delete diary log for '${title}'?`)) return;
     busy = true;
     try {
-      await api.delete(`/api/v1/catalog/diary/${encodeURIComponent(logId)}`);
+      await endpoints.catalog.deleteDiaryLog(logId);
       toast.show('Deleted diary entry');
       await loadDiary();
     } catch (err) {

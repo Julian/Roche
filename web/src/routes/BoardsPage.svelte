@@ -1,15 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
-  import type {
-    Board,
-    BoardDismissViewResponse,
-    BoardItemView,
-    BoardItemsPage,
-    BoardOrderMode,
-    BoardPromoteViewResponse,
-    BoardUndismissViewResponse,
-  } from '../lib/api/types';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { Board, BoardItemView, BoardOrderMode } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -132,11 +125,7 @@
     items = items.map((i) =>
       i.external_id === story.external_id ? { ...i, is_seen: true, seen_at: nowIso } : i,
     );
-    void api
-      .post(
-        `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(story.external_id)}/seen`,
-      )
-      .catch(() => {});
+    void endpoints.boards.markSeen(bId, story.external_id).catch(() => {});
   }
 
   function sourceBadgeLabel(b: Board): string {
@@ -204,7 +193,7 @@
     loadMoreEpoch += 1;
     boardEpoch += 1;
     try {
-      const listRes = await api.get<{ boards: Board[] }>('/api/v1/boards', activeSignal);
+      const listRes = await endpoints.boards.list(activeSignal);
       if (activeSignal.aborted) return;
       boards = listRes.boards;
       if (boards.length === 0) {
@@ -224,20 +213,19 @@
       const urlQ = urlQParam;
       searchQuery = urlQ;
 
-      const qs =
+      const pageRes = await endpoints.boards.items(
+        found.id,
         viewMode === 'dismissed'
-          ? buildQuery({
+          ? {
               page: 1,
               per_page: urlQ ? 90 : 30,
               dismissed_only: true,
-            })
-          : buildQuery({
+            }
+          : {
               page: 1,
               per_page: urlQ ? 90 : 30,
               include_dismissed: false,
-            });
-      const pageRes = await api.get<BoardItemsPage>(
-        `/api/v1/boards/${encodeURIComponent(found.id)}/items${qs}`,
+            },
         activeSignal,
       );
       if (activeSignal.aborted) return;
@@ -359,7 +347,7 @@
     if (addBusy) return;
     addBusy = true;
     try {
-      const created = await api.post<Board>('/api/v1/boards', {
+      const created = await endpoints.boards.create({
         adapter_type: 'hacker_news',
         section,
         title: title?.trim() || undefined,
@@ -377,7 +365,7 @@
   async function handleRefreshBoard(): Promise<void> {
     if (!selectedBoard) return;
     try {
-      await api.post(`/api/v1/boards/${encodeURIComponent(selectedBoard.id)}/refresh?background=true`);
+      await endpoints.boards.refresh(selectedBoard.id, { background: true });
       refresh.startPolling();
       toast.show(`Refreshing '${selectedBoard.title}'…`);
     } catch (err) {
@@ -393,14 +381,11 @@
     settingsBusy = true;
     try {
       const poll = Number.parseInt(editPollInterval, 10);
-      const updated = await api.patch<Board>(
-        `/api/v1/boards/${encodeURIComponent(selectedBoard.id)}`,
-        {
-          title: editTitle.trim() || undefined,
-          order_mode: editOrderMode,
-          poll_interval: Number.isFinite(poll) ? Math.max(5, Math.min(10080, poll)) : undefined,
-        },
-      );
+      const updated = await endpoints.boards.update(selectedBoard.id, {
+        title: editTitle.trim() || undefined,
+        order_mode: editOrderMode,
+        poll_interval: Number.isFinite(poll) ? Math.max(5, Math.min(10080, poll)) : undefined,
+      });
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
       if (settingsDetailsEl) settingsDetailsEl.open = false;
@@ -419,10 +404,9 @@
     if (!selectedBoard || settingsBusy) return;
     settingsBusy = true;
     try {
-      const ep = selectedBoard.is_active ? 'archive' : 'unarchive';
-      const updated = await api.post<Board>(
-        `/api/v1/boards/${encodeURIComponent(selectedBoard.id)}/${ep}`,
-      );
+      const updated = selectedBoard.is_active
+        ? await endpoints.boards.archive(selectedBoard.id)
+        : await endpoints.boards.unarchive(selectedBoard.id);
       selectedBoard = updated;
       boards = boards.map((b) => (b.id === updated.id ? updated : b));
       if (settingsDetailsEl) settingsDetailsEl.open = false;
@@ -442,7 +426,7 @@
     settingsBusy = true;
     try {
       const id = selectedBoard.id;
-      await api.delete(`/api/v1/boards/${encodeURIComponent(id)}`);
+      await endpoints.boards.delete(id);
       if (settingsDetailsEl) settingsDetailsEl.open = false;
       toast.show(`Deleted '${selectedBoard.title}'`);
       const remaining = boards.filter((b) => b.id !== id);
@@ -493,8 +477,9 @@
         const backfillOffset = isLiveStory
           ? null
           : remainingBuffered + Math.max(0, pendingBackfills - 1);
-        const res = await api.post<BoardDismissViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/dismiss-view`,
+        const res = await endpoints.boards.dismissView(
+          bId,
+          extId,
           backfillOffset !== null
             ? { backfill_offset: backfillOffset, url: story.url }
             : { url: story.url },
@@ -535,10 +520,7 @@
         onUndo: async () => {
           const runUndo = async (): Promise<void> => {
             try {
-              const res = await api.post<BoardUndismissViewResponse>(
-                `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/undismiss-view`,
-                { url: story.url },
-              );
+              const res = await endpoints.boards.undismissView(bId, extId, { url: story.url });
               updateBoardCounts(bId, res.visible_count, res.dismissed_count);
               if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
                 const restored = new Set(hiddenIds);
@@ -569,10 +551,7 @@
     const bId = selectedBoard.id;
     const expectedEpoch = boardEpoch;
     try {
-      const res = await api.post<BoardUndismissViewResponse>(
-        `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(story.external_id)}/undismiss-view`,
-        { url: story.url },
-      );
+      const res = await endpoints.boards.undismissView(bId, story.external_id, { url: story.url });
       updateBoardCounts(bId, res.visible_count, res.dismissed_count);
       if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
         locallyRestoredIds.add(story.external_id);
@@ -599,14 +578,9 @@
     items = items.map((i) => (i.external_id === extId ? { ...i, is_favorite: next } : i));
     try {
       if (story.linked_entry_id) {
-        await api.patch(`/api/v1/items/${encodeURIComponent(story.linked_entry_id)}`, {
-          is_favorite: next,
-        });
+        await endpoints.items.update(story.linked_entry_id, { is_favorite: next });
       } else {
-        const res = await api.post<BoardPromoteViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/promote-view`,
-          { action: 'star' },
-        );
+        const res = await endpoints.boards.promoteView(bId, extId, { action: 'star' });
         if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
           items = items.map((i) =>
             i.external_id === extId
@@ -649,10 +623,7 @@
         await removeItemFromQueue(story.linked_entry_id, { url: story.url });
         toast.show(`Removed '${shortTitle}' from Queue`, {
           onUndo: async () => {
-            await api.post<BoardPromoteViewResponse>(
-              `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/promote-view`,
-              { action: 'queue' },
-            );
+            await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
             if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
               items = items.map((i) =>
                 i.external_id === extId ? { ...i, in_want_to_read: true } : i,
@@ -661,10 +632,7 @@
           },
         });
       } else {
-        const res = await api.post<BoardPromoteViewResponse>(
-          `/api/v1/boards/${encodeURIComponent(bId)}/items/${encodeURIComponent(extId)}/promote-view`,
-          { action: 'queue' },
-        );
+        const res = await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
         const entryId = res.result.entry_id;
         const promotedItem = res.result.item;
         if (boardEpoch === expectedEpoch && selectedBoard?.id === bId) {
@@ -748,17 +716,17 @@
           })
         : 1;
 
-      const qs = useBuffered
-        ? isDismissedView
-          ? buildQuery({ page: requestedBufferedPage, per_page: 30, dismissed_only: true })
-          : buildQuery({ page: requestedBufferedPage, per_page: 30, include_dismissed: false })
-        : buildQuery({
-            live_more: true,
-            live_offset: nextLiveOffset ?? items.length,
-            per_page: 30,
-          });
-      let pageRes = await api.get<BoardItemsPage>(
-        `/api/v1/boards/${encodeURIComponent(bId)}/items${qs}`,
+      let pageRes = await endpoints.boards.items(
+        bId,
+        useBuffered
+          ? isDismissedView
+            ? { page: requestedBufferedPage, per_page: 30, dismissed_only: true }
+            : { page: requestedBufferedPage, per_page: 30, include_dismissed: false }
+          : {
+              live_more: true,
+              live_offset: nextLiveOffset ?? items.length,
+              per_page: 30,
+            },
         controller.signal,
       );
       if (controller.signal.aborted || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {
@@ -768,13 +736,13 @@
       // Fall through buffered -> live if buffered page was empty
       if (!isDismissedView && useBuffered && pageRes.items.length === 0 && pageRes.has_more_live) {
         fellThroughToLive = true;
-        const liveQs = buildQuery({
-          live_more: true,
-          live_offset: pageRes.next_live_offset ?? items.length,
-          per_page: 30,
-        });
-        pageRes = await api.get<BoardItemsPage>(
-          `/api/v1/boards/${encodeURIComponent(bId)}/items${liveQs}`,
+        pageRes = await endpoints.boards.items(
+          bId,
+          {
+            live_more: true,
+            live_offset: pageRes.next_live_offset ?? items.length,
+            per_page: 30,
+          },
           controller.signal,
         );
         if (controller.signal.aborted || boardEpoch !== expectedEpoch || selectedBoard?.id !== bId) {

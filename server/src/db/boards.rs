@@ -36,6 +36,7 @@ use super::{
 use crate::util::clock::now_utc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Board {
     pub id: String,
     pub adapter_type: BoardType,
@@ -233,6 +234,7 @@ impl BoardItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardItemState {
     pub board_id: String,
     pub external_id: String,
@@ -244,6 +246,7 @@ pub struct BoardItemState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[allow(clippy::struct_excessive_bools)]
 pub struct BoardItemView {
     pub board_id: String,
@@ -347,18 +350,22 @@ pub struct BoardPollBatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BoardPromoteAction {
     Queue,
     Star,
     Finish {
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         notes: Option<String>,
     },
     Tag {
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         tag_id: Option<String>,
         #[serde(default, alias = "name")]
+        #[cfg_attr(test, ts(optional = nullable))]
         tag_name: Option<String>,
     },
     List {

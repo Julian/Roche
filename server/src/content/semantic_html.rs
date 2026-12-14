@@ -6,6 +6,7 @@ use roche_core::{
 use url::Url;
 
 use super::{
+    code_highlight::{extract_language_hint_from_element, is_supported_highlight_language},
     html::MAX_SUMMARY_CHARS,
     html_dom::{
         DomElement, DomNode, ParsedHtmlDocument, extract_first_paragraph_from_nodes,
@@ -515,6 +516,7 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
     if !contains_ascii_case_insensitive(raw_html, b"class=")
         && !contains_ascii_case_insensitive(raw_html, b"style=")
         && !contains_ascii_case_insensitive(raw_html, b"hidden")
+        && !contains_ascii_case_insensitive(raw_html, b"data-lang")
         && !contains_ascii_case_insensitive(raw_html, b"<iframe")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-youtube")
         && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
@@ -554,6 +556,7 @@ pub(super) fn preprocess_parsed_dom(
             css_rules,
             TypographicFlags::default(),
             AncestorContext::default(),
+            None,
             &mut transformed,
         );
     }
@@ -1161,11 +1164,61 @@ fn resolve_element_flags(
     flags
 }
 
+fn normalize_pre_code_children(children: &mut [DomNode], pre_lang: Option<&str>) {
+    for child in children {
+        let DomNode::Element(code_el) = child else {
+            continue;
+        };
+        if code_el.tag != "code" {
+            continue;
+        }
+        let resolved_lang =
+            extract_language_hint_from_element(code_el).or_else(|| pre_lang.map(str::to_owned));
+        code_el.remove_attrs(&[
+            "class",
+            "style",
+            "hidden",
+            "role",
+            "itemprop",
+            "aria-modal",
+            "data-lang",
+            "data-language",
+        ]);
+        if let Some(lang) = resolved_lang {
+            code_el.attrs.push(("class".to_owned(), format!("language-{lang}")));
+        }
+    }
+}
+
+fn preserved_class_for_element(el: &DomElement, own_code_lang: Option<&str>) -> Option<String> {
+    match el.tag.as_str() {
+        "figure" => el.attr("class").and_then(|c| {
+            if c.split_whitespace().any(|t| t == "video-embed") {
+                Some("video-embed".to_owned())
+            } else if c.split_whitespace().any(|t| t == "paper-equation") {
+                Some("paper-equation".to_owned())
+            } else {
+                None
+            }
+        }),
+        "span"
+            if el
+                .attr("class")
+                .is_some_and(|c| c.split_whitespace().any(|t| t == "paper-eqno")) =>
+        {
+            Some("paper-eqno".to_owned())
+        }
+        "code" => own_code_lang.map(|lang| format!("language-{lang}")),
+        _ => None,
+    }
+}
+
 fn transform_node(
     node: DomNode,
     css_rules: &HashMap<String, TypographicFlags>,
     inherited: TypographicFlags,
     ctx: AncestorContext,
+    inherited_code_lang: Option<&str>,
     out: &mut Vec<DomNode>,
 ) {
     let DomNode::Element(mut el) = node else {
@@ -1185,32 +1238,30 @@ fn transform_node(
         return;
     }
 
-    let mut effective = inherited;
-    effective.merge_over(own);
-
-    let preserved_class = match el.tag.as_str() {
-        "figure" => el.attr("class").and_then(|c| {
-            if c.split_whitespace().any(|t| t == "video-embed") {
-                Some("video-embed")
-            } else if c.split_whitespace().any(|t| t == "paper-equation") {
-                Some("paper-equation")
-            } else {
-                None
-            }
-        }),
-        "span"
-            if el
-                .attr("class")
-                .is_some_and(|c| c.split_whitespace().any(|t| t == "paper-eqno")) =>
-        {
-            Some("paper-eqno")
-        }
+    let own_code_lang = match el.tag.as_str() {
+        "pre" | "code" => extract_language_hint_from_element(&el),
+        "div" | "figure" | "section" => extract_language_hint_from_element(&el)
+            .filter(|lang| is_supported_highlight_language(lang)),
         _ => None,
     };
 
-    el.remove_attrs(&["class", "style", "hidden", "role", "itemprop", "aria-modal"]);
+    let mut effective = inherited;
+    effective.merge_over(own);
+
+    let preserved_class = preserved_class_for_element(&el, own_code_lang.as_deref());
+
+    el.remove_attrs(&[
+        "class",
+        "style",
+        "hidden",
+        "role",
+        "itemprop",
+        "aria-modal",
+        "data-lang",
+        "data-language",
+    ]);
     if let Some(cls) = preserved_class {
-        el.attrs.push(("class".to_owned(), cls.to_owned()));
+        el.attrs.push(("class".to_owned(), cls));
     }
 
     if is_void_tag(&el.tag) {
@@ -1220,9 +1271,19 @@ fn transform_node(
 
     let next_ctx = ctx.for_tag(&el.tag);
     if next_ctx.in_pre {
+        if el.tag == "pre" {
+            let effective_pre_lang = own_code_lang.as_deref().or(inherited_code_lang);
+            normalize_pre_code_children(&mut el.children, effective_pre_lang);
+        }
         out.push(DomNode::Element(el));
         return;
     }
+
+    let next_code_lang = if matches!(el.tag.as_str(), "div" | "figure" | "section") {
+        own_code_lang.as_deref().or(inherited_code_lang)
+    } else {
+        None
+    };
 
     let has_block_child = has_block_descendant(&el);
 
@@ -1231,7 +1292,14 @@ fn transform_node(
         // down to leaf blocks rather than emitting invalid `<em><p>...</p></em>`.
         let mut new_children = Vec::with_capacity(el.children.len());
         for child in el.children {
-            transform_node(child, css_rules, effective, next_ctx, &mut new_children);
+            transform_node(
+                child,
+                css_rules,
+                effective,
+                next_ctx,
+                next_code_lang,
+                &mut new_children,
+            );
         }
         el.children = new_children;
         out.push(DomNode::Element(el));
@@ -1243,7 +1311,14 @@ fn transform_node(
     let child_ctx = context_with_flags(next_ctx, effective, &el.tag);
     let mut new_children = Vec::with_capacity(el.children.len());
     for child in el.children {
-        transform_node(child, css_rules, TypographicFlags::default(), child_ctx, &mut new_children);
+        transform_node(
+            child,
+            css_rules,
+            TypographicFlags::default(),
+            child_ctx,
+            next_code_lang,
+            &mut new_children,
+        );
     }
     el.children = new_children;
 

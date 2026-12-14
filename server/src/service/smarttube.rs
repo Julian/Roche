@@ -156,6 +156,7 @@ impl LoungeSessionStore {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TvPlaybackStatus {
     Playing,
@@ -165,6 +166,7 @@ pub enum TvPlaybackStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TvPlaybackState {
     pub state: TvPlaybackStatus,
     #[serde(default)]
@@ -176,6 +178,7 @@ pub struct TvPlaybackState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvStatusResponse"))]
 pub struct TvDeviceStatus {
     pub device_id: String,
     pub online: bool,
@@ -183,6 +186,7 @@ pub struct TvDeviceStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvPlayResponse"))]
 pub struct TvPlayResult {
     pub ok: bool,
     pub video_id: String,
@@ -190,18 +194,21 @@ pub struct TvPlayResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvQueueResponse"))]
 pub struct TvQueueResult {
     pub ok: bool,
     pub video_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvControlResponse"))]
 pub struct TvControlResult {
     pub ok: bool,
     pub playback: Option<TvPlaybackState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TvControlAction {
     Play,

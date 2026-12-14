@@ -51,6 +51,7 @@ JOIN collection_specs cs ON cs.collection_id = e.id ",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Tag {
     pub id: String,
     pub name: String,

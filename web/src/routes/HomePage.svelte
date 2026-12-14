@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
-  import type { Feed, HomePayload, InboxPagePayload, Item, Tag } from '../lib/api/types';
+  import { ApiError, buildQuery } from '../lib/api/client';
+  import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
+  import type { Feed, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -238,10 +239,7 @@
     widgetsController = controller;
     metaError = null;
     try {
-      const payload = await api.get<HomePayload>(
-        '/api/v1/home?include_unread=false',
-        controller.signal,
-      );
+      const payload = await endpoints.home.get({ include_unread: false }, controller.signal);
       if (controller.signal.aborted) return;
       homeData = payload;
       totalUnread = payload.unread_total;
@@ -258,8 +256,8 @@
     feedsTagsController = controller;
     try {
       const [feedsData, tagsData] = await Promise.all([
-        api.get<{ feeds: Feed[] }>('/api/v1/feeds', controller.signal),
-        api.get<{ tags: Tag[] }>('/api/v1/tags', controller.signal),
+        endpoints.feeds.list(controller.signal),
+        endpoints.tags.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
       feeds = feedsData.feeds;
@@ -270,7 +268,7 @@
     }
   }
 
-  function buildStreamQuery(page: number, perPage: number): string {
+  function buildStreamParams(page: number, perPage: number): InboxQueryParams {
     const apiStatus =
       statusParam === 'new'
         ? 'unread'
@@ -291,7 +289,7 @@
       contentType = kindParam;
     }
 
-    return buildQuery({
+    return {
       status: apiStatus,
       inbox_only: feedParam || tagParam ? undefined : true,
       feed_id: feedParam || undefined,
@@ -303,7 +301,7 @@
       include_content: false,
       page,
       per_page: perPage,
-    });
+    };
   }
 
   async function loadStream(options: {
@@ -344,11 +342,7 @@
     streamLoading = true;
     streamError = null;
     try {
-      const itemsQs = buildStreamQuery(1, perPage);
-      const pageData = await api.get<InboxPagePayload>(
-        `/api/v1/items/inbox${itemsQs}`,
-        activeSignal,
-      );
+      const pageData = await endpoints.items.inbox(buildStreamParams(1, perPage), activeSignal);
       if (activeSignal.aborted || streamEpoch !== expectedEpoch) return;
       items =
         locallyRemovedIds.size > 0
@@ -398,9 +392,8 @@
     loadMoreController = controller;
     loadingMore = true;
     try {
-      const itemsQs = buildStreamQuery(requestedPage, PER_PAGE);
-      const pageData = await api.get<InboxPagePayload>(
-        `/api/v1/items/inbox${itemsQs}`,
+      const pageData = await endpoints.items.inbox(
+        buildStreamParams(requestedPage, PER_PAGE),
         controller.signal,
       );
       if (controller.signal.aborted || streamEpoch !== expectedEpoch) {
@@ -655,10 +648,7 @@
         : feedParam
           ? { item_ids: [], feed_id: feedParam, all_unread: false }
           : { item_ids: [], feed_id: null, all_unread: true };
-      const res = await api.post<{ archived_count: number }>(
-        '/api/v1/items/dismiss-batch',
-        payload,
-      );
+      const res = await endpoints.items.dismissBatch(payload);
       toast.show(`Dismissed ${res.archived_count} item${res.archived_count === 1 ? '' : 's'}`);
       await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
     } catch (err) {

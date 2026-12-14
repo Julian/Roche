@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { CreateFeedRequest, Feed, FeedType, UpdateFeedRequest } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -130,7 +131,7 @@
     loading = true;
     errorMsg = null;
     try {
-      const res = await api.get<{ feeds: Feed[] }>('/api/v1/feeds', controller.signal);
+      const res = await endpoints.feeds.list(controller.signal);
       if (controller.signal.aborted) return;
       feeds = res.feeds;
       feedPrefs.syncFromFeeds(res.feeds);
@@ -224,7 +225,7 @@
     }
     subBusy = true;
     try {
-      const created = await api.post<Feed>('/api/v1/feeds?background=true', payload);
+      const created = await endpoints.feeds.create(payload, { background: true });
       subUrl = '';
       subTitle = '';
       subIncludeShorts = false;
@@ -270,10 +271,7 @@
             : undefined,
         ...(isPodcast ? buildPodcastUpdatePayload(draft.podcast) : {}),
       };
-      const updated = await api.patch<Feed>(
-        `/api/v1/feeds/${encodeURIComponent(feed.id)}?background=true`,
-        payload,
-      );
+      const updated = await endpoints.feeds.update(feed.id, payload, { background: true });
       feedPrefs.syncSingleFeed(updated);
       player.syncSkipEndingSetting(updated.id, updated.skip_ending_secs ?? 0);
       if (
@@ -327,7 +325,7 @@
   async function handleRefreshFeed(feed: Feed): Promise<void> {
     busyIds = new Set([...busyIds, feed.id]);
     try {
-      await api.post(`/api/v1/feeds/${encodeURIComponent(feed.id)}/refresh?background=true`);
+      await endpoints.feeds.refresh(feed.id, { background: true });
       refresh.startPolling();
       toast.show(`Refreshing '${feedLabel(feed)}'…`);
     } catch (err) {
@@ -344,8 +342,11 @@
   async function handleToggleActive(feed: Feed): Promise<void> {
     busyIds = new Set([...busyIds, feed.id]);
     try {
-      const ep = feed.is_active ? 'archive' : 'unarchive';
-      await api.post(`/api/v1/feeds/${encodeURIComponent(feed.id)}/${ep}`);
+      if (feed.is_active) {
+        await endpoints.feeds.archive(feed.id);
+      } else {
+        await endpoints.feeds.unarchive(feed.id);
+      }
       toast.show(feed.is_active ? `Paused '${feedLabel(feed)}'` : `Resumed '${feedLabel(feed)}'`);
       await loadFeeds();
     } catch (err) {
@@ -364,7 +365,7 @@
     if (!window.confirm(`Delete feed '${label}' and stop polling it?`)) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
-      await api.delete(`/api/v1/feeds/${encodeURIComponent(feed.id)}`);
+      await endpoints.feeds.delete(feed.id);
       feeds = feeds.filter((f) => f.id !== feed.id);
       ytBackfill.clearFeed(feed.id);
       toast.show(`Deleted '${label}'`);
@@ -395,10 +396,7 @@
     if (!opmlText.trim() || opmlBusy) return;
     opmlBusy = true;
     try {
-      const res = await api.post<{ imported_count: number }>(
-        '/api/v1/import/opml?background=true',
-        { opml: opmlText },
-      );
+      const res = await endpoints.feeds.importOpml(opmlText, { background: true });
       opmlText = '';
       toast.show(`Imported ${res.imported_count} feed${res.imported_count === 1 ? '' : 's'}`);
       if (res.imported_count > 0) refresh.startPolling();
@@ -826,7 +824,7 @@
       <div class="flex-row mb-sm">
         <a
           class="btn btn-small btn-ghost"
-          href="/api/v1/export/feeds"
+          href={endpoints.feeds.exportUrl}
           download="roche-feeds.opml"
           data-native-nav="1"
         >

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { ConsumptionStatus } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
   import { formatIsoDateInput } from '../lib/utils/format';
@@ -47,7 +48,7 @@
     const dateChanged = Boolean(draftDate && draftDate !== origDate);
     saving = true;
     try {
-      await api.patch(`/api/v1/catalog/diary/${encodeURIComponent(logId)}`, {
+      await endpoints.catalog.updateDiaryLog(logId, {
         status: draftStatus,
         ts: dateChanged ? `${draftDate}T12:00:00Z` : undefined,
         notes: draftNotes.trim() || null,

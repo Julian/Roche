@@ -33,6 +33,7 @@ pub(in crate::api) struct EntryDetailRichQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryParentListLink {
     id: String,
     slug: String,
@@ -42,11 +43,13 @@ pub(in crate::api) struct EntryParentListLink {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryDetailRichPayload {
     detail: EntryDetailView,
     needs_enrich: bool,
     can_refresh: bool,
     appearances: Vec<EntryListAppearance>,
+    #[cfg_attr(test, ts(type = "Record<string, TierLetter>"))]
     child_tiers: HashMap<String, char>,
     child_release_types: HashMap<String, String>,
     artist_subtitle: Option<String>,
@@ -272,8 +275,10 @@ pub(in crate::api) async fn entry_refresh_metadata_post(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryQueueToggleRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     queue: Option<String>,
 }
 
@@ -287,15 +292,19 @@ pub(in crate::api) async fn entry_queue_toggle_post(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryLogRequest {
     status: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     notes: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     rank_after: bool,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct EntryLogResponse {
     logged: ConsumptionLogView,
     rank_slug: Option<String>,

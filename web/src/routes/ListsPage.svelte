@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
+  import { ApiError, buildQuery } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -81,9 +82,8 @@
     loading = true;
     errorMsg = null;
     try {
-      const qs = buildQuery({ q: qParam || undefined, kind: kindParam || undefined });
-      const payload = await api.get<ListsOverviewPayload>(
-        `/api/v1/catalog/lists/overview${qs}`,
+      const payload = await endpoints.catalog.listsOverview(
+        { q: qParam || undefined, kind: kindParam || undefined },
         signal,
       );
       if (signal.aborted) return;
@@ -132,7 +132,7 @@
     if (!title || createBusy) return;
     createBusy = true;
     try {
-      const created = await api.post<CollectionSummary>('/api/v1/catalog/lists', {
+      const created = await endpoints.catalog.createList({
         title,
         summary: newListSummary.trim() || null,
       });

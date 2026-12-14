@@ -27,13 +27,16 @@ pub(super) struct PairRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct WebLoginRequest {
     pairing_code: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     device_name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SessionStatus"))]
 pub(super) struct SessionStatusResponse {
     authenticated: bool,
     csrf_token: Option<String>,
@@ -45,6 +48,7 @@ pub(super) struct SessionStatusResponse {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct WebLoginResponse {
     authenticated: bool,
     csrf_token: String,

@@ -43,13 +43,21 @@ const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
 const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [0, 0];
 
 #[derive(Debug, Default, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UpdateFeedRequest"))]
 pub struct UpdateFeedInput {
+    #[cfg_attr(test, ts(optional))]
     pub url: Option<String>,
+    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
+    #[cfg_attr(test, ts(optional))]
     pub poll_interval: Option<i64>,
+    #[cfg_attr(test, ts(optional))]
     pub is_active: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
     pub feed_type: Option<FeedType>,
+    #[cfg_attr(test, ts(optional))]
     pub include_shorts: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
     pub fetch_full_content: Option<bool>,
     #[serde(flatten)]
     pub podcast_settings: PodcastFeedSettingsPatch,
@@ -79,6 +87,7 @@ impl Default for FeedBackfillOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FeedBackfillResponse"))]
 pub struct FeedBackfillResult {
     pub feed_id: String,
     pub pages_fetched: usize,
