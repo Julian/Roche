@@ -1,12 +1,12 @@
 use anyhow::Result;
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, Utc};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
 use url::Url;
 
-use super::MAX_PARSED_FEED_ENTRIES;
+use super::{MAX_PARSED_FEED_ENTRIES, date::parse_feed_date};
 use crate::{
     media_urls,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
@@ -46,17 +46,6 @@ struct RawYouTubeEntry {
 
 fn is_youtube_shorts_href(href: &str) -> bool {
     href.to_ascii_lowercase().contains("/shorts/")
-}
-
-fn parse_atom_timestamp(raw: &str) -> Option<DateTime<Utc>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    DateTime::parse_from_rfc3339(trimmed)
-        .or_else(|_| DateTime::parse_from_rfc2822(trimmed))
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc).trunc_subsecs(0))
 }
 
 fn apply_entry_link_attrs(entry: &mut RawYouTubeEntry, tag: &BytesStart<'_>) {
@@ -179,12 +168,12 @@ fn handle_entry_start_tag(
         }
         "published" => {
             if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.published_at = parse_atom_timestamp(&text);
+                entry.published_at = parse_feed_date(&text);
             }
         }
         "updated" => {
             if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.updated_at = parse_atom_timestamp(&text);
+                entry.updated_at = parse_feed_date(&text);
             }
         }
         "link" => apply_entry_link_attrs(entry, tag),
@@ -196,8 +185,8 @@ fn handle_entry_start_tag(
 pub struct YouTubeParser;
 
 impl YouTubeParser {
-    /// Parses a `YouTube` Atom feed directly via `quick_xml`, avoiding `feed-rs`'s panic/error on
-    /// empty `<media:description></media:description>` elements and tolerating unknown HTML
+    /// Parses a `YouTube` Atom feed directly via `quick_xml`, handling empty
+    /// `<media:description></media:description>` elements cleanly and tolerating unknown HTML
     /// entities inside descriptions.
     pub fn parse(content: &str) -> Result<YouTubeFeed> {
         let mut reader = Reader::from_str(content);

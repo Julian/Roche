@@ -3,20 +3,15 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use super::{
-    MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp, parse_clock_duration_parts,
     podcast::{PodcastChapter, PodcastEpisodeMeta, normalize_podcast_chapters},
-    rss_supplemental::{
-        SupplementalEnclosure, SupplementalEntryMeta, SupplementalIndex,
-        extract_supplemental_xml_metadata, normalize_entry_id, resolve_supp_link,
+    xml_feed::{
+        RawXmlEntry, RawXmlUrl, parse_xml_feed, resolve_public_url, select_feed_base_link,
+        select_preferred_link,
     },
-    select_entry_link,
 };
 use crate::{
     media_urls::{is_direct_audio_url, is_direct_video_url},
-    url_guard::{
-        is_non_thumbnail_url, parse_public_url, resolve_and_validate_thumbnail_url,
-        validate_public_url,
-    },
+    url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
 };
 
 #[derive(Debug, Clone)]
@@ -70,28 +65,24 @@ struct ExtractedEnclosure {
     duration: Option<i64>,
 }
 
-fn merge_enclosure(
-    primary: Option<ExtractedEnclosure>,
-    supp: Option<&SupplementalEnclosure>,
-) -> Option<ExtractedEnclosure> {
-    match (primary, supp) {
-        (Some(mut enc), Some(s)) => {
-            if enc.mime_type.is_none() {
-                enc.mime_type.clone_from(&s.mime_type);
+fn record_enclosure_candidate(
+    slot: &mut Option<ExtractedEnclosure>,
+    candidate: ExtractedEnclosure,
+) {
+    match slot {
+        None => *slot = Some(candidate),
+        Some(existing) if existing.url == candidate.url => {
+            if existing.mime_type.is_none() {
+                existing.mime_type = candidate.mime_type;
             }
-            if enc.file_size.is_none() {
-                enc.file_size = s.file_size;
+            if existing.file_size.is_none() {
+                existing.file_size = candidate.file_size;
             }
-            Some(enc)
+            if existing.duration.is_none() {
+                existing.duration = candidate.duration;
+            }
         }
-        (Some(enc), None) => Some(enc),
-        (None, Some(s)) => Some(ExtractedEnclosure {
-            url: s.url.clone(),
-            mime_type: s.mime_type.clone(),
-            file_size: s.file_size,
-            duration: None,
-        }),
-        (None, None) => None,
+        Some(_) => {}
     }
 }
 
@@ -99,56 +90,41 @@ pub struct RssParser;
 
 impl RssParser {
     pub fn parse(content: &str) -> Result<(RssFeed, Vec<RssItem>)> {
-        let mut feed = feed_rs::parser::parse(content.as_bytes())?;
-        feed.entries.truncate(MAX_PARSED_FEED_ENTRIES);
-        let feed_base_url = select_entry_link(&feed.links);
-        let mut supplemental = extract_supplemental_xml_metadata(content, feed_base_url.as_ref());
-        for supp_entry in &mut supplemental.entries {
-            supp_entry.entry_link = supp_entry
-                .entry_link
-                .as_deref()
-                .and_then(|raw| resolve_supp_link(raw, feed_base_url.as_ref()));
-        }
+        Self::parse_with_base(content, None)
+    }
 
-        let feed_fallback_thumb = feed
-            .logo
-            .as_ref()
-            .and_then(|img| resolve_and_validate_thumbnail_url(&img.uri, feed_base_url.as_ref()))
-            .or_else(|| {
-                feed.icon.as_ref().and_then(|img| {
-                    resolve_and_validate_thumbnail_url(&img.uri, feed_base_url.as_ref())
-                })
-            })
-            .or_else(|| {
-                supplemental
-                    .feed_image_url
-                    .as_deref()
-                    .and_then(|raw| resolve_and_validate_thumbnail_url(raw, feed_base_url.as_ref()))
-            });
+    pub fn parse_with_base(
+        content: &str,
+        feed_url: Option<&Url>,
+    ) -> Result<(RssFeed, Vec<RssItem>)> {
+        let raw_feed = parse_xml_feed(content, feed_url)?;
+        let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
+
+        let feed_fallback_thumb = [
+            raw_feed.logo.as_ref(),
+            raw_feed.itunes_image.as_ref(),
+            raw_feed.channel_image.as_ref(),
+            raw_feed.icon.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|img| resolve_raw_thumbnail(img, feed_base_url.as_ref()));
 
         let parsed_feed = RssFeed {
-            title: feed.title.map_or_default(|t| t.content),
-            description: feed.description.map_or_default(|d| d.content),
-            language: feed.language.unwrap_or_default(),
+            title: raw_feed.title,
+            description: raw_feed.description,
+            language: raw_feed.language,
         };
 
-        let mut supp_index = SupplementalIndex::new(&supplemental.entries);
-        let items = feed
+        let items = raw_feed
             .entries
             .into_iter()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let norm_entry_id = normalize_entry_id(&entry.id);
-                let primary_link = select_entry_link(&entry.links);
-                let norm_entry_link = primary_link.as_ref().map(Url::as_str);
-                let supp = supp_index.match_entry(idx, norm_entry_id.as_deref(), norm_entry_link);
+            .map(|entry| {
                 Self::build_rss_item(
                     entry,
-                    primary_link,
-                    supp,
                     feed_base_url.as_ref(),
                     feed_fallback_thumb.as_deref(),
-                    supplemental.feed_author.as_deref(),
+                    raw_feed.itunes_author.as_deref(),
                 )
             })
             .collect();
@@ -157,58 +133,93 @@ impl RssParser {
     }
 
     fn build_rss_item(
-        entry: feed_rs::model::Entry,
-        primary_link: Option<Url>,
-        supp: Option<&SupplementalEntryMeta>,
+        entry: RawXmlEntry,
         feed_base_url: Option<&Url>,
         feed_fallback_thumb: Option<&str>,
-        feed_author: Option<&str>,
+        feed_itunes_author: Option<&str>,
     ) -> RssItem {
-        let pub_date = extract_entry_timestamp(&entry);
-        let (media_audio, media_video) = Self::extract_entry_media(&entry);
-        let resolved_audio =
-            merge_enclosure(media_audio, supp.and_then(|s| s.audio_enclosure.as_ref()));
-        let resolved_video =
-            merge_enclosure(media_video, supp.and_then(|s| s.video_enclosure.as_ref()));
+        let entry_base = entry.xml_base.as_deref().or(feed_base_url);
+        let pub_date = entry.published_at.or(entry.updated_at);
+        let (resolved_audio, resolved_video) = Self::extract_entry_media(&entry, entry_base);
         let primary_enclosure = resolved_audio.as_ref().or(resolved_video.as_ref());
         let enclosure_mime_type = primary_enclosure.and_then(|e| e.mime_type.clone());
         let enclosure_file_size = primary_enclosure.and_then(|e| e.file_size);
         let duration = primary_enclosure
             .and_then(|e| e.duration)
             .or_else(|| resolved_video.as_ref().and_then(|e| e.duration))
-            .or_else(|| supp.and_then(|s| s.duration_secs));
+            .or(entry.itunes_duration_secs)
+            .or(entry.media_group_duration_secs);
         let audio_url = resolved_audio.map(|e| e.url);
         let video_url = resolved_video.map(|e| e.url);
         let has_media_enclosure = audio_url.is_some() || video_url.is_some();
+
+        let primary_link = select_preferred_link(&entry.links, entry_base);
+        let guid_permalink = entry
+            .guid_is_permalink()
+            .then_some(entry.guid.as_deref())
+            .flatten()
+            .and_then(|g| parse_public_url(g).ok());
         let link = primary_link
-            .or_else(|| parse_public_url(&entry.id).ok())
+            .or(guid_permalink)
             .or_else(|| audio_url.clone())
             .or_else(|| video_url.clone());
-        let base_for_thumb = link.as_ref().or(feed_base_url);
-        let thumbnail_url = Self::extract_entry_thumbnail_url(&entry, base_for_thumb)
-            .or_else(|| {
-                supp.and_then(|s| s.itunes_image_url.as_deref())
-                    .and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_for_thumb))
-            })
-            .or_else(|| {
+
+        let base_for_thumb = link.as_ref().or(entry_base);
+        let thumbnail_url =
+            Self::extract_entry_thumbnail_url(&entry, base_for_thumb).or_else(|| {
                 has_media_enclosure.then(|| feed_fallback_thumb.map(str::to_owned)).flatten()
             });
-        let title = entry.title.map_or_default(|t| t.content);
-        let body = entry.content.and_then(|c| c.body);
-        let summary = entry.summary.map(|s| s.content);
+
+        let title = entry.title.or(entry.media_title).unwrap_or_default();
+        let body = entry.content_html;
+        let summary = entry
+            .summary
+            .or(entry.itunes_summary)
+            .or(entry.media_description)
+            .or(entry.itunes_subtitle);
         let description = summary.clone().or_else(|| body.clone()).unwrap_or_default();
         let content_html = body.or(summary);
-        let guid = supp.and_then(|s| s.entry_id.clone());
-        let chapters = supp.map_or_default(|s| normalize_podcast_chapters(s.chapters.clone()));
-        let podcastindex_chapter_url = supp.and_then(|s| s.podcastindex_chapter_url.clone());
-        let podcastindex_transcript_url = supp.and_then(|s| s.podcastindex_transcript_url.clone());
-        let podcastindex_transcript_type =
-            supp.and_then(|s| s.podcastindex_transcript_type.clone());
-        let authors =
-            Self::extract_entry_authors(entry.authors, supp, has_media_enclosure, feed_author);
+
+        let chapters = normalize_podcast_chapters(
+            entry
+                .chapters
+                .into_iter()
+                .map(|ch| PodcastChapter {
+                    title: ch.title,
+                    start_ms: ch.start_ms,
+                    link: ch
+                        .href
+                        .as_ref()
+                        .and_then(|u| resolve_raw_url(u, entry_base))
+                        .map(String::from),
+                    image_url: ch
+                        .image
+                        .as_ref()
+                        .and_then(|u| resolve_raw_url(u, entry_base))
+                        .map(String::from),
+                })
+                .collect(),
+        );
+
+        let podcastindex_chapter_url = entry
+            .podcastindex_chapter_url
+            .as_ref()
+            .and_then(|u| resolve_raw_url(u, entry_base))
+            .map(String::from);
+
+        let (podcastindex_transcript_url, podcastindex_transcript_type) =
+            Self::select_best_transcript(&entry.transcripts, entry_base);
+
+        let authors = Self::resolve_entry_authors(
+            entry.named_authors,
+            entry.email_authors,
+            entry.itunes_author.as_deref(),
+            has_media_enclosure,
+            feed_itunes_author,
+        );
 
         RssItem {
-            guid,
+            guid: entry.guid,
             title,
             link,
             description,
@@ -228,171 +239,116 @@ impl RssParser {
         }
     }
 
-    fn extract_entry_authors(
-        entry_authors: Vec<feed_rs::model::Person>,
-        supp: Option<&SupplementalEntryMeta>,
-        has_audio: bool,
-        feed_author: Option<&str>,
+    fn resolve_entry_authors(
+        named_authors: Vec<String>,
+        email_authors: Vec<String>,
+        itunes_author: Option<&str>,
+        has_media_enclosure: bool,
+        feed_itunes_author: Option<&str>,
     ) -> Vec<String> {
-        let mut authors: Vec<String> = entry_authors
-            .into_iter()
-            .filter_map(|a| {
-                let trimmed = a.name.as_deref()?.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-            })
-            .collect();
-        if authors.is_empty()
-            && let Some(fallback) = supp
-                .and_then(|s| s.itunes_author.as_deref())
-                .or_else(|| has_audio.then_some(feed_author).flatten())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            authors.push(fallback.to_owned());
+        if !named_authors.is_empty() {
+            return named_authors;
         }
-        authors
+        if !email_authors.is_empty() {
+            return email_authors;
+        }
+        if let Some(fallback) = itunes_author
+            .or_else(|| has_media_enclosure.then_some(feed_itunes_author).flatten())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return vec![fallback.to_owned()];
+        }
+        Vec::new()
     }
 
     fn extract_entry_media(
-        entry: &feed_rs::model::Entry,
+        entry: &RawXmlEntry,
+        entry_base: Option<&Url>,
     ) -> (Option<ExtractedEnclosure>, Option<ExtractedEnclosure>) {
         let mut found_audio: Option<ExtractedEnclosure> = None;
         let mut found_video: Option<ExtractedEnclosure> = None;
 
-        for media in &entry.media {
-            let media_level_secs = media
-                .duration
-                .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(0))
-                .filter(|&s| s > 0);
-            for content in &media.content {
-                let Some(ref url) = content.url else {
-                    continue;
-                };
-                if validate_public_url(url).is_err() {
-                    continue;
-                }
-                let mime_str = content
-                    .content_type
-                    .as_ref()
-                    .map(|m| m.to_string().to_ascii_lowercase())
-                    .filter(|m| !m.is_empty() && m.len() <= 128);
-                let is_audio_mime = content
-                    .content_type
-                    .as_ref()
-                    .is_some_and(|mime| mime.ty().as_str().eq_ignore_ascii_case("audio"));
-                let is_video_mime = content
-                    .content_type
-                    .as_ref()
-                    .is_some_and(|mime| mime.ty().as_str().eq_ignore_ascii_case("video"));
-                let file_size = content.size.and_then(|s| i64::try_from(s).ok()).filter(|&n| n > 0);
-                let duration = content
-                    .duration
-                    .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(0))
-                    .filter(|&s| s > 0)
-                    .or(media_level_secs);
-                if found_audio.is_none() && (is_audio_mime || is_direct_audio_url(url)) {
-                    found_audio = Some(ExtractedEnclosure {
-                        url: url.clone(),
-                        mime_type: mime_str,
-                        file_size,
-                        duration,
-                    });
-                } else if found_video.is_none() && (is_video_mime || is_direct_video_url(url)) {
-                    found_video = Some(ExtractedEnclosure {
-                        url: url.clone(),
-                        mime_type: mime_str,
-                        file_size,
-                        duration,
-                    });
-                }
+        for media in &entry.media_items {
+            let effective_base = media.xml_base.as_deref().or(entry_base);
+            let Some(url) = resolve_public_url(&media.url, effective_base) else {
+                continue;
+            };
+            let mime_ref = media.mime_type.as_deref().unwrap_or("");
+            let medium_ref = media.medium.as_deref().unwrap_or("");
+            let is_audio = mime_ref.starts_with("audio/")
+                || medium_ref == "audio"
+                || is_direct_audio_url(&url);
+            let is_video = mime_ref.starts_with("video/")
+                || medium_ref == "video"
+                || is_direct_video_url(&url);
+            if !is_audio && !is_video {
+                continue;
             }
-        }
-
-        if found_audio.is_none() || found_video.is_none() {
-            for link in &entry.links {
-                let is_enclosure =
-                    link.rel.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("enclosure"));
-                if !is_enclosure {
-                    continue;
-                }
-                let Ok(parsed) = parse_public_url(&link.href) else {
-                    continue;
-                };
-                let mime_str = link
-                    .media_type
-                    .as_deref()
-                    .map(|mt| mt.trim().to_ascii_lowercase())
-                    .filter(|m| !m.is_empty() && m.len() <= 128);
-                let file_size = link.length.and_then(|s| i64::try_from(s).ok()).filter(|&n| n > 0);
-                let is_audio_mime = mime_str.as_deref().is_some_and(|mt| mt.starts_with("audio/"));
-                let is_video_mime = mime_str.as_deref().is_some_and(|mt| mt.starts_with("video/"));
-                if found_audio.is_none() && (is_audio_mime || is_direct_audio_url(&parsed)) {
-                    found_audio = Some(ExtractedEnclosure {
-                        url: parsed,
-                        mime_type: mime_str,
-                        file_size,
-                        duration: None,
-                    });
-                } else if found_video.is_none() && (is_video_mime || is_direct_video_url(&parsed)) {
-                    found_video = Some(ExtractedEnclosure {
-                        url: parsed,
-                        mime_type: mime_str,
-                        file_size,
-                        duration: None,
-                    });
-                }
+            let candidate = ExtractedEnclosure {
+                url,
+                mime_type: media.mime_type.clone(),
+                file_size: media.file_size,
+                duration: media.duration_secs,
+            };
+            if is_audio {
+                record_enclosure_candidate(&mut found_audio, candidate);
+            } else {
+                record_enclosure_candidate(&mut found_video, candidate);
             }
         }
 
         (found_audio, found_video)
     }
 
-    #[must_use]
-    pub(super) fn parse_duration_seconds(raw: &str) -> Option<i64> {
-        parse_clock_duration_parts(raw, true).map(|(secs, _)| secs).filter(|&total| total > 0)
-    }
-
-    fn extract_entry_thumbnail_url(
-        entry: &feed_rs::model::Entry,
-        base_url: Option<&Url>,
-    ) -> Option<String> {
-        for media in &entry.media {
-            for thumb in &media.thumbnails {
-                if let Some(url) = resolve_and_validate_thumbnail_url(&thumb.image.uri, base_url) {
-                    return Some(url);
-                }
-            }
-            for content in &media.content {
-                let is_image_mime = content
-                    .content_type
-                    .as_ref()
-                    .is_some_and(|mime| mime.ty().as_str().eq_ignore_ascii_case("image"));
-                if let Some(ref url) = content.url {
-                    let has_img_ext = Self::has_image_extension(url.path());
-                    if (is_image_mime || has_img_ext)
-                        && !is_non_thumbnail_url(url)
-                        && validate_public_url(url).is_ok()
-                    {
-                        return Some(url.as_str().to_owned());
-                    }
-                }
+    fn extract_entry_thumbnail_url(entry: &RawXmlEntry, base_url: Option<&Url>) -> Option<String> {
+        for thumb in &entry.media_thumbnails {
+            if let Some(url) = resolve_raw_thumbnail(thumb, base_url) {
+                return Some(url);
             }
         }
-        for link in &entry.links {
-            let is_enclosure =
-                link.rel.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("enclosure"));
-            let is_image_mime = link
-                .media_type
-                .as_deref()
-                .is_some_and(|mt| mt.trim().to_ascii_lowercase().starts_with("image/"));
-            if is_enclosure
-                && is_image_mime
-                && let Some(url) = resolve_and_validate_thumbnail_url(&link.href, base_url)
+        for media in &entry.media_items {
+            let is_image_mime = media.mime_type.as_deref().is_some_and(|m| m.starts_with("image/"));
+            let is_image_medium = media.medium.as_deref() == Some("image");
+            let effective_base = media.xml_base.as_deref().or(base_url);
+            let should_try = if media.is_media_content {
+                is_image_mime
+                    || is_image_medium
+                    || resolve_public_url(&media.url, effective_base)
+                        .is_some_and(|u| Self::has_image_extension(u.path()))
+            } else {
+                is_image_mime
+            };
+            if should_try
+                && let Some(url) = resolve_and_validate_thumbnail_url(&media.url, effective_base)
             {
                 return Some(url);
             }
         }
-        None
+        entry.itunes_image.as_ref().and_then(|img| resolve_raw_thumbnail(img, base_url))
+    }
+
+    fn select_best_transcript(
+        transcripts: &[super::xml_feed::RawXmlTranscript],
+        entry_base: Option<&Url>,
+    ) -> (Option<String>, Option<String>) {
+        let mut best_url: Option<String> = None;
+        let mut best_type: Option<String> = None;
+        let mut best_prio: u8 = 0;
+
+        for tr in transcripts {
+            let Some(resolved) = resolve_raw_url(&tr.url, entry_base) else {
+                continue;
+            };
+            let prio = transcript_mime_priority(tr.mime_type.as_deref());
+            if best_url.is_none() || prio > best_prio {
+                best_url = Some(resolved.into());
+                best_type.clone_from(&tr.mime_type);
+                best_prio = prio;
+            }
+        }
+
+        (best_url, best_type)
     }
 
     fn has_image_extension(path: &str) -> bool {
@@ -405,10 +361,30 @@ impl RssParser {
     }
 }
 
+fn resolve_raw_url(raw: &RawXmlUrl, fallback_base: Option<&Url>) -> Option<Url> {
+    resolve_public_url(&raw.raw, raw.xml_base.as_deref().or(fallback_base))
+}
+
+fn resolve_raw_thumbnail(raw: &RawXmlUrl, fallback_base: Option<&Url>) -> Option<String> {
+    resolve_and_validate_thumbnail_url(&raw.raw, raw.xml_base.as_deref().or(fallback_base))
+}
+
+fn transcript_mime_priority(mime: Option<&str>) -> u8 {
+    match mime.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+        Some("text/vtt") => 5,
+        Some("application/x-subrip" | "application/srt" | "text/srt") => 4,
+        Some("application/json") => 3,
+        Some("text/plain") => 2,
+        Some("text/html") => 1,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::feeds::MAX_PARSED_FEED_ENTRIES;
 
     #[test]
     fn test_parse_rss2() {
@@ -704,7 +680,7 @@ mod tests {
         );
         assert_eq!(items[0].podcastindex_transcript_type.as_deref(), Some("text/vtt"));
 
-        // Item 1: missing XML <guid> -> None (NOT feed-rs synthesized MD5), video enclosure captured
+        // Item 1: missing XML <guid> -> None, video enclosure captured
         assert_eq!(items[1].guid, None);
         assert!(items[1].audio_url.is_none());
         assert_eq!(
@@ -770,5 +746,558 @@ mod tests {
             items[0].chapters[0].image_url.as_deref(),
             Some("https://show.example.com/img/start.png")
         );
+    }
+
+    #[test]
+    fn test_parse_rss1_rdf_sibling_items_and_channel_image_isolation() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns="http://purl.org/rss/1.0/"
+                 xmlns:dc="http://purl.org/dc/elements/1.1/"
+                 xmlns:content="http://purl.org/rss/1.0/modules/content/">
+          <channel rdf:about="https://rdf.example.org/">
+            <title>RDF Journal</title>
+            <link>https://rdf.example.org/</link>
+            <description>RSS 1.0 feed</description>
+            <dc:language>en-US</dc:language>
+            <image rdf:resource="https://rdf.example.org/logo.png"/>
+            <items>
+              <rdf:Seq>
+                <rdf:li rdf:resource="https://rdf.example.org/p/1"/>
+              </rdf:Seq>
+            </items>
+          </channel>
+          <image rdf:about="https://rdf.example.org/logo.png">
+            <title>Wrong Image Title</title>
+            <url>https://rdf.example.org/logo.png</url>
+            <link>https://rdf.example.org/wrong-image-link</link>
+          </image>
+          <item rdf:about="https://rdf.example.org/p/1">
+            <title>RDF Article One</title>
+            <description>Short RDF teaser</description>
+            <content:encoded><![CDATA[<p>Full RDF article body.</p>]]></content:encoded>
+            <dc:creator>Ada Lovelace</dc:creator>
+            <dc:date>2026-04-10T09:00:00Z</dc:date>
+          </item>
+        </rdf:RDF>"#;
+
+        let (feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "RDF Journal");
+        assert_eq!(feed.description, "RSS 1.0 feed");
+        assert_eq!(feed.language, "en-US");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid.as_deref(), Some("https://rdf.example.org/p/1"));
+        assert_eq!(items[0].link.as_ref().map(Url::as_str), Some("https://rdf.example.org/p/1"));
+        assert_eq!(items[0].description, "Short RDF teaser");
+        assert_eq!(items[0].content_html.as_deref(), Some("<p>Full RDF article body.</p>"));
+        assert_eq!(items[0].authors, vec!["Ada Lovelace"]);
+        assert_eq!(
+            items[0].pub_date.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2026-04-10T09:00:00Z".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_parse_rss2_authors_guid_permalink_and_channel_subcontainers() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:dc="http://purl.org/dc/elements/1.1/"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel>
+            <title>Engineering Notes</title>
+            <link>https://eng.example.com/</link>
+            <description>Notes</description>
+            <image>
+                <title>Must Not Clobber Feed Title</title>
+                <url>https://eng.example.com/feed-art.png</url>
+                <link>https://eng.example.com/wrong</link>
+            </image>
+            <textInput>
+                <title>Search Box</title>
+                <description>Must Not Clobber Desc</description>
+                <link>https://eng.example.com/search</link>
+            </textInput>
+            <itunes:owner>
+                <itunes:name>Owner Name</itunes:name>
+                <itunes:email>owner@eng.example.com</itunes:email>
+            </itunes:owner>
+            <item>
+                <title>Permalink From Guid</title>
+                <guid>https://eng.example.com/posts/from-guid</guid>
+                <author>alice@example.com (Alice Smith)</author>
+                <dc:creator>alice smith</dc:creator>
+                <pubDate>Mon, 5 Jan 2026 9:05 EST</pubDate>
+                <itunes:summary>Fallback summary from iTunes</itunes:summary>
+            </item>
+            <item>
+                <title>Non-Permalink Guid With Email Author</title>
+                <guid isPermaLink="false">https://eng.example.com/not-a-link</guid>
+                <author>Bob Jones &lt;bob@example.com&gt;</author>
+                <enclosure url="https://cdn.example.com/ep.mp3" type="audio/mpeg" length="1024"/>
+            </item>
+            <item>
+                <title>Opaque Guid Without Link Stays Linkless</title>
+                <guid>opaque-42</guid>
+                <author>solo@example.com</author>
+            </item>
+        </channel>
+        </rss>"#;
+
+        let (feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "Engineering Notes");
+        assert_eq!(feed.description, "Notes");
+        assert_eq!(items.len(), 3);
+
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://eng.example.com/posts/from-guid")
+        );
+        assert_eq!(items[0].authors, vec!["Alice Smith"]);
+        assert_eq!(
+            items[0].pub_date.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2026-01-05T14:05:00Z".to_owned())
+        );
+        assert_eq!(items[0].description, "Fallback summary from iTunes");
+        assert_eq!(items[0].content_html.as_deref(), Some("Fallback summary from iTunes"));
+
+        // isPermaLink="false" must NOT override audio enclosure fallback
+        assert_eq!(items[1].link.as_ref().map(Url::as_str), Some("https://cdn.example.com/ep.mp3"));
+        assert_eq!(items[1].authors, vec!["Bob Jones"]);
+        assert_eq!(items[1].thumbnail_url.as_deref(), Some("https://eng.example.com/feed-art.png"));
+
+        // Non-URL opaque guid must NOT be resolved as relative URL against channel link
+        assert!(items[2].link.is_none());
+        assert_eq!(items[2].guid.as_deref(), Some("opaque-42"));
+        assert_eq!(items[2].authors, vec!["solo@example.com"]);
+    }
+
+    #[test]
+    fn test_parse_atom_html_xhtml_xml_base_and_atom03_compat() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <a:feed xmlns:a="http://www.w3.org/2005/Atom" xml:lang="en" xml:base="https://blog.example.org/journal/">
+          <a:title type="html">&lt;em&gt;Rust&lt;/em&gt; &amp;amp; Systems</a:title>
+          <a:tagline>Atom 0.3 tagline description</a:tagline>
+          <a:logo>/img/feed-logo.png</a:logo>
+          <a:entry xml:base="2026/">
+            <a:id>urn:uuid:xhtml-1</a:id>
+            <a:title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Less: <em>&lt;</em> &amp; <code>Vec&lt;T&gt;</code></div></a:title>
+            <a:link rel="alternate" type="application/pdf" href="post-1.pdf"/>
+            <a:link rel="alternate" type="text/html" href="post-1.html"/>
+            <a:content type="xhtml">
+              <div xmlns="http://www.w3.org/1999/xhtml">
+                <p>Compare 1 &lt; 2 &amp; <b>bold</b></p>
+              </div>
+            </a:content>
+            <a:issued>2026-06-01T10:00:00Z</a:issued>
+            <a:author><a:uri>https://blog.example.org/author</a:uri><a:email>writer@example.org</a:email></a:author>
+          </a:entry>
+        </a:feed>"#;
+
+        let (feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "Rust & Systems");
+        assert_eq!(feed.description, "Atom 0.3 tagline description");
+        assert_eq!(feed.language, "en");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Less: < & Vec<T>");
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://blog.example.org/journal/2026/post-1.html")
+        );
+        assert_eq!(
+            items[0].content_html.as_deref(),
+            Some("<p>Compare 1 &lt; 2 &amp; <b>bold</b></p>")
+        );
+        assert_eq!(items[0].authors, vec!["writer@example.org"]);
+        assert_eq!(
+            items[0].pub_date.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2026-06-01T10:00:00Z".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_parse_with_base_resolves_relative_links_and_media_group_thumbnails() {
+        let feed_url = Url::parse("https://news.example.com/feeds/main.xml").unwrap();
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+        <channel>
+            <title>Relative News</title>
+            <item>
+                <title>Story &mdash; &rsquo;26 &unknownent;</title>
+                <link>/stories/1</link>
+                <media:group duration="245">
+                    <media:content url="/media/story1.mp3" type="audio/mpeg" fileSize="50000"/>
+                    <media:thumbnail url="/thumbs/story1.webp"/>
+                    <media:description>Media group fallback description</media:description>
+                </media:group>
+            </item>
+            <item>
+                <title>Image Enclosure Post</title>
+                <link>/stories/2</link>
+                <enclosure url="/img/hero2.jpg" type="image/jpeg" length="12000"/>
+            </item>
+        </channel>
+        </rss>"#;
+
+        let (_feed, items) = RssParser::parse_with_base(xml, Some(&feed_url)).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Story — ’26 &unknownent;");
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://news.example.com/stories/1")
+        );
+        assert_eq!(
+            items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://news.example.com/media/story1.mp3")
+        );
+        assert_eq!(items[0].duration, Some(245));
+        assert_eq!(items[0].enclosure_file_size, Some(50_000));
+        assert_eq!(
+            items[0].thumbnail_url.as_deref(),
+            Some("https://news.example.com/thumbs/story1.webp")
+        );
+        assert_eq!(items[0].description, "Media group fallback description");
+
+        assert_eq!(
+            items[1].thumbnail_url.as_deref(),
+            Some("https://news.example.com/img/hero2.jpg")
+        );
+    }
+
+    #[test]
+    fn test_security_billion_laughs_non_feeds_bom_and_truncated_xml() {
+        // 1. Billion Laughs / DTD entity expansion must NEVER expand custom entities
+        let dtd_xml = r#"<?xml version="1.0"?>
+        <!DOCTYPE lolz [
+          <!ENTITY lol "lol">
+          <!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+        ]>
+        <rss version="2.0"><channel>
+          <title>Safe &lol2; Feed</title>
+          <item><title>Item &lol;</title><link>https://example.com/1</link></item>
+        </channel></rss>"#;
+        let (feed, items) = RssParser::parse(dtd_xml).unwrap();
+        assert_eq!(feed.title, "Safe &lol2; Feed");
+        assert_eq!(items[0].title, "Item &lol;");
+
+        // 2. Leading UTF-8 BOM + unclosed tag recovery + truncated tail
+        let bom_truncated = "\u{FEFF}<?xml version=\"1.0\"?>\
+            <rss version=\"2.0\"><channel><title>BOM Feed</title>\
+            <item><title>First</title><link>https://example.com/1</link><description>Unclosed desc</item>\
+            <item><title>Second</title><link>https://example.com/2</link>";
+        let (bom_feed, bom_items) = RssParser::parse(bom_truncated).unwrap();
+        assert_eq!(bom_feed.title, "BOM Feed");
+        assert_eq!(bom_items.len(), 2);
+        assert_eq!(bom_items[0].description, "Unclosed desc");
+        assert_eq!(bom_items[1].title, "Second");
+
+        // 3. Reject HTML, JSON, OPML, and empty inputs cleanly
+        for bad in [
+            "",
+            "   \n  ",
+            "<!DOCTYPE html><html><head><title>Not a feed</title></head><body>Hi</body></html>",
+            r#"{"title": "JSON Feed"}"#,
+            "<opml version=\"2.0\"><body></body></opml>",
+            "just plain text",
+        ] {
+            assert!(RssParser::parse(bad).is_err(), "expected Err for non-feed input: {bad}");
+        }
+    }
+
+    #[test]
+    fn test_dos_caps_nested_xml_base_and_collection_fanout() {
+        use std::fmt::Write as _;
+
+        // 1. Deeply nested relative xml:base + SSRF xml:base must remain bounded and safe
+        let mut nested_xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:base="https://base.example.com/">
+              <title>Nested Base</title>
+              <entry xml:base="http://127.0.0.1/evil/">
+                <title>Entry 1</title>"#,
+        );
+        for _ in 0..100 {
+            nested_xml.push_str(r#"<media:group xml:base="seg/seg/seg/seg/seg/seg/seg/seg/">"#);
+        }
+        nested_xml.push_str(r#"<media:content url="audio.mp3" type="audio/mpeg"/>"#);
+        for _ in 0..100 {
+            nested_xml.push_str("</media:group>");
+        }
+        nested_xml.push_str(r#"<link rel="alternate" href="post-1"/></entry></feed>"#);
+
+        let (_feed, items) = RssParser::parse(&nested_xml).unwrap();
+        assert_eq!(items.len(), 1);
+        // SSRF xml:base on <entry> must be ignored; falls back to public feed xml:base
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://base.example.com/post-1")
+        );
+        assert!(items[0].audio_url.is_some());
+        assert!(items[0].audio_url.as_ref().unwrap().as_str().len() <= 4_200);
+
+        // 2. Massive fan-out of authors and links is capped cleanly without OOM
+        let mut fanout_xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Fanout</title><entry><title>Many</title>"#,
+        );
+        for i in 0..200 {
+            let _ = write!(fanout_xml, "<author><name>Author {i}</name></author>");
+            let _ = write!(
+                fanout_xml,
+                r#"<link rel="alternate" href="https://example.com/post/{i}"/>"#
+            );
+        }
+        fanout_xml.push_str("</entry></feed>");
+
+        let (_f, fanout_items) = RssParser::parse(&fanout_xml).unwrap();
+        assert_eq!(fanout_items.len(), 1);
+        assert_eq!(fanout_items[0].authors.len(), 64);
+        assert_eq!(
+            fanout_items[0].link.as_ref().map(Url::as_str),
+            Some("https://example.com/post/0")
+        );
+    }
+
+    #[test]
+    fn test_sloppy_html_void_and_unclosed_tags_do_not_swallow_items_or_fields() {
+        // 1. Channel description with unescaped <br> must NOT swallow <item>
+        let xml_chan = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+            <title>Sloppy Channel</title>
+            <description>Line 1<br>Line 2</description>
+            <item>
+                <title>Item After Channel Br</title>
+                <link>https://example.com/1</link>
+                <description><p>Line 1<br>Line 2</description>
+                <pubDate>Fri, 01 May 2026 12:00:00 GMT</pubDate>
+                <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="4096"/>
+            </item>
+        </channel></rss>"#;
+
+        let (feed, items) = RssParser::parse(xml_chan).unwrap();
+        assert_eq!(feed.description, "Line 1Line 2");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Item After Channel Br");
+        assert_eq!(items[0].description, "<p>Line 1<br/>Line 2");
+        assert_eq!(
+            items[0].pub_date.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2026-05-01T12:00:00Z".to_owned())
+        );
+        assert_eq!(
+            items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep1.mp3")
+        );
+
+        // 2. Unclosed channel description before <item> still commits and opens the item
+        let xml_unclosed = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+            <title>Unclosed Desc</title>
+            <description>Forgot closing tag
+            <item><title>Recovered Item</title><link>https://example.com/recovered</link></item>
+        </channel></rss>"#;
+        let (feed2, items2) = RssParser::parse(xml_unclosed).unwrap();
+        assert_eq!(feed2.description, "Forgot closing tag");
+        assert_eq!(items2.len(), 1);
+        assert_eq!(items2[0].title, "Recovered Item");
+
+        // 3. Nested HTML <details><summary>...</summary></details> inside Atom <summary type="xhtml">
+        let xml_details = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Details Feed</title>
+          <entry>
+            <title>Collapsible Entry</title>
+            <link rel="alternate" href="https://example.com/details"/>
+            <summary type="xhtml">
+              <div xmlns="http://www.w3.org/1999/xhtml">
+                <details><summary>Toggle</summary><p>Hidden body</p></details>
+              </div>
+            </summary>
+          </entry>
+        </feed>"#;
+        let (_f3, items3) = RssParser::parse(xml_details).unwrap();
+        assert_eq!(
+            items3[0].description,
+            "<details><summary>Toggle</summary><p>Hidden body</p></details>"
+        );
+    }
+
+    #[test]
+    fn test_xml_base_stack_isolation_and_unclosed_textinput_recovery() {
+        // 1. Stray </p> must not pop xml:base; Entry 1's xml:base with unclosed <br> must not leak to Entry 2
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://root.example.com/">
+          <title>Base Isolation</title>
+          <entry xml:base="https://e1.example.com/dir/">
+            <title>Entry 1</title>
+            <summary>Text</p> still here</summary>
+            <br>
+            <link rel="alternate" href="page1.html"/>
+          </entry>
+          <entry>
+            <title>Entry 2</title>
+            <link rel="alternate" href="page2.html"/>
+          </entry>
+        </feed>"#;
+
+        let (_feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://e1.example.com/dir/page1.html")
+        );
+        assert_eq!(
+            items[1].link.as_ref().map(Url::as_str),
+            Some("https://root.example.com/page2.html")
+        );
+
+        // 2. Unclosed tag inside <textInput> must NOT skip Entry 1 or subsequent channel fields
+        let xml_ti = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+            <textInput><title>Search<unclosed></textInput>
+            <title>Real Channel Title</title>
+            <item><title>Entry 1</title><link>https://example.com/e1</link></item>
+        </channel></rss>"#;
+        let (feed_ti, items_ti) = RssParser::parse(xml_ti).unwrap();
+        assert_eq!(feed_ti.title, "Real Channel Title");
+        assert_eq!(items_ti.len(), 1);
+        assert_eq!(items_ti[0].title, "Entry 1");
+    }
+
+    #[test]
+    fn test_link_relation_filtering_and_mime_parameters() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Rel Filter Feed</title>
+          <link rel="hub" href="https://hub.pubsub.example/"/>
+          <link rel="self" href="https://site.example.com/feeds/atom.xml"/>
+          <entry>
+            <title>Only Non-Content Rels</title>
+            <id>urn:uuid:no-content-rel</id>
+            <link rel="replies" href="https://site.example.com/comments/1"/>
+            <link rel="self" href="https://site.example.com/api/1"/>
+            <link rel="hub" href="https://hub.pubsub.example/"/>
+            <link rel="edit" href="https://site.example.com/edit/1"/>
+          </entry>
+          <entry>
+            <title>Charset Parameter Prefers Html</title>
+            <id>urn:uuid:charset-html</id>
+            <link rel="alternate" type="application/pdf" href="/posts/2.pdf"/>
+            <link rel="alternate" type="text/html; charset=utf-8" href="/posts/2.html"/>
+          </entry>
+          <entry>
+            <title>Relative Redirect With Scheme In Query</title>
+            <id>urn:uuid:rel-query-scheme</id>
+            <link rel="alternate" href="/redirect?url=https://partner.example.com/1"/>
+          </entry>
+        </feed>"#;
+
+        let (_feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(items.len(), 3);
+        // Non-content relations must never hijack item link
+        assert!(items[0].link.is_none());
+        // Feed-level rel="self" (NOT rel="hub") acts as feed_base_url; text/html; charset=utf-8 wins over PDF
+        assert_eq!(
+            items[1].link.as_ref().map(Url::as_str),
+            Some("https://site.example.com/posts/2.html")
+        );
+        // Relative URL containing `://` in query string resolves cleanly against feed_base_url
+        assert_eq!(
+            items[2].link.as_ref().map(Url::as_str),
+            Some("https://site.example.com/redirect?url=https://partner.example.com/1")
+        );
+    }
+
+    #[test]
+    fn test_xhtml_local_names_non_void_empty_tags_and_entity_nul_uppercase_hex() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:xh="http://www.w3.org/1999/xhtml">
+          <title type="html">Alpha &#X41; &#0; &lt;b&gt;Beta&lt;/b&gt;</title>
+          <entry>
+            <title>Prefixed &#X41; &#0; &#x0; Title</title>
+            <link rel="alternate" href="https://example.com/xhtml"/>
+            <content type="xhtml">
+              <xh:div><xh:a id="top"/><xh:p>Hello<xh:br/>World</xh:p><xh:textarea/></xh:div>
+            </content>
+          </entry>
+          <entry>
+            <title>Empty Wrapper Div</title>
+            <link rel="alternate" href="https://example.com/empty-div"/>
+            <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"/></content>
+          </entry>
+        </feed>"#;
+
+        let (feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "Alpha A &#0; Beta");
+        assert!(!feed.title.contains('\0'));
+
+        assert_eq!(items[0].title, "Prefixed A &#0; &#x0; Title");
+        assert!(!items[0].title.contains('\0'));
+        assert_eq!(
+            items[0].content_html.as_deref(),
+            Some(r#"<a id="top"></a><p>Hello<br/>World</p><textarea></textarea>"#)
+        );
+        assert_eq!(items[1].content_html, None);
+    }
+
+    #[test]
+    fn test_enclosure_url_isolation_unknown_containers_and_itunes_subtitle_priority() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:media="http://search.yahoo.com/mrss/"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0">
+        <channel>
+            <podcast:liveItem status="live">
+                <title>Live Stream Must Not Clobber</title>
+                <link>https://live.example.com/stream</link>
+            </podcast:liveItem>
+            <title>Real Podcast</title>
+            <link>https://pod.example.com/</link>
+            <itunes:subtitle>Short show subtitle</itunes:subtitle>
+            <itunes:summary>Full show summary wins over subtitle</itunes:summary>
+            <item>
+                <image>
+                    <title>Nested Image Title Must Not Clobber</title>
+                    <link>https://pod.example.com/wrong-icon</link>
+                </image>
+                <title>Distinct Enclosures</title>
+                <link>https://pod.example.com/ep/1</link>
+                <itunes:subtitle>Short ep subtitle</itunes:subtitle>
+                <itunes:summary>Full ep summary wins over subtitle</itunes:summary>
+                <enclosure url="https://cdn.example.com/ep1-main.mp3" type="audio/mpeg"/>
+                <media:content url="https://cdn.example.com/ep1-alt.mp3" type="audio/mpeg" fileSize="99999" duration="600"/>
+            </item>
+            <item>
+                <title>Same URL Enclosures Merge</title>
+                <link>https://pod.example.com/ep/2</link>
+                <enclosure url="https://cdn.example.com/ep2.mp3" type="audio/mpeg"/>
+                <media:content url="https://cdn.example.com/ep2.mp3" fileSize="55555" duration="320"/>
+            </item>
+        </channel>
+        </rss>"#;
+
+        let (feed, items) = RssParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "Real Podcast");
+        assert_eq!(feed.description, "Full show summary wins over subtitle");
+        assert_eq!(items.len(), 2);
+
+        // Item 0: nested <image> isolated; <itunes:summary> beats earlier <itunes:subtitle>;
+        // distinct enclosure URLs must NOT mix file_size or duration.
+        assert_eq!(items[0].title, "Distinct Enclosures");
+        assert_eq!(items[0].link.as_ref().map(Url::as_str), Some("https://pod.example.com/ep/1"));
+        assert_eq!(items[0].description, "Full ep summary wins over subtitle");
+        assert_eq!(
+            items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep1-main.mp3")
+        );
+        assert_eq!(items[0].enclosure_file_size, None);
+        assert_eq!(items[0].duration, None);
+
+        // Item 1: same URL merges missing file_size and duration cleanly.
+        assert_eq!(
+            items[1].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep2.mp3")
+        );
+        assert_eq!(items[1].enclosure_mime_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(items[1].enclosure_file_size, Some(55_555));
+        assert_eq!(items[1].duration, Some(320));
     }
 }

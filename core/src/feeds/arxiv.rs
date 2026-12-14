@@ -2,8 +2,8 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use url::Url;
 
-use super::{MAX_PARSED_FEED_ENTRIES, extract_entry_timestamp, select_entry_link};
-use crate::{media_urls, url_guard::parse_public_url};
+use super::xml_feed::{parse_xml_feed, select_feed_base_link, select_preferred_link};
+use crate::{document_meta::normalize_doi, media_urls, url_guard::parse_public_url};
 
 #[derive(Debug, Clone)]
 pub struct ArxivFeed {
@@ -18,48 +18,47 @@ pub struct ArxivPaper {
     pub abstract_url: Option<Url>,
     pub published_at: Option<DateTime<Utc>>,
     pub summary: String,
+    pub doi: Option<String>,
 }
 
 pub struct ArxivParser;
 
 impl ArxivParser {
     pub fn parse(content: &str) -> Result<ArxivFeed> {
-        let mut feed = feed_rs::parser::parse(content.as_bytes())?;
-        feed.entries.truncate(MAX_PARSED_FEED_ENTRIES);
+        let raw_feed = parse_xml_feed(content, None)?;
+        let feed_base_url = select_feed_base_link(&raw_feed.links, None);
 
-        let title = feed.title.map_or_default(|t| t.content);
-
-        let items = feed
+        let items = raw_feed
             .entries
             .into_iter()
             .map(|entry| {
-                let published_at = extract_entry_timestamp(&entry);
-                let abstract_url = select_entry_link(&entry.links)
+                let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
+                let published_at = entry.published_at.or(entry.updated_at);
+                let abstract_url = select_preferred_link(&entry.links, entry_base)
                     .map(|url| media_urls::canonical_arxiv_abstract_url(&url).unwrap_or(url))
                     .or_else(|| {
-                        media_urls::extract_arxiv_id(&entry.id).and_then(|id| {
-                            let versionless = media_urls::strip_arxiv_version(&id);
-                            parse_public_url(&format!("https://arxiv.org/abs/{versionless}")).ok()
-                        })
+                        entry.guid.as_deref().and_then(media_urls::extract_arxiv_id).and_then(
+                            |id| {
+                                let versionless = media_urls::strip_arxiv_version(&id);
+                                parse_public_url(&format!("https://arxiv.org/abs/{versionless}"))
+                                    .ok()
+                            },
+                        )
                     });
-                let title = entry.title.map_or_default(|t| t.content);
+                let title = entry.title.or(entry.media_title).unwrap_or_default();
+                let authors = if entry.named_authors.is_empty() {
+                    entry.email_authors
+                } else {
+                    entry.named_authors
+                };
+                let summary = entry.summary.or(entry.content_html).unwrap_or_default();
+                let doi = entry.arxiv_doi.as_deref().and_then(normalize_doi);
 
-                let authors: Vec<String> = entry
-                    .authors
-                    .into_iter()
-                    .filter_map(|a| {
-                        let trimmed = a.name.as_deref()?.trim();
-                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                    })
-                    .collect();
-
-                let summary = entry.summary.map_or_default(|s| s.content);
-
-                ArxivPaper { title, authors, abstract_url, published_at, summary }
+                ArxivPaper { title, authors, abstract_url, published_at, summary, doi }
             })
             .collect();
 
-        Ok(ArxivFeed { title, items })
+        Ok(ArxivFeed { title: raw_feed.title, items })
     }
 }
 
@@ -121,6 +120,7 @@ mod tests {
             Some("https://arxiv.org/abs/2301.07041")
         );
         assert_eq!(feed.items[0].authors, vec!["Vaswani, Ashish"]);
+        assert_eq!(feed.items[0].doi, None);
     }
 
     #[test]
@@ -155,6 +155,90 @@ mod tests {
         assert_eq!(
             feed.items[1].abstract_url.as_ref().map(Url::as_str),
             Some("https://arxiv.org/abs/hep-th/9901001")
+        );
+    }
+
+    #[test]
+    fn test_parse_arxiv_atom_surfaces_doi_multiple_authors_and_dates() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <title>ArXiv Query: id_list=2401.11111</title>
+          <entry>
+            <id>http://arxiv.org/abs/2401.11111v2</id>
+            <published>2024-01-10T18:00:00Z</published>
+            <updated>2024-01-12T09:00:00Z</updated>
+            <title>Sound Empirical Evaluation of Compilers</title>
+            <summary>Compiler testing study.</summary>
+            <author><name>Ada Lovelace</name></author>
+            <author><name>Grace Hopper</name></author>
+            <link title="pdf" href="http://arxiv.org/pdf/2401.11111v2" rel="related" type="application/pdf"/>
+            <link href="http://arxiv.org/abs/2401.11111v2" rel="alternate" type="text/html"/>
+            <arxiv:doi>10.1145/3656400</arxiv:doi>
+          </entry>
+        </feed>"#;
+
+        let feed = ArxivParser::parse(xml).unwrap();
+        assert_eq!(feed.title, "ArXiv Query: id_list=2401.11111");
+        assert_eq!(feed.items.len(), 1);
+        let paper = &feed.items[0];
+        assert_eq!(paper.title, "Sound Empirical Evaluation of Compilers");
+        assert_eq!(paper.authors, vec!["Ada Lovelace", "Grace Hopper"]);
+        assert_eq!(
+            paper.abstract_url.as_ref().map(Url::as_str),
+            Some("https://arxiv.org/abs/2401.11111")
+        );
+        assert_eq!(
+            paper.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2024-01-10T18:00:00Z".to_owned())
+        );
+        assert_eq!(paper.summary, "Compiler testing study.");
+        assert_eq!(paper.doi.as_deref(), Some("10.1145/3656400"));
+    }
+
+    #[test]
+    fn test_parse_arxiv_rss2_and_linkless_atom_id_fallback() {
+        let rss2_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <channel>
+            <title>cs.PL updates on arXiv.org</title>
+            <link>https://rss.arxiv.org/rss/cs.PL</link>
+            <item>
+              <title>Linear Types at Scale</title>
+              <link>https://arxiv.org/abs/2604.01234</link>
+              <guid isPermaLink="false">oai:arXiv.org:2604.01234v1</guid>
+              <dc:creator>Grace Hopper</dc:creator>
+              <pubDate>Thu, 02 Apr 2026 04:00:00 -0400</pubDate>
+              <description>arXiv:2604.01234v1 Announce Type: new Abstract: Linear types study.</description>
+            </item>
+          </channel>
+        </rss>"#;
+
+        let rss2_feed = ArxivParser::parse(rss2_xml).unwrap();
+        assert_eq!(rss2_feed.title, "cs.PL updates on arXiv.org");
+        assert_eq!(rss2_feed.items.len(), 1);
+        assert_eq!(
+            rss2_feed.items[0].abstract_url.as_ref().map(Url::as_str),
+            Some("https://arxiv.org/abs/2604.01234")
+        );
+        assert_eq!(rss2_feed.items[0].authors, vec!["Grace Hopper"]);
+        assert_eq!(
+            rss2_feed.items[0].published_at.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some("2026-04-02T08:00:00Z".to_owned())
+        );
+
+        let linkless_atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://arxiv.org/abs/2401.11111v3</id>
+            <title>Linkless Paper</title>
+            <summary>Fallback via entry id.</summary>
+          </entry>
+        </feed>"#;
+        let atom_feed = ArxivParser::parse(linkless_atom).unwrap();
+        assert_eq!(atom_feed.items.len(), 1);
+        assert_eq!(
+            atom_feed.items[0].abstract_url.as_ref().map(Url::as_str),
+            Some("https://arxiv.org/abs/2401.11111")
         );
     }
 }
