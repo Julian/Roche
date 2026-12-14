@@ -331,6 +331,17 @@ pub(super) fn parse_pdf_hex_string(bytes: &[u8], start: usize) -> Option<(Vec<u8
     None
 }
 
+/// WHATWG Windows-1252 lookup table for bytes `0x80..=0x9F`.
+///
+/// The five undefined C1 bytes (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) pass through as
+/// `U+0081..=U+009D`, matching `encoding_rs::WINDOWS_1252.decode_without_bom_handling`.
+const WIN1252_80_9F: [char; 32] = [
+    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+    '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+];
+
 pub(super) fn decode_pdf_text_bytes(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let units: Vec<u16> =
@@ -345,20 +356,11 @@ pub(super) fn decode_pdf_text_bytes(bytes: &[u8]) -> String {
     if let Ok(utf8) = std::str::from_utf8(bytes) {
         return utf8.to_owned();
     }
-    encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned()
+    bytes.iter().copied().map(decode_winansi_byte).collect()
 }
 
 pub(super) fn decode_winansi_byte(b: u8) -> char {
-    if !(0x80..=0x9F).contains(&b) {
-        return char::from(b);
-    }
-    let buf = [b];
-    encoding_rs::WINDOWS_1252
-        .decode_without_bom_handling(&buf)
-        .0
-        .chars()
-        .next()
-        .unwrap_or_else(|| char::from(b))
+    if (0x80..=0x9F).contains(&b) { WIN1252_80_9F[usize::from(b - 0x80)] } else { char::from(b) }
 }
 
 pub(super) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -366,4 +368,73 @@ pub(super) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     memchr::memmem::find(haystack, needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_win1252_lookup_table_matches_whatwg_spec() {
+        // ASCII 0x00..=0x7F and Latin-1 0xA0..=0xFF map 1:1 to Unicode code points.
+        for b in 0x00_u8..=0x7F {
+            assert_eq!(decode_winansi_byte(b), char::from(b), "ASCII byte 0x{b:02X}");
+        }
+        for b in 0xA0_u8..=0xFF {
+            assert_eq!(decode_winansi_byte(b), char::from(b), "Latin-1 byte 0x{b:02X}");
+        }
+
+        // All 27 Windows-1252 non-Latin-1 code points in 0x80..=0x9F.
+        let expected_mapped: [(u8, char); 27] = [
+            (0x80, '\u{20AC}'), // €
+            (0x82, '\u{201A}'), // ‚
+            (0x83, '\u{0192}'), // ƒ
+            (0x84, '\u{201E}'), // „
+            (0x85, '\u{2026}'), // …
+            (0x86, '\u{2020}'), // †
+            (0x87, '\u{2021}'), // ‡
+            (0x88, '\u{02C6}'), // ˆ
+            (0x89, '\u{2030}'), // ‰
+            (0x8A, '\u{0160}'), // Š
+            (0x8B, '\u{2039}'), // ‹
+            (0x8C, '\u{0152}'), // Œ
+            (0x8E, '\u{017D}'), // Ž
+            (0x91, '\u{2018}'), // ‘
+            (0x92, '\u{2019}'), // ’
+            (0x93, '\u{201C}'), // “
+            (0x94, '\u{201D}'), // ”
+            (0x95, '\u{2022}'), // •
+            (0x96, '\u{2013}'), // –
+            (0x97, '\u{2014}'), // —
+            (0x98, '\u{02DC}'), // ˜
+            (0x99, '\u{2122}'), // ™
+            (0x9A, '\u{0161}'), // š
+            (0x9B, '\u{203A}'), // ›
+            (0x9C, '\u{0153}'), // œ
+            (0x9E, '\u{017E}'), // ž
+            (0x9F, '\u{0178}'), // Ÿ
+        ];
+        for (b, expected) in expected_mapped {
+            assert_eq!(decode_winansi_byte(b), expected, "mapped Win1252 byte 0x{b:02X}");
+            assert_eq!(
+                decode_pdf_text_bytes(&[b]),
+                expected.to_string(),
+                "decode_pdf_text_bytes for 0x{b:02X}"
+            );
+        }
+
+        // Five undefined C1 bytes pass through as U+0081..=U+009D.
+        for b in [0x81_u8, 0x8D, 0x8F, 0x90, 0x9D] {
+            assert_eq!(decode_winansi_byte(b), char::from(b), "C1 pass-through byte 0x{b:02X}");
+            assert_eq!(
+                decode_pdf_text_bytes(&[b]),
+                char::from(b).to_string(),
+                "decode_pdf_text_bytes C1 pass-through for 0x{b:02X}"
+            );
+        }
+
+        // Full non-UTF-8 byte sequence fallback preserves Windows-1252 punctuation & Latin-1.
+        let sample = [b'A', 0x93, b'x', 0x96, b'y', 0x94, b' ', 0x80, 0xE9];
+        assert_eq!(decode_pdf_text_bytes(&sample), "A\u{201C}x\u{2013}y\u{201D} \u{20AC}\u{00E9}");
+    }
 }

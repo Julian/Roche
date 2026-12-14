@@ -14,7 +14,7 @@ pub use self::{
     board::{RankBoard, RankBoardRow, RankDropZone},
     cluster::{
         ClusterSelectOptions, SelectedCluster, confusability, select_cluster_prioritized,
-        select_cluster_prioritized_with_options,
+        select_cluster_prioritized_with_options, select_cluster_with_seed,
     },
     ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
     quantiles::{

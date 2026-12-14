@@ -45,7 +45,6 @@ import kotlinx.coroutines.withContext
 import uniffi.roche_core_ffi.FfiFeedException
 import uniffi.roche_core_ffi.FfiParsedFeedItem
 import uniffi.roche_core_ffi.crdtPickRicherText
-import uniffi.roche_core_ffi.feedParseDateIso
 import uniffi.roche_core_ffi.feedParseXml
 import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
 
@@ -612,9 +611,6 @@ internal fun plainTextExcerpt(rawHtml: String): String {
 
 internal fun decodeHtmlText(raw: String): String =
     decodeHtmlEntities(raw).replace('\u00A0', ' ').replace("\u0000", "")
-
-internal fun normalizeFeedTimestamp(raw: String?): String? =
-    raw?.trim()?.takeIf { it.isNotEmpty() }?.let(::feedParseDateIso)
 
 internal fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = runCatching {
     val trimmed = candidate.trim()

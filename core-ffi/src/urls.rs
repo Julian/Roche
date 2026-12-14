@@ -33,14 +33,14 @@ use roche_core::{
         extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
         extract_youtube_playlist_id_lenient, extract_youtube_video_id_str, is_valid_arxiv_id,
         is_valid_youtube_channel_id, is_valid_youtube_handle, is_valid_youtube_playlist_id,
-        is_valid_youtube_video_id, is_youtube_channel_or_feed, is_youtube_channel_page_url,
+        is_youtube_channel_or_feed,
     },
     url_guard::{
-        ParsedUrlParts, decode_percent_utf8, extract_clean_domain, extract_query_param,
-        is_allowed_public_port, is_emoji_image_url, is_global_ip_bytes, is_loopback_host,
-        is_non_thumbnail_url_str, is_public_host, is_public_ip_str, is_syncable_item_url,
-        is_tailnet_only_host, is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip,
-        is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_hierarchical_url, parse_public_url,
+        ParsedUrlParts, extract_clean_domain, extract_query_param, is_allowed_public_port,
+        is_emoji_image_url, is_global_ip_bytes, is_loopback_host, is_non_thumbnail_url_str,
+        is_public_host, is_public_ip_str, is_syncable_item_url, is_tailnet_only_host,
+        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
+        is_tailscale_ula_bytes, parse_hierarchical_url, parse_public_url,
         resolve_article_image_url, resolve_fallback_favicon_url, resolve_origin_favicon_url,
     },
 };
@@ -118,12 +118,6 @@ pub fn url_parse(raw: String) -> Option<FfiParsedUrl> {
 #[must_use]
 pub fn url_canonicalize_match_key(raw: String) -> Option<String> {
     canonicalize_url_match_key(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_decode_percent_utf8(input: String) -> String {
-    decode_percent_utf8(&input)
 }
 
 #[uniffi::export]
@@ -247,12 +241,6 @@ pub fn url_extract_youtube_feed_channel_id(raw_url: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
-pub fn url_is_youtube_channel_page(raw_url: String) -> bool {
-    is_youtube_channel_page_url(&raw_url)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn url_extract_youtube_channel_id(raw_input: String, match_path_only: bool) -> Option<String> {
     extract_youtube_channel_path_id(&raw_input, match_path_only)
 }
@@ -297,12 +285,6 @@ pub fn url_is_youtube(raw_url: String) -> bool {
 #[must_use]
 pub fn url_is_youtube_feed(raw_url: String) -> bool {
     is_youtube_feed_url_str(&raw_url)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_is_valid_youtube_video_id(candidate: String) -> bool {
-    is_valid_youtube_video_id(&candidate)
 }
 
 #[uniffi::export]

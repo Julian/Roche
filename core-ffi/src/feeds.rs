@@ -9,20 +9,18 @@ use roche_core::{
         ArxivParser, OpmlDocument, OpmlExportEntry, PodcastChapter, PodcastEpisodeMeta, RssParser,
         YouTubeBrowseItem, YouTubeBrowsePage, YouTubeParser,
         backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
-        build_youtube_browse_post_body, clean_youtube_channel_title, decode_html_entities,
-        export_opml_xml, extract_chapters_from_metadata_json_str,
-        extract_feed_candidates_from_html, extract_innertube_api_key,
-        extract_innertube_client_version, extract_youtube_html_channel_avatar,
-        extract_youtube_html_channel_id, extract_youtube_html_channel_title,
+        build_youtube_browse_post_body, decode_html_entities, export_opml_xml,
+        extract_chapters_from_metadata_json_str, extract_feed_candidates_from_html,
+        extract_innertube_api_key, extract_innertube_client_version,
+        extract_youtube_html_channel_avatar, extract_youtube_html_channel_title,
         extract_youtube_video_duration_secs, extract_yt_initial_data_json,
         format_plain_description_to_html, is_valid_youtube_api_key,
         is_valid_youtube_client_version, is_valid_youtube_continuation_token,
         matches_podcast_episode_filter, merge_podcast_metadata_json_str,
-        normalize_podcast_chapters, parse_duration_secs, parse_feed_date_iso,
-        parse_iso8601_duration_secs, parse_podcast_filter_terms, parse_podcast_json_chapters,
-        parse_podlove_timestamp_ms, parse_relative_published_at_epoch_secs,
-        parse_youtube_browse_continuation_at_epoch, parse_youtube_browse_html_at_epoch,
-        sanitize_entry_metadata_podcast_json_str, sanitize_mime_type,
+        normalize_podcast_chapters, parse_duration_secs, parse_podcast_filter_terms,
+        parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+        parse_relative_published_at_epoch_secs, parse_youtube_browse_continuation_at_epoch,
+        parse_youtube_browse_html_at_epoch, sanitize_entry_metadata_podcast_json_str,
     },
     media_urls::is_youtube_host,
 };
@@ -233,14 +231,8 @@ impl From<YouTubeBrowsePage> for FfiYoutubeBrowsePage {
 }
 
 // ---------------------------------------------------------------------------
-// Date, duration, HTML entity helpers
+// Duration & HTML entity helpers
 // ---------------------------------------------------------------------------
-
-#[uniffi::export]
-#[must_use]
-pub fn feed_parse_date_iso(raw: String) -> Option<String> {
-    parse_feed_date_iso(&raw)
-}
 
 #[uniffi::export]
 #[must_use]
@@ -404,12 +396,6 @@ pub fn feed_parse_xml(
 
 #[uniffi::export]
 #[must_use]
-pub fn podcast_sanitize_mime_type(raw: String) -> Option<String> {
-    sanitize_mime_type(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn podcast_parse_podlove_timestamp_ms(raw: String) -> Option<i64> {
     parse_podlove_timestamp_ms(&raw)
 }
@@ -541,18 +527,6 @@ pub fn opml_export_xml(entries: Vec<FfiOpmlExportEntry>, head_title: String) -> 
 
 #[uniffi::export]
 #[must_use]
-pub fn youtube_clean_channel_title(raw: String) -> Option<String> {
-    clean_youtube_channel_title(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn youtube_parse_iso8601_duration_secs(raw: String) -> Option<i64> {
-    parse_iso8601_duration_secs(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn youtube_extract_video_duration_secs(raw_html: String) -> Option<i64> {
     extract_youtube_video_duration_secs(&raw_html)
 }
@@ -561,12 +535,6 @@ pub fn youtube_extract_video_duration_secs(raw_html: String) -> Option<i64> {
 #[must_use]
 pub fn youtube_format_plain_description_html(raw_text: String) -> String {
     format_plain_description_to_html(&raw_text)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn youtube_extract_html_channel_id(raw_html: String, page_url: String) -> Option<String> {
-    extract_youtube_html_channel_id(&raw_html, &page_url)
 }
 
 #[uniffi::export]

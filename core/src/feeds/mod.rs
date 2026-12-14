@@ -11,7 +11,7 @@ mod youtube_html;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
-pub use date::{parse_feed_date, parse_feed_date_iso};
+pub use date::parse_feed_date;
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
@@ -19,7 +19,7 @@ pub use podcast::{
     extract_podcast_metadata_from_value, merge_podcast_metadata_json,
     merge_podcast_metadata_json_str, normalize_podcast_chapters, parse_podcast_json_chapters,
     parse_podlove_timestamp_ms, sanitize_entry_metadata_podcast_fields,
-    sanitize_entry_metadata_podcast_json_str, sanitize_mime_type,
+    sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
 pub use rss::{RssFeed, RssItem, RssParser};
@@ -40,9 +40,8 @@ pub use youtube_browse::{
 pub use youtube_html::{
     build_origin_fallback_feed_urls, clean_youtube_channel_title, decode_html_entities,
     extract_feed_candidates_from_html, extract_youtube_html_channel_avatar,
-    extract_youtube_html_channel_id, extract_youtube_html_channel_title,
-    extract_youtube_video_duration_secs, format_plain_description_to_html,
-    parse_iso8601_duration_secs,
+    extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
+    format_plain_description_to_html, parse_iso8601_duration_secs,
 };
 
 use crate::{

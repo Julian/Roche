@@ -2,10 +2,8 @@ package com.grayvines.roche.core
 
 import java.time.Instant
 import uniffi.roche_core_ffi.FfiHlcTimestamp
-import uniffi.roche_core_ffi.hlcClampForDrift
 import uniffi.roche_core_ffi.hlcCompare
 import uniffi.roche_core_ffi.hlcCompareTimestamps
-import uniffi.roche_core_ffi.hlcComputeMaxAllowedWall
 import uniffi.roche_core_ffi.hlcCreate
 import uniffi.roche_core_ffi.hlcEncode
 import uniffi.roche_core_ffi.hlcMax
@@ -57,8 +55,6 @@ internal class HlcClock(
     }
 }
 
-internal fun computeMaxAllowedWall(phys: Long): Long = hlcComputeMaxAllowedWall(phys)
-
 data class HlcTimestamp(
     val wallMs: Long,
     val counter: Int,
@@ -66,9 +62,6 @@ data class HlcTimestamp(
 ) : Comparable<HlcTimestamp> {
 
     fun encode(): String = hlcEncode(toFfi())
-
-    fun clampForDrift(nowMs: Long = System.currentTimeMillis()): HlcTimestamp =
-        hlcClampForDrift(toFfi(), nowMs).toDomain()
 
     override fun toString(): String = encode()
 
@@ -87,8 +80,6 @@ data class HlcTimestamp(
         }
 
         fun parse(raw: String?): HlcTimestamp? = hlcParse(raw)?.toDomain()
-
-        internal fun sanitizeNodeId(raw: String): String = hlcSanitizeNodeId(raw)
     }
 }
 

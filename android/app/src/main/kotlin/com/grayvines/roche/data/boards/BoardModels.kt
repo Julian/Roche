@@ -9,7 +9,6 @@ import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.formatRelativeTimestamp
 import uniffi.roche_core_ffi.boardHnItemApiUrl
 import uniffi.roche_core_ffi.boardHnParseSectionFromConfig
-import uniffi.roche_core_ffi.boardHnParseSectionKey
 import uniffi.roche_core_ffi.boardHnParseSectionOrUrl
 
 const val BOARD_SNAPSHOT_BUFFER_LIMIT = 90
@@ -66,9 +65,6 @@ enum class HackerNewsSection(
         get() = """{"section":"$sourceKey"}"""
 
     companion object {
-        fun fromSectionKey(raw: String?): HackerNewsSection? =
-            raw?.let(::boardHnParseSectionKey)?.let(::fromCanonicalKey)
-
         fun fromSectionOrUrl(raw: String?): HackerNewsSection? =
             raw?.let(::boardHnParseSectionOrUrl)?.let(::fromCanonicalKey)
 

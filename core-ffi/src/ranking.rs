@@ -4,12 +4,11 @@
 
 use std::collections::HashMap;
 
-use rand::SeedableRng as _;
 use roche_core::ranking::{
     ClusterSelectOptions, EpComponent, RankBoard, RankDropZone, Score, confusability,
     extract_ep_components, infer_scores, rescale_to_quantiles,
-    rescale_to_quantiles_with_uncompared, select_cluster_prioritized_with_options,
-    solve_ep_component, tier_label, validate_ordering,
+    rescale_to_quantiles_with_uncompared, select_cluster_with_seed, solve_ep_component, tier_label,
+    validate_ordering,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -227,31 +226,14 @@ pub fn ranking_select_cluster_prioritized(
         min_confusability: options.min_confusability,
         unrestricted_random_seed: options.unrestricted_random_seed,
     };
-    let selected = options.seed.map_or_else(
-        || {
-            let mut rng = rand::rng();
-            select_cluster_prioritized_with_options(
-                &core_scores,
-                &item_ids,
-                cap,
-                force_random_seed,
-                seed_pool.as_deref(),
-                core_opts,
-                &mut rng,
-            )
-        },
-        |seed| {
-            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-            select_cluster_prioritized_with_options(
-                &core_scores,
-                &item_ids,
-                cap,
-                force_random_seed,
-                seed_pool.as_deref(),
-                core_opts,
-                &mut rng,
-            )
-        },
+    let selected = select_cluster_with_seed(
+        &core_scores,
+        &item_ids,
+        cap,
+        force_random_seed,
+        seed_pool.as_deref(),
+        core_opts,
+        options.seed,
     );
     FfiSelectedCluster { ordered_ids: selected.ordered_ids, priority_ids: selected.priority_ids }
 }

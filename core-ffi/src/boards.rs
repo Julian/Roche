@@ -40,12 +40,6 @@ impl From<ParsedHnItem> for FfiParsedHnItem {
 
 #[uniffi::export]
 #[must_use]
-pub fn board_hn_parse_section_key(raw: String) -> Option<String> {
-    HackerNewsSection::parse_flexible(&raw).ok().map(|s| s.source_key().to_owned())
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn board_hn_parse_section_or_url(raw: String) -> Option<String> {
     HackerNewsSection::from_section_or_url(&raw).map(|s| s.source_key().to_owned())
 }
@@ -100,8 +94,6 @@ mod tests {
 
     #[test]
     fn test_hn_section_and_story_ids_and_item_parsing() {
-        assert_eq!(board_hn_parse_section_key("askhn".to_owned()).as_deref(), Some("ask"));
-        assert_eq!(board_hn_parse_section_key("shownew".to_owned()).as_deref(), Some("show"));
         assert_eq!(
             board_hn_parse_section_or_url("www.news.ycombinator.com/active".to_owned()).as_deref(),
             Some("top")

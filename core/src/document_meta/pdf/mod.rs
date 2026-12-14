@@ -81,14 +81,17 @@ pub struct PdfMetadataExtraction {
 /// 2. Pure-Rust first-page content stream decompression (`FlateDecode`) and layout-aware text
 ///    extraction (`Tf` font sizes, `Td`/`Tm` coordinates, `TJ`/`Tj` runs, `ToUnicode` `CMap`, and
 ///    OT1 Computer Modern ligatures) fed into academic header heuristics.
+#[cfg(test)]
 #[must_use]
-pub fn extract_pdf_metadata(pdf_bytes: &[u8]) -> ExtractedDocumentMetadata {
+fn extract_pdf_metadata(pdf_bytes: &[u8]) -> ExtractedDocumentMetadata {
     extract_pdf_metadata_with_front_text(pdf_bytes).metadata
 }
 
-/// Single-pass variant of [`extract_pdf_metadata`] that also returns extracted text from pages
-/// 1–2, all candidate DOIs/arXiv IDs found in `/Info` + XMP, and whether `release_year` came only
-/// from `/CreationDate`.
+/// Extracts bibliographic metadata and front-page text directly from raw PDF bytes.
+///
+/// Uses `/Info`, embedded XMP, and pure-Rust content-stream layout extraction, also returning
+/// extracted text from pages 1–2, all candidate DOIs/arXiv IDs found in `/Info` + XMP, and
+/// whether `release_year` came only from `/CreationDate`.
 #[must_use]
 pub fn extract_pdf_metadata_with_front_text(pdf_bytes: &[u8]) -> PdfMetadataExtraction {
     extract_pdf_metadata_with_options(pdf_bytes, None, None)

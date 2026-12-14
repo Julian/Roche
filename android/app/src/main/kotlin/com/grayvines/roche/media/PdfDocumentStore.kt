@@ -39,8 +39,6 @@ internal data class RenderedPage<T : Any>(
     val aspectRatio: Float,
 )
 
-internal typealias RenderedPdfPage = RenderedPage<Bitmap>
-
 internal data class CachedRenderedPage<T : Any>(
     val widthPx: Int,
     val page: RenderedPage<T>,

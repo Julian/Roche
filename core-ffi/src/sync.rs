@@ -5,21 +5,19 @@ use std::cmp::Ordering;
 
 use roche_core::{
     crdt::{
-        BoardItemStateIsoSnapshot, EntryStateIsoSnapshot, clamp_progress, join_inbox_state,
-        merge_entry_state_for_duplicate_fold_iso, pick_richer_text,
-        resolve_merged_board_item_state_iso, resolve_merged_entry_state_iso,
+        BoardItemStateIsoSnapshot, EntryStateIsoSnapshot, merge_entry_state_for_duplicate_fold_iso,
+        pick_richer_text, resolve_merged_board_item_state_iso, resolve_merged_entry_state_iso,
         rewrite_ordering_after_merge, should_incoming_win_hlc, tombstone_beats_record,
     },
     domain::InboxState,
     hlc::{
-        HlcClock, HlcTimestamp, clamp_incoming_timestamp_iso, compare_hlc,
-        compute_max_allowed_wall, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
+        HlcClock, HlcTimestamp, clamp_incoming_timestamp_iso, compare_hlc, max_hlc,
+        resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
     },
     hrw::{
         DEFAULT_ONLINE_PEER_WEIGHT, FeedPollStateEpoch, NetworkTier, PeerNodeEpoch,
         compute_throughput_weight, effective_peer_weight_epoch, feed_phase_offset_secs,
-        is_feed_due_or_rescue_epoch, next_phase_slot_at_or_after, next_scheduled_poll_epoch_secs,
-        normalize_consecutive_failures, rendezvous_uniform_unit, select_feed_poller_epoch,
+        next_scheduled_poll_epoch_secs, normalize_consecutive_failures, select_feed_poller_epoch,
         should_peer_poll_feed_epoch, target_poll_interval_secs, update_throughput_ewma,
     },
 };
@@ -175,12 +173,6 @@ pub fn hlc_sanitize_node_id(raw: String) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub const fn hlc_compute_max_allowed_wall(phys_ms: i64) -> i64 {
-    compute_max_allowed_wall(phys_ms)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn hlc_create(wall_ms: i64, counter: i32, raw_node_id: String) -> FfiHlcTimestamp {
     let clamped_counter = u16::try_from(counter.clamp(0, i32::from(u16::MAX))).unwrap_or(0);
     HlcTimestamp::new(wall_ms, clamped_counter, raw_node_id).into()
@@ -196,13 +188,6 @@ pub fn hlc_parse(raw: Option<String>) -> Option<FfiHlcTimestamp> {
 #[must_use]
 pub fn hlc_encode(ts: FfiHlcTimestamp) -> String {
     HlcTimestamp { wall_ms: ts.wall_ms, counter: ts.counter, node_id: ts.node_id }.encode()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hlc_clamp_for_drift(ts: FfiHlcTimestamp, now_ms: i64) -> FfiHlcTimestamp {
-    let core_ts = HlcTimestamp { wall_ms: ts.wall_ms, counter: ts.counter, node_id: ts.node_id };
-    core_ts.clamp_for_drift(now_ms).into()
 }
 
 #[uniffi::export]
@@ -291,24 +276,8 @@ pub fn hrw_normalize_consecutive_failures(
 
 #[uniffi::export]
 #[must_use]
-pub fn hrw_rendezvous_uniform_unit(peer_id: String, feed_url: String, epoch: i64) -> f64 {
-    rendezvous_uniform_unit(&peer_id, &feed_url, epoch)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn hrw_feed_phase_offset_secs(feed_url: String, poll_interval_mins: i32) -> i64 {
     feed_phase_offset_secs(&feed_url, i64::from(poll_interval_mins))
-}
-
-#[uniffi::export]
-#[must_use]
-pub const fn hrw_next_phase_slot_at_or_after(
-    earliest_epoch_secs: i64,
-    phase_offset_secs: i64,
-    interval_secs: i64,
-) -> i64 {
-    next_phase_slot_at_or_after(earliest_epoch_secs, phase_offset_secs, interval_secs)
 }
 
 #[uniffi::export]
@@ -402,17 +371,6 @@ pub fn hrw_select_feed_poller(
 
 #[uniffi::export]
 #[must_use]
-pub fn hrw_is_feed_due_or_rescue(
-    local_peer_id: String,
-    source: FfiPollableSource,
-    now_epoch_secs: i64,
-) -> bool {
-    let core_source = FeedPollStateEpoch::from(source);
-    is_feed_due_or_rescue_epoch(&local_peer_id, &core_source, now_epoch_secs)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn hrw_should_peer_poll(
     local_peer_id: String,
     active_peers: Vec<FfiPeerNode>,
@@ -452,12 +410,6 @@ pub fn crdt_should_incoming_win_hlc(
 
 #[uniffi::export]
 #[must_use]
-pub const fn crdt_clamp_progress(raw: f64) -> f64 {
-    clamp_progress(raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn crdt_normalize_inbox_state(raw: Option<String>, fallback: String) -> String {
     let fb = InboxState::parse_or(Some(&fallback), InboxState::None);
     let clean = raw.as_deref().map(str::trim).map(str::to_ascii_lowercase);
@@ -473,14 +425,6 @@ pub fn crdt_normalize_inbox_state(raw: Option<String>, fallback: String) -> Stri
             }
         }
     }
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn crdt_join_inbox_state(a: String, b: String) -> String {
-    let sa = InboxState::parse_or(Some(&a), InboxState::None);
-    let sb = InboxState::parse_or(Some(&b), InboxState::None);
-    join_inbox_state(sa, sb).as_str().to_owned()
 }
 
 #[uniffi::export]
@@ -561,7 +505,7 @@ mod tests {
 
         let remote_future = hlc_create(now_ms + 99_999_999, 7, s("server"));
         let witnessed = hlc_witness(Some(t2), s("android1"), remote_future, now_ms);
-        assert_eq!(witnessed.wall_ms, hlc_compute_max_allowed_wall(now_ms));
+        assert_eq!(witnessed.wall_ms, now_ms + roche_core::hlc::MAX_CLOCK_DRIFT_MS);
 
         assert_eq!(hrw_normalize_consecutive_failures(None, 5), 0);
         assert_eq!(hrw_normalize_consecutive_failures(Some(s("timeout")), 0), 1);
@@ -613,9 +557,6 @@ mod tests {
         assert!(!crdt_should_incoming_win_hlc(enc1.clone(), Some(enc1.clone()), true));
         assert!(crdt_should_incoming_win_hlc(enc2, Some(enc1.clone()), true));
         assert!(crdt_should_incoming_win_hlc(enc1.clone(), Some(enc1.clone()), false));
-        assert!((crdt_clamp_progress(f64::NAN) - 0.0).abs() <= f64::EPSILON);
-        assert!((crdt_clamp_progress(1.5) - 1.0).abs() <= f64::EPSILON);
-        assert_eq!(crdt_join_inbox_state(s("unread"), s("dismissed")), "dismissed");
         assert_eq!(
             crdt_pick_richer_text(Some(s("  short ")), Some(s("  much longer text  "))).as_deref(),
             Some("much longer text")

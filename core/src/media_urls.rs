@@ -172,6 +172,7 @@ pub fn is_youtube_any_host(host: Option<&str>) -> bool {
     is_youtube_host(host) || is_youtube_nocookie_host(host)
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn is_youtube_url(url: &Url) -> bool {
     is_youtube_any_host(url.host_str())
@@ -361,7 +362,7 @@ pub fn extract_youtube_feed_channel_id(raw_url: &str) -> Option<String> {
 /// Returns `true` when `raw_url` points to a `YouTube` channel page (`/@handle`, `/channel/UC...`,
 /// `/c/<name>`, or `/user/<name>`), with optional omitted scheme.
 #[must_use]
-pub fn is_youtube_channel_page_url(raw_url: &str) -> bool {
+fn is_youtube_channel_page_url(raw_url: &str) -> bool {
     let Some(parsed) = parse_http_or_https_fallback(raw_url) else {
         return false;
     };

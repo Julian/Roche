@@ -1079,15 +1079,6 @@ private suspend fun loadEntryTitlesChunked(dao: RocheDao, ids: List<String>): Ma
     return result
 }
 
-internal suspend fun resolveGlobalEpScores(
-    dao: RocheDao,
-    mergeRedirects: MergeRedirectIndex,
-    epScoreCache: EpScoreCache?,
-    persistToSqlite: Boolean = true,
-): CachedEpScores =
-    epScoreCache?.resolveGlobalFromDao(dao, mergeRedirects, persistToSqlite)
-        ?: computeEpScoresCold(dao.getGlobalComparisons(), mergeRedirects)
-
 private fun computeRankedTierCounts(entries: List<RankedCatalogEntry>): Map<Char, Int> {
     val counts = LinkedHashMap<Char, Int>()
     for (item in entries) {

@@ -859,32 +859,6 @@ internal data class DocumentEnrichmentPatch(
     val nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 )
 
-internal suspend fun RocheDao.enrichEntryMetadataIfPresent(
-    itemId: String,
-    title: String?,
-    hasUserTitleOverride: Boolean,
-    author: String? = null,
-    summary: String? = null,
-    publishedAt: String? = null,
-    thumbnailUrl: String? = null,
-    contentHtml: String? = null,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-) {
-    applyDocumentEnrichment(
-        DocumentEnrichmentPatch(
-            entryId = itemId,
-            title = title,
-            hasUserTitleOverride = hasUserTitleOverride,
-            authors = listOfNotNull(author?.trim()?.takeIf { it.isNotEmpty() }),
-            summary = summary,
-            publishedAt = publishedAt,
-            thumbnailUrl = thumbnailUrl,
-            contentHtml = contentHtml,
-            nodeId = nodeId,
-        )
-    )
-}
-
 internal suspend fun RocheDao.applyDocumentEnrichment(patch: DocumentEnrichmentPatch): Boolean =
     executeInTransaction {
         val existingEntry = getEntryById(patch.entryId)

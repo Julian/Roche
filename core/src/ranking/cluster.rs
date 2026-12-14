@@ -3,7 +3,7 @@ use std::{
     hash::BuildHasher,
 };
 
-use rand::{Rng, RngExt};
+use rand::{Rng, RngExt, SeedableRng as _};
 
 use super::{
     MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K, Score,
@@ -195,10 +195,48 @@ pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S
     SelectedCluster { ordered_ids, priority_ids }
 }
 
+/// Selects a cluster with explicit [`ClusterSelectOptions`], seeding a deterministic `StdRng` when
+/// `seed` is `Some` or using the thread-local RNG when `None`.
+#[must_use]
+pub fn select_cluster_with_seed<T: AsRef<str>, S: BuildHasher>(
+    scores: &HashMap<String, Score, S>,
+    item_ids: &[T],
+    max_k: usize,
+    force_random_seed: bool,
+    seed_pool: Option<&[String]>,
+    options: ClusterSelectOptions,
+    seed: Option<u64>,
+) -> SelectedCluster {
+    seed.map_or_else(
+        || {
+            let mut rng = rand::rng();
+            select_cluster_prioritized_with_options(
+                scores,
+                item_ids,
+                max_k,
+                force_random_seed,
+                seed_pool,
+                options,
+                &mut rng,
+            )
+        },
+        |s| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(s);
+            select_cluster_prioritized_with_options(
+                scores,
+                item_ids,
+                max_k,
+                force_random_seed,
+                seed_pool,
+                options,
+                &mut rng,
+            )
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use rand::SeedableRng as _;
-
     use super::*;
 
     #[test]
@@ -242,5 +280,31 @@ mod tests {
             seen.insert(sel.priority_ids[0].clone());
         }
         assert!(seen.contains("i0"), "unrestricted random seed should sample lowest-variance item");
+    }
+
+    #[test]
+    fn select_cluster_with_seed_matches_std_rng_deterministically() {
+        let items: Vec<String> = (0..6).map(|i| format!("i{i}")).collect();
+        let scores: HashMap<String, Score> =
+            items.iter().map(|id| (id.clone(), Score::default())).collect();
+        let opts = ClusterSelectOptions::default();
+
+        let seeded_a = select_cluster_with_seed(&scores, &items, 3, true, None, opts, Some(42));
+        let seeded_b = select_cluster_with_seed(&scores, &items, 3, true, None, opts, Some(42));
+        let mut expected_rng = rand::rngs::StdRng::seed_from_u64(42);
+        let expected = select_cluster_prioritized_with_options(
+            &scores,
+            &items,
+            3,
+            true,
+            None,
+            opts,
+            &mut expected_rng,
+        );
+        assert_eq!(seeded_a, expected);
+        assert_eq!(seeded_a, seeded_b);
+
+        let unseeded = select_cluster_with_seed(&scores, &items, 3, false, None, opts, None);
+        assert_eq!(unseeded.ordered_ids.len(), 3);
     }
 }

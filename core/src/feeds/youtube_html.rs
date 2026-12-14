@@ -187,7 +187,7 @@ pub fn format_plain_description_to_html(raw_text: &str) -> String {
 
 /// Extracts a `YouTube` channel ID (`UC...`) from a fetched `YouTube` watch or channel HTML page.
 #[must_use]
-pub fn extract_youtube_html_channel_id(raw_html: &str, page_url: &str) -> Option<String> {
+fn extract_youtube_html_channel_id(raw_html: &str, page_url: &str) -> Option<String> {
     let parsed_page = Url::parse(page_url.trim()).ok();
     let is_video_page = parsed_page.as_ref().and_then(extract_youtube_video_id).is_some();
 

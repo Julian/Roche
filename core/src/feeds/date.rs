@@ -27,13 +27,6 @@ pub fn parse_feed_date(raw: &str) -> Option<DateTime<Utc>> {
     parse_lenient_iso8601(trimmed).or_else(|| parse_lenient_rfc2822(trimmed))
 }
 
-/// Parses a feed timestamp using [`parse_feed_date`] and formats it as a canonical UTC ISO-8601
-/// string (`YYYY-MM-DDTHH:MM:SSZ`).
-#[must_use]
-pub fn parse_feed_date_iso(raw: &str) -> Option<String> {
-    parse_feed_date(raw).map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-}
-
 fn validate_and_truncate_utc<Tz: TimeZone>(dt: &DateTime<Tz>) -> Option<DateTime<Utc>> {
     let utc = dt.with_timezone(&Utc);
     if utc.nanosecond() >= 1_000_000_000 && (utc.hour() != 23 || utc.minute() != 59) {

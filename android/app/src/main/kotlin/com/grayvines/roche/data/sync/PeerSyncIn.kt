@@ -114,8 +114,6 @@ import java.util.UUID
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core_ffi.FfiEntryStateSnapshot
-import uniffi.roche_core_ffi.crdtClampProgress
-import uniffi.roche_core_ffi.crdtJoinInboxState
 import uniffi.roche_core_ffi.crdtNormalizeInboxState
 import uniffi.roche_core_ffi.crdtResolveMergedEntryState
 import uniffi.roche_core_ffi.crdtShouldIncomingWinHlc
@@ -2607,12 +2605,8 @@ internal fun EntryStateEntity.toFfiEntryStateSnapshot(): FfiEntryStateSnapshot =
         hlc = hlc,
     )
 
-internal fun clampFiniteProgress(raw: Double): Double = crdtClampProgress(raw)
-
 internal fun normalizeInboxState(raw: String?, fallback: String): String =
     crdtNormalizeInboxState(raw, fallback)
-
-internal fun joinInboxState(a: String, b: String): String = crdtJoinInboxState(a, b)
 
 private fun resolveSyncedContentDuration(
     contentType: String,

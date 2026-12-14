@@ -85,7 +85,7 @@ fn sanitize_public_url_opt(raw: Option<&str>) -> Option<String> {
 /// Validates and trims a podcast MIME type string, rejecting empty values, control characters,
 /// and strings longer than 128 characters.
 #[must_use]
-pub fn sanitize_mime_type(raw: &str) -> Option<String> {
+fn sanitize_mime_type(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_MIME_TYPE_LEN

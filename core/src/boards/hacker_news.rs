@@ -84,7 +84,7 @@ impl HackerNewsSection {
         format!(r#"{{"section":"{}"}}"#, self.source_key())
     }
 
-    pub fn parse_flexible(raw: &str) -> Result<Self> {
+    pub(super) fn parse_flexible(raw: &str) -> Result<Self> {
         let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {
             "top" | "news" | "front" | "frontpage" | "topstories" => Ok(Self::Top),

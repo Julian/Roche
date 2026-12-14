@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::Result;
-use ip_network::IpNetwork;
 use thiserror::Error;
 use url::{Host, Url};
 
@@ -350,59 +349,82 @@ fn is_local_or_tailnet_domain(normalized_domain: &str) -> bool {
             .is_some_and(|tld| matches!(tld, "localhost" | "local" | "internal" | "home" | "lan"))
 }
 
+const fn is_global_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    // Block every non-global IANA IPv4 Special-Purpose range (RFC 6890 / RFC 7526):
+    // - 0.0.0.0/8         "This network" (RFC 1122)
+    // - 10.0.0.0/8        Private-Use (RFC 1918)
+    // - 100.64.0.0/10     Shared Address Space / CGNAT (RFC 6598)
+    // - 127.0.0.0/8       Loopback (RFC 1122)
+    // - 169.254.0.0/16    Link-Local (RFC 3927)
+    // - 172.16.0.0/12     Private-Use (RFC 1918)
+    // - 192.0.0.0/24      IETF Protocol Assignments (RFC 6890, blocked in full)
+    // - 192.0.2.0/24      Documentation TEST-NET-1 (RFC 5737)
+    // - 192.88.99.0/24    Deprecated 6to4 Relay Anycast (RFC 7526)
+    // - 192.168.0.0/16    Private-Use (RFC 1918)
+    // - 198.18.0.0/15     Benchmarking (RFC 2544)
+    // - 198.51.100.0/24   Documentation TEST-NET-2 (RFC 5737)
+    // - 203.0.113.0/24    Documentation TEST-NET-3 (RFC 5737)
+    // - 224.0.0.0/4       Multicast (RFC 5771)
+    // - 240.0.0.0/4       Reserved for Future Use (RFC 1112; includes 255.255.255.255/32 broadcast)
+    !matches!(
+        (a, b, c),
+        (0 | 10 | 127 | 224..=255, _, _)
+            | (100, 64..=127, _)
+            | (169, 254, _)
+            | (172, 16..=31, _)
+            | (192, 0, 0 | 2)
+            | (192, 88, 99)
+            | (192, 168, _)
+            | (198, 18..=19, _)
+            | (198, 51, 100)
+            | (203, 0, 113)
+    )
+}
+
+const fn is_global_ipv6(v6: Ipv6Addr) -> bool {
+    if v6.is_multicast() {
+        return false;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_global_ipv4(v4);
+    }
+    let s = v6.segments();
+    // Block every non-global IANA IPv6 Special-Purpose / deprecated range:
+    // - ::/96             Deprecated IPv4-compatible (also covers ::/128 unspecified & ::1/128 loopback)
+    // - ::ffff:0:0:0/96   SIIT IPv4-translated (RFC 2765)
+    // - 64:ff9b::/32      NAT64 Well-Known (64:ff9b::/96, RFC 6052) & Local-Use (64:ff9b:1::/48, RFC 8215)
+    // - 100::/64          Discard-Only (RFC 6666)
+    // - 2001::/23         IETF Protocol Assignments (RFC 2928; includes Teredo 2001:0::/32,
+    //                     Benchmarking 2001:2::/48, ORCHIDv1 2001:10::/28, ORCHIDv2 2001:20::/28)
+    // - 2001:db8::/32     Documentation (RFC 3849)
+    // - 2002::/16         6to4 (RFC 3056; can embed private/loopback IPv4 addresses)
+    // - 3fff::/20         Documentation (RFC 9637)
+    // - 5f00::/16         SRv6 SIDs (RFC 9602)
+    // - fc00::/7          Unique Local Address / ULA (RFC 4193)
+    // - fe80::/10         Link-Local Unicast (RFC 4291)
+    // - fec0::/10         Deprecated Site-Local (RFC 3879)
+    !(matches!(s, [0, 0, 0, 0, 0 | 0xffff, 0, _, _])
+        || (s[0] == 0x0064 && s[1] == 0xff9b)
+        || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+        || (s[0] == 0x2001 && (s[1] < 0x0200 || s[1] == 0x0db8))
+        || s[0] == 0x2002
+        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
+        || s[0] == 0x5f00
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xffc0) == 0xfec0)
+}
+
 /// Returns `true` if `ip` is globally routable (blocking loopback, private, link-local,
 /// CGNAT, ULA, NAT64, Teredo, 6to4, ORCHIDv1/v2, `SRv6`, documentation, and IPv4-mapped/compatible
 /// private targets).
 #[must_use]
-pub fn is_global_ip(ip: IpAddr) -> bool {
-    if ip.is_multicast() {
-        return false;
-    }
+pub const fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            // RFC 6890 IETF Protocol Assignments (192.0.0.0/24) & RFC 7526 6to4 Relay (192.88.99.0/24)
-            if (a == 192 && b == 0 && c == 0) || (a == 192 && b == 88 && c == 99) {
-                return false;
-            }
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_global_ip(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            // Deprecated IPv4-compatible (::/96, also covers :: and ::1)
-            // NAT64 Well-Known Prefix (64:ff9b::/96) and Local-Use NAT64 (64:ff9b:1::/48)
-            // SIIT IPv4-translated (::ffff:0:0/96)
-            // Discard-Only (100::/64)
-            // Teredo (2001:0000::/32)
-            // Benchmarking (2001:0002::/48)
-            // ORCHIDv1 (2001:10::/28) and ORCHIDv2 (2001:20::/28)
-            // Documentation (2001:db8::/32 and RFC 9637 3fff::/20)
-            // 6to4 (2002::/16) — can embed private/loopback IPv4 addresses
-            // SRv6 SIDs (RFC 9602 5f00::/16)
-            // ULA (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10)
-            if s[0..6] == [0, 0, 0, 0, 0, 0]
-                || (s[0] == 0x0064 && s[1] == 0xff9b)
-                || s[0..6] == [0, 0, 0, 0, 0xffff, 0]
-                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
-                || (s[0] == 0x2001 && s[1] == 0x0000)
-                || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0)
-                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0010)
-                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0020)
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || s[0] == 0x2002
-                || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
-                || s[0] == 0x5f00
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xffc0) == 0xfec0
-            {
-                return false;
-            }
-        }
+        IpAddr::V4(v4) => is_global_ipv4(v4),
+        IpAddr::V6(v6) => is_global_ipv6(v6),
     }
-    IpNetwork::from(ip).is_global()
 }
 
 /// Decodes `%XX` percent-encoded UTF-8 byte sequences lossily while leaving invalid escapes literal.
@@ -824,5 +846,158 @@ mod tests {
         assert_eq!(resolve_fallback_favicon_url("ftp://example.com/file"), None);
         assert_eq!(resolve_fallback_favicon_url("mailto:user@example.com"), None);
         assert_eq!(resolve_fallback_favicon_url("https://example.com../rss.xml"), None);
+    }
+
+    #[test]
+    fn test_is_global_ipv4_cidr_boundaries() {
+        let ipv4_cases: [(&str, bool); 47] = [
+            // 0.0.0.0/8
+            ("0.0.0.0", false),
+            ("0.255.255.255", false),
+            ("1.0.0.0", true),
+            // 10.0.0.0/8
+            ("9.255.255.255", true),
+            ("10.0.0.0", false),
+            ("10.255.255.255", false),
+            ("11.0.0.0", true),
+            // 100.64.0.0/10
+            ("100.63.255.255", true),
+            ("100.64.0.0", false),
+            ("100.127.255.255", false),
+            ("100.128.0.0", true),
+            // 127.0.0.0/8
+            ("126.255.255.255", true),
+            ("127.0.0.0", false),
+            ("127.255.255.255", false),
+            ("128.0.0.0", true),
+            // 169.254.0.0/16
+            ("169.253.255.255", true),
+            ("169.254.0.0", false),
+            ("169.254.255.255", false),
+            ("169.255.0.0", true),
+            // 172.16.0.0/12
+            ("172.15.255.255", true),
+            ("172.16.0.0", false),
+            ("172.31.255.255", false),
+            ("172.32.0.0", true),
+            // 192.0.0.0/24 and 192.0.2.0/24
+            ("191.255.255.255", true),
+            ("192.0.0.0", false),
+            ("192.0.0.255", false),
+            ("192.0.1.0", true),
+            ("192.0.1.255", true),
+            ("192.0.2.0", false),
+            ("192.0.2.255", false),
+            ("192.0.3.0", true),
+            // 192.88.99.0/24
+            ("192.88.98.255", true),
+            ("192.88.99.0", false),
+            ("192.88.99.255", false),
+            ("192.88.100.0", true),
+            // 192.168.0.0/16
+            ("192.167.255.255", true),
+            ("192.168.0.0", false),
+            ("192.168.255.255", false),
+            ("192.169.0.0", true),
+            // 198.18.0.0/15
+            ("198.17.255.255", true),
+            ("198.18.0.0", false),
+            ("198.19.255.255", false),
+            ("198.20.0.0", true),
+            // 198.51.100.0/24
+            ("198.51.99.255", true),
+            ("198.51.100.0", false),
+            ("198.51.100.255", false),
+            ("198.51.101.0", true),
+        ];
+        let ipv4_tail: [(&str, bool); 9] = [
+            // 203.0.113.0/24
+            ("203.0.112.255", true),
+            ("203.0.113.0", false),
+            ("203.0.113.255", false),
+            ("203.0.114.0", true),
+            // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved + 255.255.255.255/32 broadcast)
+            ("223.255.255.255", true),
+            ("224.0.0.0", false),
+            ("239.255.255.255", false),
+            ("240.0.0.0", false),
+            ("255.255.255.255", false),
+        ];
+        for (raw, expected) in ipv4_cases.into_iter().chain(ipv4_tail) {
+            let ip: IpAddr = raw.parse().expect("valid IPv4 test literal");
+            assert_eq!(is_global_ip(ip), expected, "IPv4 boundary mismatch for {raw}");
+        }
+    }
+
+    #[test]
+    fn test_is_global_ipv6_cidr_boundaries() {
+        let ipv6_cases: [(&str, bool); 40] = [
+            // ::/96 (unspecified, loopback, deprecated IPv4-compatible)
+            ("::", false),
+            ("::1", false),
+            ("::ffff:ffff", false),
+            // ::ffff:0:0/96 (IPv4-mapped delegates to IPv4 global rules)
+            ("::ffff:93.184.216.34", true),
+            ("::ffff:127.0.0.1", false),
+            ("::ffff:192.0.0.9", false),
+            ("::ffff:198.18.0.1", false),
+            // ::ffff:0:0:0/96 (SIIT IPv4-translated)
+            ("::ffff:0:0.0.0.0", false),
+            ("::ffff:0:93.184.216.34", false),
+            // 64:ff9b::/32 (NAT64 well-known + local-use)
+            ("64:ff9b::", false),
+            ("64:ff9b::93.184.216.34", false),
+            ("64:ff9b:1::1", false),
+            ("64:ff9b:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            // 100::/64 (Discard-Only)
+            ("100::", false),
+            ("100::ffff:ffff:ffff:ffff", false),
+            ("100:0:0:1::", true),
+            // 2001::/23 (IETF Protocol Assignments: Teredo, Benchmarking, ORCHIDv1/v2, etc.)
+            ("2001::", false),
+            ("2001:1::1", false),
+            ("2001:2::1", false),
+            ("2001:10::1", false),
+            ("2001:20::1", false),
+            ("2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("2001:200::", true),
+            // 2001:db8::/32 (Documentation)
+            ("2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", true),
+            ("2001:db8::", false),
+            ("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("2001:db9::", true),
+            // 2002::/16 (6to4)
+            ("2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true),
+            ("2002::", false),
+            ("2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("2003::", true),
+            // 3fff::/20 (RFC 9637 Documentation)
+            ("3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true),
+            ("3fff::", false),
+            ("3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("3fff:1000::", true),
+            // 5f00::/16 (RFC 9602 SRv6 SIDs)
+            ("5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true),
+            ("5f00::", false),
+            ("5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("5f01::", true),
+            // ULA, link-local, site-local, multicast
+            ("fc00::", false),
+        ];
+        let ipv6_tail: [(&str, bool); 9] = [
+            ("fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true),
+            ("fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("fe80::", false),
+            ("febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("fec0::", false),
+            ("feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+            ("ff00::", false),
+            ("ff0e::1", false),
+            ("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false),
+        ];
+        for (raw, expected) in ipv6_cases.into_iter().chain(ipv6_tail) {
+            let ip: IpAddr = raw.parse().expect("valid IPv6 test literal");
+            assert_eq!(is_global_ip(ip), expected, "IPv6 boundary mismatch for {raw}");
+        }
     }
 }

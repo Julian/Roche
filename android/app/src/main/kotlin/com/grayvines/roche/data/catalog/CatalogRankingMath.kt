@@ -114,93 +114,20 @@ internal fun splitComparedBands(
     scores: Map<String, EpRankingEngine.Score>,
     hasUncomparedEntries: Boolean,
 ): ComparedBands {
-    if (comparedEntries.isEmpty()) return ComparedBands()
-    if (!hasUncomparedEntries) {
-        return ComparedBands(bandAbove = sortEntriesByScoreAndTitle(comparedEntries, scores))
-    }
-    val sentinel = buildZeroSentinelEntry()
-    // Walk ascending using the exact same comparator and tie-grouping direction as
-    // computeQuantilesWithUncompared so every entry in bandZeroCompared is guaranteed to share
-    // defaultBucket with uncompared items.
-    val sortedAsc =
-        (comparedEntries + sentinel).sortedWith { a, b ->
-            val cmp = entryBandMean(a, scores).compareTo(entryBandMean(b, scores))
-            if (cmp != 0) cmp else bandSortKey(a).compareTo(bandSortKey(b))
-        }
-    val above = ArrayList<CatalogEntryItem>()
-    val zero = ArrayList<CatalogEntryItem>()
-    val below = ArrayList<CatalogEntryItem>()
-    partitionSortedAscIntoBands(sortedAsc, scores, above, zero, below)
+    val bands =
+        splitIntoComparedBands(
+            items = comparedEntries,
+            scores = scores,
+            hasUncomparedEntries = hasUncomparedEntries,
+            idOf = CatalogEntryItem::id,
+            titleOf = CatalogEntryItem::title,
+        )
     return ComparedBands(
-        bandAbove = sortEntriesByScoreAndTitle(above, scores),
-        bandZeroCompared =
-            zero.sortedWith(
-                compareBy<CatalogEntryItem> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
-            ),
-        bandBelow = sortEntriesByScoreAndTitle(below, scores),
+        bandAbove = bands.bandAbove,
+        bandZeroCompared = bands.bandZeroCompared,
+        bandBelow = bands.bandBelow,
     )
 }
-
-private fun bandSortKey(entry: CatalogEntryItem): String =
-    if (entry.id == ZERO_SENTINEL_ID) "" else entry.id
-
-private fun entryBandMean(
-    entry: CatalogEntryItem,
-    scores: Map<String, EpRankingEngine.Score>,
-): Double =
-    if (entry.id == ZERO_SENTINEL_ID) 0.0 else (scores[entry.id] ?: EpRankingEngine.Score()).mean
-
-private fun partitionSortedAscIntoBands(
-    sortedAsc: List<CatalogEntryItem>,
-    scores: Map<String, EpRankingEngine.Score>,
-    above: MutableList<CatalogEntryItem>,
-    zero: MutableList<CatalogEntryItem>,
-    below: MutableList<CatalogEntryItem>,
-) {
-    var seenZeroGroup = false
-    var tieStart = 0
-    while (tieStart < sortedAsc.size) {
-        val baseMean = entryBandMean(sortedAsc[tieStart], scores)
-        var tieEnd = tieStart + 1
-        while (
-            tieEnd < sortedAsc.size &&
-                abs(entryBandMean(sortedAsc[tieEnd], scores) - baseMean) <=
-                    EpRankingEngine.MEAN_TIE_EPSILON
-        ) {
-            tieEnd += 1
-        }
-        val slice = sortedAsc.subList(tieStart, tieEnd)
-        val isZeroGroup = slice.any { it.id == ZERO_SENTINEL_ID }
-        val realItems = slice.filter { it.id != ZERO_SENTINEL_ID }
-        when {
-            isZeroGroup -> {
-                seenZeroGroup = true
-                zero.addAll(realItems)
-            }
-            !seenZeroGroup -> {
-                below.addAll(realItems)
-            }
-            else -> {
-                above.addAll(realItems)
-            }
-        }
-        tieStart = tieEnd
-    }
-}
-
-private fun buildZeroSentinelEntry(): CatalogEntryItem =
-    CatalogEntryItem(
-        id = ZERO_SENTINEL_ID,
-        kind = EntryKind.ARTICLE,
-        title = "",
-        creators = emptyList(),
-        url = null,
-        publishedAt = null,
-        releaseYear = null,
-        summary = null,
-        thumbnailUrl = null,
-        identifiers = emptyList(),
-    )
 
 /**
  * Lightweight equivalent of [splitComparedBands] operating directly on [ComparedMemberStub]s so
@@ -211,58 +138,108 @@ internal fun splitComparedStubBands(
     scores: Map<String, EpRankingEngine.Score>,
     hasUncomparedEntries: Boolean,
 ): ComparedStubBands {
-    if (comparedStubs.isEmpty()) return ComparedStubBands()
-    if (!hasUncomparedEntries) {
-        return ComparedStubBands(bandAbove = sortStubsByScoreAndTitle(comparedStubs, scores))
-    }
-    val sentinel = ComparedMemberStub(ZERO_SENTINEL_ID, EntryKind.ARTICLE, "")
-    val sortedAsc =
-        (comparedStubs + sentinel).sortedWith { a, b ->
-            val cmp = stubBandMean(a, scores).compareTo(stubBandMean(b, scores))
-            if (cmp != 0) cmp else stubSortKey(a).compareTo(stubSortKey(b))
-        }
-    val above = ArrayList<ComparedMemberStub>()
-    val zero = ArrayList<ComparedMemberStub>()
-    val below = ArrayList<ComparedMemberStub>()
-    partitionSortedStubsIntoBands(sortedAsc, scores, above, zero, below)
+    val bands =
+        splitIntoComparedBands(
+            items = comparedStubs,
+            scores = scores,
+            hasUncomparedEntries = hasUncomparedEntries,
+            idOf = ComparedMemberStub::id,
+            titleOf = ComparedMemberStub::title,
+        )
     return ComparedStubBands(
-        bandAbove = sortStubsByScoreAndTitle(above, scores),
-        bandZeroCompared =
-            zero.sortedWith(
-                compareBy<ComparedMemberStub> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
-            ),
-        bandBelow = sortStubsByScoreAndTitle(below, scores),
+        bandAbove = bands.bandAbove,
+        bandZeroCompared = bands.bandZeroCompared,
+        bandBelow = bands.bandBelow,
     )
 }
 
-private fun sortStubsByScoreAndTitle(
-    stubs: List<ComparedMemberStub>,
+private data class PartitionedBands<T>(
+    val bandAbove: List<T> = emptyList(),
+    val bandZeroCompared: List<T> = emptyList(),
+    val bandBelow: List<T> = emptyList(),
+)
+
+private fun <T : Any> splitIntoComparedBands(
+    items: List<T>,
     scores: Map<String, EpRankingEngine.Score>,
-): List<ComparedMemberStub> {
+    hasUncomparedEntries: Boolean,
+    idOf: (T) -> String,
+    titleOf: (T) -> String,
+): PartitionedBands<T> {
+    if (items.isEmpty()) return PartitionedBands()
+    if (!hasUncomparedEntries) {
+        return PartitionedBands(bandAbove = sortItemsByScoreAndTitle(items, scores, idOf, titleOf))
+    }
+    // Walk ascending using the exact same comparator and tie-grouping direction as
+    // computeQuantilesWithUncompared so every entry in bandZeroCompared is guaranteed to share
+    // defaultBucket with uncompared items. A null sentinel stands in for the uncompared mean = 0.0
+    // prior and sorts before any real id on exact ties (matching key "").
+    val sortedAsc =
+        ArrayList<T?>(items.size + 1).apply {
+            addAll(items)
+            add(null)
+            sortWith { a, b ->
+                val cmp = bandMean(a, scores, idOf).compareTo(bandMean(b, scores, idOf))
+                if (cmp != 0) cmp else bandSortKey(a, idOf).compareTo(bandSortKey(b, idOf))
+            }
+        }
+    val above = ArrayList<T>()
+    val zero = ArrayList<T>()
+    val below = ArrayList<T>()
+    partitionSortedAscIntoBands(sortedAsc, scores, idOf, above, zero, below)
+    val tieComparator = titleAndIdComparator(idOf, titleOf)
+    return PartitionedBands(
+        bandAbove = sortItemsByScoreAndTitle(above, scores, idOf, titleOf),
+        bandZeroCompared = zero.sortedWith(tieComparator),
+        bandBelow = sortItemsByScoreAndTitle(below, scores, idOf, titleOf),
+    )
+}
+
+private fun <T : Any> bandSortKey(item: T?, idOf: (T) -> String): String =
+    if (item == null) "" else idOf(item)
+
+private fun <T : Any> bandMean(
+    item: T?,
+    scores: Map<String, EpRankingEngine.Score>,
+    idOf: (T) -> String,
+): Double = if (item == null) 0.0 else scoreMean(idOf(item), scores)
+
+private fun scoreMean(id: String, scores: Map<String, EpRankingEngine.Score>): Double =
+    (scores[id] ?: EpRankingEngine.Score()).mean
+
+private fun <T : Any> titleAndIdComparator(
+    idOf: (T) -> String,
+    titleOf: (T) -> String,
+): Comparator<T> = compareBy<T> { titleOf(it).lowercase(Locale.ROOT) }.thenBy(idOf)
+
+internal fun <T : Any> sortItemsByScoreAndTitle(
+    items: List<T>,
+    scores: Map<String, EpRankingEngine.Score>,
+    idOf: (T) -> String,
+    titleOf: (T) -> String,
+): List<T> {
     val sorted =
-        stubs
+        items
             .sortedWith { a, b ->
-                val ma = (scores[a.id] ?: EpRankingEngine.Score()).mean
-                val mb = (scores[b.id] ?: EpRankingEngine.Score()).mean
-                val meanCmp = mb.compareTo(ma)
+                val meanCmp = scoreMean(idOf(b), scores).compareTo(scoreMean(idOf(a), scores))
                 if (meanCmp != 0) {
                     meanCmp
                 } else {
-                    val titleCmp =
-                        a.title.lowercase(Locale.ROOT).compareTo(b.title.lowercase(Locale.ROOT))
-                    if (titleCmp != 0) titleCmp else a.id.compareTo(b.id)
+                    val titleA = titleOf(a).lowercase(Locale.ROOT)
+                    val titleB = titleOf(b).lowercase(Locale.ROOT)
+                    val titleCmp = titleA.compareTo(titleB)
+                    if (titleCmp != 0) titleCmp else idOf(a).compareTo(idOf(b))
                 }
             }
             .toMutableList()
-    val tieComparator =
-        compareBy<ComparedMemberStub> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
+    val tieComparator = titleAndIdComparator(idOf, titleOf)
     var tieStart = 0
     while (tieStart < sorted.size) {
-        val baseMean = (scores[sorted[tieStart].id] ?: EpRankingEngine.Score()).mean
+        val baseMean = scoreMean(idOf(sorted[tieStart]), scores)
         var tieEnd = tieStart + 1
         while (
             tieEnd < sorted.size &&
-                abs((scores[sorted[tieEnd].id] ?: EpRankingEngine.Score()).mean - baseMean) <=
+                abs(scoreMean(idOf(sorted[tieEnd]), scores) - baseMean) <=
                     EpRankingEngine.MEAN_TIE_EPSILON
         ) {
             tieEnd += 1
@@ -275,37 +252,29 @@ private fun sortStubsByScoreAndTitle(
     return sorted
 }
 
-private fun stubSortKey(stub: ComparedMemberStub): String =
-    if (stub.id == ZERO_SENTINEL_ID) "" else stub.id
-
-private fun stubBandMean(
-    stub: ComparedMemberStub,
+private fun <T : Any> partitionSortedAscIntoBands(
+    sortedAsc: List<T?>,
     scores: Map<String, EpRankingEngine.Score>,
-): Double =
-    if (stub.id == ZERO_SENTINEL_ID) 0.0 else (scores[stub.id] ?: EpRankingEngine.Score()).mean
-
-private fun partitionSortedStubsIntoBands(
-    sortedAsc: List<ComparedMemberStub>,
-    scores: Map<String, EpRankingEngine.Score>,
-    above: MutableList<ComparedMemberStub>,
-    zero: MutableList<ComparedMemberStub>,
-    below: MutableList<ComparedMemberStub>,
+    idOf: (T) -> String,
+    above: MutableList<T>,
+    zero: MutableList<T>,
+    below: MutableList<T>,
 ) {
     var seenZeroGroup = false
     var tieStart = 0
     while (tieStart < sortedAsc.size) {
-        val baseMean = stubBandMean(sortedAsc[tieStart], scores)
+        val baseMean = bandMean(sortedAsc[tieStart], scores, idOf)
         var tieEnd = tieStart + 1
         while (
             tieEnd < sortedAsc.size &&
-                abs(stubBandMean(sortedAsc[tieEnd], scores) - baseMean) <=
+                abs(bandMean(sortedAsc[tieEnd], scores, idOf) - baseMean) <=
                     EpRankingEngine.MEAN_TIE_EPSILON
         ) {
             tieEnd += 1
         }
         val slice = sortedAsc.subList(tieStart, tieEnd)
-        val isZeroGroup = slice.any { it.id == ZERO_SENTINEL_ID }
-        val realItems = slice.filter { it.id != ZERO_SENTINEL_ID }
+        val isZeroGroup = slice.any { it == null }
+        val realItems = slice.filterNotNull()
         when {
             isZeroGroup -> {
                 seenZeroGroup = true
@@ -321,5 +290,3 @@ private fun partitionSortedStubsIntoBands(
         tieStart = tieEnd
     }
 }
-
-private const val ZERO_SENTINEL_ID = "\u0000__zero_prior_sentinel__"

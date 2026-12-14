@@ -3,7 +3,6 @@ package com.grayvines.roche.core
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import uniffi.roche_core_ffi.urlDecodePercentUtf8
 import uniffi.roche_core_ffi.urlExtractQueryParam
 import uniffi.roche_core_ffi.urlHasPdfMagicHeader
 
@@ -61,5 +60,3 @@ internal fun encodeQueryValue(raw: String): String =
 internal fun extractQueryParam(rawQuery: String?, key: String): String? = rawQuery?.let {
     urlExtractQueryParam(it, key)
 }
-
-internal fun decodePercentUtf8(input: String): String = urlDecodePercentUtf8(input)

@@ -17,22 +17,15 @@ import uniffi.roche_core_ffi.urlIsDirectFeed
 import uniffi.roche_core_ffi.urlIsDirectVideo
 import uniffi.roche_core_ffi.urlIsLikelyFeed
 import uniffi.roche_core_ffi.urlIsValidYoutubePlaylistId
-import uniffi.roche_core_ffi.urlIsValidYoutubeVideoId
 import uniffi.roche_core_ffi.urlIsYoutube
 import uniffi.roche_core_ffi.urlIsYoutubeChannelId
 import uniffi.roche_core_ffi.urlIsYoutubeChannelOrFeed
-import uniffi.roche_core_ffi.urlIsYoutubeChannelPage
 import uniffi.roche_core_ffi.urlIsYoutubeFeed
 
 internal const val DEFAULT_SAVED_HOST = "Saved Link"
-private const val LOCAL_TAG_PREFIX = "tag-"
-private const val SERVER_TAG_PREFIX = "tag-srv-"
 private const val YOUTUBE_FEED_URL_PREFIX = "https://www.youtube.com/feeds/videos.xml?channel_id="
 private const val YOUTUBE_PLAYLIST_FEED_PREFIX =
     "https://www.youtube.com/feeds/videos.xml?playlist_id="
-
-internal fun isLocalTagId(id: String): Boolean =
-    id.startsWith(LOCAL_TAG_PREFIX) && !id.startsWith(SERVER_TAG_PREFIX)
 
 internal fun normalizeTagName(raw: String): String =
     raw.replace(",", "").trim().lowercase(Locale.ROOT).trimStart('#')
@@ -54,8 +47,6 @@ internal fun buildYoutubeChannelUrl(channelId: String): String =
 
 internal fun extractYoutubeFeedChannelId(url: String): String? = urlExtractYoutubeFeedChannelId(url)
 
-internal fun isYoutubeChannelPageUrl(url: String): Boolean = urlIsYoutubeChannelPage(url)
-
 internal fun extractYoutubeChannelId(rawInput: String, matchPathOnly: Boolean = false): String? =
     urlExtractYoutubeChannelId(rawInput, matchPathOnly)
 
@@ -73,8 +64,6 @@ internal fun buildYoutubePlaylistFeedUrl(playlistId: String): String =
 internal fun buildYoutubePlaylistUrl(playlistId: String): String =
     "https://www.youtube.com/playlist?list=${playlistId.trim()}"
 
-internal fun isYoutubeChannelFeedInput(url: String): Boolean = extractYoutubeChannelId(url) != null
-
 internal fun isYoutubeChannelOrFeed(rawInput: String): Boolean = urlIsYoutubeChannelOrFeed(rawInput)
 
 internal fun isArxivUrl(url: String): Boolean = urlIsArxiv(url)
@@ -84,8 +73,6 @@ internal fun isArxivPaperUrl(url: String): Boolean = urlIsArxivPaper(url)
 internal fun isYoutubeUrl(url: String): Boolean = urlIsYoutube(url)
 
 internal fun isYoutubeFeedUrl(url: String): Boolean = urlIsYoutubeFeed(url)
-
-internal fun isValidYoutubeVideoId(candidate: String): Boolean = urlIsValidYoutubeVideoId(candidate)
 
 internal fun extractYoutubeVideoId(url: String): String? = urlExtractYoutubeVideoId(url)
 

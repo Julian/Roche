@@ -99,14 +99,6 @@ internal fun resolveSafeChildFile(parentDir: File, childName: String): File {
     return childCanonical
 }
 
-/** Returns true if [targetFile]'s canonical path is strictly inside [allowedDir]. */
-internal fun isCanonicalFileWithinDir(targetFile: File, allowedDir: File): Boolean = runCatching {
-    val canonicalTarget = targetFile.canonicalPath
-    val prefix = allowedDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
-    canonicalTarget.startsWith(prefix)
-}
-    .getOrDefault(false)
-
 /**
  * Returns true if [targetFile]'s canonical path is strictly inside at least one of [allowedDirs].
  */

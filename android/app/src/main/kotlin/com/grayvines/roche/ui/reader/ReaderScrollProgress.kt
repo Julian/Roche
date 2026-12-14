@@ -166,25 +166,6 @@ private fun maybeCommitScrolledProgress(
     }
 }
 
-internal fun computeLiveReaderProgress(
-    entry: InboxEntry,
-    listState: LazyListState,
-    isAwaitingContent: Boolean,
-): Double? {
-    if (entry.contentType == ContentType.VIDEO || entry.contentType == ContentType.AUDIO) {
-        return null
-    }
-    val scrollFraction = computeLazyListScrollFraction(listState)
-    return when {
-        scrollFraction != null -> scrollFraction
-        !entry.isPlayableAudio &&
-            !isAwaitingContent &&
-            listState.layoutInfo.totalItemsCount > 0 &&
-            readerBodyCharCount(entry) > 0 -> 1.0
-        else -> null
-    }
-}
-
 private const val READ_PROGRESS_MIN_DELTA = 0.05
 private const val SUPPRESSED_MAX_PROGRESS = 0.95
 

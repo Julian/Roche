@@ -104,7 +104,7 @@ impl PollableFeed for FeedPollState {
 /// using the top 53 bits of SHA-256. Identical across Rust and Kotlin/JVM.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-pub fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
+fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
     let mut hasher = Sha256::new();
     hasher.update(b"roche:hrw:v1:");
     hasher.update(peer_id.as_bytes());
@@ -547,8 +547,9 @@ pub fn select_feed_poller_epoch(
     .map(str::to_owned)
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn is_feed_due_or_rescue_epoch(
+fn is_feed_due_or_rescue_epoch(
     local_peer_id: &str,
     feed: &FeedPollStateEpoch,
     now_epoch_secs: i64,
