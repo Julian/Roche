@@ -12,10 +12,7 @@ import uniffi.roche_core_ffi.FfiPollableSource
 import uniffi.roche_core_ffi.hrwComputeThroughputWeight
 import uniffi.roche_core_ffi.hrwEffectivePeerWeight
 import uniffi.roche_core_ffi.hrwFeedPhaseOffsetSecs
-import uniffi.roche_core_ffi.hrwIsFeedDueOrRescue
-import uniffi.roche_core_ffi.hrwNextPhaseSlotAtOrAfter
 import uniffi.roche_core_ffi.hrwNextScheduledPollEpochSecs
-import uniffi.roche_core_ffi.hrwRendezvousUniformUnit
 import uniffi.roche_core_ffi.hrwSelectFeedPoller
 import uniffi.roche_core_ffi.hrwShouldPeerPoll
 import uniffi.roche_core_ffi.hrwTargetPollIntervalSecs
@@ -35,17 +32,8 @@ fun interface NetworkTierProvider {
     fun activeTailnetDomains(): List<String> = emptyList()
 }
 
-internal fun rendezvousUniformUnit(peerId: String, feedUrl: String, epoch: Long): Double =
-    hrwRendezvousUniformUnit(peerId, feedUrl, epoch)
-
 internal fun feedPhaseOffsetSecs(feedUrl: String, pollIntervalMinutes: Int): Long =
     hrwFeedPhaseOffsetSecs(feedUrl, pollIntervalMinutes)
-
-internal fun nextPhaseSlotAtOrAfter(
-    earliestEpochSeconds: Long,
-    phaseOffsetSecs: Long,
-    intervalSecs: Long,
-): Long = hrwNextPhaseSlotAtOrAfter(earliestEpochSeconds, phaseOffsetSecs, intervalSecs)
 
 internal fun targetPollIntervalSecs(pollIntervalMinutes: Int, consecutiveFailures: Int): Long =
     hrwTargetPollIntervalSecs(pollIntervalMinutes, consecutiveFailures)
@@ -101,12 +89,6 @@ internal fun selectFeedPoller(
         localBoostPeerId = localBoostPeerId,
         localBoostFactor = localBoostFactor,
     )
-
-internal fun isFeedDueOrRescueForPeer(
-    localPeerId: String,
-    feed: FeedRow,
-    nowInstant: Instant,
-): Boolean = hrwIsFeedDueOrRescue(localPeerId, feed.toFfiPollableSource(), nowInstant.epochSecond)
 
 internal fun shouldPeerPollFeed(
     localPeerId: String,

@@ -2,7 +2,6 @@ package com.grayvines.roche.core
 
 import java.util.Locale
 import kotlinx.serialization.json.Json
-import org.jsoup.Jsoup
 import uniffi.roche_core_ffi.feedDecodeHtmlEntities
 import uniffi.roche_core_ffi.feedParseDurationSecs
 
@@ -34,8 +33,6 @@ internal fun decodeCreatorsJson(raw: String?): List<String> =
         .orEmpty()
 
 internal fun decodeHtmlEntities(raw: String): String = feedDecodeHtmlEntities(raw)
-
-internal fun decodeHtmlToPlainText(raw: String): String = Jsoup.parse(raw).text()
 
 internal fun stripHtmlTags(raw: String): String =
     decodeHtmlEntities(raw.replace(HTML_TAG_REGEX, " ")).replace(MULTI_WHITESPACE_REGEX, " ").trim()

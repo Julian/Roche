@@ -52,7 +52,9 @@ pub(crate) fn is_wikipedia_host(host: &str) -> bool {
 pub(crate) fn extract_spotify_web_entity_and_id(raw: &str) -> Option<(String, String)> {
     let parsed = url::Url::parse(raw).ok()?;
     let host_ok = parsed.host_str().is_some_and(|h| {
-        h.eq_ignore_ascii_case("open.spotify.com") || h.eq_ignore_ascii_case("play.spotify.com")
+        let norm = h.trim_end_matches('.');
+        norm.eq_ignore_ascii_case("open.spotify.com")
+            || norm.eq_ignore_ascii_case("play.spotify.com")
     });
     if !host_ok {
         return None;

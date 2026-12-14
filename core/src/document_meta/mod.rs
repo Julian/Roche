@@ -22,9 +22,8 @@ pub use self::{
         normalize_doi, normalize_isbn, strip_references_section,
     },
     pdf::{
-        LayoutLine, PdfMetadataExtraction, extract_pdf_metadata,
-        extract_pdf_metadata_with_front_text, extract_pdf_metadata_with_options,
-        extract_pdf_pages_lines,
+        LayoutLine, PdfMetadataExtraction, extract_pdf_metadata_with_front_text,
+        extract_pdf_metadata_with_options, extract_pdf_pages_lines,
     },
     title::{is_auxiliary_document_title, is_placeholder_entry_title},
     verify::{

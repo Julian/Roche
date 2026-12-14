@@ -6,7 +6,6 @@ import uniffi.roche_core_ffi.podcastExtractMetadataChapters
 import uniffi.roche_core_ffi.podcastNormalizeChapters
 import uniffi.roche_core_ffi.podcastParseJsonChapters
 import uniffi.roche_core_ffi.podcastParsePodloveTimestampMs
-import uniffi.roche_core_ffi.podcastSanitizeMimeType
 
 internal const val PODCAST_META_KEY_CHAPTERS = "chapters"
 internal const val PODCAST_META_KEY_CHAPTER_URL = "podcastindex_chapter_url"
@@ -73,8 +72,6 @@ internal fun PodcastEpisodeMetadataPatch.toFfiPatch(): FfiPodcastEpisodeMetaPatc
         enclosureFileSize = enclosureFileSize,
         videoUrl = videoUrl,
     )
-
-internal fun sanitizeMimeType(raw: String?): String? = raw?.let(::podcastSanitizeMimeType)
 
 /**
  * Parses a Podlove Simple Chapters Normal Play Time (NPT) timestamp (`HH:MM:SS.mmm`, `MM:SS.mmm`,

@@ -374,18 +374,6 @@ internal suspend fun resolveDedupEntryIdInDao(
     return pickBestDedupEntryInDao(dao, candidateIds)
 }
 
-internal suspend fun findBestEntryByMatchKeyInDao(
-    dao: RocheDao,
-    matchKey: String,
-): String? {
-    if (matchKey.isBlank()) return null
-    val ids =
-        dao.getEntriesByUrlMatchKeys(listOf(matchKey))
-            .filter { it.mergedIntoId.isNullOrBlank() && it.kind !in BOARD_DEDUP_CONTAINER_KINDS }
-            .map { it.id }
-    return pickBestDedupEntryInDao(dao, ids)
-}
-
 internal suspend fun pickBestDedupEntryInDao(
     dao: RocheDao,
     candidateIds: List<String>,

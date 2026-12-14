@@ -237,8 +237,9 @@ impl HtmlSanitizer {
     /// Extracts `<title>`, `<meta name="description">` / `<meta property="og:description">`,
     /// bibliographic/JSON-LD metadata, and sanitized `content_html` from a raw HTML5 document in
     /// a single `html5ever` parse followed by one final `ammonia` sanitization pass.
+    #[cfg(test)]
     #[must_use]
-    pub fn extract_snapshot(raw_html: &str) -> ExtractedSnapshot {
+    fn extract_snapshot(raw_html: &str) -> ExtractedSnapshot {
         Self::extract_snapshot_with_base(raw_html, None)
     }
 

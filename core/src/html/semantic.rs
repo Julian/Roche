@@ -2,13 +2,15 @@ use std::collections::HashMap;
 
 use url::Url;
 
+#[cfg(test)]
+use super::dom::parse_html_document;
 use super::{
     MAX_SUMMARY_CHARS,
     code_lang::{extract_language_hint_from_element, is_supported_highlight_language},
     dom::{
         DomElement, DomNode, ParsedHtmlDocument, extract_first_paragraph_from_nodes,
-        extract_plain_text_excerpt, has_non_ws_text, parse_html_document, parse_html_fragment,
-        serialize_nodes, walk_elements,
+        extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment, serialize_nodes,
+        walk_elements,
     },
     policy::{
         PROSE_CLEAN_CONTENT_TAGS, is_block_tag, is_void_tag, resolve_thumbnail_from_img_attrs,
@@ -18,16 +20,16 @@ use crate::{media_urls::is_valid_youtube_video_id, url_guard::resolve_and_valida
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TypographicFlags {
-    pub italic: Option<bool>,
-    pub bold: Option<bool>,
-    pub underline: Option<bool>,
-    pub strikethrough: Option<bool>,
-    pub monospace: Option<bool>,
-    pub superscript: Option<bool>,
-    pub subscript: Option<bool>,
-    pub small: Option<bool>,
-    pub hidden: Option<bool>,
+pub(super) struct TypographicFlags {
+    italic: Option<bool>,
+    bold: Option<bool>,
+    underline: Option<bool>,
+    strikethrough: Option<bool>,
+    monospace: Option<bool>,
+    superscript: Option<bool>,
+    subscript: Option<bool>,
+    small: Option<bool>,
+    hidden: Option<bool>,
 }
 
 impl TypographicFlags {
@@ -165,7 +167,7 @@ fn element_media_bonus(el: &DomElement) -> usize {
 /// collected, and `display: none` / `visibility: hidden` are only honored from top-level rules
 /// (never from responsive `@media` blocks).
 #[must_use]
-pub fn parse_stylesheet_typographic_rules_from_dom(
+pub(super) fn parse_stylesheet_typographic_rules_from_dom(
     doc: &ParsedHtmlDocument,
 ) -> HashMap<String, TypographicFlags> {
     let mut rules: HashMap<String, TypographicFlags> = HashMap::new();
@@ -181,8 +183,9 @@ pub fn parse_stylesheet_typographic_rules_from_dom(
     rules
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, TypographicFlags> {
+fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, TypographicFlags> {
     let doc = parse_html_document(raw_html);
     parse_stylesheet_typographic_rules_from_dom(&doc)
 }
@@ -343,7 +346,7 @@ fn extract_target_class_from_selector(raw_selector: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn parse_css_declarations(decls: &str) -> TypographicFlags {
+fn parse_css_declarations(decls: &str) -> TypographicFlags {
     let mut flags = TypographicFlags::default();
     for part in decls.split(';') {
         let Some((raw_prop, raw_val)) = part.split_once(':') else {

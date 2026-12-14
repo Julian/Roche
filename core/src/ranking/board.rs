@@ -82,8 +82,9 @@ impl RankBoard {
         0
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn is_all_tied(&self) -> bool {
+    fn is_all_tied(&self) -> bool {
         self.buckets.len() == 1 && self.len() >= 2
     }
 

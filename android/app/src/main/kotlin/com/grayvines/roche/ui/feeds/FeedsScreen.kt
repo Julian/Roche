@@ -644,20 +644,6 @@ internal fun resolveFeedTypeFilters(feeds: List<FeedItem>): List<FeedTypeFilter>
     if (FeedType.ARXIV in types) add(FeedTypeFilter.ARXIV)
 }
 
-internal fun resolveAvailableFeedFilters(
-    feeds: List<FeedItem>,
-    failingCount: Int,
-): List<FeedListFilter> = buildList {
-    add(FeedListFilter.ALL)
-    add(FeedListFilter.UNREAD)
-    if (failingCount > 0) add(FeedListFilter.ERRORS)
-    val types = feeds.mapTo(mutableSetOf()) { it.feedType }
-    if (FeedType.RSS in types) add(FeedListFilter.RSS)
-    if (FeedType.PODCAST in types) add(FeedListFilter.PODCAST)
-    if (FeedType.YOUTUBE in types) add(FeedListFilter.YOUTUBE)
-    if (FeedType.ARXIV in types) add(FeedListFilter.ARXIV)
-}
-
 internal fun sortAndFilterFeeds(
     feeds: List<FeedItem>,
     sortOrder: FeedSortOrder,

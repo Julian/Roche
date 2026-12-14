@@ -19,7 +19,6 @@ import com.grayvines.roche.ranking.EpRankingEngine
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -162,49 +161,13 @@ internal fun rankEntriesByOrderings(
 internal fun sortEntriesByScoreAndTitle(
     entries: List<CatalogEntryItem>,
     scores: Map<String, EpRankingEngine.Score>,
-): List<CatalogEntryItem> {
-    val sorted = entries.sortedWith(scoreAndTitleComparator(scores)).toMutableList()
-    normalizeTieGroupsInPlace(sorted, scores)
-    return sorted
-}
-
-private fun scoreAndTitleComparator(
-    scores: Map<String, EpRankingEngine.Score>
-): Comparator<CatalogEntryItem> = Comparator { a, b ->
-    val ma = (scores[a.id] ?: EpRankingEngine.Score()).mean
-    val mb = (scores[b.id] ?: EpRankingEngine.Score()).mean
-    val meanCmp = mb.compareTo(ma)
-    if (meanCmp != 0) {
-        meanCmp
-    } else {
-        val titleCmp = a.title.lowercase(Locale.ROOT).compareTo(b.title.lowercase(Locale.ROOT))
-        if (titleCmp != 0) titleCmp else a.id.compareTo(b.id)
-    }
-}
-
-private fun normalizeTieGroupsInPlace(
-    sorted: MutableList<CatalogEntryItem>,
-    scores: Map<String, EpRankingEngine.Score>,
-) {
-    val tieComparator =
-        compareBy<CatalogEntryItem> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
-    var tieStart = 0
-    while (tieStart < sorted.size) {
-        val baseMean = (scores[sorted[tieStart].id] ?: EpRankingEngine.Score()).mean
-        var tieEnd = tieStart + 1
-        while (
-            tieEnd < sorted.size &&
-                abs((scores[sorted[tieEnd].id] ?: EpRankingEngine.Score()).mean - baseMean) <=
-                    EpRankingEngine.MEAN_TIE_EPSILON
-        ) {
-            tieEnd += 1
-        }
-        if (tieEnd - tieStart > 1) {
-            sorted.subList(tieStart, tieEnd).sortWith(tieComparator)
-        }
-        tieStart = tieEnd
-    }
-}
+): List<CatalogEntryItem> =
+    sortItemsByScoreAndTitle(
+        items = entries,
+        scores = scores,
+        idOf = CatalogEntryItem::id,
+        titleOf = CatalogEntryItem::title,
+    )
 
 internal fun toDiaryEntryItem(
     row: DiaryLogRow,

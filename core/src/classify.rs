@@ -88,8 +88,9 @@ pub fn has_pdf_magic_header(bytes: &[u8], max_leading_offset: usize) -> bool {
     (0..=max_start).any(|offset| bytes[offset..].starts_with(magic))
 }
 
+#[cfg(test)]
 #[must_use]
-pub fn infer_feed_type(url: &Url) -> FeedType {
+pub(crate) fn infer_feed_type(url: &Url) -> FeedType {
     if is_arxiv_host(url.host_str()) {
         FeedType::Arxiv
     } else if crate::media_urls::is_youtube_url(url) {

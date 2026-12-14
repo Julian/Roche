@@ -697,9 +697,6 @@ private fun computeTableColumnMaxChars(
     }
 }
 
-internal fun expandRowCells(cellElements: List<Element>, isHeaderRow: Boolean): List<String> =
-    expandRowCellsWithLengths(cellElements, isHeaderRow).cellsHtml
-
 internal fun mergeTableHeaderRows(headerRows: List<List<String>>): List<String> {
     if (headerRows.isEmpty()) return emptyList()
     if (headerRows.size == 1) return headerRows[0]

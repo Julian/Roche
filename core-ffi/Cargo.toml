@@ -20,7 +20,6 @@ default = []
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
-rand = "0.10"
 roche-core = { version = "0.1.0", path = "../core" }
 thiserror = "2"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }

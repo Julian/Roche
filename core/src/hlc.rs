@@ -11,7 +11,7 @@ const COUNTER_WIDTH: usize = 4;
 /// Computes the maximum allowed wall-clock timestamp (`phys_ms + MAX_CLOCK_DRIFT_MS`), clamped
 /// to `[0, MAX_HLC_WALL_MS]`.
 #[must_use]
-pub const fn compute_max_allowed_wall(phys_ms: i64) -> i64 {
+const fn compute_max_allowed_wall(phys_ms: i64) -> i64 {
     let clamped = if phys_ms < 0 {
         0
     } else if phys_ms > MAX_HLC_WALL_MS {
@@ -159,7 +159,7 @@ impl HlcTimestamp {
     /// Clamps this timestamp's wall clock to `[0, min(now_ms + MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS)]`,
     /// resetting `counter` to `0` when future drift is clamped.
     #[must_use]
-    pub fn clamp_for_drift(&self, now_ms: i64) -> Self {
+    fn clamp_for_drift(&self, now_ms: i64) -> Self {
         let max_allowed = compute_max_allowed_wall(now_ms);
         let clamped_wall = self.wall_ms.clamp(0, MAX_HLC_WALL_MS);
         if clamped_wall > max_allowed {

@@ -2022,12 +2022,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ip_network"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa2f047c0a98b2f299aa5d6d7088443570faae494e9ae1305e48be000c9e0eb1"
-
-[[package]]
 name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2932,10 +2926,8 @@ dependencies = [
  "ammonia",
  "anyhow",
  "chrono",
- "encoding_rs",
  "flate2",
  "html5ever",
- "ip_network",
  "memchr",
  "percent-encoding",
  "quick-xml",
@@ -2949,14 +2941,12 @@ dependencies = [
  "ts-rs",
  "unicode-normalization",
  "url",
- "uuid",
 ]
 
 [[package]]
 name = "roche-core-ffi"
 version = "0.1.0"
 dependencies = [
- "rand",
  "roche-core",
  "thiserror 2.0.21",
  "uniffi",
@@ -4104,7 +4094,6 @@ dependencies = [
  "futures-core",
  "http",
  "http-body",
- "http-body-util",
  "percent-encoding",
  "pin-project-lite",
  "tokio",
