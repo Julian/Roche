@@ -3,15 +3,13 @@ package com.grayvines.roche.core
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
-import org.jsoup.parser.Parser
+import uniffi.roche_core_ffi.feedDecodeHtmlEntities
+import uniffi.roche_core_ffi.feedParseDurationSecs
 
 private const val MAX_HTML_TAG_SCAN_CHARS = 2_048
 private const val ARTICLE_WORDS_PER_MINUTE = 180
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3_600L
-private const val MM_SS_PART_COUNT = 2
-private const val HH_MM_SS_PART_COUNT = 3
-private const val INVALID_DURATION = -1L
 
 private val HTML_TAG_REGEX = Regex("<[^>]+>")
 private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
@@ -35,7 +33,7 @@ internal fun decodeCreatorsJson(raw: String?): List<String> =
         ?.filter { it.isNotEmpty() }
         .orEmpty()
 
-internal fun decodeHtmlEntities(raw: String): String = Parser.unescapeEntities(raw, false)
+internal fun decodeHtmlEntities(raw: String): String = feedDecodeHtmlEntities(raw)
 
 internal fun decodeHtmlToPlainText(raw: String): String = Jsoup.parse(raw).text()
 
@@ -65,19 +63,7 @@ internal fun resolveArticleDuration(
 
 internal fun parseDurationToSecondsLong(raw: String?): Long? {
     val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    val seconds =
-        clean.toLongOrNull()
-            ?: run {
-                val parts = clean.split(':').map { it.trim().toLongOrNull() ?: INVALID_DURATION }
-                when {
-                    parts.any { it < 0L } -> INVALID_DURATION
-                    parts.size == MM_SS_PART_COUNT -> parts[0] * SECONDS_PER_MINUTE + parts[1]
-                    parts.size == HH_MM_SS_PART_COUNT ->
-                        parts[0] * SECONDS_PER_HOUR + parts[1] * SECONDS_PER_MINUTE + parts[2]
-                    else -> INVALID_DURATION
-                }
-            }
-    return seconds.takeIf { it > 0L }
+    return feedParseDurationSecs(clean)
 }
 
 internal fun formatDurationSecondsLabel(seconds: Long): String? {

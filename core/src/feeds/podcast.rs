@@ -68,11 +68,13 @@ impl PodcastEpisodeMeta {
 
 /// Parses a Podlove Simple Chapters / Normal Play Time (NPT) timestamp into milliseconds.
 ///
-/// Accepts `HH:MM:SS.mmm`, `HH:MM:SS`, `MM:SS.mmm`, `MM:SS`, `SS.mmm`, and `SS`.
+/// Accepts `HH:MM:SS.mmm`, `HH:MM:SS`, `MM:SS.mmm`, `MM:SS`, `SS.mmm`, and `SS`, capped at
+/// [`MAX_CHAPTER_START_MS`] (~1 year).
 #[must_use]
-pub(super) fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
+pub fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
     let (total_secs, ms) = parse_clock_duration_parts(raw, true)?;
-    total_secs.checked_mul(1_000)?.checked_add(ms)
+    let total_ms = total_secs.checked_mul(1_000)?.checked_add(ms)?;
+    (0..=MAX_CHAPTER_START_MS).contains(&total_ms).then_some(total_ms)
 }
 
 fn sanitize_public_url_opt(raw: Option<&str>) -> Option<String> {
@@ -80,12 +82,22 @@ fn sanitize_public_url_opt(raw: Option<&str>) -> Option<String> {
     parse_public_url(trimmed).ok().map(String::from)
 }
 
-fn sanitize_mime_opt(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    if trimmed.chars().count() > MAX_MIME_TYPE_LEN || trimmed.chars().any(char::is_control) {
+/// Validates and trims a podcast MIME type string, rejecting empty values, control characters,
+/// and strings longer than 128 characters.
+#[must_use]
+pub fn sanitize_mime_type(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_MIME_TYPE_LEN
+        || trimmed.chars().any(char::is_control)
+    {
         return None;
     }
     Some(trimmed.to_owned())
+}
+
+fn sanitize_mime_opt(raw: Option<&str>) -> Option<String> {
+    raw.and_then(sanitize_mime_type)
 }
 
 fn sanitize_chapter_title(raw: &str) -> Option<String> {
@@ -103,7 +115,7 @@ fn sanitize_chapter_title(raw: &str) -> Option<String> {
 /// Validates, normalizes, sorts by `start_ms`, deduplicates by `start_ms`, and caps chapters at
 /// [`MAX_PODCAST_CHAPTERS`].
 #[must_use]
-pub(super) fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
+pub fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<PodcastChapter> {
     let mut cleaned: Vec<PodcastChapter> = chapters
         .into_iter()
         .filter_map(|ch| {
@@ -125,53 +137,37 @@ pub(super) fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<P
     cleaned
 }
 
-#[derive(Debug, Deserialize)]
-struct RawPodcastJsonChaptersDoc {
-    #[serde(default)]
-    chapters: Vec<RawPodcastJsonChapter>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawPodcastJsonChapter {
-    #[serde(rename = "startTime")]
-    start_time: Option<f64>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    img: Option<String>,
-    #[serde(default)]
-    toc: Option<bool>,
-}
-
-/// Parses a Podcasting 2.0 JSON chapters document (`{"chapters": [...]}`), validating URLs via
-/// [`parse_public_url`], sorting by `start_ms`, deduplicating, and capping at
-/// [`MAX_PODCAST_CHAPTERS`].
+/// Parses a Podcasting 2.0 JSON chapters document (`{"chapters": [...]}`).
+///
+/// Tolerates individual malformed elements, validates URLs via [`parse_public_url`], sorts by
+/// `start_ms`, deduplicates, and caps at [`MAX_PODCAST_CHAPTERS`].
 #[must_use]
 pub fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
-    let Ok(doc) = serde_json::from_str::<RawPodcastJsonChaptersDoc>(raw_json) else {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
         return Vec::new();
     };
-    let parsed: Vec<PodcastChapter> = doc
-        .chapters
-        .into_iter()
-        .filter_map(|raw| {
-            if raw.toc == Some(false) {
+    let Some(arr) = root.get("chapters").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let parsed: Vec<PodcastChapter> = arr
+        .iter()
+        .filter_map(|el| {
+            let obj = el.as_object()?;
+            if obj.get("toc").and_then(Value::as_bool) == Some(false) {
                 return None;
             }
-            let secs = raw.start_time?;
-            if !secs.is_finite() || secs < 0.0 || secs > MAX_CHAPTER_START_SECS {
+            let secs = obj.get("startTime").and_then(Value::as_f64)?;
+            if !secs.is_finite() || !(0.0..=MAX_CHAPTER_START_SECS).contains(&secs) {
                 return None;
             }
             #[allow(clippy::cast_possible_truncation)]
             let start_ms = (secs * 1_000.0).round() as i64;
-            let title = sanitize_chapter_title(raw.title.as_deref()?)?;
+            let title = sanitize_chapter_title(obj.get("title").and_then(Value::as_str)?)?;
             Some(PodcastChapter {
                 title,
                 start_ms,
-                link: sanitize_public_url_opt(raw.url.as_deref()),
-                image_url: sanitize_public_url_opt(raw.img.as_deref()),
+                link: sanitize_public_url_opt(obj.get("url").and_then(Value::as_str)),
+                image_url: sanitize_public_url_opt(obj.get("img").and_then(Value::as_str)),
             })
         })
         .collect();
@@ -221,6 +217,27 @@ fn insert_if_some_i64(
     true
 }
 
+fn insert_if_some_non_neg_i64(
+    obj: &mut Map<String, Value>,
+    key: &str,
+    val: Option<i64>,
+    overwrite: bool,
+) -> bool {
+    let Some(v) = val.filter(|&n| n >= 0) else {
+        return false;
+    };
+    let should_write = overwrite || obj.get(key).and_then(Value::as_i64).is_none_or(|n| n < 0);
+    if !should_write {
+        return false;
+    }
+    let next = Value::Number(v.into());
+    if obj.get(key) == Some(&next) {
+        return false;
+    }
+    obj.insert(key.to_owned(), next);
+    true
+}
+
 fn insert_chapters_if_present(
     obj: &mut Map<String, Value>,
     chapters: &[PodcastChapter],
@@ -247,6 +264,7 @@ fn insert_chapters_if_present(
 fn apply_podcast_metadata_patch(
     obj: &mut Map<String, Value>,
     patch: &PodcastEpisodeMeta,
+    played_duration_ms: Option<i64>,
     overwrite: bool,
     rotated_video_url: Option<&str>,
 ) -> bool {
@@ -264,12 +282,19 @@ fn apply_podcast_metadata_patch(
         sanitize_public_url_opt(patch.podcastindex_transcript_url.as_deref()),
         overwrite,
     );
-    changed |= insert_if_some_str(
-        obj,
-        "podcastindex_transcript_type",
-        sanitize_mime_opt(patch.podcastindex_transcript_type.as_deref()),
-        overwrite,
-    );
+    let has_transcript_url = obj
+        .get("podcastindex_transcript_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_transcript_url {
+        changed |= insert_if_some_str(
+            obj,
+            "podcastindex_transcript_type",
+            sanitize_mime_opt(patch.podcastindex_transcript_type.as_deref()),
+            overwrite,
+        );
+    }
+    changed |= insert_if_some_non_neg_i64(obj, "played_duration_ms", played_duration_ms, overwrite);
     changed |= insert_if_some_str(
         obj,
         "enclosure_mime_type",
@@ -299,8 +324,26 @@ pub fn merge_podcast_metadata_json(
     patch: &PodcastEpisodeMeta,
 ) -> Option<Value> {
     let mut obj = existing.and_then(Value::as_object).cloned().unwrap_or_default();
-    let _ = apply_podcast_metadata_patch(&mut obj, patch, true, None);
+    let _ = apply_podcast_metadata_patch(&mut obj, patch, None, true, None);
     (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
+/// String-based wrapper over [`merge_podcast_metadata_json`] that also supports
+/// `played_duration_ms` and always returns a JSON object string (defaulting to `"{}"`).
+#[must_use]
+pub fn merge_podcast_metadata_json_str(
+    existing_json: Option<&str>,
+    patch: &PodcastEpisodeMeta,
+    played_duration_ms: Option<i64>,
+) -> String {
+    let mut obj = existing_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if !patch.is_empty() || played_duration_ms.is_some() {
+        let _ = apply_podcast_metadata_patch(&mut obj, patch, played_duration_ms, true, None);
+    }
+    Value::Object(obj).to_string()
 }
 
 /// Backfills missing podcast metadata keys into `existing_json` without clobbering existing fields
@@ -314,15 +357,37 @@ pub fn backfill_podcast_metadata_json(
     patch: &PodcastEpisodeMeta,
     rotated_video_url: Option<&str>,
 ) -> Option<String> {
-    if patch.is_empty() && rotated_video_url.is_none() {
+    backfill_podcast_metadata_json_with_progress(existing_json, patch, None, rotated_video_url)
+}
+
+/// Like [`backfill_podcast_metadata_json`], additionally accepting an optional `played_duration_ms`
+/// field to fill when absent.
+#[must_use]
+pub fn backfill_podcast_metadata_json_with_progress(
+    existing_json: &str,
+    patch: &PodcastEpisodeMeta,
+    played_duration_ms: Option<i64>,
+    rotated_video_url: Option<&str>,
+) -> Option<String> {
+    if patch.is_empty() && played_duration_ms.is_none() && rotated_video_url.is_none() {
         return None;
     }
     let mut obj = serde_json::from_str::<Value>(existing_json)
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    let changed = apply_podcast_metadata_patch(&mut obj, patch, false, rotated_video_url);
+    let changed =
+        apply_podcast_metadata_patch(&mut obj, patch, played_duration_ms, false, rotated_video_url);
     changed.then(|| Value::Object(obj).to_string())
+}
+
+/// Extracts and normalizes structured chapters stored in an `entries.metadata_json` JSON string.
+#[must_use]
+pub fn extract_chapters_from_metadata_json_str(raw_json: &str) -> Vec<PodcastChapter> {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return Vec::new();
+    };
+    extract_podcast_metadata_from_value(Some(&val)).chapters
 }
 
 /// Extracts structured podcast metadata (chapters, transcript/chapter links, enclosure details,
@@ -394,8 +459,12 @@ pub fn sanitize_entry_metadata_podcast_fields(val: &mut Value) {
     let clean_non_neg_i64 =
         |v: &Value| v.as_i64().filter(|&n| n >= 0).map(|n| Value::Number(n.into()));
 
+    let had_transcript_url = obj.contains_key("podcastindex_transcript_url");
     for key in ["video_url", "podcastindex_chapter_url", "podcastindex_transcript_url"] {
         sanitize_json_key(obj, key, clean_url);
+    }
+    if had_transcript_url && !obj.contains_key("podcastindex_transcript_url") {
+        obj.remove("podcastindex_transcript_type");
     }
     for key in ["podcastindex_transcript_type", "enclosure_mime_type"] {
         sanitize_json_key(obj, key, clean_mime);
@@ -422,6 +491,24 @@ pub fn sanitize_entry_metadata_podcast_fields(val: &mut Value) {
             obj.remove("chapters");
         }
     }
+}
+
+/// Parses `raw_json` as a JSON object, sanitizes its podcast metadata keys via
+/// [`sanitize_entry_metadata_podcast_fields`], and returns the re-encoded JSON string.
+///
+/// Returns `None` when `raw_json` is blank, malformed, or not a JSON object.
+#[must_use]
+pub fn sanitize_entry_metadata_podcast_json_str(raw_json: &str) -> Option<String> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut val = serde_json::from_str::<Value>(trimmed).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    sanitize_entry_metadata_podcast_fields(&mut val);
+    Some(val.to_string())
 }
 
 #[cfg(test)]
@@ -578,5 +665,28 @@ mod tests {
         assert_eq!(chapters[0]["title"], "Good");
         assert!(chapters[0].get("link").is_none());
         assert_eq!(chapters[0]["image_url"], "https://cdn.example.com/img.png");
+    }
+
+    #[test]
+    fn test_podlove_one_year_cap_resilient_json_chapters_and_transcript_type_cleanup() {
+        assert_eq!(parse_podlove_timestamp_ms("31536000"), Some(MAX_CHAPTER_START_MS));
+        assert_eq!(parse_podlove_timestamp_ms("31536001"), None);
+
+        let mixed = r#"{"chapters":[
+            {"startTime": "not-a-number", "title": "Malformed"},
+            {"startTime": 15, "title": "Valid Chapter"}
+        ]}"#;
+        let parsed = parse_podcast_json_chapters(mixed);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Valid Chapter");
+
+        let sanitized = sanitize_entry_metadata_podcast_json_str(
+            r#"{"podcastindex_transcript_url":"javascript:alert(1)","podcastindex_transcript_type":"text/vtt","other":"ok"}"#,
+        )
+        .unwrap();
+        let val: Value = serde_json::from_str(&sanitized).unwrap();
+        assert!(val.get("podcastindex_transcript_url").is_none());
+        assert!(val.get("podcastindex_transcript_type").is_none());
+        assert_eq!(val["other"], "ok");
     }
 }

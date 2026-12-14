@@ -1741,6 +1741,11 @@ pub(super) fn parse_xml_feed(content: &str, base_url: Option<&Url>) -> Result<Ra
             break;
         }
         match reader.read_event() {
+            Ok(Event::DocType(dt)) if !state.saw_root => {
+                if xml_util::doctype_contains_external_entity(dt.as_ref()) {
+                    bail!("External XML entities are not allowed in feed XML");
+                }
+            }
             Ok(Event::Start(tag)) => state.handle_open_tag(&tag, false)?,
             Ok(Event::Empty(tag)) => state.handle_open_tag(&tag, true)?,
             Ok(Event::Text(text)) => {
@@ -1851,7 +1856,7 @@ pub(super) fn select_feed_base_link(links: &[RawXmlLink], feed_url: Option<&Url>
 }
 
 #[must_use]
-pub(super) fn parse_duration_secs(raw: &str) -> Option<i64> {
+pub fn parse_duration_secs(raw: &str) -> Option<i64> {
     parse_clock_duration_parts(raw, true).map(|(secs, _)| secs).filter(|&total| total > 0)
 }
 
@@ -2090,118 +2095,9 @@ fn looks_like_email(s: &str) -> bool {
     !local.is_empty() && !domain.is_empty() && !domain.contains('@')
 }
 
-/// Resolves XML built-in entities, common HTML named entities, and decimal/hex numeric character
-/// references (supporting both `#x` and `#X` while rejecting NUL `&#0;`).
-///
-/// Never expands custom DTD entities (safe against Billion Laughs / XXE).
-fn resolve_entity_name(name: &str) -> Option<Cow<'static, str>> {
-    if let Some(xml) = quick_xml::escape::resolve_xml_entity(name) {
-        return Some(Cow::Borrowed(xml));
-    }
-    if let Some(html) = resolve_common_html_entity(name) {
-        return Some(Cow::Borrowed(html));
-    }
-    if let Some(num_body) = name.strip_prefix('#') {
-        let code =
-            if let Some(hex) = num_body.strip_prefix('x').or_else(|| num_body.strip_prefix('X')) {
-                if hex.is_empty() || hex.len() > 6 {
-                    return None;
-                }
-                u32::from_str_radix(hex, 16).ok()?
-            } else {
-                if num_body.is_empty() || num_body.len() > 7 {
-                    return None;
-                }
-                num_body.parse::<u32>().ok()?
-            };
-        let ch = char::from_u32(code).filter(|&c| c != '\0')?;
-        return Some(Cow::Owned(ch.to_string()));
-    }
-    None
-}
-
 fn decode_feed_entity(entity: &BytesRef<'_>) -> Cow<'static, str> {
     let name = entity.as_ref();
-    resolve_entity_name(name).unwrap_or_else(|| Cow::Owned(format!("&{name};")))
-}
-
-fn resolve_common_html_entity(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "nbsp" => "\u{00A0}",
-        "mdash" => "\u{2014}",
-        "ndash" => "\u{2013}",
-        "hellip" => "\u{2026}",
-        "lsquo" => "\u{2018}",
-        "rsquo" => "\u{2019}",
-        "ldquo" => "\u{201C}",
-        "rdquo" => "\u{201D}",
-        "sbquo" => "\u{201A}",
-        "bdquo" => "\u{201E}",
-        "laquo" => "\u{00AB}",
-        "raquo" => "\u{00BB}",
-        "bull" => "\u{2022}",
-        "middot" => "\u{00B7}",
-        "copy" => "\u{00A9}",
-        "reg" => "\u{00AE}",
-        "trade" => "\u{2122}",
-        "sect" => "\u{00A7}",
-        "para" => "\u{00B6}",
-        "deg" => "\u{00B0}",
-        "plusmn" => "\u{00B1}",
-        "times" => "\u{00D7}",
-        "divide" => "\u{00F7}",
-        "euro" => "\u{20AC}",
-        "pound" => "\u{00A3}",
-        "yen" => "\u{00A5}",
-        "cent" => "\u{00A2}",
-        "ensp" => "\u{2002}",
-        "emsp" => "\u{2003}",
-        "thinsp" => "\u{2009}",
-        "shy" => "\u{00AD}",
-        "zwnj" => "\u{200C}",
-        "zwj" => "\u{200D}",
-        "larr" => "\u{2190}",
-        "rarr" => "\u{2192}",
-        "uarr" => "\u{2191}",
-        "darr" => "\u{2193}",
-        "harr" => "\u{2194}",
-        "frac12" => "\u{00BD}",
-        "frac14" => "\u{00BC}",
-        "frac34" => "\u{00BE}",
-        "prime" => "\u{2032}",
-        "Prime" => "\u{2033}",
-        "minus" => "\u{2212}",
-        "le" => "\u{2264}",
-        "ge" => "\u{2265}",
-        "ne" => "\u{2260}",
-        "approx" => "\u{2248}",
-        "infin" => "\u{221E}",
-        "aacute" => "\u{00E1}",
-        "agrave" => "\u{00E0}",
-        "acirc" => "\u{00E2}",
-        "auml" => "\u{00E4}",
-        "aring" => "\u{00E5}",
-        "aelig" => "\u{00E6}",
-        "ccedil" => "\u{00E7}",
-        "eacute" => "\u{00E9}",
-        "egrave" => "\u{00E8}",
-        "ecirc" => "\u{00EA}",
-        "euml" => "\u{00EB}",
-        "iacute" => "\u{00ED}",
-        "ntilde" => "\u{00F1}",
-        "oacute" => "\u{00F3}",
-        "ouml" => "\u{00F6}",
-        "oslash" => "\u{00F8}",
-        "uacute" => "\u{00FA}",
-        "uuml" => "\u{00FC}",
-        "szlig" => "\u{00DF}",
-        "oelig" => "\u{0153}",
-        "Auml" => "\u{00C4}",
-        "Eacute" => "\u{00C9}",
-        "Ouml" => "\u{00D6}",
-        "Uuml" => "\u{00DC}",
-        _ => return None,
-    })
+    xml_util::resolve_entity_name(name).unwrap_or_else(|| Cow::Owned(format!("&{name};")))
 }
 
 /// Strips HTML tags from an explicit `type="html"` Atom title/subtitle and performs a single
@@ -2224,29 +2120,5 @@ fn strip_html_tags_and_decode_entities(raw_html: &str) -> String {
         rest = after_lt;
     }
     stripped.push_str(rest);
-    decode_html_entities_once(stripped.trim())
-}
-
-fn decode_html_entities_once(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_owned();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp_idx) = rest.find('&') {
-        out.push_str(&rest[..amp_idx]);
-        let after_amp = &rest[amp_idx + 1..];
-        if let Some(semi_idx) = after_amp.find(';').filter(|&i| i > 0 && i <= 12) {
-            let entity_name = &after_amp[..semi_idx];
-            if let Some(decoded) = resolve_entity_name(entity_name) {
-                out.push_str(&decoded);
-                rest = &after_amp[semi_idx + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
-    }
-    out.push_str(rest);
-    out
+    xml_util::decode_html_entities(stripped.trim())
 }

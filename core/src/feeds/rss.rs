@@ -19,6 +19,8 @@ pub struct RssFeed {
     pub title: String,
     pub description: String,
     pub language: String,
+    pub site_url: Option<Url>,
+    pub feed_thumbnail_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub struct RssItem {
     pub description: String,
     pub content_html: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub item_thumbnail_url: Option<String>,
     pub audio_url: Option<Url>,
     pub video_url: Option<Url>,
     pub enclosure_mime_type: Option<String>,
@@ -93,11 +96,21 @@ impl RssParser {
         Self::parse_with_base(content, None)
     }
 
+    pub fn parse_with_base_str(
+        content: &str,
+        feed_url: Option<&str>,
+    ) -> Result<(RssFeed, Vec<RssItem>)> {
+        let parsed_base =
+            feed_url.map(str::trim).filter(|s| !s.is_empty()).and_then(|u| Url::parse(u).ok());
+        Self::parse_with_base(content, parsed_base.as_ref())
+    }
+
     pub fn parse_with_base(
         content: &str,
         feed_url: Option<&Url>,
     ) -> Result<(RssFeed, Vec<RssItem>)> {
         let raw_feed = parse_xml_feed(content, feed_url)?;
+        let site_url = select_preferred_link(&raw_feed.links, feed_url);
         let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
 
         let feed_fallback_thumb = [
@@ -114,6 +127,8 @@ impl RssParser {
             title: raw_feed.title,
             description: raw_feed.description,
             language: raw_feed.language,
+            site_url,
+            feed_thumbnail_url: feed_fallback_thumb.clone(),
         };
 
         let items = raw_feed
@@ -160,15 +175,16 @@ impl RssParser {
             .flatten()
             .and_then(|g| parse_public_url(g).ok());
         let link = primary_link
+            .clone()
             .or(guid_permalink)
             .or_else(|| audio_url.clone())
             .or_else(|| video_url.clone());
 
-        let base_for_thumb = link.as_ref().or(entry_base);
-        let thumbnail_url =
-            Self::extract_entry_thumbnail_url(&entry, base_for_thumb).or_else(|| {
-                has_media_enclosure.then(|| feed_fallback_thumb.map(str::to_owned)).flatten()
-            });
+        let base_for_thumb = primary_link.as_ref().or(entry_base);
+        let item_thumbnail_url = Self::extract_entry_thumbnail_url(&entry, base_for_thumb);
+        let thumbnail_url = item_thumbnail_url.clone().or_else(|| {
+            has_media_enclosure.then(|| feed_fallback_thumb.map(str::to_owned)).flatten()
+        });
 
         let title = entry.title.or(entry.media_title).unwrap_or_default();
         let body = entry.content_html;
@@ -225,6 +241,7 @@ impl RssParser {
             description,
             content_html,
             thumbnail_url,
+            item_thumbnail_url,
             audio_url,
             video_url,
             enclosure_mime_type,
@@ -1299,5 +1316,42 @@ mod tests {
         assert_eq!(items[1].enclosure_mime_type.as_deref(), Some("audio/mpeg"));
         assert_eq!(items[1].enclosure_file_size, Some(55_555));
         assert_eq!(items[1].duration, Some(320));
+    }
+
+    #[test]
+    fn test_xxe_rejection_and_mrss_relative_thumbnail_base_resolution() {
+        let xxe = r#"<!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+            <rss version="2.0"><channel><title>&xxe;</title></channel></rss>"#;
+        assert!(RssParser::parse(xxe).is_err());
+
+        let cdata_ok = r#"<rss version="2.0"><channel><title>Safe</title><item>
+            <title>Post</title><link>https://example.com/1</link>
+            <description><![CDATA[<!ENTITY xxe SYSTEM "file:///etc/passwd">]]></description>
+        </item></channel></rss>"#;
+        let (_, safe_items) = RssParser::parse(cdata_ok).unwrap();
+        assert_eq!(safe_items.len(), 1);
+
+        let mrss = r#"<?xml version="1.0"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+            <title>Media Feed</title>
+            <item>
+                <title>Clip 1</title>
+                <media:group>
+                    <media:content url="https://cdn.example.com/clip1.mp4" type="video/mp4"/>
+                    <media:thumbnail url="/thumbs/clip1.jpg"/>
+                </media:group>
+            </item>
+        </channel></rss>"#;
+        let (_, items) =
+            RssParser::parse_with_base_str(mrss, Some("https://media.example.com/rss.xml"))
+                .unwrap();
+        assert_eq!(
+            items[0].link.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/clip1.mp4")
+        );
+        assert_eq!(
+            items[0].item_thumbnail_url.as_deref(),
+            Some("https://media.example.com/thumbs/clip1.jpg")
+        );
     }
 }

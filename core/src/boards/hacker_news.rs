@@ -6,9 +6,13 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::BoardOrderMode;
-use crate::{media_urls::canonical_arxiv_abstract_url, url_guard::parse_public_url};
+use crate::{
+    feeds::decode_html_entities, media_urls::canonical_arxiv_abstract_url,
+    url_guard::parse_public_url,
+};
 
 pub const HN_WEB_HOST: &str = "news.ycombinator.com";
+const HN_WWW_WEB_HOST: &str = "www.news.ycombinator.com";
 const HN_API_HOST: &str = "hacker-news.firebaseio.com";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -76,7 +80,7 @@ impl HackerNewsSection {
     }
 
     #[must_use]
-    pub(super) fn canonical_config_json(self) -> String {
+    pub fn canonical_config_json(self) -> String {
         format!(r#"{{"section":"{}"}}"#, self.source_key())
     }
 
@@ -85,26 +89,29 @@ impl HackerNewsSection {
         match norm.as_str() {
             "top" | "news" | "front" | "frontpage" | "topstories" => Ok(Self::Top),
             "best" | "beststories" => Ok(Self::Best),
-            "ask" | "ask_hn" | "askstories" => Ok(Self::Ask),
-            "show" | "show_hn" | "showstories" => Ok(Self::Show),
+            "ask" | "askhn" | "ask_hn" | "askstories" => Ok(Self::Ask),
+            "show" | "showhn" | "show_hn" | "shownew" | "showstories" => Ok(Self::Show),
             "new" | "newest" | "newstories" => Ok(Self::New),
             _ => anyhow::bail!("Unknown Hacker News section '{raw}'"),
         }
     }
 
-    /// Detects a Hacker News board section from a `news.ycombinator.com` or
-    /// `hacker-news.firebaseio.com` stories URL.
+    /// Detects a Hacker News board section from a `news.ycombinator.com`,
+    /// `www.news.ycombinator.com`, or `hacker-news.firebaseio.com` stories URL.
     #[must_use]
-    pub(super) fn detect_from_url(raw: &str) -> Option<Self> {
+    pub fn detect_from_url(raw: &str) -> Option<Self> {
         let parsed = Url::parse(raw.trim()).ok()?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return None;
         }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return None;
+        }
         let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
         let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-        if host == HN_WEB_HOST {
+        if host == HN_WEB_HOST || host == HN_WWW_WEB_HOST {
             match path.as_str() {
-                "" | "/news" | "/front" => Some(Self::Top),
+                "" | "/news" | "/front" | "/active" => Some(Self::Top),
                 "/best" => Some(Self::Best),
                 "/ask" => Some(Self::Ask),
                 "/show" | "/shownew" => Some(Self::Show),
@@ -123,6 +130,47 @@ impl HackerNewsSection {
         } else {
             None
         }
+    }
+
+    /// Parses a Hacker News section from a section keyword (`"top"`, `"ask_hn"`, etc.), a full
+    /// `news.ycombinator.com` URL, or a scheme-less `news.ycombinator.com/...` URL.
+    #[must_use]
+    pub fn from_section_or_url(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(direct) = Self::parse_flexible(trimmed) {
+            return Some(direct);
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            return Self::detect_from_url(trimmed);
+        }
+        if !trimmed.contains("://")
+            && (lower.starts_with(HN_WEB_HOST) || lower.starts_with(HN_WWW_WEB_HOST))
+        {
+            return Self::detect_from_url(&format!("https://{trimmed}"));
+        }
+        None
+    }
+
+    /// Resolves a Hacker News section from `source_config_json` (`{"section": "..."}`), falling
+    /// back to `fallback_source_key` if missing/invalid. Returns `None` if neither resolves.
+    #[must_use]
+    pub fn from_source_config_json(
+        source_config_json: Option<&str>,
+        fallback_source_key: Option<&str>,
+    ) -> Option<Self> {
+        let from_config = source_config_json
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "{}")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|val| {
+                val.get("section").and_then(serde_json::Value::as_str).map(str::to_owned)
+            })
+            .and_then(|sec| Self::parse_flexible(&sec).ok());
+        from_config.or_else(|| fallback_source_key.and_then(|k| Self::parse_flexible(k).ok()))
     }
 }
 
@@ -183,7 +231,7 @@ pub fn hn_item_api_url(id: u64) -> String {
 /// Extracts a normalized display domain (lowercase, trailing dot and leading `www.` stripped)
 /// from an HTTP(S) URL.
 #[must_use]
-fn extract_domain(raw_url: &str) -> Option<String> {
+pub fn extract_domain(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
     let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
@@ -208,6 +256,26 @@ pub fn parse_hn_story_ids(json: &str) -> Result<Vec<u64>> {
     Ok(out)
 }
 
+/// Lenient variant of [`parse_hn_story_ids`] that skips non-positive or non-integer elements and
+/// returns an empty vector on malformed JSON rather than failing the whole batch.
+#[must_use]
+pub fn parse_hn_story_ids_lenient(json: &str) -> Vec<u64> {
+    let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(json.trim())
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::with_capacity(arr.len());
+    let mut out = Vec::with_capacity(arr.len());
+    for el in arr {
+        if let Some(id) = el.as_u64().filter(|&id| id > 0)
+            && seen.insert(id)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHnItem {
     pub external_id: String,
@@ -227,9 +295,9 @@ pub struct ParsedHnItem {
 struct RawHnItem {
     id: Option<u64>,
     #[serde(default)]
-    deleted: bool,
+    deleted: Option<bool>,
     #[serde(default)]
-    dead: bool,
+    dead: Option<bool>,
     #[serde(rename = "type")]
     item_type: Option<String>,
     by: Option<String>,
@@ -246,14 +314,23 @@ struct RawHnItem {
 /// Returns `Ok(None)` gracefully for `null`, deleted, dead, untitled, non-story (e.g. `comment`),
 /// or SSRF-blocked external URL items so board polling skips bad items without aborting the batch.
 pub fn parse_hn_item_json(json: &str) -> Result<Option<ParsedHnItem>> {
+    parse_hn_item_json_with_fallback(json, None)
+}
+
+/// Like [`parse_hn_item_json`], accepting an optional `fallback_id` used when the JSON omits `"id"`,
+/// and decoding HTML entities in the story title.
+pub fn parse_hn_item_json_with_fallback(
+    json: &str,
+    fallback_id: Option<u64>,
+) -> Result<Option<ParsedHnItem>> {
     let raw_opt: Option<RawHnItem> = serde_json::from_str(json)?;
     let Some(raw) = raw_opt else {
         return Ok(None);
     };
-    if raw.deleted || raw.dead {
+    if raw.deleted.unwrap_or(false) || raw.dead.unwrap_or(false) {
         return Ok(None);
     }
-    let Some(id) = raw.id.filter(|&id| id > 0) else {
+    let Some(id) = raw.id.filter(|&id| id > 0).or_else(|| fallback_id.filter(|&id| id > 0)) else {
         return Ok(None);
     };
     let item_type = raw
@@ -269,7 +346,10 @@ pub fn parse_hn_item_json(json: &str) -> Result<Option<ParsedHnItem>> {
     let Some(title) = raw
         .title
         .as_deref()
-        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|t| {
+            let decoded = decode_html_entities(t);
+            decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
         .filter(|t| !t.is_empty())
     else {
         return Ok(None);
@@ -462,5 +542,46 @@ mod tests {
         );
         assert_eq!(extract_domain("https://www.com/").as_deref(), Some("www.com"));
         assert_eq!(extract_domain("not-a-url"), None);
+    }
+
+    #[test]
+    fn test_lenient_story_ids_entity_title_and_section_aliases() {
+        assert_eq!(
+            parse_hn_story_ids_lenient(r#"[101, 0, -5, "bad", 102, 101, 103]"#),
+            vec![101, 102, 103]
+        );
+        let item = parse_hn_item_json_with_fallback(
+            r#"{"type":"story","by":"pg","title":"Writing &amp; Thinking","url":"https://paulgraham.com/read.html"}"#,
+            Some(42_001),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(item.external_id, "42001");
+        assert_eq!(item.title, "Writing & Thinking");
+
+        assert_eq!(HackerNewsSection::from_section_or_url("askhn"), Some(HackerNewsSection::Ask));
+        assert_eq!(
+            HackerNewsSection::from_section_or_url("shownew"),
+            Some(HackerNewsSection::Show)
+        );
+        assert_eq!(
+            HackerNewsSection::from_section_or_url("www.news.ycombinator.com/active"),
+            Some(HackerNewsSection::Top)
+        );
+        assert_eq!(
+            HackerNewsSection::from_section_or_url("https://user@news.ycombinator.com/ask"),
+            None
+        );
+
+        // Explicit JSON null for deleted/dead must not drop a valid story, and &#0; must not
+        // inject NUL bytes into the title.
+        let with_nulls = parse_hn_item_json(
+            r#"{"id":77,"deleted":null,"dead":null,"title":"Safe&#0; &eacute; Title","url":"https://example.com/post"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(with_nulls.external_id, "77");
+        assert_eq!(with_nulls.title, "Safe&#0; \u{00E9} Title");
+        assert!(!with_nulls.title.contains('\0'));
     }
 }

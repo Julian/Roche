@@ -501,11 +501,14 @@ class YoutubeBrowseBackfillTest {
                 SAMPLE_PLAYLIST_WITH_RECOMMENDED_HTML,
                 now = now,
                 isPlaylist = true,
+                defaultAuthor = "My Playlist",
             )
         assertEquals(
             listOf("https://www.youtube.com/watch?v=plRealVid01"),
             playlistPage.videos.map { it.url },
         )
+        assertNull(playlistPage.videos.single().author)
+        assertTrue(playlistPage.videos.single().authors.isEmpty())
         assertNull(playlistPage.continuation)
         assertEquals("YouTube Playlist", extractHostTitle(buildYoutubePlaylistFeedUrl(PLAYLIST_ID)))
     }

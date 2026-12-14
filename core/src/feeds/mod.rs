@@ -7,23 +7,42 @@ mod rss;
 mod xml_feed;
 mod youtube;
 mod youtube_browse;
+mod youtube_html;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
-pub use opml::OpmlDocument;
+pub use date::{parse_feed_date, parse_feed_date_iso};
+pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
-    extract_podcast_metadata_from_value, merge_podcast_metadata_json, parse_podcast_json_chapters,
-    sanitize_entry_metadata_podcast_fields,
+    backfill_podcast_metadata_json_with_progress, extract_chapters_from_metadata_json_str,
+    extract_podcast_metadata_from_value, merge_podcast_metadata_json,
+    merge_podcast_metadata_json_str, normalize_podcast_chapters, parse_podcast_json_chapters,
+    parse_podlove_timestamp_ms, sanitize_entry_metadata_podcast_fields,
+    sanitize_entry_metadata_podcast_json_str, sanitize_mime_type,
 };
-pub use podcast_filter::matches_podcast_episode_filter;
+pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
 pub use rss::{RssFeed, RssItem, RssParser};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
+pub use xml_feed::parse_duration_secs;
 pub use youtube::{YouTubeFeed, YouTubeParser, YouTubeVideo};
 pub use youtube_browse::{
-    YouTubeBrowseItem, YouTubeBrowsePage, parse_youtube_browse_continuation,
-    parse_youtube_browse_html,
+    DEFAULT_YOUTUBE_CLIENT_VERSION, YouTubeBrowseItem, YouTubeBrowsePage,
+    build_youtube_browse_continuation_url, build_youtube_browse_post_body,
+    extract_innertube_api_key, extract_innertube_client_version, extract_yt_initial_data_json,
+    is_valid_youtube_api_key, is_valid_youtube_client_version, is_valid_youtube_continuation_token,
+    parse_clock_duration_secs, parse_relative_published_at, parse_relative_published_at_epoch_secs,
+    parse_youtube_browse_continuation, parse_youtube_browse_continuation_at_epoch,
+    parse_youtube_browse_continuation_with_options, parse_youtube_browse_html,
+    parse_youtube_browse_html_at_epoch, parse_youtube_browse_html_with_options,
+};
+pub use youtube_html::{
+    build_origin_fallback_feed_urls, clean_youtube_channel_title, decode_html_entities,
+    extract_feed_candidates_from_html, extract_youtube_html_channel_avatar,
+    extract_youtube_html_channel_id, extract_youtube_html_channel_title,
+    extract_youtube_video_duration_secs, format_plain_description_to_html,
+    parse_iso8601_duration_secs,
 };
 
 use crate::{

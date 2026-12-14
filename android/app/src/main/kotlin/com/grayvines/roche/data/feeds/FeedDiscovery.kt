@@ -66,6 +66,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import uniffi.roche_core_ffi.feedExtractCandidatesFromHtml
 
 internal data class DiscoveredFeedResult(
     val feedUrl: String,
@@ -198,8 +199,8 @@ private suspend fun probeSiteForRssFeed(
         } else {
             extractCleanDocumentTitle(doc)
         }
-    val channelAvatar = extractYoutubeChannelAvatar(doc, effectiveSiteUrl)
-    val candidates = extractDocFeedCandidates(doc, effectiveSiteUrl, rawHtml = pageBody)
+    val channelAvatar = extractYoutubeChannelAvatar(pageBody, effectiveSiteUrl)
+    val candidates = extractFeedCandidatesFromHtml(pageBody, effectiveSiteUrl)
     for (candidateUrl in candidates.take(MAX_DISCOVERY_PROBES)) {
         val probed = probeCandidateFeedUrl(publicWebFetcher, candidateUrl, requestedFeedType)
         if (probed != null) {
@@ -284,78 +285,7 @@ private fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): S
 }
 
 internal fun extractFeedCandidatesFromHtml(html: String, baseUrl: String): List<String> =
-    extractDocFeedCandidates(Jsoup.parse(html, baseUrl), baseUrl, rawHtml = html)
-
-private fun extractDocFeedCandidates(
-    doc: Document,
-    baseUrl: String,
-    rawHtml: String = doc.outerHtml(),
-): List<String> {
-    val primaryAlternates = ArrayList<String>()
-    val commentAlternates = ArrayList<String>()
-    collectAlternateFeedLinks(doc, primaryAlternates, commentAlternates)
-    val youtubeFeed =
-        extractYoutubeHtmlChannelId(doc, rawHtml, baseUrl)?.let(::buildYoutubeChannelFeedUrl)
-    if (isYoutubeUrl(baseUrl)) {
-        return buildList {
-            addAll(primaryAlternates)
-            if (youtubeFeed != null) add(youtubeFeed)
-        }
-            .map { it.trim() }
-            .filter { isSyncablePublicUrl(it) && !it.equals(baseUrl, ignoreCase = true) }
-            .distinct()
-    }
-    val anchorFeeds =
-        doc.select("a[href]")
-            .mapNotNull { anchor -> anchor.absUrl("href").trim().takeIf { isDirectFeedUrl(it) } }
-            .distinct()
-    val fallbackPaths = buildOriginFallbackFeedUrls(baseUrl)
-
-    return buildList {
-        addAll(primaryAlternates)
-        if (youtubeFeed != null) add(youtubeFeed)
-        addAll(anchorFeeds)
-        addAll(commentAlternates)
-        addAll(fallbackPaths)
-    }
-        .map { it.trim() }
-        .filter { isSyncablePublicUrl(it) && !it.equals(baseUrl, ignoreCase = true) }
-        .distinct()
-}
-
-private fun collectAlternateFeedLinks(
-    doc: Document,
-    primaryOut: MutableList<String>,
-    commentsOut: MutableList<String>,
-) {
-    for (link in doc.select("link[href]")) {
-        val relTokens = link.attr("rel").lowercase(Locale.ROOT).split(WHITESPACE_SPLIT_REGEX)
-        val type = link.attr("type").lowercase(Locale.ROOT).substringBefore(';').trim()
-        val isAlternateFeed =
-            ("alternate" in relTokens || "feed" in relTokens) && type in FEED_LINK_MIME_TYPES
-        val resolved = if (isAlternateFeed) link.absUrl("href").trim() else ""
-        if (resolved.isNotEmpty()) {
-            val titleAttr = link.attr("title").lowercase(Locale.ROOT)
-            val isCommentsFeed =
-                resolved.contains("comments/feed", ignoreCase = true) || "comments" in titleAttr
-            if (isCommentsFeed) {
-                commentsOut.add(resolved)
-            } else {
-                primaryOut.add(resolved)
-            }
-        }
-    }
-}
-
-private fun buildOriginFallbackFeedUrls(baseUrl: String): List<String> {
-    val uri = runCatching { URI.create(baseUrl.trim()) }.getOrNull() ?: return emptyList()
-    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return emptyList()
-    val host = uri.host?.lowercase(Locale.ROOT) ?: return emptyList()
-    if (scheme !in HTTP_SCHEMES || host.isBlank()) return emptyList()
-    val portPart = if (uri.port != -1) ":${uri.port}" else ""
-    val origin = "$scheme://$host$portPart"
-    return COMMON_FEED_PATHS.map { path -> "$origin$path" }
-}
+    feedExtractCandidatesFromHtml(rawHtml = html, baseUrl = baseUrl)
 
 internal suspend fun enrichWantToReadItemOnDevice(
     dao: RocheDao,
@@ -976,16 +906,4 @@ private const val MAX_JSON_LD_CHARS = 128_000
 
 private const val ATTR_CONTENT = "content"
 private const val MAX_DISCOVERY_PROBES = 6
-private val HTTP_SCHEMES = setOf("http", "https")
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
-private val FEED_LINK_MIME_TYPES =
-    setOf(
-        "application/rss+xml",
-        "application/atom+xml",
-        "application/rdf+xml",
-        "application/feed+json",
-        "application/xml",
-        "text/xml",
-    )
-private val COMMON_FEED_PATHS =
-    listOf("/feed", "/rss.xml", "/atom.xml", "/feed.xml", "/index.xml", "/rss")
