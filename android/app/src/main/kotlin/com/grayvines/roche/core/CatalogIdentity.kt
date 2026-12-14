@@ -2,6 +2,15 @@ package com.grayvines.roche.core
 
 import java.net.URI
 import java.util.Locale
+import uniffi.roche_core_ffi.externalCanonicalArxivAbstractUrl
+import uniffi.roche_core_ffi.externalExtractArxivId
+import uniffi.roche_core_ffi.externalExtractHnItemId
+import uniffi.roche_core_ffi.externalIdentifierDisplayLabel
+import uniffi.roche_core_ffi.externalIdentifierUrl as ffiExternalIdentifierUrl
+import uniffi.roche_core_ffi.externalIsValidArxivId
+import uniffi.roche_core_ffi.externalSanitizeYoutubeMusicToken
+import uniffi.roche_core_ffi.externalStripYoutubePlaylistPrefix
+import uniffi.roche_core_ffi.externalValidateBrandedHttpsUrl
 
 internal val EDITION_KEYWORDS: List<String> =
     listOf(
@@ -56,7 +65,6 @@ internal const val SCHEME_ISRC = "isrc"
 private const val ROLE_LIST = "list"
 private const val ROLE_WANT = "want"
 private const val WANT_SLUG_PREFIX = "want:"
-private const val DOI_PREFIX = "doi:"
 private const val SCHEME_FEED_URL = "feed_url"
 private const val SCHEME_TMDB_MOVIE = "tmdb_movie"
 private const val SCHEME_TMDB_TV = "tmdb_tv"
@@ -71,12 +79,6 @@ private const val ENTITY_TRACK = "track"
 private const val ENTITY_EPISODE = "episode"
 private const val SPOTIFY_URI_PREFIX = "spotify:"
 private const val SPOTIFY_PLAYLIST = "playlist"
-private const val ARXIV_ABS_MARKER = "/abs/"
-private const val ARXIV_PDF_MARKER = "/pdf/"
-private const val YT_OLAK_TOKEN_PREFIX = "OLAK5uy_"
-private const val YT_OLAK_PREFIX_LEN = 8
-private const val YT_PL_TOKEN_PREFIX = "PL"
-private const val YT_PL_PREFIX_LEN = 2
 
 internal data class DerivedCollectionId(
     val slug: String,
@@ -105,84 +107,8 @@ internal val PREFERRED_IDENTIFIER_SCHEMES: List<String> =
 private val SPOTIFY_ENTITY_TYPES: Set<String> =
     setOf(ENTITY_ALBUM, ENTITY_TRACK, ENTITY_ARTIST, ENTITY_EPISODE, "show", SPOTIFY_PLAYLIST)
 
-private val ARXIV_HOSTS: Set<String> =
-    setOf("arxiv.org", "www.arxiv.org", "rss.arxiv.org", "export.arxiv.org")
-
-private val TMDB_HOSTS: Set<String> = setOf("themoviedb.org", "www.themoviedb.org")
-private val OPENLIBRARY_HOSTS: Set<String> = setOf("openlibrary.org", "www.openlibrary.org")
-private val MUSICBRAINZ_HOSTS: Set<String> = setOf("musicbrainz.org", "www.musicbrainz.org")
-private val HACKER_NEWS_HOSTS: Set<String> = setOf("news.ycombinator.com")
-
-private val BRANDED_ALLOWED_HOSTS: Map<String, Set<String>> =
-    mapOf(
-        SCHEME_TMDB_MOVIE to TMDB_HOSTS,
-        SCHEME_TMDB_TV to TMDB_HOSTS,
-        "tmdb" to TMDB_HOSTS,
-        "letterboxd" to setOf("letterboxd.com", "www.letterboxd.com"),
-        SCHEME_ISBN to OPENLIBRARY_HOSTS,
-        SCHEME_OPENLIBRARY to OPENLIBRARY_HOSTS,
-        "goodreads" to setOf("goodreads.com", "www.goodreads.com"),
-        "steam" to setOf("store.steampowered.com"),
-        SCHEME_IGDB to setOf("igdb.com", "www.igdb.com"),
-        "discogs" to setOf("discogs.com", "www.discogs.com"),
-        SCHEME_ARXIV to ARXIV_HOSTS,
-        "wikidata" to setOf("wikidata.org", "www.wikidata.org"),
-        SCHEME_MUSICBRAINZ_RELEASE to MUSICBRAINZ_HOSTS,
-        SCHEME_MUSICBRAINZ_ARTIST to MUSICBRAINZ_HOSTS,
-        SCHEME_MUSICBRAINZ_RECORDING to MUSICBRAINZ_HOSTS,
-        "musicbrainz" to MUSICBRAINZ_HOSTS,
-        SCHEME_APPLE_MUSIC to setOf("music.apple.com", "itunes.apple.com"),
-        SCHEME_TIDAL to setOf("tidal.com", "listen.tidal.com", "www.tidal.com"),
-        SCHEME_DEEZER to setOf("deezer.com", "www.deezer.com"),
-        SCHEME_QOBUZ to setOf("open.qobuz.com", "play.qobuz.com", "www.qobuz.com", "qobuz.com"),
-        SCHEME_AMAZON_MUSIC to setOf("music.amazon.com"),
-        SCHEME_SPOTIFY to setOf("open.spotify.com", "play.spotify.com"),
-        SCHEME_YOUTUBE_MUSIC to setOf("music.youtube.com"),
-        SCHEME_YOUTUBE to
-            setOf(
-                "youtube.com",
-                "www.youtube.com",
-                "m.youtube.com",
-                "music.youtube.com",
-                "youtu.be",
-                "www.youtu.be",
-            ),
-        "imdb" to setOf("imdb.com", "www.imdb.com", "m.imdb.com"),
-        "doi" to setOf("doi.org", "dx.doi.org"),
-        "rym" to setOf("rateyourmusic.com", "www.rateyourmusic.com"),
-        SCHEME_HACKER_NEWS to HACKER_NEWS_HOSTS,
-    )
-
-private val DISALLOWED_URI_SCHEME_PREFIXES: List<String> =
-    listOf("javascript:", "data:", "vbscript:", "file:", "ftp:")
-
 private val NON_SLUG_REGEX = Regex("[^a-z0-9]+")
 
-private val EXTERNAL_ID_URL_PREFIXES: Map<String, String> =
-    mapOf(
-        SCHEME_TMDB_MOVIE to "https://www.themoviedb.org/movie/",
-        SCHEME_TMDB_TV to "https://www.themoviedb.org/tv/",
-        "letterboxd" to "https://letterboxd.com/film/",
-        SCHEME_ISBN to "https://openlibrary.org/isbn/",
-        SCHEME_OPENLIBRARY to "https://openlibrary.org/works/",
-        "goodreads" to "https://www.goodreads.com/book/show/",
-        "steam" to "https://store.steampowered.com/app/",
-        SCHEME_IGDB to "https://www.igdb.com/games/",
-        "discogs" to "https://www.discogs.com/release/",
-        SCHEME_ARXIV to "https://arxiv.org/abs/",
-        "wikidata" to "https://www.wikidata.org/wiki/",
-        SCHEME_MUSICBRAINZ_RELEASE to "https://musicbrainz.org/release/",
-        SCHEME_MUSICBRAINZ_ARTIST to "https://musicbrainz.org/artist/",
-        SCHEME_MUSICBRAINZ_RECORDING to "https://musicbrainz.org/recording/",
-        SCHEME_APPLE_MUSIC to "https://music.apple.com/album/",
-        SCHEME_TIDAL to "https://tidal.com/browse/album/",
-        SCHEME_DEEZER to "https://www.deezer.com/album/",
-        SCHEME_QOBUZ to "https://open.qobuz.com/album/",
-        SCHEME_AMAZON_MUSIC to "https://music.amazon.com/albums/",
-    )
-
-private val YT_TOKEN_DELIMITER_REGEX = Regex("[\\s&?]+")
-private val YT_VALID_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private const val MIN_SPOTIFY_URI_PARTS = 2
 private const val SPOTIFY_USER_PLAYLIST_PARTS = 4
 private const val SPOTIFY_PLAYLIST_ID_INDEX = 3
@@ -399,56 +325,15 @@ private fun normalizeImdbIdentifier(raw: String): String {
     return if (match != null) "tt${match.substring(IMDB_PREFIX_LENGTH)}" else raw
 }
 
-private const val ARXIV_ID_MAX_LEN = 64
-
 internal fun isWikipediaHost(host: String): Boolean {
     val clean = host.trim().trimEnd('.').lowercase(Locale.ROOT)
     return clean == "wikipedia.org" || clean.endsWith(".wikipedia.org")
 }
 
-internal fun isValidArxivId(candidate: String): Boolean =
-    candidate.isNotEmpty() &&
-        candidate.length <= ARXIV_ID_MAX_LEN &&
-        ".." !in candidate &&
-        !candidate.startsWith('/') &&
-        !candidate.endsWith('/') &&
-        !candidate.startsWith('.') &&
-        !candidate.endsWith('.') &&
-        candidate.count { it == '/' } <= 1 &&
-        candidate.all { ch ->
-            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch in "._-/"
-        }
+internal fun isValidArxivId(candidate: String): Boolean = externalIsValidArxivId(candidate)
 
-internal fun isSafeBareIdentifier(value: String): Boolean =
-    value.isNotEmpty() &&
-        "://" !in value &&
-        ".." !in value &&
-        '@' !in value &&
-        '\\' !in value &&
-        value.none { it.isWhitespace() || it.isISOControl() }
-
-internal fun validatedBrandedHttpsUrl(
-    raw: String,
-    allowedHost: (String) -> Boolean,
-): String? {
-    val uri = parseLenientUri(raw) ?: return null
-    val scheme = uri.scheme?.lowercase(Locale.ROOT)
-    val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
-    val valid =
-        scheme == SCHEME_HTTPS &&
-            uri.rawUserInfo == null &&
-            uri.rawAuthority?.contains('@') != true &&
-            !host.isNullOrBlank() &&
-            allowedHost(host)
-    return if (valid) raw.trim() else null
-}
-
-internal fun isAllowedHostForScheme(scheme: String, host: String): Boolean =
-    when (scheme) {
-        SCHEME_WIKIPEDIA -> isWikipediaHost(host)
-        SCHEME_BANDCAMP -> host == "bandcamp.com" || host.endsWith(".bandcamp.com")
-        else -> BRANDED_ALLOWED_HOSTS[scheme]?.contains(host) == true
-    }
+internal fun validateBrandedHttpsUrlForScheme(scheme: String, raw: String): String? =
+    externalValidateBrandedHttpsUrl(scheme, raw)
 
 private fun normalizeWikipediaIdentifier(raw: String): String {
     val wikiSlug =
@@ -464,53 +349,10 @@ private fun normalizeWikipediaIdentifier(raw: String): String {
     return wikiSlug ?: decodePercentUtf8(raw).replace(' ', '_')
 }
 
-internal fun extractArxivIdentifier(urlOrId: String): String? {
-    val trimmed = urlOrId.trim()
-    if (trimmed.isEmpty() || isHttpOrHttpsUrl(trimmed) && !isValidArxivHttpUrl(trimmed)) {
-        return null
-    }
-    val strippedPrefix =
-        trimmed
-            .removePrefixIfPresent("oai:arXiv.org:")
-            .removePrefixIfPresent("arXiv:")
-            .removePrefixIfPresent("arxiv:")
-    val afterMarker =
-        when {
-            ARXIV_ABS_MARKER in strippedPrefix -> strippedPrefix.substringAfter(ARXIV_ABS_MARKER)
-            ARXIV_PDF_MARKER in strippedPrefix -> strippedPrefix.substringAfter(ARXIV_PDF_MARKER)
-            else -> strippedPrefix
-        }
-    val withoutQuery = afterMarker.substringBefore('?').substringBefore('#')
-    val withoutPdf =
-        if (withoutQuery.endsWith(".pdf", ignoreCase = true)) {
-            withoutQuery.substring(0, withoutQuery.length - ".pdf".length)
-        } else {
-            withoutQuery
-        }
-    val cleaned = withoutPdf.trim('/')
-    return cleaned.takeIf(::isValidArxivId)
-}
+internal fun extractArxivIdentifier(urlOrId: String): String? = externalExtractArxivId(urlOrId)
 
-private val ARXIV_VERSION_SUFFIX_REGEX = Regex("""v\d+$""", RegexOption.IGNORE_CASE)
-
-internal fun canonicalArxivAbstractUrl(url: String): String? {
-    val trimmed = url.trim()
-    if (!isHttpOrHttpsUrl(trimmed) || !isValidArxivHttpUrl(trimmed)) return null
-    val arxivId = extractArxivIdentifier(trimmed) ?: return null
-    val versionless = arxivId.replace(ARXIV_VERSION_SUFFIX_REGEX, "").ifEmpty { arxivId }
-    return if (isValidArxivId(versionless)) "https://arxiv.org/abs/$versionless" else null
-}
-
-private fun isValidArxivHttpUrl(raw: String): Boolean {
-    val uri = parseLenientUri(raw) ?: return false
-    val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
-    val path = uri.rawPath.orEmpty()
-    return host in ARXIV_HOSTS &&
-        (path.startsWith(ARXIV_ABS_MARKER) || path.startsWith(ARXIV_PDF_MARKER))
-}
-
-private fun String.removePrefixIfPresent(prefix: String): String =
-    if (startsWith(prefix)) removePrefix(prefix) else this
+internal fun canonicalArxivAbstractUrl(url: String): String? =
+    externalCanonicalArxivAbstractUrl(url)
 
 private fun parseLenientUri(raw: String): URI? = runCatching {
     URI(raw.trim().replace(" ", "%20"))
@@ -520,64 +362,12 @@ private fun parseLenientUri(raw: String): URI? = runCatching {
 internal fun buildYoutubeMusicAlbumUrl(rawIdOrUrl: String): String =
     resolveYoutubeMusicAlbumUrl(rawIdOrUrl).orEmpty()
 
-internal fun resolveYoutubeMusicAlbumUrl(rawIdOrUrl: String): String? {
-    val trimmed = rawIdOrUrl.trim()
-    val http = sanitizeHttpUrl(trimmed)
-    if (http != null) {
-        val valid =
-            validatedBrandedHttpsUrl(http) { host ->
-                isAllowedHostForScheme(SCHEME_YOUTUBE_MUSIC, host)
-            } ?: return null
-        return normalizeYoutubeMusicHttpUrl(valid)
-    }
-    val normalizedId = sanitizeYoutubeMusicToken(trimmed)
-    if (!isSafeBareIdentifier(normalizedId)) return null
-    return if (normalizedId.startsWith(YT_MUSIC_BROWSE_PREFIX)) {
-        "$YT_MUSIC_ORIGIN/browse/${encodeQueryValue(normalizedId)}"
-    } else {
-        "$YT_MUSIC_ORIGIN/playlist?list=${encodeQueryValue(normalizedId)}"
-    }
-}
+internal fun resolveYoutubeMusicAlbumUrl(rawIdOrUrl: String): String? =
+    ffiExternalIdentifierUrl(SCHEME_YOUTUBE_MUSIC, rawIdOrUrl, null)
 
-private fun normalizeYoutubeMusicHttpUrl(httpUrl: String): String {
-    val uri = runCatching { URI(httpUrl) }.getOrNull() ?: return httpUrl
-    val browseSeg =
-        uri.path
-            ?.substringAfter("/browse/", missingDelimiterValue = "")
-            ?.trim('/')
-            ?.let(::sanitizeYoutubeMusicToken)
-    val listParam = extractQueryParam(uri.rawQuery, "list")?.let(::sanitizeYoutubeMusicToken)
-    return when {
-        !browseSeg.isNullOrBlank() && browseSeg.startsWith(YT_MUSIC_BROWSE_PREFIX) ->
-            "$YT_MUSIC_ORIGIN/browse/${encodeQueryValue(browseSeg)}"
-        !listParam.isNullOrBlank() ->
-            "$YT_MUSIC_ORIGIN/playlist?list=${encodeQueryValue(listParam)}"
-        !browseSeg.isNullOrBlank() ->
-            "$YT_MUSIC_ORIGIN/playlist?list=${encodeQueryValue(browseSeg)}"
-        else -> httpUrl
-    }
-}
+internal fun sanitizeYoutubeMusicToken(raw: String): String = externalSanitizeYoutubeMusicToken(raw)
 
-internal fun sanitizeYoutubeMusicToken(raw: String): String {
-    val candidates =
-        raw.trim()
-            .split(YT_TOKEN_DELIMITER_REGEX)
-            .map { stripYoutubePlaylistPrefix(it.trim()) }
-            .filter { it.isNotEmpty() }
-    val valid = candidates.firstOrNull(::isValidYoutubeMusicToken)
-    return valid
-        ?: stripYoutubePlaylistPrefix(raw.trim().substringBefore('&').substringBefore('?').trim())
-}
-
-private fun isValidYoutubeMusicToken(token: String): Boolean {
-    if (!token.matches(YT_VALID_TOKEN_REGEX)) return false
-    val isOlak = token.startsWith(YT_OLAK_TOKEN_PREFIX) && token.length > YT_OLAK_PREFIX_LEN
-    val isPl = token.startsWith(YT_PL_TOKEN_PREFIX) && token.length > YT_PL_PREFIX_LEN
-    return token.startsWith(YT_MUSIC_BROWSE_PREFIX) || isOlak || isPl
-}
-
-internal fun stripYoutubePlaylistPrefix(id: String): String =
-    if (id.startsWith("VLOLAK5uy_") || id.startsWith("VLPL")) id.removePrefix("VL") else id
+internal fun stripYoutubePlaylistPrefix(id: String): String = externalStripYoutubePlaylistPrefix(id)
 
 internal fun slugifyTitle(raw: String): String =
     raw.trim().lowercase(Locale.ROOT).replace(NON_SLUG_REGEX, "_").trim('_')
@@ -620,202 +410,12 @@ internal fun externalIdentifierUrl(
     scheme: String,
     value: String,
     entryKind: String? = null,
-): String? {
-    val clean = value.trim()
-    if (clean.isEmpty() || isDisallowedUriScheme(clean)) return null
-    val http = sanitizeHttpUrl(clean)?.takeIf { it.substringAfter("://").isNotBlank() }
-    val normalizedScheme = normalizeIdentifierScheme(scheme)
-    return when (normalizedScheme) {
-        SCHEME_WIKIPEDIA -> resolveWikipediaExternalUrl(clean, http)
-        SCHEME_SPOTIFY -> resolveSpotifyExternalUrl(clean, http, entryKind)
-        SCHEME_YOUTUBE_MUSIC -> resolveYoutubeMusicAlbumUrl(clean)
-        SCHEME_YOUTUBE -> resolveYoutubeExternalUrl(clean, http)
-        "imdb" -> resolveImdbExternalUrl(clean, http)
-        "doi" -> resolveDoiExternalUrl(clean, http)
-        SCHEME_HACKER_NEWS -> resolveHackerNewsExternalUrl(clean, http)
-        SCHEME_BANDCAMP,
-        "rym" ->
-            http?.let { candidate ->
-                validatedBrandedHttpsUrl(candidate) { host ->
-                    isAllowedHostForScheme(normalizedScheme, host)
-                }
-            }
-        "url",
-        SCHEME_FEED_URL -> http?.takeIf(::isSyncablePublicUrl)
-        else -> resolvePrefixedExternalUrl(normalizedScheme, clean, http, entryKind)
-    }
-}
+): String? = ffiExternalIdentifierUrl(scheme, value, entryKind)
 
-private fun resolveWikipediaExternalUrl(clean: String, http: String?): String? =
-    when {
-        http != null -> validatedBrandedHttpsUrl(http, ::isWikipediaHost)
-        "://" !in clean && ".." !in clean && clean.none(Char::isISOControl) ->
-            "https://en.wikipedia.org/wiki/${clean.replace("#", "%23").replace("?", "%3F")}"
-        else -> null
-    }
-
-private fun resolveImdbExternalUrl(clean: String, http: String?): String? =
-    when {
-        http != null ->
-            validatedBrandedHttpsUrl(http) { host -> isAllowedHostForScheme("imdb", host) }
-        isSafeBareIdentifier(clean) ->
-            "https://www.imdb.com/title/${encodePathSegmentOrKeep(clean)}/"
-        else -> null
-    }
-
-private fun isDisallowedUriScheme(raw: String): Boolean {
-    val lower = raw.lowercase(Locale.ROOT)
-    return DISALLOWED_URI_SCHEME_PREFIXES.any { lower.startsWith(it) }
-}
-
-private fun resolveSpotifyExternalUrl(
-    clean: String,
-    http: String?,
-    entryKind: String?,
-): String? {
-    if (clean.startsWith(SPOTIFY_URI_PREFIX)) {
-        val parsed = extractSpotifyFromColonUri(clean)
-        return parsed
-            ?.takeIf { isSafeBareIdentifier(it.first) && isSafeBareIdentifier(it.second) }
-            ?.let { "https://open.spotify.com/${it.first}/${encodeQueryValue(it.second)}" }
-    }
-    val webParsed = extractSpotifyFromWebUrl(clean)
-    return when {
-        webParsed != null ->
-            "https://open.spotify.com/${webParsed.first}/${encodeQueryValue(webParsed.second)}"
-        http != null ->
-            validatedBrandedHttpsUrl(http) { host -> isAllowedHostForScheme(SCHEME_SPOTIFY, host) }
-        !isSafeBareIdentifier(clean) || ':' in clean || '/' in clean -> null
-        else ->
-            "https://open.spotify.com/${spotifyDefaultEntity(entryKind)}/${encodeQueryValue(clean)}"
-    }
-}
-
-private fun spotifyDefaultEntity(entryKind: String?): String =
-    when (entryKind?.trim()?.lowercase(Locale.ROOT)) {
-        "song" -> ENTITY_TRACK
-        ENTITY_ARTIST -> ENTITY_ARTIST
-        "podcast" -> "show"
-        "podcast_episode" -> ENTITY_EPISODE
-        "collection" -> SPOTIFY_PLAYLIST
-        else -> ENTITY_ALBUM
-    }
-
-private fun resolveYoutubeExternalUrl(clean: String, http: String?): String? =
-    when {
-        http != null ->
-            validatedBrandedHttpsUrl(http) { host -> isAllowedHostForScheme(SCHEME_YOUTUBE, host) }
-        isYoutubeChannelId(clean) -> "https://www.youtube.com/channel/${encodeQueryValue(clean)}"
-        isSafeBareIdentifier(clean) -> "https://www.youtube.com/watch?v=${encodeQueryValue(clean)}"
-        else -> null
-    }
-
-private const val MAX_HN_ITEM_ID_LEN = 20
-
-private fun isValidHackerNewsItemId(candidate: String): Boolean =
-    candidate.isNotEmpty() &&
-        candidate.length <= MAX_HN_ITEM_ID_LEN &&
-        candidate[0] != '0' &&
-        candidate.all { it in '0'..'9' }
-
-internal fun extractHackerNewsItemId(raw: String): String? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    if (isValidHackerNewsItemId(trimmed)) return trimmed
-    val uri = parseLenientUri(trimmed) ?: return null
-    val scheme = uri.scheme?.lowercase(Locale.ROOT)
-    val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
-    val path = uri.rawPath.orEmpty().trimEnd('/')
-    val validScheme = scheme == SCHEME_HTTP || scheme == SCHEME_HTTPS
-    val validHostAndPath = validScheme && host in HACKER_NEWS_HOSTS && path == "/item"
-    if (!validHostAndPath) return null
-    return extractQueryParam(uri.rawQuery, "id")?.takeIf(::isValidHackerNewsItemId)
-}
-
-private fun resolveHackerNewsExternalUrl(clean: String, http: String?): String? {
-    if (isValidHackerNewsItemId(clean)) {
-        return "$HACKER_NEWS_ITEM_URL_PREFIX$clean"
-    }
-    val validHttps =
-        http?.let { validatedBrandedHttpsUrl(it) { host -> host in HACKER_NEWS_HOSTS } }
-            ?: return null
-    val itemId = extractHackerNewsItemId(validHttps) ?: return null
-    return "$HACKER_NEWS_ITEM_URL_PREFIX$itemId"
-}
+internal fun extractHackerNewsItemId(raw: String): String? = externalExtractHnItemId(raw)
 
 internal fun externalIdentifierLabel(scheme: String): String =
-    when (normalizeIdentifierScheme(scheme)) {
-        SCHEME_HACKER_NEWS -> "Hacker News"
-        SCHEME_ARXIV -> "arXiv"
-        SCHEME_DOI -> "DOI"
-        SCHEME_ISBN -> "ISBN"
-        SCHEME_WIKIPEDIA -> "Wikipedia"
-        SCHEME_YOUTUBE -> "YouTube"
-        SCHEME_SPOTIFY -> "Spotify"
-        "url" -> "Web"
-        SCHEME_FEED_URL -> "Feed"
-        else -> scheme.trim().ifEmpty { "Discussion" }
-    }
-
-private fun resolveDoiExternalUrl(clean: String, http: String?): String? {
-    if (http != null) {
-        return validatedBrandedHttpsUrl(http) { host -> isAllowedHostForScheme("doi", host) }
-    }
-    val stripped =
-        if (clean.startsWith(DOI_PREFIX, ignoreCase = true)) {
-            clean.substring(DOI_PREFIX.length).trim()
-        } else {
-            clean
-        }
-    return stripped.takeIf(::isSafeBareIdentifier)?.let {
-        "https://doi.org/${encodePathSegmentOrKeep(it)}"
-    }
-}
-
-private fun resolvePrefixedExternalUrl(
-    normalizedScheme: String,
-    clean: String,
-    http: String?,
-    entryKind: String?,
-): String? {
-    val prefix =
-        when (normalizedScheme) {
-            "tmdb" -> tmdbPrefixForKind(entryKind)
-            "musicbrainz" -> musicbrainzPrefixForKind(entryKind)
-            else -> EXTERNAL_ID_URL_PREFIXES[normalizedScheme]
-        } ?: return null
-    return when {
-        http != null ->
-            validatedBrandedHttpsUrl(http) { host ->
-                isAllowedHostForScheme(normalizedScheme, host)
-            }
-        isSafeBareIdentifier(clean) -> "$prefix${encodePathSegmentOrKeep(clean)}"
-        else -> null
-    }
-}
-
-private fun tmdbPrefixForKind(entryKind: String?): String? =
-    when (entryKind?.trim()?.lowercase(Locale.ROOT)) {
-        "tv" -> "https://www.themoviedb.org/tv/"
-        ENTITY_ARTIST -> "https://www.themoviedb.org/person/"
-        "movie",
-        null,
-        "" -> "https://www.themoviedb.org/movie/"
-        else -> null
-    }
-
-private fun musicbrainzPrefixForKind(entryKind: String?): String? =
-    when (entryKind?.trim()?.lowercase(Locale.ROOT)) {
-        ENTITY_ARTIST -> "https://musicbrainz.org/artist/"
-        "song" -> "https://musicbrainz.org/recording/"
-        ENTITY_ALBUM,
-        null,
-        "" -> "https://musicbrainz.org/release/"
-        else -> null
-    }
-
-private fun encodePathSegmentOrKeep(raw: String): String =
-    if ('/' in raw) raw else encodeQueryValue(raw)
+    externalIdentifierDisplayLabel(scheme)
 
 /**
  * Strips trailing bracketed/parenthesized edition suffixes (`(Deluxe Edition)`, `[2019 Remaster]`)

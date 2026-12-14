@@ -322,6 +322,7 @@ pub fn is_sync_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bo
         return true;
     }
     if let Ok(parsed) = Url::parse(feed_url.trim())
+        && matches!(parsed.scheme(), "http" | "https")
         && is_youtube_host(parsed.host_str())
     {
         let normalized = trimmed.trim_end_matches('.');
@@ -347,6 +348,7 @@ pub fn is_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
     };
     let trimmed = raw.trim();
     if let Ok(parsed) = Url::parse(feed_url.trim())
+        && matches!(parsed.scheme(), "http" | "https")
         && let Some(host) = parsed.host_str()
     {
         let normalized_host = host.trim_end_matches('.');
@@ -361,6 +363,49 @@ pub fn is_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
         }
     }
     false
+}
+
+/// Trims `raw_title` and returns `Some` only when it is non-empty and not a URL/ID placeholder for
+/// either `primary_url` or `secondary_url`.
+#[must_use]
+pub fn clean_non_placeholder_title(
+    raw_title: Option<&str>,
+    primary_url: &str,
+    secondary_url: &str,
+) -> Option<String> {
+    let trimmed = raw_title?.trim();
+    if trimmed.is_empty()
+        || is_url_placeholder_feed_title(trimmed, primary_url)
+        || is_url_placeholder_feed_title(trimmed, secondary_url)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Picks the best feed title for a subscription.
+///
+/// Prefers `clean_title_override`, upgrades a placeholder `existing_title` with a non-placeholder
+/// `fallback_title`, and otherwise preserves `existing_title`.
+#[must_use]
+pub fn resolve_subscribed_feed_title(
+    existing_title: &str,
+    existing_url: &str,
+    clean_title_override: Option<&str>,
+    fallback_title: &str,
+) -> String {
+    clean_title_override.map_or_else(
+        || {
+            if is_placeholder_feed_title(Some(existing_title), existing_url)
+                && !is_placeholder_feed_title(Some(fallback_title), existing_url)
+            {
+                fallback_title.to_owned()
+            } else {
+                existing_title.to_owned()
+            }
+        },
+        str::to_owned,
+    )
 }
 
 #[cfg(test)]

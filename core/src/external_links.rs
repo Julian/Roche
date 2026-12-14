@@ -7,7 +7,7 @@ use crate::{
     media_urls::{
         is_arxiv_host, is_valid_youtube_channel_id, is_valid_youtube_video_id, is_youtube_host,
     },
-    url_guard::sanitize_public_http_href,
+    url_guard::parse_public_url,
 };
 
 pub const EXTERNAL_ID_DISPLAY_ORDER: [&str; 24] = [
@@ -71,6 +71,44 @@ pub fn external_identifier_label(scheme: &str) -> &str {
         "feed_url" => "Feed",
         other => other,
     }
+}
+
+/// Returns a human-readable display label for an identifier or discussion `scheme`.
+///
+/// Normalizes case/hyphens, falls back to `"Discussion"` for blank inputs, and preserves the
+/// original trimmed text for unknown schemes.
+#[must_use]
+pub fn external_identifier_display_label(scheme: &str) -> String {
+    let trimmed = scheme.trim();
+    if trimmed.is_empty() {
+        return "Discussion".to_owned();
+    }
+    let norm = normalize_identifier_scheme(trimmed);
+    let label = external_identifier_label(&norm);
+    if label == norm { trimmed.to_owned() } else { label.to_owned() }
+}
+
+/// Validates that `raw_url` is an HTTPS URL without embedded credentials pointing to an allowed
+/// branded host for `scheme`.
+#[must_use]
+pub fn validate_branded_https_url_for_scheme(scheme: &str, raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let norm = normalize_identifier_scheme(scheme);
+    validated_branded_https_url(trimmed, |host| match norm.as_str() {
+        "wikipedia" => is_wikipedia_host(host),
+        "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
+        "spotify" => matches!(host, "open.spotify.com" | "play.spotify.com"),
+        "youtube_music" => host == "music.youtube.com",
+        "youtube" => is_youtube_host(Some(host)),
+        "imdb" => matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com"),
+        "doi" => matches!(host, "doi.org" | "dx.doi.org"),
+        "rym" => matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com"),
+        "hacker_news" => host == HN_WEB_HOST,
+        other => is_allowed_host_for_scheme(other, host),
+    })
 }
 
 fn is_http_url(v: &str) -> bool {
@@ -143,11 +181,13 @@ fn direct_or_prefixed_url(scheme: &str, prefix: &str, v: &str) -> Option<String>
     }
 }
 
-fn strip_youtube_playlist_prefix(id: &str) -> &str {
+#[must_use]
+pub fn strip_youtube_playlist_prefix(id: &str) -> &str {
     if id.starts_with("VLOLAK5uy_") || id.starts_with("VLPL") { &id[2..] } else { id }
 }
 
-fn sanitize_youtube_music_token(raw: &str) -> String {
+#[must_use]
+pub fn sanitize_youtube_music_token(raw: &str) -> String {
     let valid = raw
         .trim()
         .split(|c: char| c.is_whitespace() || matches!(c, '&' | '?'))
@@ -277,9 +317,7 @@ fn format_spotify_external_url(v: &str, kind: Option<EntryKind>) -> Option<Strin
 
 fn format_youtube_external_url(v: &str) -> Option<String> {
     if is_http_url(v) {
-        validated_branded_https_url(v, |host| {
-            is_youtube_host(Some(host)) || matches!(host, "youtu.be" | "www.youtu.be")
-        })
+        validated_branded_https_url(v, |host| is_youtube_host(Some(host)))
     } else if is_valid_youtube_channel_id(v) {
         Some(format!("https://www.youtube.com/channel/{v}"))
     } else if is_valid_youtube_video_id(v) {
@@ -402,7 +440,7 @@ pub fn external_identifier_url_for_kind(
         "rym" => validated_branded_https_url(v, |host| {
             matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com")
         }),
-        "url" | "feed_url" => sanitize_public_http_href(v).map(str::to_owned),
+        "url" | "feed_url" => parse_public_url(v).ok().map(String::from),
         other => prefixed_external_url(other, v, kind),
     }
 }
@@ -448,5 +486,11 @@ mod tests {
                 .is_none()
         );
         assert!(external_identifier_url("url", "https://secret.tail1234.ts.net/private").is_none());
+        assert!(external_identifier_url("feed_url", "https://example.com:6379/rss.xml").is_none());
+        assert!(external_identifier_url("url", "https://example.com:6379/page").is_none());
+        assert_eq!(
+            external_identifier_url("url", "https://example.com/essay").as_deref(),
+            Some("https://example.com/essay")
+        );
     }
 }

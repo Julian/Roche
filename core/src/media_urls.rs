@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use anyhow::Result;
 use url::Url;
 
-use crate::url_guard::parse_public_url;
+use crate::url_guard::{parse_public_url, resolve_article_image_url};
 
 #[must_use]
 pub fn is_arxiv_host(host: Option<&str>) -> bool {
@@ -107,6 +107,13 @@ pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
     Url::parse(&format!("https://arxiv.org/abs/{versionless}")).ok()
 }
 
+/// String-based wrapper over [`canonical_arxiv_abstract_url`].
+#[must_use]
+pub fn canonical_arxiv_abstract_url_str(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    canonical_arxiv_abstract_url(&parsed).map(String::from)
+}
+
 #[must_use]
 pub(crate) fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
     if !is_arxiv_host(paper_url.host_str()) {
@@ -133,6 +140,17 @@ fn is_youtube_web_host(host: Option<&str>) -> bool {
     })
 }
 
+/// Returns `true` for privacy-enhanced `YouTube` embed hosts (`youtube-nocookie.com` and
+/// `www.youtube-nocookie.com`).
+#[must_use]
+pub fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
+    host.is_some_and(|raw| {
+        let trimmed = raw.trim_end_matches('.');
+        trimmed.eq_ignore_ascii_case("youtube-nocookie.com")
+            || trimmed.eq_ignore_ascii_case("www.youtube-nocookie.com")
+    })
+}
+
 #[must_use]
 fn is_youtu_be_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
@@ -148,15 +166,21 @@ pub fn is_youtube_host(host: Option<&str>) -> bool {
     is_youtube_web_host(host) || is_youtu_be_host(host)
 }
 
-#[cfg(test)]
+/// Returns `true` for any `YouTube` host including `youtube-nocookie.com` embeds.
+#[must_use]
+pub fn is_youtube_any_host(host: Option<&str>) -> bool {
+    is_youtube_host(host) || is_youtube_nocookie_host(host)
+}
+
 #[must_use]
 pub(crate) fn is_youtube_url(url: &Url) -> bool {
-    is_youtube_host(url.host_str())
+    is_youtube_any_host(url.host_str())
 }
 
 #[must_use]
 pub fn is_youtube_feed_url(url: &Url) -> bool {
-    is_youtube_web_host(url.host_str()) && url.path() == "/feeds/videos.xml"
+    is_youtube_web_host(url.host_str())
+        && url.path().trim_end_matches('/').eq_ignore_ascii_case("/feeds/videos.xml")
 }
 
 #[must_use]
@@ -167,14 +191,15 @@ pub fn is_valid_youtube_channel_id(candidate: &str) -> bool {
 }
 
 /// Validates a bare `YouTube` `@handle` (e.g. `"@3Blue1Brown"`), rejecting empty handles,
-/// whitespace, and path/query/delimiter characters.
+/// leading punctuation, whitespace, and path/query/delimiter characters.
 #[must_use]
-pub(crate) fn is_valid_youtube_handle(candidate: &str) -> bool {
+pub fn is_valid_youtube_handle(candidate: &str) -> bool {
     let Some(name) = candidate.strip_prefix('@') else {
         return false;
     };
     let char_count = name.chars().count();
     (1..=64).contains(&char_count)
+        && name.chars().next().is_some_and(char::is_alphanumeric)
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
@@ -218,16 +243,39 @@ pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
 }
 
 #[must_use]
-fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
+pub fn is_valid_youtube_playlist_id(candidate: &str) -> bool {
     (2..=128).contains(&candidate.len())
         && candidate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn parse_http_or_https_fallback(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok().or_else(|| {
+        if trimmed.contains("://") { None } else { Url::parse(&format!("https://{trimmed}")).ok() }
+    })?;
+    matches!(parsed.scheme(), "http" | "https").then_some(parsed)
 }
 
 #[must_use]
 pub fn extract_youtube_playlist_id(input: &str) -> Option<String> {
     let trimmed = input.trim();
     let parsed = Url::parse(trimmed).ok()?;
-    if !is_youtube_web_host(parsed.host_str()) {
+    extract_youtube_playlist_id_from_url(&parsed)
+}
+
+/// Like [`extract_youtube_playlist_id`], but also accepts scheme-less inputs such as
+/// `youtube.com/playlist?list=...`.
+#[must_use]
+pub fn extract_youtube_playlist_id_lenient(input: &str) -> Option<String> {
+    let parsed = parse_http_or_https_fallback(input)?;
+    extract_youtube_playlist_id_from_url(&parsed)
+}
+
+fn extract_youtube_playlist_id_from_url(parsed: &Url) -> Option<String> {
+    if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_web_host(parsed.host_str()) {
         return None;
     }
 
@@ -251,6 +299,136 @@ pub fn extract_youtube_playlist_id(input: &str) -> Option<String> {
     None
 }
 
+/// Extracts a 24-character `UC...` channel ID from a bare ID or `youtube.com/channel/<id>` URL.
+///
+/// When `match_path_only` is `true`, matches `/channel/<id>` anywhere in the string (used for
+/// HTML `<link rel="canonical">` and `og:url` extraction).
+#[must_use]
+pub fn extract_youtube_channel_path_id(raw_input: &str, match_path_only: bool) -> Option<String> {
+    let trimmed = raw_input.trim();
+    if is_valid_youtube_channel_id(trimmed) {
+        return Some(trimmed.to_owned());
+    }
+    if match_path_only {
+        let lower = trimmed.to_ascii_lowercase();
+        let needle = "/channel/";
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(needle) {
+            let id_start = start + rel + needle.len();
+            let rest = &trimmed[id_start..];
+            let seg_end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+                .unwrap_or(rest.len());
+            let candidate = &rest[..seg_end];
+            if is_valid_youtube_channel_id(candidate) {
+                return Some(candidate.to_owned());
+            }
+            start = id_start;
+        }
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_web_host(parsed.host_str()) {
+        return None;
+    }
+    let mut segments = parsed.path_segments()?;
+    let first = segments.next()?;
+    let second = segments.next()?;
+    (first.eq_ignore_ascii_case("channel") && is_valid_youtube_channel_id(second))
+        .then(|| second.to_owned())
+}
+
+/// Extracts a `UC...` channel ID from a bare ID, a `youtube.com/channel/<id>` URL, or a
+/// `youtube.com/feeds/videos.xml?channel_id=<id>` feed URL.
+#[must_use]
+pub fn extract_youtube_feed_channel_id(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if let Some(id) = extract_youtube_channel_path_id(trimmed, false) {
+        return Some(id);
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_feed_url(&parsed) {
+        return None;
+    }
+    for (key, value) in parsed.query_pairs() {
+        if key == "channel_id" && is_valid_youtube_channel_id(&value) {
+            return Some(value.into_owned());
+        }
+    }
+    None
+}
+
+/// Returns `true` when `raw_url` points to a `YouTube` channel page (`/@handle`, `/channel/UC...`,
+/// `/c/<name>`, or `/user/<name>`), with optional omitted scheme.
+#[must_use]
+pub fn is_youtube_channel_page_url(raw_url: &str) -> bool {
+    let Some(parsed) = parse_http_or_https_fallback(raw_url) else {
+        return false;
+    };
+    if !is_youtube_web_host(parsed.host_str()) {
+        return false;
+    }
+    let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    let Some(&first) = segments.first() else {
+        return false;
+    };
+    if first.starts_with('@') {
+        is_valid_youtube_handle(first)
+    } else if first.eq_ignore_ascii_case("channel") {
+        segments.get(1).is_some_and(|s| is_valid_youtube_channel_id(s))
+    } else if first.eq_ignore_ascii_case("c") || first.eq_ignore_ascii_case("user") {
+        segments.get(1).is_some_and(|s| !s.trim().is_empty())
+    } else {
+        false
+    }
+}
+
+/// Returns `true` when `raw_input` is a bare `@handle`, `UC...` channel ID, `YouTube` channel
+/// page, playlist URL, or `YouTube` Atom feed URL.
+#[must_use]
+pub fn is_youtube_channel_or_feed(raw_input: &str) -> bool {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    is_valid_youtube_handle(trimmed)
+        || extract_youtube_channel_path_id(trimmed, false).is_some()
+        || is_youtube_channel_page_url(trimmed)
+        || extract_youtube_playlist_id_lenient(trimmed).is_some()
+        || parse_http_or_https_fallback(trimmed).is_some_and(|u| is_youtube_feed_url(&u))
+}
+
+/// Canonicalizes `YouTube` video and mobile/HTTP web URLs to `https://www.youtube.com`.
+///
+/// Rewrites video links (`youtu.be`, `/shorts/`, `/live/`, `/embed/`, `m.youtube.com`,
+/// `youtube-nocookie.com`) to `https://www.youtube.com/watch?v=<id>`.
+#[must_use]
+pub fn canonicalize_youtube_web_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return trimmed.to_owned();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return trimmed.to_owned();
+    }
+    if let Some(vid) = extract_youtube_video_id(&parsed) {
+        return format!("https://www.youtube.com/watch?v={vid}");
+    }
+    let host = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+    let Some(host_str) = host.as_deref() else {
+        return trimmed.to_owned();
+    };
+    let is_yt_web = is_youtube_web_host(Some(host_str)) || is_youtube_nocookie_host(Some(host_str));
+    let needs_rewrite = is_yt_web && (host_str != "www.youtube.com" || parsed.scheme() == "http");
+    if !needs_rewrite {
+        return trimmed.to_owned();
+    }
+    let path = if parsed.path().is_empty() { "/" } else { parsed.path() };
+    let query_suffix =
+        parsed.query().filter(|q| !q.is_empty()).map_or_else(String::new, |q| format!("?{q}"));
+    format!("https://www.youtube.com{path}{query_suffix}")
+}
+
 pub fn youtube_feed_url_for_channel_id(channel_id: &str) -> Result<Url> {
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"))
 }
@@ -261,8 +439,11 @@ pub(crate) fn youtube_feed_url_for_playlist_id(playlist_id: &str) -> Result<Url>
 
 #[must_use]
 pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
     let host = url.host_str()?;
-    if is_youtube_web_host(Some(host)) {
+    if is_youtube_web_host(Some(host)) || is_youtube_nocookie_host(Some(host)) {
         if url.path() == "/watch" {
             for (key, value) in url.query_pairs() {
                 if key == "v" && is_valid_youtube_video_id(&value) {
@@ -285,6 +466,13 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
         return Some(candidate.to_string());
     }
     None
+}
+
+/// String-based wrapper over [`extract_youtube_video_id`].
+#[must_use]
+pub fn extract_youtube_video_id_str(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    extract_youtube_video_id(&parsed)
 }
 
 #[must_use]
@@ -325,6 +513,142 @@ pub fn is_direct_video_url(url: &Url) -> bool {
             "mp4" | "m4v" | "webm" | "mov"
         )
     })
+}
+
+const MAX_IMG_TAG_SCAN_BYTES: usize = 4_096;
+const MAX_IMG_TAG_BODY_SCAN_BYTES: usize = MAX_IMG_TAG_SCAN_BYTES * 2;
+
+fn scan_img_src_in_tag_body(tag_body: &str) -> Option<&str> {
+    let bytes = tag_body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(bytes[i], b'=' | b'/' | b'"' | b'\'')
+        {
+            i += 1;
+        }
+        if i == name_start {
+            i += 1;
+            continue;
+        }
+        let attr_name = &tag_body[name_start..i];
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let quote = bytes[i];
+        if quote == b'"' || quote == b'\'' {
+            i += 1;
+            let val_start = i;
+            while i < len && bytes[i] != quote {
+                i += 1;
+            }
+            if i < len && bytes[i] == quote {
+                let val = &tag_body[val_start..i];
+                i += 1;
+                if attr_name.eq_ignore_ascii_case("src")
+                    && !val.is_empty()
+                    && val.len() <= MAX_IMG_TAG_SCAN_BYTES
+                {
+                    return Some(val);
+                }
+            } else {
+                break;
+            }
+        } else {
+            while i < len && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn scan_html_img_srcs<'a>(html: &'a str, mut on_src: impl FnMut(&'a str) -> bool) {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0;
+    while pos < len {
+        let Some(rel_lt) = memchr::memchr(b'<', &bytes[pos..]) else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        let tag_start = lt + 4;
+        let is_img =
+            bytes.get(lt + 1..tag_start).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"img"))
+                && bytes.get(tag_start).is_some_and(|&b| b.is_ascii_whitespace() || b == b'/');
+        if !is_img {
+            pos = lt + 1;
+            continue;
+        }
+        let scan_end = tag_start.saturating_add(MAX_IMG_TAG_BODY_SCAN_BYTES).min(len);
+        let mut tag_end = tag_start;
+        while tag_end < scan_end && !matches!(bytes[tag_end], b'<' | b'>') {
+            tag_end += 1;
+        }
+        // Ensure `tag_end` falls on a UTF-8 character boundary if capped by `MAX_IMG_TAG_SCAN_BYTES`.
+        let mut safe_end = tag_end;
+        while safe_end > tag_start && !html.is_char_boundary(safe_end) {
+            safe_end -= 1;
+        }
+        if let Some(raw_src) = scan_img_src_in_tag_body(&html[tag_start..safe_end])
+            && !on_src(raw_src)
+        {
+            return;
+        }
+        pos = if bytes.get(tag_end) == Some(&b'<') { tag_end } else { (tag_end + 1).min(len) };
+    }
+}
+
+/// Extracts the first resolved article thumbnail image URL from raw HTML in guaranteed linear time.
+#[must_use]
+pub fn extract_first_image_url_from_html(html: &str, base_url: Option<&str>) -> Option<String> {
+    if html.trim().is_empty() {
+        return None;
+    }
+    let mut found = None;
+    scan_html_img_srcs(html, |raw_src| {
+        if let Some(resolved) = resolve_article_image_url(raw_src, base_url) {
+            found = Some(resolved);
+            return false;
+        }
+        true
+    });
+    found
+}
+
+/// Extracts all distinct resolved article image URLs from raw HTML in document order in linear time.
+#[must_use]
+pub fn extract_all_image_urls_from_html(html: &str, base_url: Option<&str>) -> Vec<String> {
+    if html.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    scan_html_img_srcs(html, |raw_src| {
+        if let Some(resolved) = resolve_article_image_url(raw_src, base_url)
+            && seen.insert(resolved.clone())
+        {
+            out.push(resolved);
+        }
+        true
+    });
+    out
 }
 
 #[cfg(test)]
@@ -444,5 +768,94 @@ mod tests {
             let parsed = Url::parse(raw).expect("valid url");
             assert!(!is_direct_video_url(&parsed), "unexpected direct video url: {raw}");
         }
+    }
+
+    #[test]
+    fn test_youtube_nocookie_channel_helpers_and_html_image_scanner() {
+        let nocookie =
+            Url::parse("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ").expect("url");
+        assert_eq!(extract_youtube_video_id(&nocookie).as_deref(), Some("dQw4w9WgXcQ"));
+        assert!(is_youtube_any_host(nocookie.host_str()));
+        assert!(!is_youtube_host(nocookie.host_str()));
+        assert_eq!(
+            canonicalize_youtube_web_url("https://m.youtube.com/live/dQw4w9WgXcQ"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            canonicalize_youtube_web_url("http://m.youtube.com/@Veritasium?view=1"),
+            "https://www.youtube.com/@Veritasium?view=1"
+        );
+        assert!(is_youtube_channel_page_url("https://www.youtube.com/@Veritasium"));
+        assert!(is_youtube_channel_page_url("youtube.com/c/Veritasium"));
+        assert!(!is_youtube_channel_page_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert_eq!(
+            extract_youtube_channel_path_id(
+                "https://example.org/channel/UCX6OQ3DkcsbYNE6H8uQQuVA",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            extract_youtube_channel_path_id(
+                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA/videos",
+                true
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
+        );
+        assert_eq!(
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA"
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
+        );
+        assert!(is_youtube_channel_or_feed("@Veritasium"));
+        assert!(is_youtube_channel_or_feed("UCX6OQ3DkcsbYNE6H8uQQuVA"));
+        assert!(!is_youtube_channel_or_feed("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+
+        let html = r#"<p><img alt="Chart" src="https://example.com/a.png"><img src='/b.jpg'></p>"#;
+        assert_eq!(
+            extract_first_image_url_from_html(html, Some("https://example.com/post/")).as_deref(),
+            Some("https://example.com/a.png")
+        );
+        assert_eq!(
+            extract_all_image_urls_from_html(html, Some("https://example.com/post/")),
+            vec!["https://example.com/a.png", "https://example.com/b.jpg"]
+        );
+        let adversarial =
+            format!("{}<img alt='x' {}", "<img ".repeat(20_000), "foo='bar' ".repeat(2_000));
+        assert_eq!(
+            extract_first_image_url_from_html(&adversarial, Some("https://example.com/")),
+            None
+        );
+        // Custom elements like `<img-slider>` must not match `<img>`, while long `srcset`
+        // attributes before `src` within 8 KB still resolve cleanly.
+        let custom_el = r#"<img-slider src="https://example.com/wrong.png"></img-slider>"#;
+        assert_eq!(extract_first_image_url_from_html(custom_el, None), None);
+        let long_srcset = format!(
+            r#"<img srcset="{}" src="https://example.com/hero.jpg">"#,
+            "https://cdn.example.com/w.jpg 100w, ".repeat(115)
+        );
+        assert_eq!(
+            extract_first_image_url_from_html(&long_srcset, None).as_deref(),
+            Some("https://example.com/hero.jpg")
+        );
+        // Path-only channel extraction stops cleanly on non-ID characters and rejects over-long IDs.
+        assert_eq!(
+            extract_youtube_channel_path_id(
+                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA&feature=1",
+                true
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
+        );
+        assert_eq!(
+            extract_youtube_channel_path_id(
+                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA_EXTRA",
+                true
+            ),
+            None
+        );
     }
 }

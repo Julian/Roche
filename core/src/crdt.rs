@@ -338,6 +338,25 @@ pub fn merge_entry_metadata_json(
     }
 }
 
+/// String-based wrapper over [`merge_entry_metadata_json`] for FFI callers, normalizing blank
+/// `existing_json` to `"{}"`.
+#[must_use]
+pub fn merge_entry_metadata_json_str(
+    existing_json: &str,
+    incoming_json: Option<&str>,
+    inc_newer: bool,
+) -> String {
+    let fallback = match existing_json.trim() {
+        "" => "{}",
+        trimmed => trimmed,
+    };
+    let incoming_val = incoming_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    merge_entry_metadata_json(fallback, incoming_val.as_ref(), inc_newer)
+}
+
 /// Picks the longer non-blank string between `existing` and `incoming`.
 #[must_use]
 pub fn pick_richer_text<'a>(

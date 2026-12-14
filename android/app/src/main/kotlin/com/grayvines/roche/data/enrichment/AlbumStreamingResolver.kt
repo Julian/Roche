@@ -17,13 +17,12 @@ import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.externalIdentifierUrl
 import com.grayvines.roche.core.extractQueryParam
-import com.grayvines.roche.core.isAllowedHostForScheme
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.core.sanitizeYoutubeMusicToken
 import com.grayvines.roche.core.stripAlbumEditionSuffix
 import com.grayvines.roche.core.stripYoutubePlaylistPrefix
-import com.grayvines.roche.core.validatedBrandedHttpsUrl
+import com.grayvines.roche.core.validateBrandedHttpsUrlForScheme
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.candidateStreamingUrls
 import com.grayvines.roche.data.catalog.hasYoutubeAlbumBrowseId
@@ -293,9 +292,7 @@ private fun extractPlatformUrl(
     ((links[key] as? JsonObject)?.get("url") as? JsonPrimitive)
         ?.contentOrNull
         ?.let(::sanitizeHttpUrl)
-        ?.let { url ->
-            validatedBrandedHttpsUrl(url) { host -> isAllowedHostForScheme(allowedScheme, host) }
-        }
+        ?.let { url -> validateBrandedHttpsUrlForScheme(allowedScheme, url) }
 
 internal data class InnertubeAlbumCandidate(
     val primaryTitle: String,

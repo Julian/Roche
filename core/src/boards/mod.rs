@@ -243,9 +243,7 @@ impl DiscussionLink {
     }
 }
 
-/// Extracts sanitized, deduplicated `discussions` links from an entry's `metadata_json`.
-#[must_use]
-pub fn extract_discussions_from_metadata_json(metadata_json: &str) -> Vec<DiscussionLink> {
+fn parse_raw_discussions_from_metadata_json(metadata_json: &str) -> Vec<DiscussionLink> {
     let Ok(serde_json::Value::Object(map)) =
         serde_json::from_str::<serde_json::Value>(metadata_json)
     else {
@@ -254,11 +252,49 @@ pub fn extract_discussions_from_metadata_json(metadata_json: &str) -> Vec<Discus
     let Some(serde_json::Value::Array(arr)) = map.get("discussions") else {
         return Vec::new();
     };
-    let parsed: Vec<DiscussionLink> = arr
-        .iter()
-        .filter_map(|v| serde_json::from_value::<DiscussionLink>(v.clone()).ok())
-        .collect();
-    merge_discussion_lists(&[], &parsed)
+    arr.iter()
+        .filter_map(|v| {
+            let obj = v.as_object()?;
+            let url = obj.get("url").and_then(serde_json::Value::as_str)?.trim();
+            let source =
+                obj.get("source").and_then(serde_json::Value::as_str).map_or("", str::trim);
+            let external_id = obj
+                .get("external_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let label = obj
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some(DiscussionLink {
+                source: source.to_owned(),
+                url: url.to_owned(),
+                external_id,
+                label,
+            })
+        })
+        .collect()
+}
+
+fn apply_default_discussion_source(links: &mut [DiscussionLink]) {
+    for link in links {
+        if link.source.trim().is_empty() {
+            "discussion".clone_into(&mut link.source);
+        }
+    }
+}
+
+/// Extracts sanitized, deduplicated `discussions` links from an entry's `metadata_json`.
+#[must_use]
+pub fn extract_discussions_from_metadata_json(metadata_json: &str) -> Vec<DiscussionLink> {
+    let parsed = parse_raw_discussions_from_metadata_json(metadata_json);
+    let mut merged = merge_discussion_lists(&[], &parsed);
+    apply_default_discussion_source(&mut merged);
+    merged
 }
 
 /// Extracts `discussions` from `metadata_json` and unions in any `hacker_news` entry identifiers.
@@ -267,13 +303,12 @@ pub fn extract_discussions_with_hn_ids(
     metadata_json: &str,
     hn_ids: &[String],
 ) -> Vec<DiscussionLink> {
-    let base = extract_discussions_from_metadata_json(metadata_json);
-    if hn_ids.is_empty() {
-        return base;
-    }
+    let raw_base = parse_raw_discussions_from_metadata_json(metadata_json);
     let extra: Vec<DiscussionLink> =
         hn_ids.iter().filter_map(|raw| DiscussionLink::hacker_news(raw)).collect();
-    merge_discussion_lists(&base, &extra)
+    let mut merged = merge_discussion_lists(&raw_base, &extra);
+    apply_default_discussion_source(&mut merged);
+    merged
 }
 
 fn merge_by_canonical_url<T>(
@@ -301,7 +336,7 @@ fn merge_by_canonical_url<T>(
 /// `existing` order first and enriching blank fields (`source`, `external_id`, `label`) from
 /// `incoming`.
 #[must_use]
-fn merge_discussion_lists(
+pub fn merge_discussion_lists(
     existing: &[DiscussionLink],
     incoming: &[DiscussionLink],
 ) -> Vec<DiscussionLink> {
@@ -311,7 +346,14 @@ fn merge_discussion_lists(
             .chain(incoming.iter())
             .filter_map(|raw| raw.normalized().map(|clean| (clean.url.clone(), clean))),
         |slot, clean| {
-            if slot.source.trim().is_empty() && !clean.source.is_empty() {
+            let slot_trimmed = slot.source.trim();
+            let slot_generic =
+                slot_trimmed.is_empty() || slot_trimmed.eq_ignore_ascii_case("discussion");
+            let clean_specific =
+                !clean.source.is_empty() && !clean.source.eq_ignore_ascii_case("discussion");
+            if (slot_trimmed.is_empty() && !clean.source.is_empty())
+                || (slot_generic && clean_specific)
+            {
                 slot.source = clean.source;
             }
             if slot.external_id.as_deref().is_none_or(|s| s.trim().is_empty())
@@ -333,11 +375,12 @@ pub fn merge_discussions_into_metadata_json(
     metadata_json: &str,
     incoming: &[DiscussionLink],
 ) -> String {
-    let existing = extract_discussions_from_metadata_json(metadata_json);
-    let merged = merge_discussion_lists(&existing, incoming);
+    let existing = parse_raw_discussions_from_metadata_json(metadata_json);
+    let mut merged = merge_discussion_lists(&existing, incoming);
     if merged.is_empty() {
         return metadata_json.to_owned();
     }
+    apply_default_discussion_source(&mut merged);
     let mut obj = serde_json::from_str::<serde_json::Value>(metadata_json)
         .ok()
         .and_then(|v| v.as_object().cloned())
@@ -351,7 +394,7 @@ pub fn merge_discussions_into_metadata_json(
 /// CRDT union-merge of raw JSON `"discussions"` arrays by canonicalized `url`, preserving existing
 /// order and enriching blank `source`/`external_id`/`label` fields from incoming items.
 #[must_use]
-pub(crate) fn merge_discussions_json_arrays(
+pub fn merge_discussions_json_arrays(
     existing: &[serde_json::Value],
     incoming: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
@@ -383,8 +426,26 @@ pub(crate) fn merge_discussions_json_arrays(
                     target.insert(field.to_owned(), serde_json::Value::String(inc_str.to_owned()));
                 }
             }
+            for (key, value) in inc_obj {
+                if !matches!(key.as_str(), "url" | "source" | "external_id" | "label")
+                    && !target.contains_key(key)
+                {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
         },
     )
+}
+
+/// Serialized JSON-array wrapper over [`merge_discussions_json_arrays`] for FFI callers.
+#[must_use]
+pub fn merge_discussions_json_array_strings(existing_json: &str, incoming_json: &str) -> String {
+    let existing =
+        serde_json::from_str::<Vec<serde_json::Value>>(existing_json).unwrap_or_default();
+    let incoming =
+        serde_json::from_str::<Vec<serde_json::Value>>(incoming_json).unwrap_or_default();
+    let merged = merge_discussions_json_arrays(&existing, &incoming);
+    serde_json::Value::Array(merged).to_string()
 }
 
 #[cfg(test)]
@@ -455,5 +516,47 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&meta).unwrap();
         assert_eq!(parsed["want_notes"], "read soon");
         assert_eq!(parsed["discussions"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_discussion_blank_source_upgrades_and_json_merge_skips_blank_canonical_keys() {
+        // Blocking #4: blank/missing source in metadata must not block upgrade to `hacker_news`.
+        let blank_meta =
+            r#"{"discussions":[{"source":"","url":"https://news.ycombinator.com/item?id=100"}]}"#;
+        let extracted_only = extract_discussions_from_metadata_json(blank_meta);
+        assert_eq!(extracted_only.len(), 1);
+        assert_eq!(extracted_only[0].source, "discussion");
+
+        let with_hn = extract_discussions_with_hn_ids(blank_meta, &["100".to_owned()]);
+        assert_eq!(with_hn.len(), 1);
+        assert_eq!(with_hn[0].source, "hacker_news");
+        assert_eq!(with_hn[0].external_id.as_deref(), Some("100"));
+        assert_eq!(with_hn[0].label.as_deref(), Some("Hacker News"));
+
+        let hn_link = DiscussionLink::hacker_news("100").unwrap();
+        let merged_meta = merge_discussions_into_metadata_json(blank_meta, &[hn_link]);
+        let merged_links = extract_discussions_from_metadata_json(&merged_meta);
+        assert_eq!(merged_links.len(), 1);
+        assert_eq!(merged_links[0].source, "hacker_news");
+
+        // Blocking #5: extra-key copy loop must not copy blank/null canonical keys into target.
+        let existing = vec![serde_json::json!({
+            "source": "hacker_news",
+            "url": "https://news.ycombinator.com/item?id=200"
+        })];
+        let incoming = vec![serde_json::json!({
+            "source": "",
+            "url": "https://news.ycombinator.com/item?id=200",
+            "external_id": null,
+            "label": "   ",
+            "custom_extra": 42
+        })];
+        let merged_json = merge_discussions_json_arrays(&existing, &incoming);
+        assert_eq!(merged_json.len(), 1);
+        let obj = merged_json[0].as_object().unwrap();
+        assert_eq!(obj.get("source").and_then(serde_json::Value::as_str), Some("hacker_news"));
+        assert!(!obj.contains_key("external_id"), "must not copy null external_id");
+        assert!(!obj.contains_key("label"), "must not copy blank label");
+        assert_eq!(obj.get("custom_extra").and_then(serde_json::Value::as_i64), Some(42));
     }
 }

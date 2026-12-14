@@ -1,9 +1,11 @@
 package com.grayvines.roche.core
 
-import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import uniffi.roche_core_ffi.urlDecodePercentUtf8
+import uniffi.roche_core_ffi.urlExtractQueryParam
+import uniffi.roche_core_ffi.urlHasPdfMagicHeader
 
 internal const val SCHEME_HTTP = "http"
 internal const val SCHEME_HTTPS = "https"
@@ -17,10 +19,6 @@ internal const val EXTERNAL_BROWSER_USER_AGENT =
         "Chrome/124.0.0.0 Mobile Safari/537.36 Roche/1.0"
 
 internal val PDF_MAGIC_BYTES: ByteArray = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D)
-
-private const val PERCENT_TRIPLET_BYTES = 3
-private const val HEX_NIBBLE_BITS = 4
-private const val HEX_RADIX = 16
 
 internal fun isHttpOrHttpsUrl(raw: String?): Boolean {
     val trimmed = raw?.trim().orEmpty()
@@ -50,56 +48,18 @@ internal fun hasPdfMagicHeader(
     maxLeadingOffset: Int = 0,
 ): Boolean {
     val effectiveLength = minOf(length, bytes.size).coerceAtLeast(0)
-    val maxStart = minOf(effectiveLength - PDF_MAGIC_BYTES.size, maxLeadingOffset.coerceAtLeast(0))
-    if (maxStart < 0) return false
-    for (offset in 0..maxStart) {
-        var matched = true
-        for (i in PDF_MAGIC_BYTES.indices) {
-            if (bytes[offset + i] != PDF_MAGIC_BYTES[i]) {
-                matched = false
-                break
-            }
-        }
-        if (matched) return true
-    }
-    return false
+    val clampedOffset = maxLeadingOffset.coerceAtLeast(0)
+    val prefixLen =
+        minOf(effectiveLength.toLong(), clampedOffset.toLong() + PDF_MAGIC_BYTES.size).toInt()
+    if (prefixLen < PDF_MAGIC_BYTES.size) return false
+    return urlHasPdfMagicHeader(bytes.copyOfRange(0, prefixLen), clampedOffset.toUInt())
 }
 
 internal fun encodeQueryValue(raw: String): String =
     URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
 
-internal fun extractQueryParam(rawQuery: String?, key: String): String? {
-    if (rawQuery.isNullOrBlank()) return null
-    val prefix = "$key="
-    return rawQuery
-        .split('&')
-        .firstOrNull { it.startsWith(prefix) }
-        ?.removePrefix(prefix)
-        ?.let(::decodePercentUtf8)
-        ?.trim()
-        ?.takeIf(String::isNotEmpty)
+internal fun extractQueryParam(rawQuery: String?, key: String): String? = rawQuery?.let {
+    urlExtractQueryParam(it, key)
 }
 
-internal fun decodePercentUtf8(input: String): String {
-    if ('%' !in input) return input
-    val rawBytes = input.toByteArray(StandardCharsets.UTF_8)
-    val out = ByteArrayOutputStream(rawBytes.size)
-    var i = 0
-    while (i < rawBytes.size) {
-        val hi =
-            if (rawBytes[i] == '%'.code.toByte() && i + 2 < rawBytes.size) {
-                Character.digit(rawBytes[i + 1].toInt().toChar(), HEX_RADIX)
-            } else {
-                -1
-            }
-        val lo = if (hi >= 0) Character.digit(rawBytes[i + 2].toInt().toChar(), HEX_RADIX) else -1
-        if (hi >= 0 && lo >= 0) {
-            out.write(hi shl HEX_NIBBLE_BITS or lo)
-            i += PERCENT_TRIPLET_BYTES
-        } else {
-            out.write(rawBytes[i].toInt())
-            i += 1
-        }
-    }
-    return out.toByteArray().toString(StandardCharsets.UTF_8)
-}
+internal fun decodePercentUtf8(input: String): String = urlDecodePercentUtf8(input)

@@ -74,6 +74,18 @@ pub enum FeedType {
     Arxiv,
 }
 
+impl FeedType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rss => "rss",
+            Self::Podcast => "podcast",
+            Self::Youtube => "youtube",
+            Self::Arxiv => "arxiv",
+        }
+    }
+}
+
 /// Minimum allowed per-podcast playback speed multiplier.
 const PODCAST_PLAYBACK_SPEED_MIN: f64 = 0.5;
 /// Maximum allowed per-podcast playback speed multiplier.
