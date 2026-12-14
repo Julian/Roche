@@ -18,8 +18,8 @@ pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
     backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_value,
     merge_podcast_metadata_json, merge_podcast_metadata_json_with_progress,
-    normalize_podcast_chapters, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
-    sanitize_entry_metadata_podcast_fields,
+    normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_podcast_json_chapters,
+    parse_podlove_timestamp_ms, sanitize_entry_metadata_podcast_fields,
 };
 pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
 pub use rss::{RssFeed, RssItem, RssParser};

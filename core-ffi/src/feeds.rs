@@ -6,23 +6,23 @@ use chrono::DateTime;
 use roche_core::{
     domain::{FeedType, NewEpisodesAction, PodcastFeedSettings},
     feeds::{
-        OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem, PodcastChapter,
-        PodcastEpisodeMeta, YouTubeBrowseItem, YouTubeBrowsePage,
+        DiscoveredFeedMetadata, OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem,
+        PodcastChapter, PodcastEpisodeMeta, YouTubeBrowseItem, YouTubeBrowsePage,
         backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
         build_youtube_browse_post_body, clean_non_placeholder_title, decode_html_entities,
-        export_opml_xml, extract_feed_candidates_from_html, extract_innertube_api_key,
-        extract_innertube_client_version, extract_podcast_metadata_from_value,
-        extract_youtube_html_channel_avatar, extract_youtube_html_channel_title,
-        extract_youtube_video_duration_secs, extract_yt_initial_data_json,
-        format_plain_description_to_html, is_placeholder_feed_title,
+        discover_feed_metadata, export_opml_xml, extract_feed_candidates_from_html,
+        extract_innertube_api_key, extract_innertube_client_version,
+        extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
+        extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
+        extract_yt_initial_data_json, format_plain_description_to_html, is_placeholder_feed_title,
         is_sync_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
         is_valid_youtube_client_version, is_valid_youtube_continuation_token,
         matches_podcast_episode_filter, merge_podcast_metadata_json_with_progress,
-        normalize_podcast_chapters, parse_duration_secs, parse_feed_xml,
-        parse_podcast_filter_terms, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
-        parse_relative_published_at, parse_youtube_browse_continuation_with_options,
-        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_fields,
+        normalize_podcast_chapters, parse_chapters_from_episode_notes, parse_duration_secs,
+        parse_feed_xml, parse_podcast_filter_terms, parse_podcast_json_chapters,
+        parse_podlove_timestamp_ms, parse_relative_published_at,
+        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
+        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
     },
 };
 use serde_json::Value;
@@ -220,6 +220,29 @@ pub struct FfiOpmlExportEntry {
     pub html_url: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDiscoveredFeedMetadata {
+    pub candidates: Vec<String>,
+    pub page_title: Option<String>,
+    pub youtube_channel_id: Option<String>,
+    pub youtube_channel_title: Option<String>,
+    pub youtube_channel_avatar_url: Option<String>,
+}
+
+impl From<DiscoveredFeedMetadata> for FfiDiscoveredFeedMetadata {
+    fn from(meta: DiscoveredFeedMetadata) -> Self {
+        Self {
+            candidates: meta.candidates.into_iter().map(String::from).collect(),
+            page_title: meta.page_title,
+            youtube_channel_id: meta.youtube_channel_id,
+            youtube_channel_title: meta.youtube_channel_title,
+            youtube_channel_avatar_url: meta
+                .youtube_channel_avatar_url
+                .filter(|u| u.starts_with("https://")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiYoutubeBrowseItem {
     pub video_id: String,
@@ -322,6 +345,15 @@ pub fn podcast_normalize_chapters(chapters: Vec<FfiPodcastChapter>) -> Vec<FfiPo
 #[must_use]
 pub fn podcast_parse_json_chapters(raw_json: String) -> Vec<FfiPodcastChapter> {
     parse_podcast_json_chapters(&raw_json).into_iter().map(FfiPodcastChapter::from).collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn podcast_parse_show_notes_chapters(raw_html_or_text: String) -> Vec<FfiPodcastChapter> {
+    parse_chapters_from_episode_notes(&raw_html_or_text)
+        .into_iter()
+        .map(FfiPodcastChapter::from)
+        .collect()
 }
 
 #[uniffi::export]
@@ -479,6 +511,15 @@ pub fn youtube_extract_html_channel_avatar(raw_html: String, page_url: String) -
 #[must_use]
 pub fn feed_extract_candidates_from_html(raw_html: String, base_url: String) -> Vec<String> {
     extract_feed_candidates_from_html(&raw_html, &base_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_discover_metadata(raw_html: String, base_url: String) -> FfiDiscoveredFeedMetadata {
+    let Ok(parsed_url) = Url::parse(base_url.trim()) else {
+        return FfiDiscoveredFeedMetadata::default();
+    };
+    discover_feed_metadata(&raw_html, &parsed_url).into()
 }
 
 // ---------------------------------------------------------------------------
@@ -725,5 +766,46 @@ mod tests {
                 .to_owned();
         assert!(feed_is_placeholder_title(Some("youtube.com".to_owned()), yt_feed.clone()));
         assert!(!feed_is_placeholder_title(Some("3Blue1Brown".to_owned()), yt_feed));
+    }
+
+    #[test]
+    fn test_feed_discover_metadata_and_show_notes_chapters_ffi() {
+        let blog_html = r#"<html><head>
+            <title>Systems Notes</title>
+            <link rel="alternate" type="application/rss+xml" href="/index.xml">
+        </head><body></body></html>"#;
+        let meta =
+            feed_discover_metadata(blog_html.to_owned(), "https://systems.example.com".to_owned());
+        assert_eq!(meta.page_title.as_deref(), Some("Systems Notes"));
+        assert_eq!(
+            meta.candidates.first().map(String::as_str),
+            Some("https://systems.example.com/index.xml")
+        );
+        assert_eq!(meta.youtube_channel_avatar_url, None);
+
+        let yt_html = r#"<html><head>
+            <meta property="og:title" content="3Blue1Brown - YouTube">
+            <meta property="og:image" content="https://yt3.googleusercontent.com/avatar=s900">
+            <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+        </head><body></body></html>"#;
+        let yt_meta = feed_discover_metadata(
+            yt_html.to_owned(),
+            "https://www.youtube.com/@3Blue1Brown".to_owned(),
+        );
+        assert_eq!(yt_meta.youtube_channel_id.as_deref(), Some("UCYO_jab_esuFRV4b17AJtAw"));
+        assert_eq!(yt_meta.youtube_channel_title.as_deref(), Some("3Blue1Brown"));
+        assert_eq!(
+            yt_meta.youtube_channel_avatar_url.as_deref(),
+            Some("https://yt3.googleusercontent.com/avatar=s900")
+        );
+
+        let chapters = podcast_parse_show_notes_chapters(
+            "<p>00:00 Intro &amp; Welcome<br/>[05:30] Deep Dive</p><p>10:30 AM Call</p>".to_owned(),
+        );
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title, "Intro & Welcome");
+        assert_eq!(chapters[0].start_ms, 0);
+        assert_eq!(chapters[1].title, "Deep Dive");
+        assert_eq!(chapters[1].start_ms, 330_000);
     }
 }

@@ -4,4 +4,4 @@ pub mod policy;
 mod sanitizer;
 mod semantic;
 
-pub use sanitizer::{ExtractedSnapshot, HtmlSanitizer, MAX_SUMMARY_CHARS};
+pub use sanitizer::{ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer, MAX_SUMMARY_CHARS};

@@ -2,7 +2,6 @@ package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.ExtractedDocumentMetadata
-import com.grayvines.roche.core.ParsedPublicationDate
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
@@ -11,14 +10,13 @@ import com.grayvines.roche.core.buildYoutubeChannelUrl
 import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
-import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
-import com.grayvines.roche.core.extractDoiFromText
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.fillMissingFrom
+import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isArxivUrl
@@ -35,9 +33,6 @@ import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeDoi
-import com.grayvines.roche.core.normalizeIsbn
-import com.grayvines.roche.core.normalizeWhitespace
-import com.grayvines.roche.core.parsePublicationDateStr
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.splitAuthorNames
 import com.grayvines.roche.data.local.DbWriteLock
@@ -51,20 +46,13 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.inferContentType
-import com.grayvines.roche.reader.extractRocheArticleHtml
 import java.io.File
 import java.net.URI
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
+import uniffi.roche_core_ffi.feedDiscoverMetadata
 import uniffi.roche_core_ffi.feedExtractCandidatesFromHtml
+import uniffi.roche_core_ffi.htmlExtractSnapshot
 
 internal data class DiscoveredFeedResult(
     val feedUrl: String,
@@ -190,16 +178,9 @@ private suspend fun probeSiteForRssFeed(
         )
     }
 
-    val doc = Jsoup.parse(pageBody, effectiveSiteUrl)
-    val pageTitle =
-        if (isYoutubeHtmlPage) {
-            extractYoutubeChannelTitle(doc, pageBody, effectiveSiteUrl)
-        } else {
-            extractCleanDocumentTitle(doc)
-        }
-    val channelAvatar = extractYoutubeChannelAvatar(pageBody, effectiveSiteUrl)
-    val candidates = extractFeedCandidatesFromHtml(pageBody, effectiveSiteUrl)
-    for (candidateUrl in candidates.take(MAX_DISCOVERY_PROBES)) {
+    val meta = feedDiscoverMetadata(rawHtml = pageBody, baseUrl = effectiveSiteUrl)
+    val pageTitle = if (isYoutubeHtmlPage) meta.youtubeChannelTitle else meta.pageTitle
+    for (candidateUrl in meta.candidates.take(MAX_DISCOVERY_PROBES)) {
         val probed = probeCandidateFeedUrl(publicWebFetcher, candidateUrl, requestedFeedType)
         if (probed != null) {
             val cleanProbedTitle =
@@ -210,7 +191,7 @@ private suspend fun probeSiteForRssFeed(
                 feedUrl = candidateUrl,
                 siteTitle = cleanProbedTitle ?: pageTitle,
                 prefetchedBatch = probed,
-                thumbnailUrl = channelAvatar,
+                thumbnailUrl = meta.youtubeChannelAvatarUrl,
             )
         }
     }
@@ -627,279 +608,27 @@ internal fun extractWebPageSnapshot(
     includeBodyHtml: Boolean = true,
     preserveChannelAuthors: Boolean = false,
 ): ExtractedWebPageSnapshot {
-    val doc = Jsoup.parse(rawHtml, pageUrl)
-    doc.outputSettings().prettyPrint(false)
-    val ld = extractJsonLdMetadata(doc)
-    val title = extractCleanDocumentTitle(doc) ?: ld.title
-    val authors =
-        if (preserveChannelAuthors) {
-            extractVideoChannelAuthors(doc).ifEmpty { extractDocumentAuthors(doc, ld.authors) }
-        } else {
-            extractDocumentAuthors(doc, ld.authors)
-        }
-    val parsedDate = extractDocumentPublishedDate(doc) ?: ld.date
-    val doi = extractDocumentDoi(doc, pageUrl) ?: ld.doi
-    val isbn = extractDocumentIsbn(doc) ?: ld.isbn
-    val summary =
-        doc.selectFirst(
-                "meta[name=citation_abstract], meta[property=og:description], meta[name=description], meta[name=twitter:description]"
-            )
-            ?.attr(ATTR_CONTENT)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-    val thumb =
-        doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")
-            ?.absUrl(ATTR_CONTENT)
-            ?.trim()
-            ?.takeIf { isSyncablePublicUrl(it) }
-    val bodyHtml =
-        if (includeBodyHtml) {
-            extractRocheArticleHtml(rawHtml, pageUrl)
-                .takeIf { it.isNotBlank() }
-                ?.take(MAX_SQLITE_HTML_CHARS)
-        } else {
-            null
-        }
-    val duration =
-        if (preserveChannelAuthors || isYoutubeUrl(pageUrl)) {
-            extractVideoDurationLabel(doc, rawHtml)
-        } else {
-            null
-        }
-    return ExtractedWebPageSnapshot(
-        title = title,
-        author = authors.firstOrNull(),
-        summary = summary,
-        contentHtml = bodyHtml,
-        thumbnailUrl = thumb,
-        authors = authors,
-        publishedAt = parsedDate?.publishedAt,
-        releaseYear = parsedDate?.releaseYear,
-        doi = doi,
-        isbn = isbn,
-        duration = duration,
-    )
-}
-
-private data class JsonLdDocMeta(
-    val title: String? = null,
-    val authors: List<String> = emptyList(),
-    val date: ParsedPublicationDate? = null,
-    val doi: String? = null,
-    val isbn: String? = null,
-)
-
-private fun extractDocumentAuthors(doc: Document, ldAuthors: List<String>): List<String> {
-    val citationAuthors =
-        doc.select("meta[name=citation_author], meta[name=dc.creator], meta[name=DC.creator]")
-            .mapNotNull { el -> el.attr(ATTR_CONTENT).trim().takeIf { it.isNotEmpty() } }
-            .flatMap(::splitAuthorNames)
-    if (citationAuthors.isNotEmpty()) {
-        return citationAuthors.distinctBy { it.lowercase(Locale.ROOT) }
-    }
-    val metaAuthors =
-        doc.select("meta[name=author], meta[property=article:author]")
-            .mapNotNull { el ->
-                el.attr(ATTR_CONTENT).trim().takeIf { it.isNotEmpty() && !isHttpOrHttpsUrl(it) }
-            }
-            .flatMap(::splitAuthorNames)
-    val microdataAuthors =
-        if (metaAuthors.isEmpty() && ldAuthors.isEmpty()) {
-            doc.select(
-                    "[itemprop=author] link[itemprop=name], [itemprop=author] meta[itemprop=name]"
-                )
-                .mapNotNull { el -> el.attr(ATTR_CONTENT).trim().takeIf { it.isNotEmpty() } }
-                .flatMap(::splitAuthorNames)
-        } else {
-            emptyList()
-        }
-    return metaAuthors
-        .ifEmpty { ldAuthors }
-        .ifEmpty { microdataAuthors }
-        .distinctBy { it.lowercase(Locale.ROOT) }
-}
-
-private fun extractVideoChannelAuthors(doc: Document): List<String> {
-    val microdata =
-        doc.select("[itemprop=author] link[itemprop=name], [itemprop=author] meta[itemprop=name]")
-            .mapNotNull { el -> cleanVideoChannelName(el.attr(ATTR_CONTENT)) }
-    if (microdata.isNotEmpty()) return microdata.distinctBy { it.lowercase(Locale.ROOT) }
-    val metaAuthor =
-        doc.select("meta[name=author]").mapNotNull { el ->
-            cleanVideoChannelName(el.attr(ATTR_CONTENT))
-        }
-    if (metaAuthor.isNotEmpty()) return metaAuthor.distinctBy { it.lowercase(Locale.ROOT) }
-    return doc.select("script[type=application/ld+json]")
-        .take(MAX_JSON_LD_SCRIPTS)
-        .map { it.data().trim() }
-        .filter { it.isNotEmpty() && it.length <= MAX_JSON_LD_CHARS }
-        .mapNotNull { runCatching { coreJson.parseToJsonElement(it) }.getOrNull() }
-        .flatMap(::collectJsonLdObjects)
-        .flatMap { obj -> extractRawJsonLdAuthorNames(obj["author"]) }
-        .mapNotNull(::cleanVideoChannelName)
-        .distinctBy { it.lowercase(Locale.ROOT) }
-}
-
-private fun extractRawJsonLdAuthorNames(element: JsonElement?): List<String> =
-    when (element) {
-        is JsonPrimitive -> listOfNotNull(element.contentOrNull)
-        is JsonObject -> listOfNotNull(element.strField("name"))
-        is JsonArray -> element.flatMap(::extractRawJsonLdAuthorNames)
-        else -> emptyList()
-    }
-
-private fun cleanVideoChannelName(raw: String): String? =
-    normalizeWhitespace(raw).takeIf { it.isNotEmpty() && !isHttpOrHttpsUrl(it) }
-
-private fun extractDocumentPublishedDate(doc: Document): ParsedPublicationDate? {
-    val selectors =
-        listOf(
-            "meta[name=citation_publication_date]",
-            "meta[name=citation_date]",
-            "meta[name=citation_online_date]",
-            "meta[property=article:published_time]",
-            "meta[property=og:article:published_time]",
-            "meta[name=pubdate]",
-            "meta[name=publishdate]",
-            "meta[name=dc.date]",
-            "meta[name=DC.date]",
-            "meta[name=dcterms.issued]",
-            "meta[name=dcterms.created]",
-            "meta[name=date]",
-            "meta[itemprop=datePublished]",
-            "meta[itemprop=uploadDate]",
+    val snap =
+        htmlExtractSnapshot(
+            rawHtml = rawHtml,
+            pageUrl = pageUrl,
+            includeBodyHtml = includeBodyHtml,
+            preserveChannelAuthors = preserveChannelAuthors,
         )
-    for (selector in selectors) {
-        val content = doc.selectFirst(selector)?.attr(ATTR_CONTENT)?.trim().orEmpty()
-        if (content.isNotEmpty()) {
-            parsePublicationDateStr(content)?.let {
-                return it
-            }
-        }
-    }
-    val timeAttr = doc.selectFirst("time[datetime]")?.attr("datetime")?.trim().orEmpty()
-    return timeAttr.takeIf { it.isNotEmpty() }?.let(::parsePublicationDateStr)
-}
-
-private fun extractDocumentDoi(doc: Document, pageUrl: String): String? {
-    for (el in
-        doc.select(
-            "meta[name=citation_doi], meta[name=dc.identifier], meta[name=DC.identifier], meta[name=prism.doi]"
-        )) {
-        val raw = el.attr(ATTR_CONTENT).trim()
-        normalizeDoi(raw)?.let {
-            return it
-        }
-    }
-    return normalizeDoi(pageUrl) ?: extractDoiFromText(pageUrl)
-}
-
-private fun extractDocumentIsbn(doc: Document): String? {
-    for (el in
-        doc.select(
-            "meta[name=citation_isbn], meta[property=book:isbn], meta[property=books:isbn]"
-        )) {
-        normalizeIsbn(el.attr(ATTR_CONTENT))?.let {
-            return it
-        }
-    }
-    return null
-}
-
-private fun extractJsonLdMetadata(doc: Document): JsonLdDocMeta {
-    val objects =
-        doc.select("script[type=application/ld+json]")
-            .take(MAX_JSON_LD_SCRIPTS)
-            .map { it.data().trim() }
-            .filter { it.isNotEmpty() && it.length <= MAX_JSON_LD_CHARS }
-            .mapNotNull { runCatching { coreJson.parseToJsonElement(it) }.getOrNull() }
-            .flatMap(::collectJsonLdObjects)
-    return objects.fold(JsonLdDocMeta(), ::mergeJsonLdObject)
-}
-
-private fun mergeJsonLdObject(acc: JsonLdDocMeta, obj: JsonObject): JsonLdDocMeta {
-    val title =
-        acc.title
-            ?: (obj.strField("headline") ?: obj.strField("name"))
-                ?.let(::normalizeWhitespace)
-                ?.takeIf { it.isNotEmpty() }
-    val authors =
-        acc.authors.ifEmpty {
-            extractJsonLdAuthors(obj["author"]).distinctBy { it.lowercase(Locale.ROOT) }
-        }
-    val date =
-        acc.date
-            ?: (obj.strField("datePublished")
-                    ?: obj.strField("dateCreated")
-                    ?: obj.strField("uploadDate"))
-                ?.let(::parsePublicationDateStr)
-    return JsonLdDocMeta(
-        title = title,
-        authors = authors,
-        date = date,
-        doi = acc.doi ?: extractJsonLdDoi(obj),
-        isbn = acc.isbn ?: obj.strField("isbn")?.let(::normalizeIsbn),
+    return ExtractedWebPageSnapshot(
+        title = snap.title,
+        author = snap.authors.firstOrNull(),
+        summary = snap.summary,
+        contentHtml = snap.contentHtml?.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_HTML_CHARS),
+        thumbnailUrl = snap.thumbnailUrl,
+        authors = snap.authors,
+        publishedAt = snap.publishedAt,
+        releaseYear = snap.releaseYear,
+        doi = snap.doi,
+        isbn = snap.isbn,
+        duration = snap.durationSecs?.let(::formatDurationSecondsLabel),
     )
 }
 
-private fun collectJsonLdObjects(root: JsonElement): List<JsonObject> =
-    when (root) {
-        is JsonObject -> {
-            val graph = (root["@graph"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-            listOf(root) + graph
-        }
-        is JsonArray -> {
-            root.mapNotNull { it as? JsonObject }
-        }
-        else -> {
-            emptyList()
-        }
-    }
-
-private fun extractJsonLdAuthors(element: JsonElement?): List<String> =
-    when (element) {
-        is JsonPrimitive -> element.contentOrNull?.let(::splitAuthorNames).orEmpty()
-        is JsonObject -> element.strField("name")?.let(::splitAuthorNames).orEmpty()
-        is JsonArray -> element.flatMap(::extractJsonLdAuthors)
-        else -> emptyList()
-    }
-
-private fun extractJsonLdDoi(obj: JsonObject): String? {
-    val rawCandidates = buildList {
-        obj.strField("doi")?.let(::add)
-        obj.strField("sameAs")?.let(::add)
-        when (val ident = obj["identifier"]) {
-            is JsonPrimitive -> ident.contentOrNull?.let(::add)
-            is JsonObject -> ident.strField("value")?.let(::add)
-            is JsonArray ->
-                ident.forEach { el ->
-                    when (el) {
-                        is JsonPrimitive -> el.contentOrNull?.let(::add)
-                        is JsonObject -> el.strField("value")?.let(::add)
-                        else -> Unit
-                    }
-                }
-            else -> Unit
-        }
-    }
-    return rawCandidates.firstNotNullOfOrNull { normalizeDoi(it) ?: extractDoiFromText(it) }
-}
-
-private fun JsonObject.strField(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-
-private fun extractCleanDocumentTitle(doc: Document): String? =
-    doc.selectFirst("meta[name=citation_title]")?.attr(ATTR_CONTENT)?.trim()?.takeIf {
-        it.isNotEmpty()
-    }
-        ?: doc.selectFirst("meta[property=og:title]")?.attr(ATTR_CONTENT)?.trim()?.takeIf {
-            it.isNotEmpty()
-        }
-        ?: doc.title().trim().takeIf { it.isNotEmpty() }
-
-private const val MAX_JSON_LD_SCRIPTS = 8
-private const val MAX_JSON_LD_CHARS = 128_000
-
-private const val ATTR_CONTENT = "content"
 private const val MAX_DISCOVERY_PROBES = 6
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")

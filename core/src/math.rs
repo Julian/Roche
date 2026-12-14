@@ -277,6 +277,31 @@ pub fn render_inline_math_styled_runs(text: &str) -> Vec<StyledMathRun> {
     writer.finish()
 }
 
+/// Renders a single LaTeX math expression into coalesced styled text runs.
+///
+/// Accepts expressions with or without surrounding `$` / `$$` / `\(...\)` / `\[...\]` delimiters
+/// for rich-text UI toolkits (such as Jetpack Compose `AnnotatedString` or inline Compose HTML).
+#[must_use]
+pub fn render_latex_expr_styled_runs(expr: &str) -> Vec<StyledMathRun> {
+    let stripped = strip_surrounding_latex_math_delimiters(expr);
+    let Some(nodes) = parse_latex_nodes(stripped) else {
+        return Vec::new();
+    };
+    let mut writer = StyledMathWriter::new();
+    writer.write_math_expr(&nodes);
+    writer.finish()
+}
+
+fn strip_surrounding_latex_math_delimiters(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for (open, close) in [("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")] {
+        if let Some(inner) = trimmed.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
+            return inner.trim();
+        }
+    }
+    trimmed
+}
+
 fn parse_latex_nodes(expr: &str) -> Option<Vec<MathNode>> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
@@ -1042,7 +1067,7 @@ impl<'a> MathParser<'a> {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mi(raw, Some("normal")))
             }
-            "mathbf" | "boldsymbol" => {
+            "mathbf" | "boldsymbol" | "textbf" => {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mi(raw, Some("bold")))
             }
@@ -1050,7 +1075,7 @@ impl<'a> MathParser<'a> {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mi(raw, Some("italic")))
             }
-            "text" | "textrm" | "textbf" | "textit" | "texttt" | "mathsf" | "mathtt" => {
+            "text" | "textrm" | "textit" | "texttt" | "mathsf" | "mathtt" => {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mtext(raw))
             }
@@ -1343,7 +1368,8 @@ fn latex_symbol_text(cmd: &str) -> Option<&'static str> {
         "cap" => "∩",
         "otimes" => "⊗",
         "oplus" => "⊕",
-        "perp" => "⊥",
+        "perp" | "bot" => "⊥",
+        "top" => "⊤",
         "ast" => "∗",
         "star" => "⋆",
         "circ" => "∘",
@@ -1666,5 +1692,37 @@ mod tests {
         assert_eq!(strip_inline_math_delimiters(r"$\langle\text{foo}\rangle$"), "⟨foo⟩");
         assert_eq!(styled(r"$\langle\text{foo}\rangle$"), "⟨foo⟩");
         assert_eq!(styled(r"$x^{}\log n$"), "x log n");
+    }
+
+    #[test]
+    fn test_render_latex_expr_styled_runs_handles_bare_delimited_and_prefix_safe_commands() {
+        let bare = render_latex_expr_styled_runs(r"p\geq 17");
+        let bare_text: String = bare.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(bare_text, "p ≥ 17");
+        assert!(bare.iter().any(|r| r.text == "p" && r.italic));
+
+        let delimited = render_latex_expr_styled_runs(r"$x^2 + 1$");
+        let delimited_text: String = delimited.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(delimited_text, "x2+1");
+        assert!(delimited.iter().any(|r| r.text == "2" && r.script == MathScript::Superscript));
+
+        let complex = render_latex_expr_styled_runs(
+            r"\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)",
+        );
+        let complex_text: String = complex.iter().map(|r| r.text.as_str()).collect();
+        assert!(complex_text.contains('∫'));
+        assert!(complex_text.contains('⊤'));
+        assert!(complex_text.contains('α'));
+        assert!(complex_text.contains('≤'));
+        assert!(complex_text.contains('∈'));
+        assert!(complex_text.contains('ℝ'));
+        assert!(!complex_text.contains("≤ft"));
+        assert!(!complex_text.contains("∈t"));
+        assert!(!complex_text.contains("→p"));
+        assert!(complex.iter().any(|r| r.text == "M" && r.bold && !r.italic));
+        assert!(complex.iter().any(|r| r.text == "⊤" && r.script == MathScript::Superscript));
+
+        assert_eq!(render_latex_expr_styled_runs("  $$  "), Vec::new());
+        assert_eq!(render_latex_expr_styled_runs(""), Vec::new());
     }
 }

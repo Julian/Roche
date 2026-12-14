@@ -1,7 +1,7 @@
 package com.grayvines.roche.reader
 
+import com.grayvines.roche.core.extractPlainTextFromHtml
 import java.util.Locale
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -57,7 +57,7 @@ internal fun extractInboxSnippet(rawSummary: String): String =
     if ('<' !in rawSummary && '&' !in rawSummary) {
         rawSummary.replace('\n', ' ').trim()
     } else {
-        Jsoup.parseBodyFragment(rawSummary).text().trim()
+        extractPlainTextFromHtml(rawSummary)
     }
 
 internal fun parseHtmlArticleDocument(

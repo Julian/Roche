@@ -6,6 +6,7 @@ import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncPlaceholderFeedTitle
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.data.feeds.LocalFeedPoller
+import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.extractYoutubeChannelTitle
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.local.FeedRow
@@ -24,7 +25,6 @@ import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
-import org.jsoup.Jsoup
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -46,29 +46,48 @@ class YoutubeFeedTitleEdgeCasesTest {
                 """"shortDescription":"$longDesc",""" +
                 """"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/x/0.jpg"}]},""" +
                 """"author":"Rick \u0026 Friends"}};</script></head></html>"""
-        assertEquals(
-            "Rick & Friends",
-            extractYoutubeChannelTitle(Jsoup.parse(watchHtml, watchUrl), watchHtml, watchUrl),
-        )
+        assertEquals("Rick & Friends", extractYoutubeChannelTitle(watchHtml, watchUrl))
 
         val chanUrl = "https://www.youtube.com/@SomeChannel"
         val consentHtml =
             """<html><head><title>Before you continue to YouTube</title>""" +
                 """<meta property="og:title" content="Before you continue to YouTube">""" +
                 """</head><body></body></html>"""
-        assertNull(
-            extractYoutubeChannelTitle(Jsoup.parse(consentHtml, chanUrl), consentHtml, chanUrl)
-        )
+        assertNull(extractYoutubeChannelTitle(consentHtml, chanUrl))
 
         val entityHtml =
             """<html><head><link rel="canonical" href="https://www.youtube.com/channel/$CHAN_OLD">""" +
                 """<meta itemprop="name" content="YouTube">""" +
                 """<meta itemprop="name" content="Q&amp;A - YouTube"></head></html>"""
-        assertEquals(
-            "Q&A",
-            extractYoutubeChannelTitle(Jsoup.parse(entityHtml, chanUrl), entityHtml, chanUrl),
-        )
+        assertEquals("Q&A", extractYoutubeChannelTitle(entityHtml, chanUrl))
     }
+
+    @Test
+    fun `discoverFeedFromUrl on youtube watch page without channel author never leaks video og title`() =
+        runTest {
+            val watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            val watchHtmlNoAuthor =
+                """<html><head><meta property="og:title" content="Some Video Title">""" +
+                    """<script>var ytInitialPlayerResponse = {"videoDetails":{""" +
+                    """"videoId":"dQw4w9WgXcQ","channelId":"$CHAN_OLD"}};</script></head></html>"""
+            val blankTitleAtom =
+                """<?xml version="1.0" encoding="UTF-8"?>""" +
+                    """<feed xmlns="http://www.w3.org/2005/Atom"><title></title></feed>"""
+            val fetcher =
+                PublicWebFetcher(
+                    transport =
+                        HttpTransport { req ->
+                            if (req.url.contains("/feeds/videos.xml")) {
+                                HttpResponse(200, blankTitleAtom)
+                            } else {
+                                HttpResponse(200, watchHtmlNoAuthor)
+                            }
+                        }
+                )
+            val discovered = discoverFeedFromUrl(fetcher, watchUrl).getOrThrow()
+            assertEquals(YT_OLD_URL, discovered.feedUrl)
+            assertNull(discovered.siteTitle)
+        }
 
     @Test
     fun `browse page title cleaning and playlist preference`() {

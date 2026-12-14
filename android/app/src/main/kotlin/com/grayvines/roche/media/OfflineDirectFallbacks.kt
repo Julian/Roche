@@ -4,6 +4,7 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.extractArxivIdentifier
+import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -26,7 +27,6 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import org.jsoup.Jsoup
 
 internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boolean {
     val url = rawUrl.trim()
@@ -115,9 +115,7 @@ private suspend fun extractArticleBodyOnDevice(
             ?.takeIf { it.isNotBlank() }
             ?.let { bodyHtml ->
                 val plainText =
-                    Jsoup.parse(bodyHtml)
-                        .text()
-                        .trim()
+                    extractPlainTextFromHtml(bodyHtml)
                         .takeIf { it.isNotEmpty() }
                         ?.take(MAX_SQLITE_TEXT_CHARS)
                 if (plainText != null || bodyHtml.contains("<img", ignoreCase = true)) {
@@ -295,7 +293,7 @@ private fun resolveExistingPlainLen(
 private fun measurePlainTextLen(html: String?): Int {
     val clean = html?.trim().orEmpty()
     if (clean.isEmpty()) return 0
-    return Jsoup.parse(clean).text().trim().take(MAX_SQLITE_TEXT_CHARS).length
+    return extractPlainTextFromHtml(clean).take(MAX_SQLITE_TEXT_CHARS).length
 }
 
 private fun shouldApplyExtractedHtml(

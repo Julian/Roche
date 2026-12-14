@@ -248,7 +248,7 @@ class RocheRssWorkflowTest {
         val richBlocks = parseHtmlArticleBlocks(rawHtml = richHtml)
         assertEquals(5, richBlocks.size)
         assertEquals(
-            "Assume <em>p ≥ 17</em> and smile 😛.",
+            "Assume <i>p</i> ≥ 17 and smile 😛.",
             (richBlocks[0] as ArticleBlock.Paragraph).html,
         )
         assertEquals(

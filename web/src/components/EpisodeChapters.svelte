@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { PodcastChapter } from '../lib/api/types';
   import { formatChapterTimestamp } from '../lib/utils/chapters';
+  import { safePublicHttpHref } from '../lib/utils/format';
 
   const COLLAPSED_LIMIT = 10;
 
@@ -68,7 +69,9 @@
       {#each visibleChapters as chapter, idx (`${chapter.start_ms}-${idx}`)}
         {@const isActive = idx === activeIndex}
         {@const timestamp = formatChapterTimestamp(chapter.start_ms)}
-        {@const showThumb = Boolean(chapter.image_url && !failedThumbs.has(chapter.image_url))}
+        {@const thumbUrl = safePublicHttpHref(chapter.image_url)}
+        {@const chapterHref = safePublicHttpHref(chapter.link)}
+        {@const showThumb = Boolean(thumbUrl && !failedThumbs.has(thumbUrl))}
         {@const buttonLabel = isActive
           ? `Jump to ${timestamp}, ${chapter.title} (${isPlaying ? 'currently playing' : 'currently paused'})`
           : `Jump to ${timestamp}, ${chapter.title}`}
@@ -80,14 +83,14 @@
             aria-label={buttonLabel}
             onclick={(e) => onSelectChapter(chapter, idx, e.currentTarget as HTMLElement)}
           >
-            {#if showThumb && chapter.image_url}
+            {#if showThumb && thumbUrl}
               <img
                 class="chapter-thumb"
-                src={chapter.image_url}
+                src={thumbUrl}
                 alt=""
                 loading="lazy"
                 referrerpolicy="no-referrer"
-                onerror={() => chapter.image_url && markThumbFailed(chapter.image_url)}
+                onerror={() => markThumbFailed(thumbUrl)}
               />
             {/if}
             <span class="chapter-time">{timestamp}</span>
@@ -99,10 +102,10 @@
             {/if}
           </button>
 
-          {#if chapter.link}
+          {#if chapterHref}
             <a
               class="chapter-ext-link btn btn-small btn-quiet"
-              href={chapter.link}
+              href={chapterHref}
               target="_blank"
               rel="noopener noreferrer"
               title={`Open link for ${chapter.title}`}

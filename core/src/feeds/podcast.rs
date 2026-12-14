@@ -2,7 +2,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::parse_clock_duration_parts;
-use crate::url_guard::parse_public_url;
+use crate::{
+    document_meta::collapse_whitespace,
+    html::{
+        dom::{DomNode, parse_html_fragment},
+        policy::{PROSE_CLEAN_CONTENT_TAGS, is_block_tag},
+    },
+    url_guard::parse_public_url,
+};
 
 /// Maximum number of structured chapters retained per episode.
 pub(super) const MAX_PODCAST_CHAPTERS: usize = 500;
@@ -172,6 +179,209 @@ pub fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
         })
         .collect();
     normalize_podcast_chapters(parsed)
+}
+
+/// Extracts timestamped chapters from podcast/video episode show notes (HTML or plain text).
+///
+/// Supports optional leading bullets (`-`, `*`, `•`, `·`), bracketed (`[M:SS]`, `(H:MM:SS)`)
+/// and bare (`M:SS`, `H:MM:SS`) leading timestamps, optional separator punctuation, HTML entity
+/// decoding, and block/line-break splitting via `html5ever`. Rejects unbracketed clock times
+/// (e.g. `10:30 AM meeting`, `2:00 p.m. call`, `9:00am`) while allowing bracketed timestamps
+/// (e.g. `[02:00] AM radio`). Sorts ascending by `start_ms`, deduplicates keeping first
+/// occurrence, and enforces standard chapter count/length limits via [`normalize_podcast_chapters`].
+#[must_use]
+pub fn parse_chapters_from_episode_notes(raw_html_or_text: &str) -> Vec<PodcastChapter> {
+    if raw_html_or_text.trim().is_empty() {
+        return Vec::new();
+    }
+    let logical_text = show_notes_to_logical_lines(raw_html_or_text);
+    let parsed: Vec<PodcastChapter> =
+        logical_text.split('\n').filter_map(parse_single_show_notes_chapter_line).collect();
+    normalize_podcast_chapters(parsed)
+}
+
+fn push_normalized_note_text(raw: &str, out: &mut String) {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\u{00A0}' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+}
+
+fn show_notes_to_logical_lines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    if !raw.contains('<') && !raw.contains('&') {
+        push_normalized_note_text(raw, &mut out);
+        return out;
+    }
+    let nodes = parse_html_fragment(raw);
+    collect_show_notes_lines(&nodes, &mut out);
+    out
+}
+
+fn collect_show_notes_lines(nodes: &[DomNode], out: &mut String) {
+    for node in nodes {
+        match node {
+            DomNode::Text(text) => push_normalized_note_text(text, out),
+            DomNode::TrustedRawHtml(_) => {}
+            DomNode::Element(el) => {
+                let tag = el.tag.as_str();
+                if PROSE_CLEAN_CONTENT_TAGS.contains(&tag) {
+                    continue;
+                }
+                if tag == "br" {
+                    out.push('\n');
+                } else if matches!(tag, "td" | "th") {
+                    if !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                        out.push(' ');
+                    }
+                    collect_show_notes_lines(&el.children, out);
+                    if !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                        out.push(' ');
+                    }
+                } else if is_block_tag(tag) {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    collect_show_notes_lines(&el.children, out);
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                } else {
+                    collect_show_notes_lines(&el.children, out);
+                }
+            }
+        }
+    }
+}
+
+fn parse_single_show_notes_chapter_line(line: &str) -> Option<PodcastChapter> {
+    let mut s = line.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(first) = s.chars().next()
+        && matches!(first, '-' | '*' | '•' | '·')
+    {
+        let after_bullet = &s[first.len_utf8()..];
+        if after_bullet.chars().next().is_some_and(char::is_whitespace) {
+            s = after_bullet.trim_start();
+        }
+    }
+
+    let (ts_str, rest, bracketed) = if let Some(after_open) = s.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        (&after_open[..close], &after_open[close + 1..], true)
+    } else if let Some(after_open) = s.strip_prefix('(') {
+        let close = after_open.find(')')?;
+        (&after_open[..close], &after_open[close + 1..], true)
+    } else {
+        let scan_len = s.bytes().take_while(|&b| b.is_ascii_digit() || b == b':').count();
+        if scan_len == 0 {
+            return None;
+        }
+        let (mut raw_ts, mut tail) = s.split_at(scan_len);
+        if let Some(stripped) = raw_ts.strip_suffix(':') {
+            raw_ts = stripped;
+            tail = &s[raw_ts.len()..];
+        }
+        (raw_ts, tail, false)
+    };
+
+    if !bracketed {
+        let first = rest.chars().next()?;
+        let valid_boundary = first.is_whitespace()
+            || matches!(first, '-' | '–' | '—' | '|' | '·')
+            || (first == ':' && rest.as_bytes().get(1).is_none_or(|b| !b.is_ascii_digit()));
+        if !valid_boundary {
+            return None;
+        }
+    }
+
+    let raw_rest = rest.trim_start();
+    if !bracketed && has_clock_meridiem_prefix(raw_rest) {
+        return None;
+    }
+
+    let start_ms = parse_show_notes_timestamp_ms(ts_str)?;
+    let cleaned_start = raw_rest.trim_start_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '-' | '–' | '—' | ':' | '|' | '•' | '·' | '*')
+    });
+    let title = collapse_whitespace(cleaned_start);
+    if title.is_empty() || !title.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    Some(PodcastChapter { title, start_ms, link: None, image_url: None })
+}
+
+fn has_clock_meridiem_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case(&b'a') && !first.eq_ignore_ascii_case(&b'p') {
+        return false;
+    }
+    let mut pos = 1usize;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+    }
+    if bytes.get(pos).is_none_or(|b| !b.eq_ignore_ascii_case(&b'm')) {
+        return false;
+    }
+    pos += 1;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+    }
+    s.get(pos..).and_then(|tail| tail.chars().next()).is_none_or(|next| !next.is_alphanumeric())
+}
+
+fn parse_show_notes_timestamp_ms(raw: &str) -> Option<i64> {
+    let mut parts = raw.split(':');
+    let p1 = parts.next()?;
+    let p2 = parts.next()?;
+    let p3 = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(1..=3).contains(&p1.len()) || !p1.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if p2.len() != 2 || !p2.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let total_secs: i64 = match p3 {
+        None => {
+            let mins: i64 = p1.parse().ok()?;
+            let secs: i64 = p2.parse().ok()?;
+            if secs >= 60 {
+                return None;
+            }
+            mins.checked_mul(60)?.checked_add(secs)?
+        }
+        Some(s3) => {
+            if s3.len() != 2 || !s3.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let hrs: i64 = p1.parse().ok()?;
+            let mins: i64 = p2.parse().ok()?;
+            let secs: i64 = s3.parse().ok()?;
+            if mins >= 60 || secs >= 60 {
+                return None;
+            }
+            hrs.checked_mul(3_600)?.checked_add(mins.checked_mul(60)?)?.checked_add(secs)?
+        }
+    };
+    let start_ms = total_secs.checked_mul(1_000)?;
+    (0..=MAX_CHAPTER_START_MS).contains(&start_ms).then_some(start_ms)
 }
 
 fn insert_if_some_str(
@@ -656,5 +866,90 @@ mod tests {
         assert!(val.get("podcastindex_transcript_url").is_none());
         assert!(val.get("podcastindex_transcript_type").is_none());
         assert_eq!(val["other"], "ok");
+    }
+
+    #[test]
+    fn test_parse_chapters_from_episode_notes_plain_text_bullets_meridiems_and_brackets() {
+        // Covers Android PodcastMetadataAndChaptersTest + Web chapters.test.ts plain-text vectors.
+        let notes = [
+            "Welcome to the show!",
+            "00:00 Introduction",
+            "[12:34] Main Topic & Discussion",
+            "1:02:03 - Closing Thoughts",
+            "(15:00) Sponsor Break",
+            "- 05:30 — News Roundup",
+            "* 105:00 Extended Q&A",
+            "• 01:00:00 Hour Mark",
+            "· 02:30 · Dot Bullet",
+            "10:30 AM Live Q&A announcement",
+            "2:15 p.m. Afternoon Session",
+            "9:00am Standup",
+            "9:00 a.m. Morning Briefing",
+            "[02:00] AM Radio History",
+            "00:30 America's Economy",
+            "99:75 Invalid seconds",
+            "04:00 ---",
+            "[03:00) Mismatched brackets",
+            "12:34:56:78 Four parts",
+        ]
+        .join("\r\n");
+
+        let chapters = parse_chapters_from_episode_notes(&notes);
+        let pairs: Vec<(i64, &str)> =
+            chapters.iter().map(|c| (c.start_ms, c.title.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (0, "Introduction"),
+                (30_000, "America's Economy"),
+                (120_000, "AM Radio History"),
+                (150_000, "Dot Bullet"),
+                (330_000, "News Roundup"),
+                (754_000, "Main Topic & Discussion"),
+                (900_000, "Sponsor Break"),
+                (3_600_000, "Hour Mark"),
+                (3_723_000, "Closing Thoughts"),
+                (6_300_000, "Extended Q&A"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_chapters_from_episode_notes_html_entities_tables_scripts_and_dedup() {
+        let html = r##"
+            <script>00:01 Evil Script Chapter</script>
+            <style>00:02 Fake Style Chapter</style>
+            <template><p>00:03 Template Noise</p></template>
+            <p>Episode topics:</p>
+            <ul>
+              <li><a href="#t=0">00:00</a> Intro &amp; Setup</li>
+              <li>[08:15] Rust &amp; Svelte &#39;26</li>
+              <li>01:10:05 | Wrap-up</li>
+            </ul>
+            <p>00:00 Duplicate intro line<br/>14:20: Extra&nbsp;Notes</p>
+            <p>05:30 Bob&#39;s &quot;Big&quot; Idea &mdash; Deep Dive</p>
+            <table><tr><td>20:00</td><td>Table Row Topic</td></tr></table>
+        "##;
+
+        let chapters = parse_chapters_from_episode_notes(html);
+        let pairs: Vec<(i64, &str)> =
+            chapters.iter().map(|c| (c.start_ms, c.title.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (0, "Intro & Setup"),
+                (330_000, "Bob's \"Big\" Idea — Deep Dive"),
+                (495_000, "Rust & Svelte '26"),
+                (860_000, "Extra Notes"),
+                (1_200_000, "Table Row Topic"),
+                (4_205_000, "Wrap-up"),
+            ]
+        );
+
+        assert_eq!(parse_chapters_from_episode_notes(""), Vec::new());
+        assert_eq!(
+            parse_chapters_from_episode_notes("<p>Just regular show notes without chapters.</p>"),
+            Vec::new()
+        );
     }
 }

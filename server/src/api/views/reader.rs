@@ -17,8 +17,10 @@ use crate::{
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
     db::{Feed, Item, LiveBoardDiscussion},
-    domain::{EntryKind, EntryTriageState, MediaType},
-    feeds::{PodcastChapter, extract_podcast_metadata_from_value},
+    domain::{ContentType, EntryKind, EntryTriageState, MediaType},
+    feeds::{
+        PodcastChapter, extract_podcast_metadata_from_value, parse_chapters_from_episode_notes,
+    },
     service::{ItemDetail, RocheService},
     web::links::sanitize_non_local_href,
 };
@@ -188,7 +190,7 @@ async fn build_item_reader_payload(
 
     // Strip pre-hardened raw HTML from the nested Item payload so clients only ever receive
     // sanitized+hardened prose HTML once via top-level `content_html`.
-    detail.item.content_html = None;
+    let raw_item_content_html = detail.item.content_html.take();
 
     let pdf_mode = has_local_pdf.then(|| match requested_view {
         Some("pdf") => PdfMode::Pdf,
@@ -224,7 +226,34 @@ async fn build_item_reader_payload(
         .and_then(|u| roche_core::url_guard::parse_public_url(u.trim()).ok())
         .map(String::from)
         .or(podcast_meta.video_url);
-    let chapters = podcast_meta.chapters;
+    let has_direct_video_url = video_url.as_deref().is_some_and(|raw| {
+        !url::Url::parse(raw)
+            .is_ok_and(|u| roche_core::media_urls::is_youtube_any_host(u.host_str()))
+    });
+    let has_audio_or_video = detail.item.audio_url.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || audio_media_id.is_some()
+        || detail.item.content_type == ContentType::Audio
+        || has_direct_video_url
+        || video_media_id.is_some();
+    let chapters = if !podcast_meta.chapters.is_empty() {
+        podcast_meta.chapters
+    } else if has_audio_or_video {
+        [
+            content_html.as_deref(),
+            summary_html.as_deref(),
+            raw_item_content_html.as_deref(),
+            detail.item.summary.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|notes| {
+            let parsed = parse_chapters_from_episode_notes(notes);
+            (!parsed.is_empty()).then_some(parsed)
+        })
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     Ok(ItemReaderPayload {
         detail,

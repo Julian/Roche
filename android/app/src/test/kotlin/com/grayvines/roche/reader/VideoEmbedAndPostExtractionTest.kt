@@ -126,7 +126,7 @@ class VideoEmbedAndPostExtractionTest {
         assertTrue(blocks.filterIsInstance<ArticleBlock.ImageBlock>().isEmpty(), "blocks=$blocks")
         assertEquals(2, blocks.size, "blocks=$blocks")
         assertEquals(
-            "Solve <em>x<sup>2</sup> + 1</em>.",
+            "Solve <i>x</i><sup>2</sup>+1.",
             (blocks[0] as ArticleBlock.Paragraph).html,
         )
         assertEquals("Hi 🙂 👋", (blocks[1] as ArticleBlock.Paragraph).html)

@@ -38,11 +38,12 @@ const COMMON_FEED_PATHS: [&str; 6] =
 const SERVER_FALLBACK_FEED_PATHS: [&str; 6] =
     ["/feed.xml", "/rss.xml", "/atom.xml", "/index.xml", "/feed", "/rss"];
 
-/// Discovered RSS/Atom/`YouTube` feed candidates and optional `YouTube` channel metadata from an
-/// HTML document.
+/// Discovered RSS/Atom/`YouTube` feed candidates, clean page title, and optional `YouTube`
+/// channel metadata from an HTML document.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DiscoveredFeedMetadata {
     pub candidates: Vec<Url>,
+    pub page_title: Option<String>,
     pub youtube_channel_id: Option<String>,
     pub youtube_channel_title: Option<String>,
     pub youtube_channel_avatar_url: Option<String>,
@@ -199,18 +200,24 @@ pub fn format_plain_text_description_html(raw: &str) -> String {
     if html.is_empty() { String::new() } else { HtmlSanitizer::clean(&html) }
 }
 
-/// Discovers candidate RSS/Atom/`YouTube` feed URLs and optional `YouTube` channel metadata
-/// (channel ID, channel title, and channel avatar) from an HTML document.
+/// Discovers candidate feed URLs, page title, and optional `YouTube` channel metadata.
+///
+/// Parses the HTML document in a single `html5ever` DOM pass to extract RSS/Atom/`YouTube` feed
+/// candidates, clean page title, and `YouTube` channel ID, title, and avatar URL.
 #[must_use]
 pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedMetadata {
     let is_yt = is_youtube_host(base_url.host_str());
     let is_yt_video = is_yt && extract_youtube_video_id(base_url).is_some();
+    let is_yt_playlist = is_yt && extract_youtube_playlist_id(base_url.as_str()).is_some();
     let tags = collect_discovery_tags(raw_html, Some(base_url));
 
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push_valid = |u: Url| {
-        if validate_public_url(&u).is_ok() && seen.insert(u.as_str().to_owned()) {
+        if !u.as_str().eq_ignore_ascii_case(base_url.as_str())
+            && validate_public_url(&u).is_ok()
+            && seen.insert(u.as_str().to_owned())
+        {
             out.push(u);
         }
     };
@@ -230,6 +237,9 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
                 push_valid(u);
             }
         }
+        for u in tags.server_comment_alt_links.iter().cloned() {
+            push_valid(u);
+        }
     }
 
     out.truncate(8);
@@ -238,16 +248,19 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
         .iter()
         .filter(|u| is_youtube_feed_url(u))
         .find_map(|u| extract_youtube_channel_id(u.as_str()));
-    let youtube_channel_title = if is_yt && youtube_channel_id.is_some() {
+    let youtube_channel_title = if is_yt && !is_yt_playlist && youtube_channel_id.is_some() {
         extract_youtube_channel_title_from_tags(raw_html, is_yt_video, &tags)
     } else {
         None
     };
-    let youtube_channel_avatar_url =
-        if is_yt && !is_yt_video { tags.og_image_thumbnail } else { None };
+    let (page_title, youtube_channel_avatar_url) = (
+        tags.citation_title.or(tags.raw_og_title).or(tags.html_title),
+        if is_yt && !is_yt_video && !is_yt_playlist { tags.og_image_thumbnail } else { None },
+    );
 
     DiscoveredFeedMetadata {
         candidates: out,
+        page_title,
         youtube_channel_id,
         youtube_channel_title,
         youtube_channel_avatar_url,
@@ -385,14 +398,14 @@ fn is_youtube_non_video_or_playlist_page(url: &Url) -> bool {
         && extract_youtube_playlist_id(url.as_str()).is_none()
 }
 
-fn parse_meta_duration_secs(raw: &str) -> Option<i64> {
+pub(crate) fn parse_meta_duration_secs(raw: &str) -> Option<i64> {
     // HTML5 parses unquoted XML-style `<meta itemprop=duration content=PT15M/>` with trailing `/`.
     let trimmed = raw.trim();
     let cleaned = trimmed.strip_suffix('/').unwrap_or(trimmed);
     parse_iso8601_duration_secs(cleaned)
 }
 
-fn extract_json_duration_fallbacks(
+pub(crate) fn extract_json_duration_fallbacks(
     raw_html: &str,
     video_details: Option<&Map<String, Value>>,
 ) -> Option<i64> {
@@ -510,6 +523,7 @@ fn extract_youtube_json_feed_candidates(raw_html: &str, is_video_page: bool) -> 
             );
         }
         push_cid(extract_json_channel_id_field(raw_html, "channelId"));
+        push_cid(extract_json_channel_id_field(raw_html, "externalChannelId"));
         push_cid(extract_json_channel_id_field(raw_html, "externalId"));
     } else {
         if let Some(obj) = extract_first_json_object_for_key(raw_html, "channelMetadataRenderer") {
@@ -578,6 +592,7 @@ struct DiscoveryTags {
     comment_alternates: Vec<String>,
     anchor_feeds: Vec<String>,
     server_alt_links: Vec<Url>,
+    server_comment_alt_links: Vec<Url>,
     server_anchor_links: Vec<Url>,
     yt_rss_links: Vec<Url>,
     yt_canonical_links: Vec<Url>,
@@ -591,6 +606,9 @@ struct DiscoveryTags {
     og_url_channel_id: Option<String>,
     og_image_https: Option<String>,
     og_image_thumbnail: Option<String>,
+    citation_title: Option<String>,
+    raw_og_title: Option<String>,
+    html_title: Option<String>,
     og_title: Option<String>,
     meta_itemprop_name: Option<String>,
     meta_name_title: Option<String>,
@@ -629,6 +647,12 @@ fn walk_discovery_nodes(nodes: &[DomNode], inside_author: bool, state: &mut Disc
             || el.attr("itemprop").is_some_and(|v| v.trim().eq_ignore_ascii_case("author"));
 
         match el.tag.as_str() {
+            "title" if state.tags.html_title.is_none() => {
+                let clean = crate::document_meta::collapse_whitespace(&el.plain_text());
+                if !clean.is_empty() {
+                    state.tags.html_title = Some(clean);
+                }
+            }
             "base" => {
                 // HTML5 specifies only the first `<base href>` element sets the document base URL.
                 if !state.saw_base_href
@@ -739,15 +763,25 @@ fn handle_link_element(
         } else {
             out.yt_canonical_links.push(yt_url);
         }
-    } else if has_alternate {
+    } else if has_alternate || has_feed {
         let path_lower = resolved.path().to_ascii_lowercase();
-        if is_youtube_feed_url(&resolved)
-            || (is_server_feed_mime
-                && !mime_lower.contains("oembed")
-                && !mime_lower.contains("opensearch")
-                && !path_lower.contains("/comments/feed"))
-        {
+        let url_lower = resolved.as_str().to_ascii_lowercase();
+        let title_lower = el.attr("title").unwrap_or("").to_ascii_lowercase();
+        if is_youtube_feed_url(&resolved) {
             out.server_alt_links.push(resolved.clone());
+        } else if is_server_feed_mime
+            && !mime_lower.contains("oembed")
+            && !mime_lower.contains("opensearch")
+        {
+            let is_comments = path_lower.contains("/comments/feed")
+                || path_lower.contains("/feeds/comments/")
+                || url_lower.contains("comments-rss")
+                || title_lower.contains("comments");
+            if is_comments {
+                out.server_comment_alt_links.push(resolved.clone());
+            } else {
+                out.server_alt_links.push(resolved.clone());
+            }
         }
     }
 
@@ -779,77 +813,106 @@ fn handle_meta_element(el: &DomElement, base: Option<&Url>, out: &mut DiscoveryT
             continue;
         }
         if attr.eq_ignore_ascii_case("itemprop") {
-            if key.eq_ignore_ascii_case("channelId") {
-                if let Some(cid) = extract_youtube_channel_id(trimmed)
-                    && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
-                {
-                    out.yt_meta_channel_ids.push(yt_url);
-                }
-                if is_valid_youtube_channel_id(trimmed) {
-                    if out.meta_itemprop_channel_id.is_none() {
-                        out.meta_itemprop_channel_id = Some(trimmed.to_owned());
-                    }
-                    if out.meta_identifier_or_channel_id.is_none() {
-                        out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
-                    }
-                }
-            } else if key.eq_ignore_ascii_case("identifier") {
-                if let Some(cid) = extract_youtube_channel_id(trimmed)
-                    && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
-                {
-                    out.yt_meta_identifiers.push(yt_url);
-                }
-                if out.meta_identifier_or_channel_id.is_none()
-                    && is_valid_youtube_channel_id(trimmed)
-                {
-                    out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
-                }
-            } else if key.eq_ignore_ascii_case("name")
-                && out.meta_itemprop_name.is_none()
-                && let Some(clean) = clean_youtube_channel_title(trimmed)
-            {
-                out.meta_itemprop_name = Some(clean);
-            }
+            handle_itemprop_meta_attr(key, trimmed, out);
         } else if attr.eq_ignore_ascii_case("property") || attr.eq_ignore_ascii_case("name") {
-            if key.eq_ignore_ascii_case("og:url") {
-                let resolved = resolve_html_url(trimmed, base);
-                let candidate = resolved.as_ref().map_or(trimmed, Url::as_str);
-                if let Some(cid) = extract_youtube_channel_id(candidate)
-                    && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
-                {
-                    out.yt_og_urls.push(yt_url);
-                }
-                if out.og_url_channel_id.is_none() {
-                    out.og_url_channel_id =
-                        extract_channel_id_from_path_url(candidate).or_else(|| {
-                            extract_youtube_channel_id(candidate)
-                                .filter(|_| candidate.contains("/channel/"))
-                        });
-                }
-            } else if key.eq_ignore_ascii_case("og:image") {
-                if out.og_image_thumbnail.is_none() {
-                    out.og_image_thumbnail = resolve_and_validate_thumbnail_url(trimmed, base);
-                }
-                if out.og_image_https.is_none()
-                    && let Some(resolved) = resolve_html_url(trimmed, base)
-                    && validate_public_url(&resolved).is_ok()
-                    && resolved.scheme() == "https"
-                {
-                    out.og_image_https = Some(resolved.into());
-                }
-            } else if key.eq_ignore_ascii_case("og:title")
-                && out.og_title.is_none()
-                && let Some(clean) = clean_youtube_channel_title(trimmed)
-            {
-                out.og_title = Some(clean);
-            } else if attr.eq_ignore_ascii_case("name")
-                && key.eq_ignore_ascii_case("title")
-                && out.meta_name_title.is_none()
-                && let Some(clean) = clean_youtube_channel_title(trimmed)
-            {
-                out.meta_name_title = Some(clean);
+            handle_named_meta_attr(attr, key, trimmed, base, out);
+        }
+    }
+}
+
+fn handle_itemprop_meta_attr(key: &str, trimmed: &str, out: &mut DiscoveryTags) {
+    if key.eq_ignore_ascii_case("channelId") {
+        if let Some(cid) = extract_youtube_channel_id(trimmed)
+            && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
+        {
+            out.yt_meta_channel_ids.push(yt_url);
+        }
+        if is_valid_youtube_channel_id(trimmed) {
+            if out.meta_itemprop_channel_id.is_none() {
+                out.meta_itemprop_channel_id = Some(trimmed.to_owned());
+            }
+            if out.meta_identifier_or_channel_id.is_none() {
+                out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
             }
         }
+    } else if key.eq_ignore_ascii_case("identifier") {
+        if let Some(cid) = extract_youtube_channel_id(trimmed)
+            && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
+        {
+            out.yt_meta_identifiers.push(yt_url);
+        }
+        if out.meta_identifier_or_channel_id.is_none() && is_valid_youtube_channel_id(trimmed) {
+            out.meta_identifier_or_channel_id = Some(trimmed.to_owned());
+        }
+    } else if key.eq_ignore_ascii_case("name")
+        && out.meta_itemprop_name.is_none()
+        && let Some(clean) = clean_youtube_channel_title(trimmed)
+    {
+        out.meta_itemprop_name = Some(clean);
+    }
+}
+
+fn handle_named_meta_attr(
+    attr: &str,
+    key: &str,
+    trimmed: &str,
+    base: Option<&Url>,
+    out: &mut DiscoveryTags,
+) {
+    if key.eq_ignore_ascii_case("og:url") {
+        let resolved = resolve_html_url(trimmed, base);
+        let candidate = resolved.as_ref().map_or(trimmed, Url::as_str);
+        if let Some(cid) = extract_youtube_channel_id(candidate)
+            && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
+        {
+            out.yt_og_urls.push(yt_url);
+        }
+        if out.og_url_channel_id.is_none() {
+            out.og_url_channel_id = extract_channel_id_from_path_url(candidate).or_else(|| {
+                extract_youtube_channel_id(candidate).filter(|_| candidate.contains("/channel/"))
+            });
+        }
+    } else if key.eq_ignore_ascii_case("og:image") {
+        if let Some(thumb) = resolve_and_validate_thumbnail_url(trimmed, base) {
+            let prefer_over_existing = out.og_image_thumbnail.as_deref().is_none_or(|existing| {
+                !existing.starts_with("https://") && thumb.starts_with("https://")
+            });
+            if prefer_over_existing {
+                out.og_image_thumbnail = Some(thumb);
+            }
+        }
+        if out.og_image_https.is_none()
+            && let Some(resolved) = resolve_html_url(trimmed, base)
+            && validate_public_url(&resolved).is_ok()
+            && resolved.scheme() == "https"
+        {
+            out.og_image_https = Some(resolved.into());
+        }
+    } else if key.eq_ignore_ascii_case("citation_title") {
+        if out.citation_title.is_none() {
+            let clean = crate::document_meta::collapse_whitespace(trimmed);
+            if !clean.is_empty() {
+                out.citation_title = Some(clean);
+            }
+        }
+    } else if key.eq_ignore_ascii_case("og:title") {
+        if out.raw_og_title.is_none() {
+            let clean = crate::document_meta::collapse_whitespace(trimmed);
+            if !clean.is_empty() {
+                out.raw_og_title = Some(clean);
+            }
+        }
+        if out.og_title.is_none()
+            && let Some(clean) = clean_youtube_channel_title(trimmed)
+        {
+            out.og_title = Some(clean);
+        }
+    } else if attr.eq_ignore_ascii_case("name")
+        && key.eq_ignore_ascii_case("title")
+        && out.meta_name_title.is_none()
+        && let Some(clean) = clean_youtube_channel_title(trimmed)
+    {
+        out.meta_name_title = Some(clean);
     }
 }
 
@@ -868,7 +931,8 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
     let trimmed_path = path.trim_end_matches('/');
     let has_rss_ext =
         std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rss"));
-    let looks_like_feed = has_rss_ext
+    let looks_like_feed = is_direct_feed_url(resolved_str)
+        || has_rss_ext
         || path.ends_with("/rss.xml")
         || path.ends_with("/atom.xml")
         || path.ends_with("/feed.xml")
@@ -876,7 +940,10 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
         || trimmed_path.ends_with("/feed")
         || trimmed_path.ends_with("/rss")
         || trimmed_path.ends_with("/atom");
-    if looks_like_feed && !path.contains("/comments/feed") {
+    let is_comments = path.contains("/comments/feed")
+        || path.contains("/feeds/comments/")
+        || resolved_str.to_ascii_lowercase().contains("comments-rss");
+    if looks_like_feed && !is_comments {
         out.server_anchor_links.push(resolved);
     }
 }
@@ -1830,5 +1897,95 @@ mod tests {
             json_escape_meta.youtube_channel_title.as_deref(),
             Some("Ben \"Benny\" & Friends")
         );
+    }
+
+    #[test]
+    fn test_discover_feed_metadata_extracts_clean_page_title_and_guards_playlists() {
+        // 1. Page title priority: citation_title > og:title > <title> (skipping <svg><title>)
+        let blog_base = Url::parse("https://blog.example.org/").unwrap();
+        let html_title_only = r#"<!DOCTYPE html><html><head>
+            <svg><title>Icon Title</title></svg>
+            <title>  Systems   Notes  </title>
+            <link rel="feed" type="application/rss+xml" href="/index.xml">
+        </head><body></body></html>"#;
+        let meta1 = discover_feed_metadata(html_title_only, &blog_base);
+        assert_eq!(meta1.page_title.as_deref(), Some("Systems Notes"));
+        assert_eq!(
+            meta1.candidates.first().map(Url::as_str),
+            Some("https://blog.example.org/index.xml")
+        );
+
+        let html_og_and_citation = r#"<!DOCTYPE html><html><head>
+            <title>Wrapper — Journal</title>
+            <meta property="og:title" content="OG Paper Title">
+            <meta name="citation_title" content="Canonical Citation Title">
+        </head><body></body></html>"#;
+        let meta2 = discover_feed_metadata(html_og_and_citation, &blog_base);
+        assert_eq!(meta2.page_title.as_deref(), Some("Canonical Citation Title"));
+
+        let html_og_over_title = r#"<!DOCTYPE html><html><head>
+            <title>Post — Blog</title>
+            <meta property="og:title" content="Clean Post Title">
+        </head><body></body></html>"#;
+        let meta3 = discover_feed_metadata(html_og_over_title, &blog_base);
+        assert_eq!(meta3.page_title.as_deref(), Some("Clean Post Title"));
+
+        // 2. YouTube playlist page must not leak first video og:image as channel avatar
+        let playlist_base =
+            Url::parse("https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab")
+                .unwrap();
+        let playlist_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:title" content="Essence of linear algebra - YouTube">
+            <meta property="og:image" content="https://i.ytimg.com/vi/fNk_zzaMoSs/maxresdefault.jpg">
+            <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+        </head><body></body></html>"#;
+        let playlist_meta = discover_feed_metadata(playlist_html, &playlist_base);
+        assert_eq!(playlist_meta.youtube_channel_avatar_url, None);
+        assert_eq!(playlist_meta.youtube_channel_title, None);
+
+        // 3. Base URL itself is never echoed back as a fallback candidate
+        let feed_html_base = Url::parse("https://blog.example.org/feed.xml").unwrap();
+        let feed_meta =
+            discover_feed_metadata("<html><body>Not XML</body></html>", &feed_html_base);
+        assert!(
+            !feed_meta.candidates.iter().any(|u| u.as_str() == "https://blog.example.org/feed.xml")
+        );
+
+        // 4. Comment alternates (by title or query) never hijack primary feed, and .atom anchors work
+        let comments_html = r#"<!DOCTYPE html><html><head>
+            <link rel="alternate" type="application/rss+xml" title="Blog » Comments Feed" href="/?feed=comments-rss2">
+            <link rel="alternate" type="application/rss+xml" title="Blog Posts" href="/?feed=rss2">
+        </head><body><a href="/posts.atom">Atom</a></body></html>"#;
+        let comments_meta = discover_feed_metadata(comments_html, &blog_base);
+        assert_eq!(
+            comments_meta.candidates.first().map(Url::as_str),
+            Some("https://blog.example.org/?feed=rss2")
+        );
+        assert!(
+            comments_meta
+                .candidates
+                .iter()
+                .any(|u| u.as_str() == "https://blog.example.org/posts.atom")
+        );
+
+        // 5. Valid HTTPS raster og:image beats earlier HTTP og:image, while HTTPS .svg is rejected
+        let yt_chan_base = Url::parse("https://www.youtube.com/@ChannelHttps").unwrap();
+        let yt_avatar_html = r#"<!DOCTYPE html><html><head>
+            <meta property="og:image" content="http://yt3.googleusercontent.com/insecure.jpg">
+            <meta property="og:image" content="https://yt3.googleusercontent.com/icon.svg">
+            <meta property="og:image" content="https://yt3.googleusercontent.com/secure.jpg">
+            <link rel="canonical" href="https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw">
+        </head><body></body></html>"#;
+        let yt_avatar_meta = discover_feed_metadata(yt_avatar_html, &yt_chan_base);
+        assert_eq!(
+            yt_avatar_meta.youtube_channel_avatar_url.as_deref(),
+            Some("https://yt3.googleusercontent.com/secure.jpg")
+        );
+
+        // 6. YouTube video page extracts externalChannelId JSON fallback
+        let yt_watch_base = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+        let yt_ext_html = r#"<html><body><script>var x = {"externalChannelId":"UCuAXFkgsw1L7xaCfnd5JJOw"};</script></body></html>"#;
+        let yt_ext_meta = discover_feed_metadata(yt_ext_html, &yt_watch_base);
+        assert_eq!(yt_ext_meta.youtube_channel_id.as_deref(), Some("UCuAXFkgsw1L7xaCfnd5JJOw"));
     }
 }

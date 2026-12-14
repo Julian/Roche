@@ -24,7 +24,7 @@
     safeLocalReturnTo,
     stripMathDelimiters,
   } from '../lib/utils/format';
-  import { extractEpisodeChapters, findActiveChapterIndex } from '../lib/utils/chapters';
+  import { findActiveChapterIndex } from '../lib/utils/chapters';
   import {
     clampPlaybackSpeed,
     formatTrimClock,
@@ -286,22 +286,7 @@
   let itemHref = $derived(safeHttpHref(data?.detail.url));
   let isAudioLoaded = $derived(data ? player.isItemLoaded(data.detail.id) : false);
   let isPlayingAudio = $derived(data ? player.isItemPlaying(data.detail.id) : false);
-  let chapters = $derived.by(() => {
-    if (!data) return [];
-    const structuredSource =
-      data.chapters && data.chapters.length > 0
-        ? { chapters: data.chapters }
-        : (data.metadata ?? data.detail.metadata ?? null);
-    const allowShowNotesFallback = hasAudio || Boolean(videoSrc);
-    const showNotes = allowShowNotesFallback
-      ? (data.content_html ??
-        data.summary_html ??
-        data.detail.content_html ??
-        data.detail.summary ??
-        null)
-      : null;
-    return extractEpisodeChapters(structuredSource, showNotes);
-  });
+  let chapters = $derived(data?.chapters ?? []);
   let activeChapterIndex = $derived.by(() => {
     if (!data || chapters.length === 0) return -1;
     if (isAudioLoaded && player.track) {
