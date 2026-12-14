@@ -85,7 +85,7 @@ impl SyncRepo<'_> {
     }
 
     pub async fn prune_stale_peer_nodes(&self, older_than_days: i64) -> Result<u64> {
-        let cutoff = Self::now_utc() - chrono::Duration::days(older_than_days.max(1));
+        let cutoff = crate::util::clock::now_utc() - chrono::Duration::days(older_than_days.max(1));
         let _write_guard = self.write_lock.acquire().await?;
         let res = sqlx::query(
             "DELETE FROM peer_nodes

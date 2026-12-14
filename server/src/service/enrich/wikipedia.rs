@@ -464,3 +464,24 @@ fn contains_word(haystack: &str, word: &str) -> bool {
 fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|win| win == needle)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_wiki_path_segment_handles_special_chars_and_utf8() {
+        assert_eq!(encode_wiki_path_segment("AC/DC"), "AC%2FDC");
+        assert_eq!(encode_wiki_path_segment("What?_Yes"), "What%3F_Yes");
+        assert_eq!(encode_wiki_path_segment("C#"), "C%23");
+        assert_eq!(encode_wiki_path_segment("100%"), "100%25");
+        assert_eq!(encode_wiki_path_segment("Björk"), "Bj%C3%B6rk");
+        assert_eq!(encode_wiki_path_segment("Nirvana_(band)"), "Nirvana_(band)");
+        assert_eq!(encode_wiki_path_segment("Category:Music"), "Category:Music");
+        assert_eq!(encode_wiki_path_segment("Miles Davis"), "Miles%20Davis");
+        // Strictly percent-encodes sub-delims (&, ', +) that WHATWG URL path encoding leaves raw.
+        assert_eq!(encode_wiki_path_segment("Simon_&_Garfunkel"), "Simon_%26_Garfunkel");
+        assert_eq!(encode_wiki_path_segment("Guns_N'_Roses"), "Guns_N%27_Roses");
+        assert_eq!(encode_wiki_path_segment("A+B"), "A%2BB");
+    }
+}

@@ -3,6 +3,7 @@ pub mod document;
 pub mod html;
 pub mod http;
 pub mod pdf_reflow;
+mod process;
 pub mod reader_html;
 pub mod youtube_html;
 

@@ -1,8 +1,10 @@
-use std::{collections::BTreeMap, net::IpAddr, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
+use futures_util::stream::{self, StreamExt as _};
+use roche_core::url_guard::is_tailscale_cgnat_ipv4;
 use serde::{Deserialize, Serialize};
-use tokio::{process::Command, sync::Semaphore};
+use tokio::process::Command;
 use url::Url;
 
 pub use crate::config::{is_valid_dns_label, is_valid_service_name, normalize_service_name};
@@ -221,14 +223,6 @@ fn extract_ts_net_suffix(host: &str) -> Option<&str> {
     let without_ts = host.strip_suffix(".ts.net")?;
     let tailnet = without_ts.rsplit('.').next()?;
     (!tailnet.is_empty()).then_some(tailnet)
-}
-
-fn is_tailscale_cgnat_ipv4(host: &str) -> bool {
-    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else {
-        return false;
-    };
-    let octets = ip.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
 }
 
 /// Parses `tailscale status --json` into the local node's Tailscale identity.
@@ -606,28 +600,25 @@ pub async fn probe_candidates(candidates: &[String]) -> Vec<DiscoveredServer> {
         return Vec::new();
     };
 
-    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES));
-    let mut handles = Vec::with_capacity(candidates.len());
-    for base in candidates {
-        let client = client.clone();
-        let sem = Arc::clone(&semaphore);
-        let base_url = base.trim_end_matches('/').to_string();
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire_owned().await.ok()?;
-            probe_single(&client, &base_url).await
-        }));
-    }
+    let mut probed: Vec<(usize, DiscoveredServer)> = stream::iter(0..candidates.len())
+        .map(|idx| {
+            let client = &client;
+            let base_url = candidates[idx].trim_end_matches('/').to_owned();
+            async move { probe_single(client, &base_url).await.map(|server| (idx, server)) }
+        })
+        .buffer_unordered(MAX_CONCURRENT_PROBES)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    probed.sort_by_key(|(idx, _)| *idx);
 
     let mut discovered = Vec::new();
     let mut seen_canonical = Vec::new();
-    for handle in handles {
-        if let Ok(Some(server)) = handle.await {
-            let dedup_key =
-                server.canonical_url.as_deref().unwrap_or(server.url.as_str()).to_string();
-            if !seen_canonical.contains(&dedup_key) {
-                seen_canonical.push(dedup_key);
-                discovered.push(server);
-            }
+    for (_, server) in probed {
+        let dedup_key = server.canonical_url.as_deref().unwrap_or(server.url.as_str()).to_string();
+        if !seen_canonical.contains(&dedup_key) {
+            seen_canonical.push(dedup_key);
+            discovered.push(server);
         }
     }
     discovered

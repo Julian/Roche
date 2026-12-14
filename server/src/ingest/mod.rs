@@ -13,6 +13,7 @@ pub use boards::HackerNewsAdapter;
 pub use boards::{BoardIngester, board_poll_lock_key};
 
 use anyhow::Result;
+use futures_util::stream::{self, StreamExt as _};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
@@ -46,6 +47,7 @@ const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
 const FULL_ARTICLE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_FULL_ARTICLE_FETCHES_PER_POLL: usize = 20;
 pub const MAX_CONCURRENT_POLLS: usize = 8;
+const MEDIA_INGEST_CONCURRENCY: usize = 4;
 const MAX_ITEMS_PER_POLL: usize = 500;
 
 /// Internal bridge allowing generic `F: FeedFetcher` inside [`FeedIngester`] to satisfy
@@ -632,39 +634,40 @@ impl FeedIngester {
         if inserted.is_empty() {
             return;
         }
-        let next_idx = std::sync::atomic::AtomicUsize::new(0);
         let yt_meta_remaining =
             std::sync::atomic::AtomicUsize::new(MAX_YOUTUBE_METADATA_FETCHES_PER_POLL);
         let full_article_remaining =
             std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
-        let worker = async || {
-            loop {
-                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((item_id, candidate)) = inserted.get(idx) else {
-                    break;
-                };
-                Self::ingest_item_media_inner(
-                    ctx,
-                    item_id,
-                    candidate.content_type,
-                    &candidate.url,
-                    Some(&yt_meta_remaining),
-                    true,
-                )
-                .await;
-                if fetch_full_content && candidate.content_type == ContentType::Article {
-                    Self::fetch_and_store_full_article_if_richer(
+        stream::iter(0..inserted.len())
+            .map(|idx| {
+                let (item_id, candidate) = &inserted[idx];
+                let yt_meta_remaining = &yt_meta_remaining;
+                let full_article_remaining = &full_article_remaining;
+                async move {
+                    Self::ingest_item_media_inner(
                         ctx,
                         item_id,
+                        candidate.content_type,
                         &candidate.url,
-                        candidate.content_html.as_deref(),
-                        Some(&full_article_remaining),
+                        Some(yt_meta_remaining),
+                        true,
                     )
                     .await;
+                    if fetch_full_content && candidate.content_type == ContentType::Article {
+                        Self::fetch_and_store_full_article_if_richer(
+                            ctx,
+                            item_id,
+                            &candidate.url,
+                            candidate.content_html.as_deref(),
+                            Some(full_article_remaining),
+                        )
+                        .await;
+                    }
                 }
-            }
-        };
-        tokio::join!(worker(), worker(), worker(), worker());
+            })
+            .buffer_unordered(MEDIA_INGEST_CONCURRENCY)
+            .for_each(|()| std::future::ready(()))
+            .await;
     }
 
     /// Concurrently fetches and persists full article HTML for a bounded list of existing items
@@ -676,25 +679,25 @@ impl FeedIngester {
         if items.is_empty() {
             return;
         }
-        let next_idx = std::sync::atomic::AtomicUsize::new(0);
         let remaining = std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
-        let worker = async || {
-            loop {
-                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((item_id, url, existing_html)) = items.get(idx) else {
-                    break;
-                };
-                Self::fetch_and_store_full_article_if_richer(
-                    ctx,
-                    item_id,
-                    url,
-                    existing_html.as_deref(),
-                    Some(&remaining),
-                )
-                .await;
-            }
-        };
-        tokio::join!(worker(), worker(), worker(), worker());
+        stream::iter(0..items.len())
+            .map(|idx| {
+                let (item_id, url, existing_html) = &items[idx];
+                let remaining = &remaining;
+                async move {
+                    Self::fetch_and_store_full_article_if_richer(
+                        ctx,
+                        item_id,
+                        url,
+                        existing_html.as_deref(),
+                        Some(remaining),
+                    )
+                    .await;
+                }
+            })
+            .buffer_unordered(MEDIA_INGEST_CONCURRENCY)
+            .for_each(|()| std::future::ready(()))
+            .await;
     }
 
     #[must_use]

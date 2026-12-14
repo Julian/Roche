@@ -117,6 +117,7 @@ impl<'a> AuthRepo<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn validate_device_token(&self, token_hash: &str) -> Result<bool> {
         Ok(self.validate_device_token_id(token_hash).await?.is_some())
     }

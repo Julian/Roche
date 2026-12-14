@@ -264,10 +264,6 @@ impl Default for TailscaleConfig {
 }
 
 impl Config {
-    pub fn load(path: Option<&Path>) -> Result<Self> {
-        Self::load_with_provider(path, Figment::new())
-    }
-
     pub fn load_with_provider<P: Provider>(path: Option<&Path>, cli_provider: P) -> Result<Self> {
         let env_config_path = std::env::var("ROCHE_CONFIG")
             .ok()
@@ -386,6 +382,7 @@ impl Config {
             .map(|key| Self::map_env_key(key.as_str()).into())
     }
 
+    #[cfg(test)]
     pub fn from_toml_str(contents: &str) -> Result<Self> {
         let figment = Figment::new().merge(Toml::string(contents));
         Self::from_figment(&figment)

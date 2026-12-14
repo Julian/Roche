@@ -155,6 +155,31 @@ pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = "(
     )
 )";
 
+macro_rules! want_to_read_collection_id_literal {
+    () => {
+        "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
+    };
+}
+
+// Compile-time guarantee that `in_any_want_queue_sql!` never drifts from
+// `roche_core::identity::WANT_TO_READ_COLLECTION_ID`.
+const _: () = {
+    let expected = WANT_TO_READ_COLLECTION_ID.as_bytes();
+    let literal = want_to_read_collection_id_literal!().as_bytes();
+    assert!(
+        expected.len() == literal.len(),
+        "want_to_read_collection_id_literal! must match roche_core::identity::WANT_TO_READ_COLLECTION_ID"
+    );
+    let mut i = 0;
+    while i < expected.len() {
+        assert!(
+            expected[i] == literal[i],
+            "want_to_read_collection_id_literal! must match roche_core::identity::WANT_TO_READ_COLLECTION_ID"
+        );
+        i += 1;
+    }
+};
+
 macro_rules! in_any_want_queue_sql {
     ($entry_expr:literal) => {
         concat!(
@@ -163,7 +188,9 @@ macro_rules! in_any_want_queue_sql {
                 LEFT JOIN collection_specs cs_w ON cs_w.collection_id = ce_w.collection_id
                 WHERE ce_w.entry_id = ",
             $entry_expr,
-            " AND (ce_w.collection_id = '2ef71101-a716-5331-9515-cb7b5ce8b3c3'
+            " AND (ce_w.collection_id = '",
+            want_to_read_collection_id_literal!(),
+            "'
                    OR cs_w.collection_role = 'want')
             )"
         )
@@ -872,4 +899,16 @@ pub async fn upsert_entry_state_in_tx(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn want_queue_sql_matches_want_to_read_collection_id() {
+        let quoted = format!("'{WANT_TO_READ_COLLECTION_ID}'");
+        assert!(IS_IN_ANY_WANT_QUEUE_SQL_I.contains(&quoted));
+        assert!(IS_IN_ANY_WANT_QUEUE_SQL_E.contains(&quoted));
+    }
 }

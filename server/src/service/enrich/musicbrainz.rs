@@ -1404,36 +1404,11 @@ fn pick_deezer_isrcs(
 }
 
 fn extract_spotify_track_id(uri: &str) -> Option<String> {
-    let trimmed = uri.trim();
-    let id = if let Some(rest) = trimmed.strip_prefix("spotify:track:") {
-        rest.to_owned()
-    } else if let Ok(parsed) = Url::parse(trimmed) {
-        if !crate::util::is_spotify_host(parsed.host_str()) {
-            return None;
-        }
-        let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-        if segs.len() >= 2 && segs[segs.len() - 2].eq_ignore_ascii_case("track") {
-            segs[segs.len() - 1].to_owned()
-        } else {
-            return None;
-        }
-    } else {
-        return None;
-    };
-    let clean = id.split('?').next().unwrap_or(&id).trim();
-    (!clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| clean.to_owned())
+    crate::util::extract_spotify_entity_id(uri, "track", false)
 }
 
 fn parse_spotify_embed_track_meta(html: &str) -> Option<SpotifyTrackMeta> {
-    let marker = "id=\"__NEXT_DATA__\"";
-    let start_marker = html.find(marker)?;
-    let after_tag_open = html[start_marker..].find('>')?;
-    let json_start = start_marker + after_tag_open + 1;
-    let json_end_rel = html[json_start..].find("</script>")?;
-    let json_str = &html[json_start..json_start + json_end_rel];
-    let val: Value = serde_json::from_str(json_str).ok()?;
-    let entity = val.get("props")?.get("pageProps")?.get("state")?.get("data")?.get("entity")?;
+    let entity = super::spotify::extract_spotify_embed_entity(html)?;
     let duration_ms = entity.get("duration").and_then(Value::as_u64).filter(|&ms| ms > 0);
     let release_year = entity
         .get("releaseDate")

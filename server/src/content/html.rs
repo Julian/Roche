@@ -37,6 +37,7 @@ impl HtmlSanitizer {
         CoreHtmlSanitizer::extract_snapshot_with_base(raw_html, base_url)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn extract_canonical_url_with_base(
         raw_html: &str,

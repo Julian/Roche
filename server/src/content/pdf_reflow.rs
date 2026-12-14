@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, ffi::OsStr, path::Path, time::Duration};
 
 use quick_xml::{Reader, events::Event};
 use roche_core::{
@@ -11,9 +11,8 @@ use roche_core::{
     },
     pdf_fonts::{PdfFontKind, classify_pdf_font_name},
 };
-use tokio::io::AsyncReadExt as _;
 
-use super::{HtmlSanitizer, xml_util};
+use super::{HtmlSanitizer, process::run_bounded_command_stdout, xml_util};
 
 const PDFTOHTML_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PDFTOHTML_XML_BYTES: usize = 8 * 1024 * 1024;
@@ -115,43 +114,18 @@ pub async fn extract_reflowed_pdf_html(
 }
 
 async fn run_pdftohtml_xml(pdf_path: &Path) -> Option<String> {
-    let mut cmd = tokio::process::Command::new("pdftohtml");
-    cmd.arg("-stdout")
-        .arg("-xml")
-        .arg("-i")
-        .arg("-nodrm")
-        .arg("-enc")
-        .arg("UTF-8")
-        .arg(pdf_path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-    let read_fut = async {
-        let mut buf = Vec::new();
-        let limit = u64::try_from(MAX_PDFTOHTML_XML_BYTES).unwrap_or(u64::MAX);
-        let mut reader = stdout.take(limit.saturating_add(1));
-        reader.read_to_end(&mut buf).await.ok()?;
-        if buf.len() > MAX_PDFTOHTML_XML_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            buf.truncate(MAX_PDFTOHTML_XML_BYTES);
-            return Some((buf, true));
-        }
-        let status = child.wait().await.ok()?;
-        status.success().then_some((buf, false))
-    };
-    let Ok(Some((buf, _truncated))) = tokio::time::timeout(PDFTOHTML_TIMEOUT, read_fut).await
-    else {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        return None;
-    };
-    if buf.is_empty() {
-        return None;
-    }
+    let args = [
+        OsStr::new("-stdout"),
+        OsStr::new("-xml"),
+        OsStr::new("-i"),
+        OsStr::new("-nodrm"),
+        OsStr::new("-enc"),
+        OsStr::new("UTF-8"),
+        pdf_path.as_os_str(),
+    ];
+    let buf =
+        run_bounded_command_stdout("pdftohtml", args, MAX_PDFTOHTML_XML_BYTES, PDFTOHTML_TIMEOUT)
+            .await?;
     let xml = String::from_utf8_lossy(&buf).into_owned();
     xml.contains("<page").then_some(xml)
 }

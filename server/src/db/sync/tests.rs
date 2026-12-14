@@ -294,7 +294,7 @@ async fn test_peer_sync_merges_without_duplication_and_respects_tombstones() {
     let post2_id = deterministic_item_id(Some(feed_url.as_str()), item2_url.as_str());
     assert!(db.items().delete(&post2_id).await.unwrap());
 
-    let now = SyncRepo::now_utc();
+    let now = crate::util::clock::now_utc();
     let mut peer_clock = HlcClock::new("android-peer-1", None);
     let stale_hlc =
         HlcTimestamp::from_datetime(now - chrono::Duration::minutes(10), "android-peer-1").encode();
@@ -711,7 +711,7 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
 
     assert!(db.feeds().delete(&feed.id).await.unwrap());
     assert!(db.tags().delete(&tag.id).await.unwrap());
-    let del_after = SyncRepo::now_utc();
+    let del_after = crate::util::clock::now_utc();
     let stale_hlc =
         HlcTimestamp::from_datetime(del_after - chrono::Duration::minutes(5), "android-peer-1")
             .encode();
@@ -3046,7 +3046,7 @@ async fn test_peer_sync_consecutive_failures_normalization_and_remote_unarchive_
     let feed_url = Url::parse("https://sync-backoff.example.org/rss.xml").unwrap();
     let feed =
         db.feeds().create(FeedType::Rss, &feed_url, Some("Backoff Feed"), None).await.unwrap();
-    let base_ts = SyncRepo::now_utc();
+    let base_ts = crate::util::clock::now_utc();
     let hlc1 =
         HlcTimestamp::from_datetime(base_ts + chrono::Duration::seconds(5), "phone-1").encode();
 

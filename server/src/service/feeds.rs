@@ -42,6 +42,11 @@ const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [250, 750];
 #[cfg(test)]
 const YOUTUBE_HTML_RETRY_DELAYS_MS: [u64; 2] = [0, 0];
 
+enum YoutubeHtmlFetchError {
+    Upstream(anyhow::Error),
+    Timeout,
+}
+
 #[derive(Debug, Default, Clone, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UpdateFeedRequest"))]
 pub struct UpdateFeedInput {
@@ -1026,56 +1031,66 @@ impl FeedService<'_> {
         ))
     }
 
-    async fn fetch_youtube_browse_html(&self, url: &Url) -> Result<String, AppError> {
+    async fn fetch_youtube_html_with_retry(
+        &self,
+        url: &Url,
+        request_timeout: Duration,
+    ) -> Result<String, YoutubeHtmlFetchError> {
         let mut attempt = 0usize;
         loop {
-            let fetch_res = tokio::time::timeout(
-                YOUTUBE_BACKFILL_REQUEST_TIMEOUT,
-                self.service.fetcher.fetch_html(url),
-            )
-            .await;
+            let fetch_res =
+                tokio::time::timeout(request_timeout, self.service.fetcher.fetch_html(url)).await;
 
-            match fetch_res {
+            let retryable_err = match fetch_res {
                 Ok(Ok(Some(html))) => return Ok(html),
                 Ok(Ok(None)) => {
-                    let fallback = tokio::time::timeout(
-                        YOUTUBE_BACKFILL_REQUEST_TIMEOUT,
-                        self.service.fetcher.fetch_feed(url),
-                    )
-                    .await;
+                    let fallback =
+                        tokio::time::timeout(request_timeout, self.service.fetcher.fetch_feed(url))
+                            .await;
                     return match fallback {
                         Ok(Ok(html)) => Ok(html),
-                        Ok(Err(err)) => Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
-                        Err(_) => {
-                            Err(AppError::bad_gateway("Timed out fetching YouTube browse page"))
-                        }
+                        Ok(Err(err)) => Err(YoutubeHtmlFetchError::Upstream(err)),
+                        Err(_) => Err(YoutubeHtmlFetchError::Timeout),
                     };
                 }
-                Ok(Err(err))
-                    if err
-                        .downcast_ref::<HttpFetchError>()
-                        .is_some_and(HttpFetchError::is_retryable)
-                        && attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() =>
-                {
-                    let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
-                    attempt += 1;
-                    if delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                Ok(Err(err)) => {
+                    let retryable = err.chain().any(|c| {
+                        c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
+                    });
+                    if retryable {
+                        YoutubeHtmlFetchError::Upstream(err)
+                    } else {
+                        return Err(YoutubeHtmlFetchError::Upstream(err));
                     }
                 }
-                Ok(Err(err)) => return Err(AppError::bad_gateway(sanitize_upstream_error(&err))),
-                Err(_) if attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() => {
-                    let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
-                    attempt += 1;
-                    if delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                    }
-                }
-                Err(_) => {
-                    return Err(AppError::bad_gateway("Timed out fetching YouTube browse page"));
-                }
+                Err(_) => YoutubeHtmlFetchError::Timeout,
+            };
+
+            if attempt >= YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
+                return Err(retryable_err);
             }
+            let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
+            attempt += 1;
+            #[cfg(not(test))]
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            #[cfg(test)]
+            let _ = delay_ms;
         }
+    }
+
+    async fn fetch_youtube_browse_html(&self, url: &Url) -> Result<String, AppError> {
+        self.fetch_youtube_html_with_retry(url, YOUTUBE_BACKFILL_REQUEST_TIMEOUT).await.map_err(
+            |err| match err {
+                YoutubeHtmlFetchError::Upstream(err) => {
+                    AppError::bad_gateway(sanitize_upstream_error(&err))
+                }
+                YoutubeHtmlFetchError::Timeout => {
+                    AppError::bad_gateway("Timed out fetching YouTube browse page")
+                }
+            },
+        )
     }
 
     async fn post_youtube_browse_continuation(
@@ -1365,55 +1380,13 @@ impl FeedService<'_> {
     }
 
     async fn fetch_youtube_channel_avatar_html(&self, url: &Url) -> Result<Option<String>, String> {
-        let mut attempt = 0usize;
-        loop {
-            let fetch_res = tokio::time::timeout(
-                YOUTUBE_AVATAR_REQUEST_TIMEOUT,
-                self.service.fetcher.fetch_html(url),
-            )
-            .await;
-
-            match fetch_res {
-                Ok(Ok(Some(html))) => return Ok(Some(html)),
-                Ok(Ok(None)) => {
-                    let fallback = tokio::time::timeout(
-                        YOUTUBE_AVATAR_REQUEST_TIMEOUT,
-                        self.service.fetcher.fetch_feed(url),
-                    )
-                    .await;
-                    match fallback {
-                        Ok(Ok(html)) => return Ok(Some(html)),
-                        Ok(Err(err)) => return Self::classify_youtube_avatar_fetch_error(&err),
-                        Err(_) => return Err("Timed out fetching YouTube channel page".to_owned()),
-                    }
-                }
-                Ok(Err(err)) => {
-                    let retryable = err.chain().any(|c| {
-                        c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
-                    });
-                    if retryable && attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
-                        let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
-                        attempt += 1;
-                        #[cfg(not(test))]
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                        #[cfg(test)]
-                        let _ = delay_ms;
-                        continue;
-                    }
-                    return Self::classify_youtube_avatar_fetch_error(&err);
-                }
-                Err(_) => {
-                    if attempt < YOUTUBE_HTML_RETRY_DELAYS_MS.len() {
-                        let delay_ms = YOUTUBE_HTML_RETRY_DELAYS_MS[attempt];
-                        attempt += 1;
-                        #[cfg(not(test))]
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                        #[cfg(test)]
-                        let _ = delay_ms;
-                        continue;
-                    }
-                    return Err("Timed out fetching YouTube channel page".to_owned());
-                }
+        match self.fetch_youtube_html_with_retry(url, YOUTUBE_AVATAR_REQUEST_TIMEOUT).await {
+            Ok(html) => Ok(Some(html)),
+            Err(YoutubeHtmlFetchError::Upstream(err)) => {
+                Self::classify_youtube_avatar_fetch_error(&err)
+            }
+            Err(YoutubeHtmlFetchError::Timeout) => {
+                Err("Timed out fetching YouTube channel page".to_owned())
             }
         }
     }
@@ -2769,5 +2742,91 @@ mod tests {
             .unwrap();
         assert_eq!(consent_report.not_found, 1);
         assert_eq!(db.feeds().get(&consent_feed.id).await.unwrap().unwrap().title, None);
+    }
+
+    #[tokio::test]
+    async fn test_youtube_html_fetch_retries_wrapped_retryable_http_errors_only() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct WrappedErrorFetcher {
+            attempts: Arc<AtomicUsize>,
+            status: reqwest::StatusCode,
+            succeed_after: usize,
+        }
+
+        impl FeedFetcher for WrappedErrorFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("unexpected feed fallback")))
+            }
+
+            fn fetch_html(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let n = self.attempts.fetch_add(1, Ordering::SeqCst);
+                let status = self.status;
+                let succeed_after = self.succeed_after;
+                std::future::ready(if n < succeed_after {
+                    Err(anyhow::Error::from(HttpFetchError::HttpStatus { status })
+                        .context("wrapped upstream fetch failure"))
+                } else {
+                    Ok(Some("<html><body>ok</body></html>".to_owned()))
+                })
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let browse_url = Url::parse("https://www.youtube.com/channel/UC123/videos").unwrap();
+        let avatar_url = Url::parse("https://www.youtube.com/channel/UC123").unwrap();
+
+        // 1. Wrapped retryable HTTP 429 is retried by fetch_youtube_browse_html
+        let browse_attempts = Arc::new(AtomicUsize::new(0));
+        let browse_svc = RocheService::new(
+            db.clone(),
+            WrappedErrorFetcher {
+                attempts: Arc::clone(&browse_attempts),
+                status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+                succeed_after: 2,
+            },
+            Config::default(),
+        );
+        let html = browse_svc.feeds().fetch_youtube_browse_html(&browse_url).await.unwrap();
+        assert_eq!(html, "<html><body>ok</body></html>");
+        assert_eq!(browse_attempts.load(Ordering::SeqCst), 3);
+
+        // 2. Wrapped retryable HTTP 503 is retried by fetch_youtube_channel_avatar_html
+        let avatar_attempts = Arc::new(AtomicUsize::new(0));
+        let avatar_svc = RocheService::new(
+            db.clone(),
+            WrappedErrorFetcher {
+                attempts: Arc::clone(&avatar_attempts),
+                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                succeed_after: 1,
+            },
+            Config::default(),
+        );
+        let avatar_html =
+            avatar_svc.feeds().fetch_youtube_channel_avatar_html(&avatar_url).await.unwrap();
+        assert_eq!(avatar_html.as_deref(), Some("<html><body>ok</body></html>"));
+        assert_eq!(avatar_attempts.load(Ordering::SeqCst), 2);
+
+        // 3. Wrapped non-retryable HTTP 400 is not retried
+        let bad_req_attempts = Arc::new(AtomicUsize::new(0));
+        let bad_req_svc = RocheService::new(
+            db,
+            WrappedErrorFetcher {
+                attempts: Arc::clone(&bad_req_attempts),
+                status: reqwest::StatusCode::BAD_REQUEST,
+                succeed_after: 1,
+            },
+            Config::default(),
+        );
+        let err = bad_req_svc.feeds().fetch_youtube_browse_html(&browse_url).await;
+        assert!(matches!(err, Err(AppError::BadGateway(_))));
+        assert_eq!(bad_req_attempts.load(Ordering::SeqCst), 1);
     }
 }

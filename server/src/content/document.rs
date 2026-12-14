@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,10 +14,12 @@ use roche_core::document_meta::{
     parse_crossref_work_candidate_json, parse_crossref_work_json, parse_datacite_doi_json,
     select_verified_crossref_match, strip_references_section,
 };
-use tokio::io::AsyncReadExt as _;
 use url::Url;
 
-use super::{HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html};
+use super::{
+    HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html,
+    process::run_bounded_command_stdout,
+};
 use crate::{
     feeds::ArxivParser,
     util::{
@@ -698,43 +701,24 @@ async fn search_crossref_works<F: TextFetcher>(
 }
 
 async fn extract_pages_with_pdftotext(pdf_path: &Path, last_page: u32) -> Option<String> {
-    let mut cmd = tokio::process::Command::new("pdftotext");
-    cmd.arg("-f")
-        .arg("1")
-        .arg("-l")
-        .arg(last_page.max(1).to_string())
-        .arg("-enc")
-        .arg("UTF-8")
-        .arg(pdf_path)
-        .arg("-")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-    let read_fut = async {
-        let mut buf = Vec::new();
-        let limit = u64::try_from(MAX_PDFTOTEXT_OUTPUT_BYTES).unwrap_or(u64::MAX);
-        let mut reader = stdout.take(limit.saturating_add(1));
-        reader.read_to_end(&mut buf).await.ok()?;
-        if buf.len() > MAX_PDFTOTEXT_OUTPUT_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            buf.truncate(MAX_PDFTOTEXT_OUTPUT_BYTES);
-            return Some(buf);
-        }
-        let status = child.wait().await.ok()?;
-        status.success().then_some(buf)
-    };
-    let Ok(Some(buf)) = tokio::time::timeout(PDFTOTEXT_TIMEOUT, read_fut).await else {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        return None;
-    };
-    if buf.is_empty() {
-        return None;
-    }
+    let last_page_str = last_page.max(1).to_string();
+    let args = [
+        OsStr::new("-f"),
+        OsStr::new("1"),
+        OsStr::new("-l"),
+        OsStr::new(&last_page_str),
+        OsStr::new("-enc"),
+        OsStr::new("UTF-8"),
+        pdf_path.as_os_str(),
+        OsStr::new("-"),
+    ];
+    let buf = run_bounded_command_stdout(
+        "pdftotext",
+        args,
+        MAX_PDFTOTEXT_OUTPUT_BYTES,
+        PDFTOTEXT_TIMEOUT,
+    )
+    .await?;
     let text = String::from_utf8_lossy(&buf).into_owned();
     (!text.trim().is_empty()).then_some(text)
 }
