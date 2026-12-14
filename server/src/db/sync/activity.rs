@@ -62,7 +62,7 @@ impl SyncRepo<'_> {
         deleted_at: DateTime<Utc>,
         hlc: &str,
     ) -> std::result::Result<(), sqlx::Error> {
-        let recorded_at = Self::now_utc();
+        let recorded_at = crate::util::clock::now_utc();
         sqlx::query(
             "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc, recorded_at)
              VALUES (?, ?, ?, ?, ?)
@@ -177,7 +177,7 @@ impl SyncRepo<'_> {
     }
 
     pub async fn prune_activity_older_than_days(&self, days: i64) -> Result<u64> {
-        let cutoff = Self::now_utc() - chrono::Duration::days(days.max(0));
+        let cutoff = crate::util::clock::now_utc() - chrono::Duration::days(days.max(0));
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let pruned_max_seq: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(sync_seq) FROM sync_tombstones

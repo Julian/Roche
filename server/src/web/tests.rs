@@ -12,6 +12,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     response::Response,
 };
+use roche_core::xml_util::decode_html_entities;
 use tower::ServiceExt as _;
 use url::Url;
 
@@ -24,10 +25,10 @@ use crate::{
         RocheService,
         enrich::{
             ArtistEnricher, EnrichAttemptCache, MAX_CONCURRENT_ENRICH_TASKS, WikipediaSearchHit,
-            decode_html_entities, encode_wiki_path_segment,
-            extract_spotify_artist_uri_from_album_html, parse_itunes_artist_discography,
-            parse_itunes_lookup_tracks, parse_spotify_embed_tracks,
-            parse_wikipedia_artist_summary_json, select_best_artist_wikipedia_slug,
+            encode_wiki_path_segment, extract_spotify_artist_uri_from_album_html,
+            parse_itunes_artist_discography, parse_itunes_lookup_tracks,
+            parse_spotify_embed_tracks, parse_wikipedia_artist_summary_json,
+            select_best_artist_wikipedia_slug,
         },
     },
     web::{

@@ -932,37 +932,6 @@ pub(super) fn truncate_summary(raw: &str) -> String {
     }
 }
 
-/// Decodes standard XML/HTML character and numeric entity references using `quick_xml`,
-/// preserving unknown or malformed `&...` sequences verbatim without panicking on multibyte UTF-8.
-#[cfg(test)]
-#[must_use]
-pub fn decode_html_entities(raw: &str) -> String {
-    if !raw.contains('&') {
-        return raw.to_owned();
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(amp_idx) = rest.find('&') {
-        out.push_str(&rest[..amp_idx]);
-        let after_amp = &rest[amp_idx + 1..];
-        if let Some(semi_idx) = after_amp.find(';').filter(|&i| i <= 12) {
-            let candidate = &rest[amp_idx..=amp_idx + 1 + semi_idx];
-            if let Ok(decoded) = quick_xml::escape::unescape_with(candidate, |ent| {
-                quick_xml::escape::resolve_xml_entity(ent)
-                    .or_else(|| (ent == "nbsp").then_some(" "))
-            }) {
-                out.push_str(&decoded);
-                rest = &after_amp[semi_idx + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

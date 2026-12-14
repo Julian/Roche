@@ -255,7 +255,7 @@ impl SyncRepo<'_> {
         prepared_boards: &[PreparedSyncBoard],
         max_page_changes: usize,
     ) -> Result<(PeerSyncResponse, Vec<InsertedItemCandidate>)> {
-        let now = Self::now_utc();
+        let now = crate::util::clock::now_utc();
         let now_ms = now.timestamp_millis();
         let peer_id = req.peer_id.trim();
         let safe_peer = if peer_id.is_empty() { "peer" } else { peer_id };

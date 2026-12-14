@@ -9,7 +9,6 @@ mod models;
 mod tests;
 
 pub use activity::SyncTombstone;
-use chrono::{DateTime, Utc};
 pub use models::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
     SyncBoardItemRecord, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
@@ -30,11 +29,5 @@ impl<'a> SyncRepo<'a> {
     #[must_use]
     pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
         Self { pool, write_lock }
-    }
-
-    /// Returns the current UTC timestamp truncated to milliseconds (`YYYY-MM-DDTHH:MM:SS.sss+00:00`).
-    #[must_use]
-    pub fn now_utc() -> DateTime<Utc> {
-        crate::util::clock::now_utc()
     }
 }

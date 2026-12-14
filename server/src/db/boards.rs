@@ -404,6 +404,7 @@ struct ItemLookupKeys {
 #[derive(sqlx::FromRow)]
 struct EntryStatusFlags {
     id: String,
+    created_at: DateTime<Utc>,
     in_want_to_read: bool,
     is_favorite: bool,
     is_finished: bool,
@@ -1150,8 +1151,8 @@ impl<'a> BoardRepo<'a> {
             let dismissed_at = state.and_then(|s| s.dismissed_at);
 
             let best_flags =
-                candidates.iter().filter_map(|cid| flags_map.get(cid.as_str())).min_by_key(|f| {
-                    match (
+                candidates.iter().filter_map(|cid| flags_map.get(cid.as_str())).min_by(|a, b| {
+                    let rank = |f: &EntryStatusFlags| match (
                         f.feed_id.is_some(),
                         f.is_finished,
                         f.inbox_state == Some(InboxState::Unread),
@@ -1161,7 +1162,11 @@ impl<'a> BoardRepo<'a> {
                         (true, false, true) => 2u8,
                         (true, false, false) => 3u8,
                         (false, false, _) => 4u8,
-                    }
+                    };
+                    rank(a)
+                        .cmp(&rank(b))
+                        .then_with(|| a.created_at.cmp(&b.created_at))
+                        .then_with(|| a.id.cmp(&b.id))
                 });
 
             let linked_entry_id = best_flags.map(|f| f.id.clone());
@@ -1310,7 +1315,7 @@ impl<'a> BoardRepo<'a> {
         entry_ids: &[String],
     ) -> Result<HashMap<String, EntryStatusFlags>> {
         let rows: Vec<EntryStatusFlags> = fetch_chunked_with_builder(conn, entry_ids, |chunk| {
-            let mut qb = QueryBuilder::<Sqlite>::new("SELECT e.id, ");
+            let mut qb = QueryBuilder::<Sqlite>::new("SELECT e.id, e.created_at, ");
             qb.push(IS_IN_ANY_WANT_QUEUE_SQL_E)
                 .push(
                     " AS in_want_to_read,
@@ -3488,5 +3493,95 @@ mod tests {
             .await
             .unwrap();
         assert!(!views_finished.items[0].in_want_to_read);
+    }
+
+    #[tokio::test]
+    async fn test_hydrate_item_views_tiebreaks_by_created_at_asc_then_id_asc() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db
+            .boards()
+            .create(&spec, Some("Hacker News"), Some(BoardOrderMode::Ranked), 30)
+            .await
+            .unwrap();
+
+        let t_older = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let t_newer = chrono::DateTime::from_timestamp(1_700_000_600, 0).unwrap();
+
+        // Case 1: Same priority tier (standalone unfinished), different created_at.
+        // Newer entry matches via url_match_key (pushed first in raw_candidates),
+        // older entry matches via hacker_news identifier (pushed later).
+        // Older created_at must win, matching DEDUP_CANDIDATE_ORDER_SQL.
+        let url_case1 = "https://blog.example.com/tie-created-at";
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
+             VALUES ('aaa-newer', 'article', 'Newer Copy', ?, ?, ?, ?, '1-0001-t'),
+                    ('zzz-older', 'article', 'Older Copy', NULL, NULL, ?, ?, '1-0002-t')",
+        )
+        .bind(url_case1)
+        .bind(url_case1)
+        .bind(t_newer)
+        .bind(t_newer)
+        .bind(t_older)
+        .bind(t_older)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_identifiers (scheme, value, entry_id)
+             VALUES ('hacker_news', '88001', 'zzz-older')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // Case 2: Same priority tier AND identical created_at, different id.
+        // Lexicographically larger id matches url_match_key first, smaller id matches hacker_news later.
+        // Smaller id ('aaa-first') must win.
+        let url_case2 = "https://blog.example.com/tie-id";
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, url, url_match_key, created_at, updated_at, hlc)
+             VALUES ('zzz-second', 'article', 'Second ID', ?, ?, ?, ?, '1-0004-t'),
+                    ('aaa-first', 'article', 'First ID', NULL, NULL, ?, ?, '1-0005-t')",
+        )
+        .bind(url_case2)
+        .bind(url_case2)
+        .bind(t_older)
+        .bind(t_older)
+        .bind(t_older)
+        .bind(t_older)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_identifiers (scheme, value, entry_id)
+             VALUES ('hacker_news', '88002', 'aaa-first')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let _ = db
+            .boards()
+            .record_poll_batch(
+                &board.id,
+                &BoardPollBatch {
+                    items: vec![
+                        sample_candidate("88001", 1, "Tie Created At", url_case1, 1_700_000_100),
+                        sample_candidate("88002", 2, "Tie ID", url_case2, 1_700_000_200),
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        let page = db
+            .boards()
+            .list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].linked_entry_id.as_deref(), Some("zzz-older"));
+        assert_eq!(page.items[1].linked_entry_id.as_deref(), Some("aaa-first"));
     }
 }

@@ -1111,7 +1111,7 @@ impl SyncRepo<'_> {
             .as_deref()
             .map(|u| deterministic_item_id(resolved_feed_url.as_deref(), u));
         let target = WorkMergeTarget {
-            target_kind: resolve_work_target_kind(prep),
+            target_kind: prep.record.kind,
             final_title,
             entry_hlc: &entry_hlc,
             now: ctx.now,
@@ -1999,10 +1999,6 @@ fn resolve_work_hlcs(rec: &SyncEntryRecord, ctx: &MergeContext<'_>) -> (String, 
         )
     });
     (entry_hlc, state_hlc_opt)
-}
-
-const fn resolve_work_target_kind(prep: &PreparedSyncEntry) -> EntryKind {
-    prep.record.kind
 }
 
 fn has_only_inbox_metadata(meta: Option<&serde_json::Value>) -> bool {

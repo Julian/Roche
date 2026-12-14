@@ -265,7 +265,7 @@ pub async fn import_local_documents(
 }
 
 /// Generic variant of [`import_local_documents`] allowing deterministic test fetchers.
-pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
+pub(crate) async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     db: &Db,
     media_store: &MediaStore,
     manifest: &LocalDocsImportManifest,
@@ -653,12 +653,14 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
 
 /// Extracts a public canonical URL from `<link rel="canonical" href="...">` or
 /// `<meta property="og:url" content="...">` inside a local HTML document.
+#[cfg(test)]
 #[must_use]
 pub fn extract_canonical_html_url(raw_html: &str) -> Option<Url> {
     extract_canonical_html_url_with_base(raw_html, None)
 }
 
 /// Extracts a canonical URL from local HTML, resolving relative `href`s against `fallback_base`.
+#[cfg(test)]
 #[must_use]
 pub fn extract_canonical_html_url_with_base(
     raw_html: &str,

@@ -63,45 +63,12 @@ pub struct SpotifyAlbumEmbed {
 }
 
 pub(super) fn extract_spotify_album_id(entry: &CatalogEntry) -> Option<String> {
-    if let Some(raw) = entry.identifier("spotify").map(str::trim)
-        && let Some(id) = parse_spotify_album_id_str(raw)
+    if let Some(raw) = entry.identifier("spotify")
+        && let Some(id) = crate::util::extract_spotify_entity_id(raw, "album", true)
     {
         return Some(id);
     }
-    entry.url.as_deref().and_then(parse_spotify_album_id_from_url)
-}
-
-fn parse_spotify_album_id_str(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let owned = if let Some(rest) = trimmed.strip_prefix("spotify:album:") {
-        rest.to_owned()
-    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-    {
-        return parse_spotify_album_id_from_url(trimmed);
-    } else if is_valid_spotify_id(trimmed) {
-        trimmed.to_owned()
-    } else {
-        return None;
-    };
-    let clean = owned.split('?').next().unwrap_or(&owned).trim();
-    let valid =
-        !clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric());
-    valid.then(|| clean.to_owned())
-}
-
-fn parse_spotify_album_id_from_url(raw: &str) -> Option<String> {
-    let url = Url::parse(raw.trim()).ok()?;
-    if !crate::util::is_spotify_host(url.host_str()) {
-        return None;
-    }
-    let mut segments = url.path_segments()?;
-    let album_seg = segments.find(|s| *s == "album")?;
-    let _ = album_seg;
-    let clean = segments.next()?.split('?').next()?.trim();
-    let valid =
-        !clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric());
-    valid.then(|| clean.to_owned())
+    entry.url.as_deref().and_then(|raw| crate::util::extract_spotify_web_entity_id(raw, "album"))
 }
 
 #[must_use]
@@ -159,11 +126,7 @@ fn extract_artist_id_from_attr(attr: &str) -> Option<String> {
         &trimmed[idx + "open.spotify.com/artist/".len()..]
     };
     let token: String = after_marker.chars().take_while(char::is_ascii_alphanumeric).collect();
-    is_valid_spotify_id(&token).then_some(token)
-}
-
-fn is_valid_spotify_id(id: &str) -> bool {
-    (15..=30).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    crate::util::is_valid_spotify_id(&token).then_some(token)
 }
 
 #[cfg(test)]
@@ -185,7 +148,7 @@ pub fn parse_spotify_embed_album(html: &str) -> SpotifyAlbumEmbed {
     SpotifyAlbumEmbed { tracks, thumbnail_url }
 }
 
-fn extract_spotify_embed_entity(html: &str) -> Option<Value> {
+pub(super) fn extract_spotify_embed_entity(html: &str) -> Option<Value> {
     let script_idx = html.find("id=\"__NEXT_DATA__\"")?;
     let after_id = &html[script_idx..];
     let open_end = after_id.find('>')?;
