@@ -752,11 +752,13 @@ class MainViewModelTest {
 
             // Construct a cold repository + ViewModel against the already-persisted Room DB so the
             // first snapshot load observes the persisted row instead of an empty @BeforeEach DB.
+            val snapshotGate = CompletableDeferred<Unit>()
             val coldRepo =
                 mockRepository(
                     database = database,
                     settings = settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
+                    beforeSnapshotLoad = { snapshotGate.await() },
                 )
             val coldViewModel =
                 MainViewModel(
@@ -771,6 +773,7 @@ class MainViewModelTest {
 
                 val inboxJob = collectInBackground(coldViewModel.inboxState)
                 val readerJob = collectInBackground(coldViewModel.readerState)
+                snapshotGate.complete(Unit)
                 val loadedState = coldViewModel.inboxState.first { !it.isInitialLoading }
                 assertFalse(loadedState.isInitialLoading)
                 assertEquals(1, loadedState.visibleEntries.size)
@@ -807,6 +810,7 @@ class MainViewModelTest {
                 inboxJob.cancel()
                 readerJob.cancel()
             } finally {
+                snapshotGate.complete(Unit)
                 coldViewModel.playerController.releaseController()
                 coldViewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             }

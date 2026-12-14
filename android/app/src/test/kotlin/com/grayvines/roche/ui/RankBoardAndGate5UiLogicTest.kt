@@ -47,6 +47,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -669,11 +670,13 @@ class RankBoardAndGate5UiLogicTest {
     private suspend fun kotlinx.coroutines.test.TestScope.verifyRestoredViewModel(
         savedState: SavedNavigationUiState
     ) {
+        val snapshotGate = CompletableDeferred<Unit>()
         val coldRepo =
             mockRepository(
                 database = database,
                 settings = settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
+                beforeSnapshotLoad = { snapshotGate.await() },
             )
         val recreatedVm =
             MainViewModel(
@@ -697,6 +700,7 @@ class RankBoardAndGate5UiLogicTest {
             val shellJob = collectInBackground(recreatedVm.shellState)
             val readerJob = collectInBackground(recreatedVm.readerState)
             val searchJob = collectInBackground(recreatedVm.searchState)
+            snapshotGate.complete(Unit)
             val hydratedShell = recreatedVm.shellState.first { !it.isInitialLoading }
             recreatedVm.readerState.first {
                 it.activeReaderEntry?.contentText?.contains("RestoredFullBodyToken55") == true
@@ -708,6 +712,7 @@ class RankBoardAndGate5UiLogicTest {
             readerJob.cancel()
             searchJob.cancel()
         } finally {
+            snapshotGate.complete(Unit)
             recreatedVm.playerController.releaseController()
             recreatedVm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
         }

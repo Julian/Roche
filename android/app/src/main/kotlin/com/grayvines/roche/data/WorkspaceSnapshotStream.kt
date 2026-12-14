@@ -18,6 +18,7 @@ internal constructor(
     database: RocheDatabase,
     private val catalog: CatalogStore,
     private val syncManager: SyncManager,
+    private val beforeSnapshotLoad: (suspend () -> Unit)? = null,
 ) {
     private val dao = database.dao()
     private val entryCache = InboxEntryCache()
@@ -48,6 +49,7 @@ internal constructor(
             .distinctUntilChanged()
             .conflate()
             .mapLatest { (stamp, activePeers) ->
+                beforeSnapshotLoad?.invoke()
                 unifiedSnapshotLoader.loadSnapshot(activePeers, observedStamp = stamp).also {
                     latestSnapshot = it
                 }
