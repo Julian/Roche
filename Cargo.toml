@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "core",
+    "core-ffi",
     "server",
 ]
 resolver = "3"
@@ -41,3 +42,12 @@ opt-level = 2
 
 [profile.dev.package.flate2]
 opt-level = 2
+
+# Size-optimized Android FFI shared library profile.
+# CRITICAL: Do NOT set `panic = "abort"` — UniFFI relies on `catch_unwind` across FFI boundaries.
+[profile.android-ffi]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

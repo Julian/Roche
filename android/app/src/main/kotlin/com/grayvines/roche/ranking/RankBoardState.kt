@@ -1,6 +1,15 @@
 package com.grayvines.roche.ranking
 
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import uniffi.roche_core_ffi.FfiRankDropZone
+import uniffi.roche_core_ffi.rankBoardDropOnto
+import uniffi.roche_core_ffi.rankBoardMoveDown
+import uniffi.roche_core_ffi.rankBoardMoveToRankSlot
+import uniffi.roche_core_ffi.rankBoardMoveUp
+import uniffi.roche_core_ffi.rankBoardRows
+import uniffi.roche_core_ffi.rankBoardTieAll
+import uniffi.roche_core_ffi.rankBoardToggleTieAll
+import uniffi.roche_core_ffi.rankBoardToggleTieWithAbove
 
 data class RankClusterCandidate(
     val entryId: String,
@@ -31,27 +40,20 @@ internal data class RankBoardState(
         get() = buckets.size == 1 && size >= EpRankingEngine.MIN_K
 
     fun rows(): List<RankBoardRowState> {
-        val result = ArrayList<RankBoardRowState>(size)
-        var flatIdx = 0
-        val totalBuckets = buckets.size
-        buckets.forEachIndexed { bIdx, bucket ->
-            val displayRank = flatIdx + 1
-            val bSize = bucket.size
-            bucket.forEachIndexed { iIdx, candidate ->
-                result.add(
-                    RankBoardRowState(
-                        candidate = candidate,
-                        flatIndex = flatIdx,
-                        displayRank = displayRank,
-                        isTiedWithAbove = iIdx > 0,
-                        canMoveUp = bSize > 1 || bIdx > 0,
-                        canMoveDown = bSize > 1 || bIdx + 1 < totalBuckets,
-                    )
+        if (buckets.isEmpty()) return emptyList()
+        val byId = indexCandidatesById()
+        return rankBoardRows(toOrderingGroups()).mapNotNull { row ->
+            byId[row.entryId]?.let { candidate ->
+                RankBoardRowState(
+                    candidate = candidate,
+                    flatIndex = row.flatIndex.toInt(),
+                    displayRank = row.displayRank.toInt(),
+                    isTiedWithAbove = row.isTiedWithAbove,
+                    canMoveUp = row.canMoveUp,
+                    canMoveDown = row.canMoveDown,
                 )
-                flatIdx++
             }
         }
-        return result
     }
 
     fun displayRanks(): List<Int> = rows().map { it.displayRank }
@@ -154,87 +156,61 @@ internal data class RankBoardState(
         )
     }
 
-    fun moveUp(entryId: String): RankBoardState {
-        val (bIdx, iIdx) = findBucketCoords(buckets, entryId) ?: return this
-        val next = buckets.map { it.toMutableList() }.toMutableList()
-        if (next[bIdx].size > 1) {
-            val item = next[bIdx].removeAt(iIdx)
-            next.add(bIdx, mutableListOf(item))
-        } else if (bIdx > 0) {
-            val prev = next[bIdx - 1]
-            next[bIdx - 1] = next[bIdx]
-            next[bIdx] = prev
-        }
-        return copy(buckets = next)
+    fun moveUp(entryId: String): RankBoardState = transformBuckets { idBuckets ->
+        rankBoardMoveUp(idBuckets, entryId)
     }
 
-    fun moveDown(entryId: String): RankBoardState {
-        val (bIdx, iIdx) = findBucketCoords(buckets, entryId) ?: return this
-        val next = buckets.map { it.toMutableList() }.toMutableList()
-        if (next[bIdx].size > 1) {
-            val item = next[bIdx].removeAt(iIdx)
-            next.add(bIdx + 1, mutableListOf(item))
-        } else if (bIdx + 1 < next.size) {
-            val below = next[bIdx + 1]
-            next[bIdx + 1] = next[bIdx]
-            next[bIdx] = below
-        }
-        return copy(buckets = next)
+    fun moveDown(entryId: String): RankBoardState = transformBuckets { idBuckets ->
+        rankBoardMoveDown(idBuckets, entryId)
     }
 
-    fun moveToRankSlot(entryId: String, targetZeroBased: Int): RankBoardState {
-        val total = size
-        if (total <= 1) return this
-        val (bIdx, iIdx) = findBucketCoords(buckets, entryId) ?: return this
-        val target = targetZeroBased.coerceIn(0, total - 1)
-        val oldFlat = flatIndexOf(buckets, entryId)
-        val next = buckets.map { it.toMutableList() }.toMutableList()
-        val item = next[bIdx].removeAt(iIdx)
-        if (next[bIdx].isEmpty()) {
-            next.removeAt(bIdx)
+    fun moveToRankSlot(entryId: String, targetZeroBased: Int): RankBoardState =
+        transformBuckets { idBuckets ->
+            rankBoardMoveToRankSlot(idBuckets, entryId, targetZeroBased.coerceAtLeast(0).toUInt())
         }
-        val insertIdx = computeSlotInsertIndex(next, target, oldFlat)
-        next.add(insertIdx, mutableListOf(item))
-        return copy(buckets = next)
+
+    fun toggleTieWithAbove(entryId: String): RankBoardState = transformBuckets { idBuckets ->
+        rankBoardToggleTieWithAbove(idBuckets, entryId)
     }
 
-    fun toggleTieWithAbove(entryId: String): RankBoardState {
-        val (bIdx, iIdx) = findBucketCoords(buckets, entryId) ?: return this
-        val next = buckets.map { it.toMutableList() }.toMutableList()
-        if (iIdx > 0) {
-            val head = next[bIdx].subList(0, iIdx).toMutableList()
-            val tail = next[bIdx].subList(iIdx, next[bIdx].size).toMutableList()
-            next[bIdx] = head
-            next.add(bIdx + 1, tail)
-        } else if (bIdx > 0) {
-            val merged = next.removeAt(bIdx)
-            next[bIdx - 1].addAll(merged)
-        }
-        return copy(buckets = next)
-    }
+    fun tieAll(): RankBoardState = transformBuckets(::rankBoardTieAll)
 
-    fun tieAll(): RankBoardState {
-        val flat = buckets.flatten()
-        return if (flat.isEmpty()) copy(buckets = emptyList()) else copy(buckets = listOf(flat))
-    }
-
-    fun toggleTieAll(): RankBoardState {
-        if (size <= 1) return this
-        val flat = buckets.flatten()
-        return if (buckets.size == 1) {
-            copy(buckets = flat.map(::listOf))
-        } else {
-            copy(buckets = listOf(flat))
-        }
-    }
+    fun toggleTieAll(): RankBoardState = transformBuckets(::rankBoardToggleTieAll)
 
     fun dropOnto(entryId: String, target: RankDropTarget): RankBoardState {
-        val coords = findBucketCoords(buckets, entryId)
-        return if (coords == null || target.bucketIndex !in buckets.indices) {
-            this
-        } else {
-            applyRankBoardDrop(this, coords.first, coords.second, target)
+        if (target.bucketIndex !in buckets.indices) return this
+        return transformBuckets { idBuckets ->
+            rankBoardDropOnto(
+                buckets = idBuckets,
+                entryId = entryId,
+                targetBucketIndex = target.bucketIndex.toUInt(),
+                zone = target.zone.toFfi(),
+            )
         }
+    }
+
+    private fun indexCandidatesById(): Map<String, RankClusterCandidate> {
+        val byId = HashMap<String, RankClusterCandidate>(size)
+        for (bucket in buckets) {
+            for (candidate in bucket) {
+                byId[candidate.entryId] = candidate
+            }
+        }
+        return byId
+    }
+
+    private fun transformBuckets(
+        transform: (List<List<String>>) -> List<List<String>>
+    ): RankBoardState {
+        if (buckets.isEmpty()) return this
+        val byId = indexCandidatesById()
+        val idBuckets = toOrderingGroups()
+        val nextIdBuckets = transform(idBuckets)
+        if (nextIdBuckets == idBuckets) return this
+        val nextBuckets = nextIdBuckets.mapNotNull { group ->
+            group.mapNotNull(byId::get).takeIf { it.isNotEmpty() }
+        }
+        return copy(buckets = nextBuckets)
     }
 
     internal companion object {
@@ -259,37 +235,20 @@ internal data class RankBoardState(
 internal enum class RankDropZone {
     BEFORE,
     TIE,
-    AFTER,
+    AFTER;
+
+    fun toFfi(): FfiRankDropZone =
+        when (this) {
+            BEFORE -> FfiRankDropZone.BEFORE
+            TIE -> FfiRankDropZone.TIE
+            AFTER -> FfiRankDropZone.AFTER
+        }
 }
 
 internal data class RankDropTarget(
     val bucketIndex: Int,
     val zone: RankDropZone,
 )
-
-internal fun applyRankBoardDrop(
-    board: RankBoardState,
-    srcB: Int,
-    srcI: Int,
-    target: RankDropTarget,
-): RankBoardState {
-    if (target.zone == RankDropZone.TIE && srcB == target.bucketIndex) return board
-    val next = board.buckets.map { it.toMutableList() }.toMutableList()
-    val item = next[srcB].removeAt(srcI)
-    if (target.zone == RankDropZone.TIE) {
-        next[target.bucketIndex].add(item)
-        return board.copy(buckets = next.filter { it.isNotEmpty() })
-    }
-    val removedSrcBucket = next[srcB].isEmpty()
-    if (removedSrcBucket) {
-        next.removeAt(srcB)
-    }
-    val rawInsert =
-        if (target.zone == RankDropZone.BEFORE) target.bucketIndex else target.bucketIndex + 1
-    val adjusted = if (removedSrcBucket && srcB < rawInsert) rawInsert - 1 else rawInsert
-    next.add(adjusted.coerceIn(0, next.size), mutableListOf(item))
-    return board.copy(buckets = next)
-}
 
 internal fun insertCandidateByScore(
     buckets: MutableList<MutableList<RankClusterCandidate>>,
@@ -394,27 +353,4 @@ internal fun findBucketCoords(
         }
     }
     return coords
-}
-
-internal fun flatIndexOf(
-    buckets: List<List<RankClusterCandidate>>,
-    entryId: String,
-): Int = buckets.flatten().indexOfFirst { it.entryId == entryId }.coerceAtLeast(0)
-
-internal fun computeSlotInsertIndex(
-    buckets: List<List<RankClusterCandidate>>,
-    target: Int,
-    oldFlat: Int,
-): Int {
-    var acc = 0
-    var insertIdx = buckets.size
-    for ((idx, bucket) in buckets.withIndex()) {
-        val nextAcc = acc + bucket.size
-        if (target == acc || target < nextAcc) {
-            insertIdx = if (target == acc || oldFlat > target) idx else idx + 1
-            break
-        }
-        acc = nextAcc
-    }
-    return insertIdx
 }

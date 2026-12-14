@@ -1,3 +1,11 @@
+import org.gradle.api.attributes.Usage
+import org.gradle.api.file.FileCollection
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -69,6 +77,7 @@ android {
         targetSdk = 37
         versionName = versionNameFromTag.get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     signingConfigs {
@@ -176,7 +185,27 @@ baselineProfile {
     saveInSrc = !recordProfile
 }
 
+val hostFfiLibDeps = configurations.dependencyScope("hostFfiLibDeps")
+val hostFfiLib =
+    configurations.resolvable("hostFfiLib") {
+        extendsFrom(hostFfiLibDeps.get())
+        attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-host-ffi-lib")) }
+    }
+
+private class JnaLibraryPathProvider(
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) val libraryDirs: FileCollection
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> =
+        listOf("-Djna.library.path=${libraryDirs.singleFile.absolutePath}")
+}
+
+tasks.withType<Test>().configureEach {
+    jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
+}
+
 dependencies {
+    implementation(project(":core-ffi"))
+    add(hostFfiLibDeps.name, project(":core-ffi"))
     implementation(libs.androidx.profileinstaller)
     "baselineProfile"(project(":baselineprofile"))
     implementation(platform(libs.compose.bom))
@@ -211,6 +240,7 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.sqlite.bundled.jvm)
+    testImplementation(libs.jna)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.runner)

@@ -4,8 +4,6 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.floor
-import kotlin.math.min
 
 internal data class VirtualQuantileResult(
     val bucketByComparedId: Map<String, Int> = emptyMap(),
@@ -31,12 +29,6 @@ internal data class ComparedStubBands(
     val bandBelow: List<ComparedMemberStub> = emptyList(),
 )
 
-private data class WeightedScoreNode(
-    val id: String?,
-    val mean: Double,
-    val weight: Int,
-)
-
 /**
  * Exact O(K log K) equivalent of [EpRankingEngine.rescaleToQuantiles] when a population has
  * `comparedScores.size` compared items plus [uncomparedCount] uncompared items (all with prior
@@ -48,76 +40,30 @@ internal fun computeQuantilesWithUncompared(
     nQuantiles: Int = EpRankingEngine.N_QUANTILES,
 ): VirtualQuantileResult {
     val safeUncompared = uncomparedCount.coerceAtLeast(0)
-    val totalN = comparedScores.size + safeUncompared
-    if (totalN == 0 || nQuantiles <= 0) return VirtualQuantileResult()
-
-    val nodes = buildSortedWeightedNodes(comparedScores, safeUncompared)
-    val buckets = LinkedHashMap<String, Int>(comparedScores.size)
+    if (comparedScores.isEmpty() && safeUncompared == 0 || nQuantiles <= 0) {
+        return VirtualQuantileResult()
+    }
+    val result =
+        EpRankingEngine.rescaleToQuantilesWithUncompared(
+            comparedScores = comparedScores,
+            uncomparedCount = safeUncompared,
+            nQuantiles = nQuantiles,
+        )
     val tierCounts = LinkedHashMap<Char, Int>()
-    var defaultBucket: Int? = null
-    var startIdx = 0
-    var i = 0
-    while (i < nodes.size) {
-        val baseMean = nodes[i].mean
-        var j = i + 1
-        while (
-            j < nodes.size && abs(nodes[j].mean - baseMean) <= EpRankingEngine.MEAN_TIE_EPSILON
-        ) {
-            j += 1
-        }
-        var groupWeight = 0
-        for (k in i until j) groupWeight += nodes[k].weight
-        val bucket = resolveQuantileBucket(startIdx, groupWeight, totalN, nQuantiles)
+    for (bucket in result.compared.values) {
         val tier = EpRankingEngine.tierLabel(bucket)
-        tierCounts[tier] = (tierCounts[tier] ?: 0) + groupWeight
-        for (k in i until j) {
-            val nodeId = nodes[k].id
-            if (nodeId != null) {
-                buckets[nodeId] = bucket
-            } else {
-                defaultBucket = bucket
-            }
-        }
-        startIdx += groupWeight
-        i = j
+        tierCounts[tier] = (tierCounts[tier] ?: 0) + 1
+    }
+    val defaultBucket = result.uncompared
+    if (safeUncompared > 0 && defaultBucket != null) {
+        val tier = EpRankingEngine.tierLabel(defaultBucket)
+        tierCounts[tier] = (tierCounts[tier] ?: 0) + safeUncompared
     }
     return VirtualQuantileResult(
-        bucketByComparedId = buckets,
+        bucketByComparedId = result.compared,
         defaultBucket = defaultBucket,
         tierCounts = tierCounts,
     )
-}
-
-private fun buildSortedWeightedNodes(
-    comparedScores: Map<String, EpRankingEngine.Score>,
-    uncomparedCount: Int,
-): List<WeightedScoreNode> {
-    val nodes =
-        ArrayList<WeightedScoreNode>(comparedScores.size + if (uncomparedCount > 0) 1 else 0)
-    for ((id, score) in comparedScores) {
-        nodes.add(WeightedScoreNode(id = id, mean = score.mean, weight = 1))
-    }
-    if (uncomparedCount > 0) {
-        nodes.add(WeightedScoreNode(id = null, mean = 0.0, weight = uncomparedCount))
-    }
-    nodes.sortWith { a, b ->
-        val cmp = a.mean.compareTo(b.mean)
-        if (cmp != 0) cmp else (a.id ?: "").compareTo(b.id ?: "")
-    }
-    return nodes
-}
-
-private fun resolveQuantileBucket(
-    startIdx: Int,
-    groupWeight: Int,
-    totalN: Int,
-    nQuantiles: Int,
-): Int {
-    if (totalN == 1) return nQuantiles - 1
-    val endIdx = startIdx + groupWeight - 1
-    val midpoint = (startIdx + endIdx).toDouble() / 2.0
-    val rawBucket = floor(midpoint / (totalN - 1).toDouble() * nQuantiles.toDouble()).toInt()
-    return min(rawBucket, nQuantiles - 1).coerceAtLeast(0)
 }
 
 internal fun computeGlobalTierIndex(
