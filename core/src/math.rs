@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use crate::html_escape::{escape_html, push_escaped_html};
 
@@ -6,6 +6,24 @@ const MAX_INLINE_MATH_LEN: usize = 240;
 const MAX_DISPLAY_MATH_LEN: usize = 2048;
 const MAX_MATH_DEPTH: usize = 16;
 const MAX_INLINE_SCRIPT_TAG_LEN: usize = 64;
+
+/// Vertical baseline shift for a styled inline-math text run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathScript {
+    Normal,
+    Subscript,
+    Superscript,
+}
+
+/// Coalesced styled text run emitted by [`render_inline_math_styled_runs`] for rich-text UI
+/// toolkits (e.g. Jetpack Compose `AnnotatedString`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledMathRun {
+    pub text: String,
+    pub italic: bool,
+    pub bold: bool,
+    pub script: MathScript,
+}
 
 enum ScriptTagKind {
     Sub,
@@ -79,7 +97,9 @@ fn for_each_inline_script_segment<'a>(
 
 fn push_plain_with_inline_scripts(out: &mut String, raw: &str) {
     for_each_inline_script_segment(raw, |seg| match seg {
-        ScriptTagSegment::Plain(text) => push_escaped_html(out, text),
+        ScriptTagSegment::Plain(text) => {
+            push_escaped_html(out, &unescape_escaped_dollars(text));
+        }
         ScriptTagSegment::Script { kind, inner } => {
             let tag = match kind {
                 ScriptTagKind::Sub => "sub",
@@ -88,7 +108,7 @@ fn push_plain_with_inline_scripts(out: &mut String, raw: &str) {
             out.push('<');
             out.push_str(tag);
             out.push('>');
-            push_escaped_html(out, inner);
+            push_escaped_html(out, &unescape_escaped_dollars(inner));
             out.push_str("</");
             out.push_str(tag);
             out.push('>');
@@ -99,9 +119,33 @@ fn push_plain_with_inline_scripts(out: &mut String, raw: &str) {
 fn push_stripped_inline_scripts(out: &mut String, raw: &str) {
     for_each_inline_script_segment(raw, |seg| match seg {
         ScriptTagSegment::Plain(text) | ScriptTagSegment::Script { inner: text, .. } => {
-            out.push_str(text);
+            out.push_str(&unescape_escaped_dollars(text));
         }
     });
+}
+
+fn unescape_escaped_dollars(raw: &str) -> Cow<'_, str> {
+    if !raw.contains("\\$") {
+        return Cow::Borrowed(raw);
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && is_escaped_dollar(bytes, i, chunk_start) {
+            out.push_str(&raw[chunk_start..i - 1]);
+            out.push('$');
+            i += 1;
+            chunk_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if chunk_start < raw.len() {
+        out.push_str(&raw[chunk_start..]);
+    }
+    Cow::Owned(out)
 }
 
 enum MathSegment<'a> {
@@ -109,8 +153,19 @@ enum MathSegment<'a> {
     Math { expr: &'a str, display: bool },
 }
 
+const fn is_escaped_dollar(bytes: &[u8], dollar_idx: usize, min_idx: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut pos = dollar_idx;
+    while pos > min_idx && bytes[pos - 1] == b'\\' {
+        backslashes += 1;
+        pos -= 1;
+    }
+    backslashes % 2 == 1
+}
+
 /// Scans `text` for balanced `$...$` inline math and `$$...$$` display math segments while
-/// preserving escaped `\$` and ordinary currency values like `$5 and $10` as plain text.
+/// preserving escaped `\$` (unescaped later on leaf text runs so `<sub>`/`<sup>` tags stay intact)
+/// and ordinary currency values like `$5 and $10`.
 fn for_each_math_segment(text: &str, mut on_segment: impl FnMut(MathSegment<'_>)) {
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -121,7 +176,7 @@ fn for_each_math_segment(text: &str, mut on_segment: impl FnMut(MathSegment<'_>)
             i += 1;
             continue;
         }
-        if i > 0 && bytes[i - 1] == b'\\' {
+        if is_escaped_dollar(bytes, i, plain_start) {
             i += 1;
             continue;
         }
@@ -180,6 +235,46 @@ pub fn strip_inline_math_delimiters(text: &str) -> String {
         MathSegment::Math { expr, .. } => out.push_str(&latex_expr_to_plain_text(expr)),
     });
     out
+}
+
+/// Renders inline `$...$` / `$$...$$` math and safe `<sub>`/`<sup>` tags into coalesced styled
+/// text runs suitable for rich-text UI toolkits (e.g. Jetpack Compose `AnnotatedString`).
+#[must_use]
+pub fn render_inline_math_styled_runs(text: &str) -> Vec<StyledMathRun> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if !text.contains('$') && !text.contains('<') {
+        return vec![StyledMathRun {
+            text: text.to_owned(),
+            italic: false,
+            bold: false,
+            script: MathScript::Normal,
+        }];
+    }
+    let mut writer = StyledMathWriter::new();
+    for_each_math_segment(text, |segment| match segment {
+        MathSegment::Plain(raw) => {
+            for_each_inline_script_segment(raw, |seg| match seg {
+                ScriptTagSegment::Plain(s) => {
+                    writer.push_run(&unescape_escaped_dollars(s), false, false, MathScript::Normal);
+                }
+                ScriptTagSegment::Script { kind, inner } => {
+                    let script = match kind {
+                        ScriptTagKind::Sub => MathScript::Subscript,
+                        ScriptTagKind::Sup => MathScript::Superscript,
+                    };
+                    writer.push_run(&unescape_escaped_dollars(inner), false, false, script);
+                }
+            });
+        }
+        MathSegment::Math { expr, .. } => {
+            if let Some(nodes) = parse_latex_nodes(expr) {
+                writer.write_math_expr(&nodes);
+            }
+        }
+    });
+    writer.finish()
 }
 
 fn parse_latex_nodes(expr: &str) -> Option<Vec<MathNode>> {
@@ -242,7 +337,8 @@ impl PlainMathWriter {
     }
 
     fn ends_with_tight_open(&self) -> bool {
-        self.out.is_empty() || self.out.ends_with([' ', '(', '[', '{', '^', '_', '/', '√'])
+        self.out.is_empty()
+            || self.out.ends_with([' ', '(', '[', '{', '^', '_', '/', '√', '⟨', '⌊', '⌈'])
     }
 
     fn flush_space_if_allowed(&mut self, next_first: char) {
@@ -277,9 +373,7 @@ impl PlainMathWriter {
                 let trimmed = t.trim();
                 if let Some(first) = trimmed.chars().next() {
                     if !self.ends_with_tight_open()
-                        && self.out.chars().last().is_some_and(|c| {
-                            c.is_alphanumeric() || matches!(c, ')' | ']' | '}' | '⟩' | '⌋' | '⌉')
-                        })
+                        && self.out.chars().last().is_some_and(is_mtext_preceding_char)
                     {
                         self.pending_space = true;
                     }
@@ -336,7 +430,224 @@ impl PlainMathWriter {
                 self.pending_space = false;
                 self.write_node(inner);
             }
-            MathNode::Mover(inner, _) => self.write_node(inner),
+            MathNode::Mover(inner, accent) => {
+                let prev_len = self.out.len();
+                self.write_node(inner);
+                if self.out.len() > prev_len
+                    && let Some(mark) = combining_accent_mark(accent)
+                {
+                    self.out.push_str(mark);
+                }
+            }
+        }
+    }
+}
+
+fn combining_accent_mark(accent: &str) -> Option<&'static str> {
+    match accent {
+        "~" => Some("\u{0303}"),
+        "^" => Some("\u{0302}"),
+        "¯" => Some("\u{0304}"),
+        "→" => Some("\u{20D7}"),
+        _ => None,
+    }
+}
+
+struct StyledMathWriter {
+    runs: Vec<StyledMathRun>,
+    pending_space: bool,
+    last_char_in_math: Option<char>,
+    script: MathScript,
+}
+
+impl StyledMathWriter {
+    const fn new() -> Self {
+        Self {
+            runs: Vec::new(),
+            pending_space: false,
+            last_char_in_math: None,
+            script: MathScript::Normal,
+        }
+    }
+
+    fn finish(self) -> Vec<StyledMathRun> {
+        self.runs
+    }
+
+    fn push_run(&mut self, text: &str, italic: bool, bold: bool, script: MathScript) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.runs.last_mut()
+            && last.italic == italic
+            && last.bold == bold
+            && last.script == script
+        {
+            last.text.push_str(text);
+        } else {
+            self.runs.push(StyledMathRun { text: text.to_owned(), italic, bold, script });
+        }
+    }
+
+    fn push_math(&mut self, text: &str, italic: bool, bold: bool) {
+        if text.is_empty() {
+            return;
+        }
+        self.last_char_in_math = text.chars().last();
+        self.push_run(text, italic, bold, self.script);
+    }
+
+    const fn ends_with_tight_open(&self) -> bool {
+        matches!(
+            self.last_char_in_math,
+            None | Some(' ' | '(' | '[' | '{' | '/' | '√' | '⟨' | '⌊' | '⌈')
+        )
+    }
+
+    fn flush_space_if_allowed(&mut self, next_first: char) {
+        if self.pending_space {
+            self.pending_space = false;
+            if !self.ends_with_tight_open() && !is_plain_tight_following_char(next_first) {
+                self.push_math(" ", false, false);
+            }
+        }
+    }
+
+    fn write_math_expr(&mut self, nodes: &[MathNode]) {
+        self.pending_space = false;
+        self.last_char_in_math = None;
+        self.script = MathScript::Normal;
+        self.write_nodes(nodes);
+        self.pending_space = false;
+        self.last_char_in_math = None;
+        self.script = MathScript::Normal;
+    }
+
+    fn write_nodes(&mut self, nodes: &[MathNode]) {
+        for node in nodes {
+            self.write_node(node);
+        }
+    }
+
+    fn write_script_child(&mut self, child: &MathNode, script: MathScript) {
+        let prev_script = self.script;
+        let prev_last_char = self.last_char_in_math;
+        self.pending_space = false;
+        self.last_char_in_math = None;
+        self.script = script;
+        self.write_node(child);
+        self.script = prev_script;
+        self.pending_space = false;
+        if self.last_char_in_math.is_none() {
+            self.last_char_in_math = prev_last_char;
+        }
+    }
+
+    fn write_operator(&mut self, op: &str) {
+        if is_styled_spaced_operator(op, self.script) {
+            if !self.ends_with_tight_open() {
+                self.push_math(" ", false, false);
+            }
+            self.pending_space = false;
+            self.push_math(op, false, false);
+            self.pending_space = true;
+        } else if op == "," {
+            self.pending_space = false;
+            self.push_math(",", false, false);
+            if self.script == MathScript::Normal {
+                self.pending_space = true;
+            }
+        } else if let Some(first) = op.chars().next() {
+            let check_char = normalize_plain_op(op).chars().next().unwrap_or(first);
+            self.flush_space_if_allowed(check_char);
+            self.push_math(op, false, false);
+        }
+    }
+
+    fn write_node(&mut self, node: &MathNode) {
+        match node {
+            MathNode::Mi(s, variant) => {
+                if let Some(first) = s.chars().next() {
+                    self.flush_space_if_allowed(first);
+                    let italic = variant.is_none() || *variant == Some("italic");
+                    let bold = *variant == Some("bold");
+                    self.push_math(s, italic, bold);
+                }
+            }
+            MathNode::Mn(s) => {
+                if let Some(first) = s.chars().next() {
+                    self.flush_space_if_allowed(first);
+                    self.push_math(s, false, false);
+                }
+            }
+            MathNode::Mtext(t) => {
+                let trimmed = t.trim();
+                if let Some(first) = trimmed.chars().next() {
+                    if !self.ends_with_tight_open()
+                        && self.last_char_in_math.is_some_and(is_mtext_preceding_char)
+                    {
+                        self.pending_space = true;
+                    }
+                    self.flush_space_if_allowed(first);
+                    self.push_math(trimmed, false, false);
+                    self.pending_space = true;
+                }
+            }
+            MathNode::Mo(op, _) => self.write_operator(op),
+            MathNode::Mspace(_) => {
+                if !self.ends_with_tight_open() {
+                    self.pending_space = true;
+                }
+            }
+            MathNode::Mrow(children) => self.write_nodes(children),
+            MathNode::Msup(base, sup) => {
+                self.write_node(base);
+                self.write_script_child(sup, MathScript::Superscript);
+            }
+            MathNode::Msub(base, sub) => {
+                self.write_node(base);
+                self.write_script_child(sub, MathScript::Subscript);
+            }
+            MathNode::Msubsup(base, sub, sup) => {
+                self.write_node(base);
+                self.write_script_child(sub, MathScript::Subscript);
+                self.write_script_child(sup, MathScript::Superscript);
+            }
+            MathNode::Mfrac(num, den) => {
+                self.write_node(num);
+                self.pending_space = false;
+                self.push_math("/", false, false);
+                self.write_node(den);
+            }
+            MathNode::Msqrt(inner) => {
+                self.flush_space_if_allowed('√');
+                let compound = matches!(inner.as_ref(), MathNode::Mrow(v) if v.len() > 1)
+                    || matches!(inner.as_ref(), MathNode::Mfrac(_, _));
+                self.pending_space = false;
+                if compound {
+                    self.push_math("√(", false, false);
+                    self.write_node(inner);
+                    self.pending_space = false;
+                    self.push_math(")", false, false);
+                } else {
+                    self.push_math("√", false, false);
+                    self.write_node(inner);
+                }
+            }
+            MathNode::Mover(inner, accent) => {
+                let prev_len = self.runs.last().map_or(0, |r| r.text.len());
+                let prev_count = self.runs.len();
+                self.write_node(inner);
+                let wrote_inner = self.runs.len() > prev_count
+                    || self.runs.last().is_some_and(|r| r.text.len() > prev_len);
+                if wrote_inner
+                    && let Some(mark) = combining_accent_mark(accent)
+                    && let Some(last) = self.runs.last_mut()
+                {
+                    last.text.push_str(mark);
+                    self.last_char_in_math = mark.chars().last();
+                }
+            }
         }
     }
 }
@@ -350,11 +661,19 @@ fn normalize_plain_op(op: &str) -> &str {
     }
 }
 
+fn is_mtext_preceding_char(ch: char) -> bool {
+    ch.is_alphanumeric()
+        || matches!(ch, ')' | ']' | '}' | '⟩' | '⌋' | '⌉' | '\u{0300}'..='\u{036F}' | '\u{20D7}')
+}
+
 const fn is_plain_tight_following_char(ch: char) -> bool {
     matches!(
         ch,
         ')' | ']'
             | '}'
+            | '⟩'
+            | '⌋'
+            | '⌉'
             | ','
             | ';'
             | ':'
@@ -369,6 +688,11 @@ const fn is_plain_tight_following_char(ch: char) -> bool {
             | '<'
             | '>'
     )
+}
+
+fn is_styled_spaced_operator(op: &str, script: MathScript) -> bool {
+    is_plain_spaced_operator(op)
+        || (script == MathScript::Normal && matches!(op, "×" | "·" | "±" | "∓" | "⊥" | "∗" | "⋆"))
 }
 
 fn is_plain_spaced_operator(op: &str) -> bool {
@@ -407,7 +731,7 @@ fn find_display_math_end(text: &str, start: usize) -> Option<usize> {
     let limit = bytes.len().min(MAX_DISPLAY_MATH_LEN);
     let mut i = 0usize;
     while i + 1 < limit {
-        if bytes[i] == b'$' && bytes[i + 1] == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
+        if bytes[i] == b'$' && bytes[i + 1] == b'$' && !is_escaped_dollar(bytes, i, 0) {
             return (!rest[..i].trim().is_empty()).then_some(start + i);
         }
         i += 1;
@@ -429,7 +753,7 @@ fn find_inline_math_end(text: &str, start: usize) -> Option<usize> {
         if b == b'\n' || b == b'\r' {
             return None;
         }
-        if b == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
+        if b == b'$' && !is_escaped_dollar(bytes, i, 0) {
             if i == 0 || bytes[i - 1].is_ascii_whitespace() {
                 return None;
             }
@@ -730,7 +1054,8 @@ impl<'a> MathParser<'a> {
                 let raw = self.parse_plain_arg();
                 Some(MathNode::Mtext(raw))
             }
-            "left" | "right" | "big" | "Big" | "bigg" | "Bigg" => {
+            "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl"
+            | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" => {
                 self.skip_spaces();
                 match self.peek() {
                     Some(MathTok::Op('.')) => {
@@ -977,6 +1302,15 @@ fn named_operator_text(cmd: &str) -> Option<&'static str> {
         "limsup" => Some("lim sup"),
         "liminf" => Some("lim inf"),
         "bmod" | "pmod" => Some("mod"),
+        "cot" => Some("cot"),
+        "sec" => Some("sec"),
+        "csc" => Some("csc"),
+        "arcsin" => Some("arcsin"),
+        "arccos" => Some("arccos"),
+        "arctan" => Some("arctan"),
+        "sinh" => Some("sinh"),
+        "cosh" => Some("cosh"),
+        "tanh" => Some("tanh"),
         other => crate::math_runs::canonical_latex_operator_word(other),
     }
 }
@@ -1234,5 +1568,103 @@ mod tests {
         let rel_mathml = render_latex_expr_to_mathml(r"a \ll b \gg c", false);
         assert!(rel_mathml.contains("<mo>≪</mo>"), "missing ≪ in {rel_mathml}");
         assert!(rel_mathml.contains("<mo>≫</mo>"), "missing ≫ in {rel_mathml}");
+    }
+
+    #[test]
+    fn test_styled_runs_accents_escaped_dollars_scripts_and_bold() {
+        // Escaped dollar unescapes cleanly without pairing with following $x$.
+        let escaped_runs = render_inline_math_styled_runs(r"Price \$5 and $x$");
+        let escaped_text: String = escaped_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(escaped_text, "Price $5 and x");
+        assert!(escaped_runs.iter().any(|r| r.italic && r.text == "x"));
+
+        // Bare and escaped named operators stay upright while variables are italic.
+        let bare = render_inline_math_styled_runs("$o(n log n)$");
+        let bare_text: String = bare.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(bare_text, "o(n log n)");
+        assert!(bare.iter().any(|r| r.italic && r.text == "o"));
+        assert!(bare.iter().any(|r| r.italic && r.text == "n"));
+        assert!(bare.iter().all(|r| !(r.italic && r.text.contains("log"))));
+
+        // Scripts combine with italic/bold cleanly, and Mtext inside subscripts has no leading space.
+        let scripts =
+            render_inline_math_styled_runs(r"$\mathbb{F}_2^m$ and $x_{\text{max}} + \mathbf{v}$");
+        assert!(
+            scripts.iter().any(|r| r.text == "𝔽" && !r.italic && r.script == MathScript::Normal)
+        );
+        assert!(scripts.iter().any(|r| r.text == "2" && r.script == MathScript::Subscript));
+        assert!(
+            scripts
+                .iter()
+                .any(|r| r.text == "m" && r.italic && r.script == MathScript::Superscript)
+        );
+        assert!(
+            scripts
+                .iter()
+                .any(|r| r.text == "max" && !r.italic && r.script == MathScript::Subscript)
+        );
+        assert!(scripts.iter().any(|r| r.text == "v" && r.bold && !r.italic));
+
+        // Combining accents are preserved in both plain text and styled runs.
+        assert_eq!(
+            strip_inline_math_delimiters(
+                r"$\hat{x}\log n$ and $\tilde{y}\log n$ and $\bar{z}\log n$ and $\vec{v}\log n$"
+            ),
+            "x\u{0302} log n and y\u{0303} log n and z\u{0304} log n and v\u{20D7} log n"
+        );
+        let accent_runs = render_inline_math_styled_runs(r"$\hat{x}\log n$");
+        assert!(accent_runs.iter().any(|r| r.italic && r.text == "x\u{0302}"));
+
+        // Safe HTML <sub>/<sup> tags emit script runs while unsafe/attributed tags stay plain.
+        let chem =
+            render_inline_math_styled_runs("Measuring CO<sub>2</sub> and 10<sup>6</sup> stars");
+        let chem_text: String = chem.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(chem_text, "Measuring CO2 and 106 stars");
+        assert!(chem.iter().any(|r| r.text == "2" && r.script == MathScript::Subscript));
+        assert!(chem.iter().any(|r| r.text == "6" && r.script == MathScript::Superscript));
+
+        let unsafe_html = r#"<sub class="x">2</sub> <sub>unclosed <Markup>"#;
+        let unsafe_runs = render_inline_math_styled_runs(unsafe_html);
+        let unsafe_text: String = unsafe_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(unsafe_text, unsafe_html);
+        assert!(unsafe_runs.iter().all(|r| r.script == MathScript::Normal));
+    }
+
+    #[test]
+    fn test_escaped_dollar_inside_script_tags_empty_mover_and_styled_spacing() {
+        // Blocking 1: `\$` inside `<sub>`/`<sup>` must not split or leak raw HTML tags.
+        let sub_dollar = r"Price <sub>\$5</sub> and <sup>\$10</sup>";
+        assert_eq!(render_inline_math_html(sub_dollar), "Price <sub>$5</sub> and <sup>$10</sup>");
+        assert_eq!(strip_inline_math_delimiters(sub_dollar), "Price $5 and $10");
+        let sub_runs = render_inline_math_styled_runs(sub_dollar);
+        let sub_text: String = sub_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(sub_text, "Price $5 and $10");
+        assert!(sub_runs.iter().any(|r| r.text == "$5" && r.script == MathScript::Subscript));
+        assert!(sub_runs.iter().any(|r| r.text == "$10" && r.script == MathScript::Superscript));
+
+        // Blocking 2: StyledMathWriter spaces commas and binary operators in normal script,
+        // while keeping subscript commas and superscript stars tight.
+        let styled = |s: &str| -> String {
+            render_inline_math_styled_runs(s).into_iter().map(|r| r.text).collect()
+        };
+        assert_eq!(styled(r"$\langle\tilde{x}, \hat{n}\rangle$"), "⟨x\u{0303}, n\u{0302}⟩");
+        assert_eq!(styled(r"$\lcm(a, b)$"), "lcm(a, b)");
+        assert_eq!(
+            styled(r"$a \times b \pm c \cdot d \mp e \perp f \star g$"),
+            "a × b ± c · d ∓ e ⊥ f ⋆ g"
+        );
+        assert_eq!(styled(r"$a_{i,j}$"), "ai,j");
+        assert_eq!(styled(r"$x^*$"), "x∗");
+
+        // Blocking 3: Empty Mover (`\hat{}`) must not attach a combining mark to preceding chars.
+        assert_eq!(strip_inline_math_delimiters(r"$a + \hat{}$"), "a+");
+        assert_eq!(styled(r"$a + \hat{}$"), "a+");
+
+        // Polish 7: Combining marks before \text{}, Unicode fences, and empty scripts before ops.
+        assert_eq!(strip_inline_math_delimiters(r"$\hat{x}\text{foo}$"), "x\u{0302} foo");
+        assert_eq!(styled(r"$\hat{x}\text{foo}$"), "x\u{0302} foo");
+        assert_eq!(strip_inline_math_delimiters(r"$\langle\text{foo}\rangle$"), "⟨foo⟩");
+        assert_eq!(styled(r"$\langle\text{foo}\rangle$"), "⟨foo⟩");
+        assert_eq!(styled(r"$x^{}\log n$"), "x log n");
     }
 }

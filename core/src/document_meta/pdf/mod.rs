@@ -7,18 +7,29 @@ use chrono::{DateTime, Datelike, Utc};
 
 pub use self::layout::{LayoutLine, extract_pdf_pages_lines};
 use self::{
-    stream::{MAX_PDF_SCAN_BYTES, find_pdf_dict_string},
+    stream::{MAX_PDF_SCAN_BYTES, find_pdf_dict_string, find_subslice},
     xmp::{extract_xmp_packet, parse_xmp_metadata},
 };
 use super::{
     ExtractedDocumentMetadata, collapse_whitespace,
     dates::parse_pdf_date,
-    extract_all_arxiv_ids_from_text, extract_all_dois_from_text,
+    extract_all_arxiv_ids_from_text, extract_all_dois_from_text, extract_metadata_from_plain_text,
     heuristics::{
         extract_metadata_from_layout_lines, is_junk_pdf_author, is_junk_pdf_title,
         split_author_names,
     },
+    is_placeholder_entry_title, strip_references_section,
 };
+
+const PDF_HEADER_SCAN_BYTES: usize = 1_024;
+
+pub(super) fn find_pdf_header_offset(pdf_bytes: &[u8]) -> Option<usize> {
+    if pdf_bytes.len() < 5 {
+        return None;
+    }
+    let scan_end = pdf_bytes.len().min(PDF_HEADER_SCAN_BYTES);
+    find_subslice(&pdf_bytes[..scan_end], b"%PDF-")
+}
 
 #[derive(Debug, Default)]
 struct PdfInfoAndXmp {
@@ -80,24 +91,58 @@ pub fn extract_pdf_metadata(pdf_bytes: &[u8]) -> ExtractedDocumentMetadata {
 /// from `/CreationDate`.
 #[must_use]
 pub fn extract_pdf_metadata_with_front_text(pdf_bytes: &[u8]) -> PdfMetadataExtraction {
-    if pdf_bytes.len() < 5 || !pdf_bytes.starts_with(b"%PDF-") {
+    extract_pdf_metadata_with_options(pdf_bytes, None, None)
+}
+
+/// Full PDF metadata extraction with optional `source_url` placeholder-title filtering and an
+/// optional caller-supplied page-1 plain-text fallback (e.g. Android `PdfRenderer` text).
+#[must_use]
+pub fn extract_pdf_metadata_with_options(
+    pdf_bytes: &[u8],
+    source_url: Option<&str>,
+    page1_plain_text: Option<&str>,
+) -> PdfMetadataExtraction {
+    let Some(header_offset) = find_pdf_header_offset(pdf_bytes) else {
         return PdfMetadataExtraction::default();
-    }
-    let bounded = &pdf_bytes[..pdf_bytes.len().min(MAX_PDF_SCAN_BYTES)];
-    let info_meta = extract_info_and_xmp(bounded);
+    };
+    let aligned = &pdf_bytes[header_offset..];
+    let bounded = &aligned[..aligned.len().min(MAX_PDF_SCAN_BYTES)];
+    let info_meta = extract_info_and_xmp(bounded, source_url);
     let pages = extract_pdf_pages_lines(bounded, 2);
     let page1_lines = pages.first().map_or(&[][..], Vec::as_slice);
     let mut layout_meta = extract_metadata_from_layout_lines(page1_lines);
-    let front_text = pages
+    if layout_meta.title.as_deref().is_some_and(|t| is_placeholder_entry_title(t, source_url)) {
+        layout_meta.title = None;
+    }
+    let mut front_text = pages
         .into_iter()
         .flat_map(IntoIterator::into_iter)
         .map(|l| l.text)
         .collect::<Vec<_>>()
         .join("\n");
 
+    if let Some(raw_plain) = page1_plain_text.filter(|s| !s.trim().is_empty()) {
+        let front_plain = strip_references_section(raw_plain);
+        let mut plain_meta = extract_metadata_from_plain_text(front_plain);
+        if plain_meta.title.as_deref().is_some_and(|t| is_placeholder_entry_title(t, source_url)) {
+            plain_meta.title = None;
+        }
+        if let (Some(layout_year), Some(plain_dt)) =
+            (layout_meta.release_year, plain_meta.published_at)
+            && plain_dt.year() != layout_year
+        {
+            plain_meta.published_at = None;
+        }
+        layout_meta.fill_missing_from(plain_meta);
+        if front_text.is_empty() {
+            front_plain.clone_into(&mut front_text);
+        }
+    }
+
     // Combine: prefer clean Info/XMP title/author when present, but fall back to page-1 layout
     // (critical for LaTeX/pdfTeX papers where `/Title()` and `/Author()` are empty).
-    // For publication date, prefer explicit page-1 date over PDF `/CreationDate`.
+    // For publication date, prefer explicit page-1 date over PDF `/CreationDate`, and avoid
+    // pairing a `/CreationDate` timestamp with a conflicting printed page-1 `release_year`.
     let title = info_meta.title.or_else(|| layout_meta.title.take());
     let authors = if info_meta.authors.is_empty() {
         std::mem::take(&mut layout_meta.authors)
@@ -107,7 +152,15 @@ pub fn extract_pdf_metadata_with_front_text(pdf_bytes: &[u8]) -> PdfMetadataExtr
     let year_is_creation_date_only = layout_meta.release_year.is_none()
         && layout_meta.published_at.is_none()
         && info_meta.creation_date.is_some();
-    let published_at = layout_meta.published_at.or(info_meta.creation_date);
+    let published_at =
+        match (layout_meta.published_at, layout_meta.release_year, info_meta.creation_date) {
+            (Some(dt), _, _) => Some(dt),
+            (None, Some(layout_year), Some(info_dt)) if info_dt.year() == layout_year => {
+                Some(info_dt)
+            }
+            (None, Some(_), _) => None,
+            (None, None, info_dt) => info_dt,
+        };
     let release_year = layout_meta.release_year.or_else(|| published_at.map(|dt| dt.year()));
     let summary = layout_meta.summary.or(info_meta.summary);
     let doi = info_meta.doi.or(layout_meta.doi);
@@ -131,12 +184,12 @@ pub fn extract_pdf_metadata_with_front_text(pdf_bytes: &[u8]) -> PdfMetadataExtr
     }
 }
 
-fn extract_info_and_xmp(bytes: &[u8]) -> PdfInfoAndXmp {
+fn extract_info_and_xmp(bytes: &[u8], source_url: Option<&str>) -> PdfInfoAndXmp {
     let mut out = PdfInfoAndXmp::default();
 
     // 1. Parse XMP packet (`<x:xmpmeta ...>...</x:xmpmeta>`) if present
     if let Some(xmp_xml) = extract_xmp_packet(bytes) {
-        parse_xmp_metadata(&xmp_xml, &mut out);
+        parse_xmp_metadata(&xmp_xml, source_url, &mut out);
     }
 
     // 2. Parse classic PDF `/Info` dictionary keys (`/Title`, `/Author`, `/Subject`, `/CreationDate`)
@@ -144,7 +197,10 @@ fn extract_info_and_xmp(bytes: &[u8]) -> PdfInfoAndXmp {
         && let Some(raw_title) = find_pdf_dict_string(bytes, b"/Title")
     {
         let clean = collapse_whitespace(&raw_title);
-        if !clean.is_empty() && !is_junk_pdf_title(&clean) {
+        if !clean.is_empty()
+            && !is_junk_pdf_title(&clean)
+            && !is_placeholder_entry_title(&clean, source_url)
+        {
             out.title = Some(clean);
         }
     }
@@ -415,5 +471,91 @@ ET";
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].len(), 1);
         assert_eq!(pages[0][0].text, "Alpha Omega");
+    }
+
+    #[test]
+    fn test_extract_pdf_metadata_with_options_handles_offset_header_placeholder_url_and_fallback() {
+        let mut pdf = b"LEADING-BOM-JUNK".to_vec();
+        pdf.extend_from_slice(&build_minimal_pdf(
+            "/Title (My Paper File.pdf) /CreationDate (D:20260501120000Z)",
+            "",
+        ));
+        let fallback_page1 = "\
+Deep Algebraic Algorithms
+Ada Lovelace and Alan Turing
+1979
+Abstract
+We develop a fast algebraic algorithm with near-linear complexity for symbolic computation.
+References
+[1] Cited Work 10.1145/9999999.0000001
+";
+        let res = extract_pdf_metadata_with_options(
+            &pdf,
+            Some("https://example.org/papers/My%20Paper%20File.pdf"),
+            Some(fallback_page1),
+        );
+        assert_eq!(res.metadata.title.as_deref(), Some("Deep Algebraic Algorithms"));
+        assert_eq!(res.metadata.authors, vec!["Ada Lovelace", "Alan Turing"]);
+        // Page-1 bare year (1979) conflicts with /CreationDate (2026), so published_at is cleared.
+        assert_eq!(res.metadata.release_year, Some(1979));
+        assert!(res.metadata.published_at.is_none());
+        // References section DOI must NOT leak into extracted metadata.
+        assert!(res.metadata.doi.is_none());
+    }
+
+    #[test]
+    fn test_preceding_image_stream_does_not_poison_following_content_stream_dict() {
+        let stream = "BT\n/F1 17 Tf\n100 720 Td (Fast Modular Multiplication) Tj\n/F1 12 Tf\n0 -24 Td (Grace Hopper) Tj\n0 -20 Td (March 10, 2024) Tj\nET\n";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(stream.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        pdf.extend_from_slice(
+            b"1 0 obj << /Subtype /Image /Filter /DCTDecode /Length 4 >>\nstream\nABCD\nendstream\nendobj\n",
+        );
+        pdf.extend_from_slice(
+            format!("2 0 obj << /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len())
+                .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(
+            b"\nendstream\nendobj\n3 0 obj << /CreationDate (D:20261101120000Z) >> endobj\n%%EOF\n",
+        );
+
+        let meta = extract_pdf_metadata(&pdf);
+        assert_eq!(meta.title.as_deref(), Some("Fast Modular Multiplication"));
+        assert_eq!(meta.authors, vec!["Grace Hopper"]);
+        assert_eq!(meta.release_year, Some(2024));
+        assert_eq!(meta.published_at_iso().as_deref(), Some("2024-03-10T12:00:00Z"));
+    }
+
+    #[test]
+    fn test_dict_boundary_ignores_name_substrings_and_guards_conflicting_plain_date() {
+        // Polish 5: `/Myendobj` and `/endobj` inside the current dictionary must NOT truncate
+        // `/Filter /FlateDecode` before `stream`.
+        let stream = "BT\n/F1 17 Tf\n100 720 Td (Classic Paper From 1979) Tj\n/F1 12 Tf\n0 -24 Td (Donald Knuth) Tj\n0 -20 Td (1979) Tj\nET\n";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(stream.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj << /Filter /FlateDecode /Myendobj 1 /endobj 2 /Length {} >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+        // Polish 6: Layout found bare year 1979; a conflicting plain-text date from 2024 must not
+        // overwrite or pair `published_at` with `release_year = 1979`.
+        let conflicting_plain = "Classic Paper From 1979\nDonald Knuth\nMarch 10, 2024\n";
+        let res = extract_pdf_metadata_with_options(&pdf, None, Some(conflicting_plain));
+        assert_eq!(res.metadata.title.as_deref(), Some("Classic Paper From 1979"));
+        assert_eq!(res.metadata.release_year, Some(1979));
+        assert!(res.metadata.published_at.is_none());
     }
 }

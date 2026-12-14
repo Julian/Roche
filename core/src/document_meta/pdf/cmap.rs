@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::stream::{
     MAX_OBJSTM_BYTES, MAX_STREAMS_TO_INSPECT, PdfStreamIter, StreamParseAt,
     find_preceding_obj_number, find_subslice, is_pdf_delimiter, parse_pdf_dict_uint,
-    parse_pdf_name_after, parse_stream_at,
+    parse_pdf_name_after, parse_stream_at, trim_dict_to_object_boundary,
 };
 use crate::pdf_fonts::{PdfFontKind, classify_pdf_font_name};
 
@@ -154,7 +154,7 @@ fn scan_objstm_streams_for_fonts(
             continue;
         }
         let abs_stream = objstm_pos + stream_rel;
-        let dict_slice = &bytes[dict_start..abs_stream];
+        let dict_slice = trim_dict_to_object_boundary(&bytes[dict_start..abs_stream]);
         let Some(n_objs) = parse_pdf_dict_uint(dict_slice, b"/N") else {
             continue;
         };

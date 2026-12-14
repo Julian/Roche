@@ -299,5 +299,5 @@ fn strip_jats_tags(raw: &str) -> String {
             _ => {}
         }
     }
-    out
+    crate::xml_util::decode_html_entities(&out)
 }

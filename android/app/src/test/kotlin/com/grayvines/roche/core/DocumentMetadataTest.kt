@@ -130,6 +130,83 @@ class DocumentMetadataTest {
     }
 
     @Test
+    fun `extractPdfMetadataFromBytes decodes WinAnsi titles and scoped per-font ToUnicode CMaps`() {
+        val winAnsiPrefix =
+            listOf("%PDF-1.5", "1 0 obj << /Title (Roche")
+                .joinToString("\n")
+                .toByteArray(Charsets.ISO_8859_1)
+        val winAnsiSuffix =
+            listOf(" Algorithms) >> endobj", "%%EOF", "")
+                .joinToString("\n")
+                .toByteArray(Charsets.ISO_8859_1)
+        val winAnsiBytes =
+            byteArrayOf(*winAnsiPrefix, 0x99.toByte(), 0x20.toByte(), 0x97.toByte(), *winAnsiSuffix)
+        assertEquals("Roche™ — Algorithms", extractPdfMetadataFromBytes(winAnsiBytes).title)
+        assertEquals("Alpha Omega", extractPdfMetadataFromBytes(buildScopedCmapPdf()).title)
+        assertEquals("10.1002/%3C1661%3E3.0", encodeDoiUrlPath("10.1002/<1661>3.0"))
+    }
+
+    private fun buildScopedCmapPdf(): ByteArray {
+        val cmapF1 =
+            listOf(
+                    "beginbfchar",
+                    "<0001> <0041>",
+                    "<0002> <006C>",
+                    "<0003> <0070>",
+                    "<0004> <0068>",
+                    "<0005> <0061>",
+                    "endbfchar",
+                )
+                .joinToString("\n")
+        val cmapF2 =
+            listOf(
+                    "beginbfchar",
+                    "<0001> <004F>",
+                    "<0002> <006D>",
+                    "<0003> <0065>",
+                    "<0004> <0067>",
+                    "<0005> <0061>",
+                    "endbfchar",
+                )
+                .joinToString("\n")
+        val stream =
+            listOf(
+                    "BT",
+                    "/F1 16 Tf 72 720 Td <00010002000300040005> Tj",
+                    "/F2 16 Tf 60 0 Td <00010002000300040005> Tj",
+                    "ET",
+                )
+                .joinToString("\n")
+        return listOf(
+                "%PDF-1.5",
+                "3 0 obj",
+                "<< /Type /Font /Subtype /Type0 /BaseFont /AAA+One /ToUnicode 10 0 R >>",
+                "endobj",
+                "4 0 obj",
+                "<< /Type /Font /Subtype /Type0 /BaseFont /BBB+Two /ToUnicode 11 0 R >>",
+                "endobj",
+                "5 0 obj",
+                "<< /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
+                "endobj",
+                "10 0 obj << /Length ${cmapF1.length} >>",
+                "stream",
+                cmapF1,
+                "endstream endobj",
+                "11 0 obj << /Length ${cmapF2.length} >>",
+                "stream",
+                cmapF2,
+                "endstream endobj",
+                "12 0 obj << /Length ${stream.length} >>",
+                "stream",
+                stream,
+                "endstream endobj",
+                "%%EOF",
+            )
+            .joinToString("\n")
+            .toByteArray(Charsets.ISO_8859_1)
+    }
+
+    @Test
     fun `mergeEntryMetadataJson always retains lexicographical max edited_hlc`() {
         val olderHlc = HlcTimestamp.create(1_780_000_000_000L, 1, "a").encode()
         val newerHlc = HlcTimestamp.create(1_780_000_060_000L, 1, "b").encode()

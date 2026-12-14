@@ -163,15 +163,18 @@ class SecurityParserMathParityTest {
 
     @Test
     fun `DocumentHeuristics preserves Smith and Dmitri authors while matching true affiliations`() {
-        assertFalse(containsAffiliationKeyword("Alice Smith"))
-        assertFalse(containsAffiliationKeyword("Dmitri Ivanov"))
-        assertFalse(containsAffiliationKeyword("Margaret Hamilton"))
-        assertTrue(containsAffiliationKeyword("MIT"))
-        assertTrue(containsAffiliationKeyword("Alice Smith, MIT"))
-        assertTrue(containsAffiliationKeyword("University of Sydney"))
+        assertEquals(listOf("Alice Smith"), splitAuthorNames("Alice Smith"))
+        assertEquals(listOf("Dmitri Ivanov"), splitAuthorNames("Dmitri Ivanov"))
+        assertEquals(listOf("Margaret Hamilton"), splitAuthorNames("Margaret Hamilton"))
+        assertEquals(emptyList<String>(), splitAuthorNames("MIT"))
+        assertEquals(listOf("Alice Smith"), splitAuthorNames("Alice Smith, MIT"))
+        assertEquals(emptyList<String>(), splitAuthorNames("University of Sydney"))
 
-        assertTrue(looksLikeAuthorLine("Alice Smith and Dmitri Ivanov"))
-        assertFalse(looksLikeAuthorLine("MIT Computer Science Laboratory"))
+        assertEquals(
+            listOf("Alice Smith", "Dmitri Ivanov"),
+            splitAuthorNames("Alice Smith and Dmitri Ivanov"),
+        )
+        assertEquals(emptyList<String>(), splitAuthorNames("MIT Computer Science Laboratory"))
 
         val plainText =
             listOf(
@@ -205,8 +208,8 @@ class SecurityParserMathParityTest {
         )
         assertNull(extractArxivIdFromText("\u0130 arXiv:"))
         assertEquals("2301.07041", extractArxivIdFromText("\u0130brahim, arXiv:2301.07041"))
-        assertFalse(looksLikeArxivToken("2301.07041vfoo"))
-        assertTrue(looksLikeArxivToken("2301.07041V2.PDF"))
+        assertNull(extractArxivIdFromText("arXiv:2301.07041vfoo"))
+        assertEquals("2301.07041V2", extractArxivIdFromText("arXiv:2301.07041V2.PDF"))
     }
 
     @Test
@@ -252,7 +255,7 @@ class SecurityParserMathParityTest {
     @Test
     fun `InlineMath handles lcm limsup liminf bmod pmod ll and gg consistently with Rust`() {
         assertEquals(
-            "lcm(a, b) and a ≪ b ≫ c",
+            "lcm(a,b) and a ≪ b ≫ c",
             stripInlineMathDelimiters("""${'$'}\lcm(a, b)${'$'} and ${'$'}a \ll b \gg c${'$'}"""),
         )
         assertEquals(
