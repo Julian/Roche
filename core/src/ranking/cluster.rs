@@ -55,6 +55,22 @@ fn insert_top_k_desc<'a>(
     }
 }
 
+/// Options governing cluster seed selection and neighbor confusability filtering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClusterSelectOptions {
+    /// Minimum pairwise confusability required to include a neighbor in the cluster.
+    pub min_confusability: f64,
+    /// When `true` alongside `force_random_seed`, pick uniformly across all eligible candidates
+    /// instead of restricting the random seed pool to the highest-variance `max(cap, MAX_K_DEFAULT)` items.
+    pub unrestricted_random_seed: bool,
+}
+
+impl Default for ClusterSelectOptions {
+    fn default() -> Self {
+        Self { min_confusability: MIN_CONFUSABILITY, unrestricted_random_seed: false }
+    }
+}
+
 /// Selects a cluster of up to `max_k` items along with its selection-priority order
 /// (`[seed, highest confusability neighbor, ...]`), returning `< 2` items when settled.
 pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
@@ -63,6 +79,28 @@ pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher
     max_k: usize,
     force_random_seed: bool,
     seed_pool: Option<&[String]>,
+    rng: &mut R,
+) -> SelectedCluster {
+    select_cluster_prioritized_with_options(
+        scores,
+        item_ids,
+        max_k,
+        force_random_seed,
+        seed_pool,
+        ClusterSelectOptions::default(),
+        rng,
+    )
+}
+
+/// Selects a cluster with explicit [`ClusterSelectOptions`] (e.g. relaxed confusability floor
+/// or unrestricted random seeding during skip retries).
+pub fn select_cluster_prioritized_with_options<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher>(
+    scores: &HashMap<String, Score, S>,
+    item_ids: &[T],
+    max_k: usize,
+    force_random_seed: bool,
+    seed_pool: Option<&[String]>,
+    options: ClusterSelectOptions,
     rng: &mut R,
 ) -> SelectedCluster {
     let cap = max_k.max(MIN_K);
@@ -74,21 +112,34 @@ pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher
         seed_pool.map(|pool| pool.iter().map(String::as_str).collect());
 
     let seed_id: &str = if force_random_seed {
-        let top_k = cap.max(MAX_K_DEFAULT);
-        let mut top: Vec<(f64, f64, &str)> = Vec::with_capacity(top_k);
-        for raw_id in item_ids {
-            let id = raw_id.as_ref();
-            if pool_set.as_ref().is_some_and(|set| !set.contains(id)) {
-                continue;
+        if options.unrestricted_random_seed {
+            let candidates: Vec<&str> = item_ids
+                .iter()
+                .map(AsRef::as_ref)
+                .filter(|id| pool_set.as_ref().is_none_or(|set| set.contains(id)))
+                .collect();
+            if candidates.is_empty() {
+                return SelectedCluster { ordered_ids: Vec::new(), priority_ids: Vec::new() };
             }
-            let var = scores.get(id).copied().unwrap_or_default().variance;
-            insert_top_k_desc(&mut top, top_k, (var, rng.random::<f64>(), id));
+            let pick = rng.random_range(0..candidates.len());
+            candidates[pick]
+        } else {
+            let top_k = cap.max(MAX_K_DEFAULT);
+            let mut top: Vec<(f64, f64, &str)> = Vec::with_capacity(top_k);
+            for raw_id in item_ids {
+                let id = raw_id.as_ref();
+                if pool_set.as_ref().is_some_and(|set| !set.contains(id)) {
+                    continue;
+                }
+                let var = scores.get(id).copied().unwrap_or_default().variance;
+                insert_top_k_desc(&mut top, top_k, (var, rng.random::<f64>(), id));
+            }
+            if top.is_empty() {
+                return SelectedCluster { ordered_ids: Vec::new(), priority_ids: Vec::new() };
+            }
+            let pick = rng.random_range(0..top.len());
+            top[pick].2
         }
-        if top.is_empty() {
-            return SelectedCluster { ordered_ids: Vec::new(), priority_ids: Vec::new() };
-        }
-        let pick = rng.random_range(0..top.len());
-        top[pick].2
     } else {
         let mut best: Option<(f64, f64, &str)> = None;
         for raw_id in item_ids {
@@ -122,7 +173,7 @@ pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher
                 Some(&cand_score) => confusability(seed_score, cand_score),
                 None => default_conf,
             };
-            if conf < MIN_CONFUSABILITY {
+            if conf < options.min_confusability {
                 continue;
             }
             insert_top_k_desc(&mut top_neighbors, needed, (conf, rng.random::<f64>(), id));
@@ -142,4 +193,54 @@ pub fn select_cluster_prioritized<T: AsRef<str>, R: Rng + ?Sized, S: BuildHasher
         sb.total_cmp(&sa).then_with(|| a.cmp(b))
     });
     SelectedCluster { ordered_ids, priority_ids }
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::SeedableRng as _;
+
+    use super::*;
+
+    #[test]
+    fn options_support_relaxed_confusability_and_unrestricted_random_seed() {
+        let items: Vec<String> = (0..8).map(|i| format!("i{i}")).collect();
+        let mut scores = HashMap::new();
+        for (idx, id) in items.iter().enumerate() {
+            let mean = if idx == 0 { 10.0 } else { -10.0 };
+            let variance = 0.05 + f64::from(u32::try_from(idx).unwrap_or(0)) * 0.1;
+            scores.insert(id.clone(), Score { mean, variance });
+        }
+
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let focus = vec!["i0".to_owned()];
+        let strict = select_cluster_prioritized(&scores, &items, 3, false, Some(&focus), &mut rng);
+        assert_eq!(strict.ordered_ids, vec!["i0".to_owned()]);
+
+        let relaxed = select_cluster_prioritized_with_options(
+            &scores,
+            &items,
+            3,
+            false,
+            Some(&focus),
+            ClusterSelectOptions { min_confusability: 0.0, unrestricted_random_seed: false },
+            &mut rng,
+        );
+        assert_eq!(relaxed.ordered_ids.len(), 3);
+        assert_eq!(relaxed.priority_ids[0], "i0");
+
+        let mut seen = HashSet::new();
+        for _ in 0..120 {
+            let sel = select_cluster_prioritized_with_options(
+                &scores,
+                &items,
+                2,
+                true,
+                None,
+                ClusterSelectOptions { min_confusability: 0.0, unrestricted_random_seed: true },
+                &mut rng,
+            );
+            seen.insert(sel.priority_ids[0].clone());
+        }
+        assert!(seen.contains("i0"), "unrestricted random seed should sample lowest-variance item");
+    }
 }

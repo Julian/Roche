@@ -28,6 +28,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "Roche"
 
+include(":core-ffi")
+
 include(":app")
 
 include(":baselineprofile")

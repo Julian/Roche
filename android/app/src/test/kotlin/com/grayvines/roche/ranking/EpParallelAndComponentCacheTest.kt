@@ -10,6 +10,7 @@ import com.grayvines.roche.data.local.MergeRedirectIndex
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -19,7 +20,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -27,8 +27,9 @@ import org.junit.jupiter.api.Test
 
 class EpParallelAndComponentCacheTest {
     @Test
-    fun `parallel EP matches sequential EP on dense cyclic graph with upsets and ties`() {
+    fun `FFI EP solver converges cleanly on dense cyclic graph with upsets and ties`() {
         val n = 60
+        val items = List(n) { idx -> "item_%02d".format(idx) }
         val pairs = ArrayList<Pair<Int, Int>>()
         var state = 0x5EED_CAFE_BABE_1234L
         repeat(450) {
@@ -44,25 +45,46 @@ class EpParallelAndComponentCacheTest {
                 if (tie) pairs.add(l to w)
             }
         }
-        assertCombinedMatchesSequential("dense60", n, pairs, 1e-6)
-        assertNotNull(
-            EpGaussianMath.epPairwiseComponentParallel(n, pairs, EpRankingEngine.PRIOR_ALPHA, 100)
-        )
+        val solved =
+            assertNotNullAndValid(
+                label = "dense60",
+                component = EpRankingEngine.EpComponent(items = items, pairs = pairs),
+            )
+        // Top ground-truth items outrank bottom ground-truth items despite ~6% upsets.
+        assertTrue(solved.first().mean > solved.last().mean)
     }
 
     @Test
-    fun `parallel EP handles single edges heavy duplicates upsets width 64 and fallback`() {
-        assertCombinedMatchesSequential("single_edge", 2, listOf(0 to 1), 1e-6)
-        assertCombinedMatchesSequential("single_tie", 2, listOf(0 to 1, 1 to 0), 1e-6)
+    fun `FFI EP solver handles single edges heavy duplicates upsets width 64 and fallback`() {
+        val singleEdge =
+            assertNotNullAndValid(
+                "single_edge",
+                EpRankingEngine.EpComponent(listOf("a", "b"), listOf(0 to 1)),
+            )
+        assertTrue(singleEdge[0].mean > singleEdge[1].mean)
 
-        val dup100 = List(100) { 0 to 1 }
-        assertCombinedMatchesSequential("dup_100", 2, dup100, 2e-6)
-        assertNotNull(
-            EpGaussianMath.epPairwiseComponentParallel(2, dup100, EpRankingEngine.PRIOR_ALPHA, 100)
-        )
+        val singleTie =
+            assertNotNullAndValid(
+                "single_tie",
+                EpRankingEngine.EpComponent(listOf("a", "b"), listOf(0 to 1, 1 to 0)),
+            )
+        assertEquals(0.0, singleTie[0].mean, 1e-12)
+        assertEquals(0.0, singleTie[1].mean, 1e-12)
 
-        val dup1000 = List(1000) { 0 to 1 }
-        assertCombinedMatchesSequential("dup_1000", 2, dup1000, 1e-6)
+        val dup100 =
+            assertNotNullAndValid(
+                "dup_100",
+                EpRankingEngine.EpComponent(listOf("a", "b"), List(100) { 0 to 1 }),
+            )
+        assertTrue(dup100[0].mean > dup100[1].mean)
+
+        // Extreme multiplicity exercises Rust's parallel-to-sequential EP fallback cleanly.
+        val dup1000 =
+            assertNotNullAndValid(
+                "dup_1000",
+                EpRankingEngine.EpComponent(listOf("a", "b"), List(1000) { 0 to 1 }),
+            )
+        assertTrue(dup1000[0].mean > dup1000[1].mean)
 
         val upsetChain = buildList {
             repeat(10) {
@@ -70,8 +92,14 @@ class EpParallelAndComponentCacheTest {
             }
             add(15 to 0)
         }
-        assertCombinedMatchesSequential("upset_chain_16", 16, upsetChain, 1e-6)
+        val upsetSolved =
+            assertNotNullAndValid(
+                "upset_chain_16",
+                EpRankingEngine.EpComponent(List(16) { "u$it" }, upsetChain),
+            )
+        assertTrue(upsetSolved[0].mean > upsetSolved[15].mean)
 
+        val width64Items = List(EpRankingEngine.MAX_COMPARISON_WIDTH) { "w%02d".format(it) }
         val width64Strict = ArrayList<Pair<Int, Int>>()
         val width64Tie = ArrayList<Pair<Int, Int>>()
         for (w in 0 until EpRankingEngine.MAX_COMPARISON_WIDTH) {
@@ -81,38 +109,85 @@ class EpParallelAndComponentCacheTest {
                 width64Tie.add(l to w)
             }
         }
-        assertCombinedMatchesSequential(
-            "width64_strict",
-            EpRankingEngine.MAX_COMPARISON_WIDTH,
-            width64Strict,
-            1e-6,
-        )
-        assertCombinedMatchesSequential(
-            "width64_tie",
-            EpRankingEngine.MAX_COMPARISON_WIDTH,
-            width64Tie,
-            1e-6,
-        )
+        val strictSolved =
+            assertNotNullAndValid(
+                "width64_strict",
+                EpRankingEngine.EpComponent(width64Items, width64Strict),
+            )
+        assertTrue(strictSolved.first().mean > strictSolved.last().mean)
+        val tieSolved =
+            assertNotNullAndValid(
+                "width64_tie",
+                EpRankingEngine.EpComponent(width64Items, width64Tie),
+            )
+        assertTrue(tieSolved.all { abs(it.mean) <= 1e-12 })
     }
 
     @Test
-    fun `cholesky workspace reuses cleanly after non-SPD failure`() {
-        val ws = EpCholeskyWorkspace(2)
-        val mean = DoubleArray(2)
-        val cov = DoubleArray(4)
+    fun `FFI facade handles invalid components, bounds, error messages, and seeded selection`() {
+        assertNull(
+            EpRankingEngine.solveEpComponent(EpRankingEngine.EpComponent(emptyList(), emptyList()))
+        )
+        assertNull(
+            EpRankingEngine.solveEpComponent(
+                EpRankingEngine.EpComponent(listOf("a", "b"), emptyList())
+            )
+        )
+        assertNull(
+            EpRankingEngine.solveEpComponent(
+                EpRankingEngine.EpComponent(listOf("a", "b"), listOf(-1 to 1))
+            )
+        )
+        assertNull(
+            EpRankingEngine.solveEpComponent(
+                EpRankingEngine.EpComponent(listOf("a", "b"), listOf(0 to 2))
+            )
+        )
+        assertNull(
+            EpRankingEngine.solveEpComponent(
+                EpRankingEngine.EpComponent(listOf("a", "b"), listOf(0 to 0))
+            )
+        )
 
-        // Non-SPD matrix: [[1, 2], [2, 1]]
-        doubleArrayOf(1.0, 2.0, 2.0, 1.0).copyInto(ws.sys)
-        assertFalse(ws.factorInvertAndSolve(cov, doubleArrayOf(1.0, 1.0), mean))
+        val err =
+            EpRankingEngine.validateOrdering(listOf(listOf("a"), listOf("a"))).exceptionOrNull()
+        assertNotNull(err)
+        assertTrue(err is IllegalArgumentException)
+        assertTrue(err?.message?.contains("repeat entry ID 'a'") == true)
 
-        // Valid SPD matrix: [[4, 1], [1, 3]]
-        doubleArrayOf(4.0, 1.0, 1.0, 3.0).copyInto(ws.sys)
-        assertTrue(ws.factorInvertAndSolve(cov, doubleArrayOf(5.0, 4.0), mean))
-        assertTrue(abs(mean[0] - 1.0) < 1e-12)
-        assertTrue(abs(mean[1] - 1.0) < 1e-12)
-        assertTrue(abs(cov[0] - 3.0 / 11.0) < 1e-12)
-        assertTrue(abs(cov[1] + 1.0 / 11.0) < 1e-12)
-        assertTrue(abs(cov[3] - 4.0 / 11.0) < 1e-12)
+        assertEquals('D', EpRankingEngine.tierLabel(0))
+        assertEquals('S', EpRankingEngine.tierLabel(4))
+        assertEquals('S', EpRankingEngine.tierLabel(99))
+        assertEquals('S', EpRankingEngine.tierLabel(-1))
+        assertEquals(emptyMap<String, Int>(), EpRankingEngine.rescaleToQuantiles(emptyMap(), 5))
+        assertEquals(
+            emptyMap<String, Int>(),
+            EpRankingEngine.rescaleToQuantiles(mapOf("a" to EpRankingEngine.Score()), 0),
+        )
+
+        val scores =
+            mapOf(
+                "a" to EpRankingEngine.Score(mean = 0.2, variance = 0.5),
+                "b" to EpRankingEngine.Score(mean = 0.1, variance = 0.5),
+                "c" to EpRankingEngine.Score(mean = 0.0, variance = 0.5),
+            )
+        val first =
+            EpRankingEngine.selectClusterPrioritized(
+                scores = scores,
+                itemIds = listOf("a", "b", "c"),
+                maxK = 2,
+                forceRandomSeed = true,
+                random = Random(99),
+            )
+        val second =
+            EpRankingEngine.selectClusterPrioritized(
+                scores = scores,
+                itemIds = listOf("a", "b", "c"),
+                maxK = 2,
+                forceRandomSeed = true,
+                random = Random(99),
+            )
+        assertEquals(first, second)
     }
 
     @Test
@@ -262,35 +337,21 @@ class EpParallelAndComponentCacheTest {
         assertEquals(EpRankingEngine.Score(), second.scores.getValue("x1"))
     }
 
-    private fun assertCombinedMatchesSequential(
+    private fun assertNotNullAndValid(
         label: String,
-        nItems: Int,
-        pairs: List<Pair<Int, Int>>,
-        tol: Double,
-    ) {
-        val combined =
-            EpGaussianMath.epPairwiseComponent(nItems, pairs, EpRankingEngine.PRIOR_ALPHA, 100)
-        val sequential =
-            EpGaussianMath.epPairwiseComponentSequential(
-                nItems,
-                pairs,
-                EpRankingEngine.PRIOR_ALPHA,
-                100,
-            )
-        assertNotNull(combined, "$label: combined solver returned null")
-        assertNotNull(sequential, "$label: sequential solver returned null")
-        val (cMean, cVar) = combined!!
-        val (sMean, sVar) = sequential!!
-        for (i in 0 until nItems) {
+        component: EpRankingEngine.EpComponent,
+    ): List<EpRankingEngine.Score> {
+        val solved = EpRankingEngine.solveEpComponent(component)
+        assertNotNull(solved, "$label: FFI EP solver returned null")
+        val scores = solved!!
+        assertEquals(component.items.size, scores.size, "$label: score count mismatch")
+        for ((idx, score) in scores.withIndex()) {
             assertTrue(
-                abs(cMean[i] - sMean[i]) <= tol,
-                "$label item $i mean diverged: combined=${cMean[i]} sequential=${sMean[i]}",
-            )
-            assertTrue(
-                abs(cVar[i] - sVar[i]) <= tol,
-                "$label item $i var diverged: combined=${cVar[i]} sequential=${sVar[i]}",
+                score.mean.isFinite() && score.variance.isFinite() && score.variance >= 0.0,
+                "$label item $idx produced non-finite or negative variance: $score",
             )
         }
+        return scores
     }
 
     private fun makeGlobalComp(id: String, ts: String, orderingJson: String): ComparisonEntity =

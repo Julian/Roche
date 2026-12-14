@@ -8,6 +8,7 @@ buildscript {
 
 plugins {
     alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.test) apply false
     alias(libs.plugins.baselineprofile) apply false
     alias(libs.plugins.kotlin.compose) apply false
@@ -28,6 +29,7 @@ spotless {
             "*.gradle.kts",
             "app/*.gradle.kts",
             "baselineprofile/*.gradle.kts",
+            "core-ffi/*.gradle.kts",
             "releasesmoke/*.gradle.kts",
         )
         ktfmt(libs.versions.ktfmt.get()).kotlinlangStyle()

@@ -34,7 +34,6 @@ import com.grayvines.roche.platform.selectMusicUrlResolution
 import com.grayvines.roche.playback.defaultAllowedLocalAudioDirs
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
-import com.grayvines.roche.ranking.EpGaussianMath
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ui.reader.isTrackingPixelSize
 import com.grayvines.roche.ui.shell.resolveNextBearerToken
@@ -215,38 +214,18 @@ class SecurityAndSettingsUxTest {
         val tooWide = (0..EpRankingEngine.MAX_COMPARISON_WIDTH).map { listOf("e$it") }
         assertTrue(EpRankingEngine.validateOrdering(tooWide).isFailure)
 
-        for (meanCav in listOf(-1000.0, -50.0, 50.0, 1000.0)) {
-            val (lp, dlp, d2lp) = EpGaussianMath.matchMomentsLogit(meanCav, 1.0)
-            assertTrue(lp.isFinite(), "logpart non-finite for $meanCav: $lp")
-            assertTrue(dlp.isFinite(), "dlogpart non-finite for $meanCav: $dlp")
-            assertTrue(d2lp.isFinite(), "d2logpart non-finite for $meanCav: $d2lp")
-        }
-
-        assertNull(
-            EpGaussianMath.maxFiniteSiteDelta(
-                doubleArrayOf(Double.NaN),
-                doubleArrayOf(0.0),
-                doubleArrayOf(0.0),
-                doubleArrayOf(0.0),
+        // Extreme dominance exercises asymptotic logit tails across the Rust FFI boundary without
+        // NaN/Inf poisoning, and oversized orderings are safely ignored during EP inference.
+        val extremeScores =
+            EpRankingEngine.inferScores(
+                itemIds = listOf("dom", "sub"),
+                orderings = List(500) { listOf(listOf("dom"), listOf("sub")) } + listOf(tooWide),
             )
-        )
-        assertNull(
-            EpGaussianMath.maxFiniteSiteDelta(
-                doubleArrayOf(0.0),
-                doubleArrayOf(0.0),
-                doubleArrayOf(Double.POSITIVE_INFINITY),
-                doubleArrayOf(0.0),
-            )
-        )
-        assertEquals(
-            0.2,
-            EpGaussianMath.maxFiniteSiteDelta(
-                doubleArrayOf(0.1),
-                doubleArrayOf(0.0),
-                doubleArrayOf(0.0),
-                doubleArrayOf(0.2),
-            ),
-        )
+        val dom = extremeScores.getValue("dom")
+        val sub = extremeScores.getValue("sub")
+        assertTrue(dom.mean.isFinite() && dom.variance.isFinite() && dom.variance >= 0.0)
+        assertTrue(sub.mean.isFinite() && sub.variance.isFinite() && sub.variance >= 0.0)
+        assertTrue(dom.mean > sub.mean)
 
         val nanPeer = PeerNodeDto(peerId = "bad", weight = Double.NaN, networkTier = "wifi")
         val okPeer = PeerNodeDto(peerId = "good", weight = 1.0, networkTier = "wifi")

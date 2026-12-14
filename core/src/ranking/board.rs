@@ -23,6 +23,14 @@ pub struct RankBoardRow {
     pub is_selected: bool,
 }
 
+/// Target zone relative to a destination tie bucket during drag-and-drop reordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankDropZone {
+    Before,
+    Tie,
+    After,
+}
+
 impl RankBoard {
     /// Creates a new board where each item starts in its own singleton bucket.
     #[must_use]
@@ -33,9 +41,8 @@ impl RankBoard {
     }
 
     /// Creates a board from explicit tie buckets, dropping empty buckets.
-    #[cfg(test)]
     #[must_use]
-    fn from_buckets(buckets: Vec<Vec<String>>) -> Self {
+    pub fn from_buckets(buckets: Vec<Vec<String>>) -> Self {
         let clean: Vec<Vec<String>> = buckets.into_iter().filter(|b| !b.is_empty()).collect();
         let selected_id = clean.first().and_then(|b| b.first()).cloned().unwrap_or_default();
         Self { buckets: clean, selected_id }
@@ -44,6 +51,11 @@ impl RankBoard {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.buckets.is_empty()
+    }
+
+    #[must_use]
+    pub const fn bucket_count(&self) -> usize {
+        self.buckets.len()
     }
 
     #[must_use]
@@ -70,9 +82,8 @@ impl RankBoard {
         0
     }
 
-    #[cfg(test)]
     #[must_use]
-    fn is_all_tied(&self) -> bool {
+    pub fn is_all_tied(&self) -> bool {
         self.buckets.len() == 1 && self.len() >= 2
     }
 
@@ -130,8 +141,7 @@ impl RankBoard {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_entry_id(&mut self, entry_id: &str) -> bool {
+    pub fn select_entry_id(&mut self, entry_id: &str) -> bool {
         if self.find_coords(entry_id).is_some() {
             entry_id.clone_into(&mut self.selected_id);
             true
@@ -226,6 +236,12 @@ impl RankBoard {
         }
     }
 
+    /// Collapses all items into a single tie bucket (no-op if empty).
+    pub fn tie_all(&mut self) {
+        let flat = self.flat_ids();
+        self.buckets = if flat.is_empty() { Vec::new() } else { vec![flat] };
+    }
+
     /// Toggles tying all items into a single bucket vs splitting all items into singletons.
     pub fn toggle_tie_all(&mut self) {
         if self.len() <= 1 {
@@ -237,6 +253,41 @@ impl RankBoard {
         } else {
             self.buckets = vec![flat];
         }
+    }
+
+    /// Drops `entry_id` before, onto (tie), or after `target_bucket_index`.
+    /// No-op if `entry_id` is absent, `target_bucket_index` is out of bounds, or tying onto its own bucket.
+    pub fn drop_onto(&mut self, entry_id: &str, target_bucket_index: usize, zone: RankDropZone) {
+        if target_bucket_index >= self.buckets.len() {
+            return;
+        }
+        let Some((src_b, src_i)) = self.find_coords(entry_id) else {
+            return;
+        };
+        if zone == RankDropZone::Tie && src_b == target_bucket_index {
+            return;
+        }
+        let item = self.buckets[src_b].remove(src_i);
+        if zone == RankDropZone::Tie {
+            self.buckets[target_bucket_index].push(item);
+            if self.buckets[src_b].is_empty() {
+                self.buckets.remove(src_b);
+            }
+            return;
+        }
+        let removed_src_bucket = self.buckets[src_b].is_empty();
+        if removed_src_bucket {
+            self.buckets.remove(src_b);
+        }
+        let raw_insert = if zone == RankDropZone::Before {
+            target_bucket_index
+        } else {
+            target_bucket_index + 1
+        };
+        let adjusted =
+            if removed_src_bucket && src_b < raw_insert { raw_insert - 1 } else { raw_insert };
+        let insert_idx = adjusted.min(self.buckets.len());
+        self.buckets.insert(insert_idx, vec![item]);
     }
 
     fn flat_ids(&self) -> Vec<String> {
@@ -322,5 +373,40 @@ mod tests {
         board.toggle_tie_all();
         assert!(!board.is_all_tied());
         assert_eq!(board.to_ordering(), vec![vec![s("a")], vec![s("b")], vec![s("c")]]);
+    }
+
+    #[test]
+    fn test_tie_all_and_drop_onto() {
+        let mut board = RankBoard::new(vec![s("a"), s("b"), s("c"), s("d")]);
+        board.drop_onto("a", 2, RankDropZone::Tie);
+        assert_eq!(board.to_ordering(), vec![vec![s("b")], vec![s("c"), s("a")], vec![s("d")]]);
+
+        board.drop_onto("a", 1, RankDropZone::Before);
+        assert_eq!(
+            board.to_ordering(),
+            vec![vec![s("b")], vec![s("a")], vec![s("c")], vec![s("d")]]
+        );
+
+        board.drop_onto("d", 0, RankDropZone::Before);
+        assert_eq!(
+            board.to_ordering(),
+            vec![vec![s("d")], vec![s("b")], vec![s("a")], vec![s("c")]]
+        );
+
+        board.drop_onto("d", 2, RankDropZone::After);
+        assert_eq!(
+            board.to_ordering(),
+            vec![vec![s("b")], vec![s("a")], vec![s("d")], vec![s("c")]]
+        );
+
+        let snapshot = board.to_ordering();
+        board.drop_onto("a", 1, RankDropZone::Tie);
+        board.drop_onto("missing", 0, RankDropZone::Before);
+        board.drop_onto("a", 99, RankDropZone::After);
+        assert_eq!(board.to_ordering(), snapshot);
+
+        board.tie_all();
+        assert!(board.is_all_tied());
+        assert_eq!(board.to_ordering(), vec![vec![s("b"), s("a"), s("d"), s("c")]]);
     }
 }

@@ -10,11 +10,12 @@ mod quantiles;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-pub(crate) use self::cluster::confusability;
 pub use self::{
-    board::{RankBoard, RankBoardRow},
-    cluster::{SelectedCluster, select_cluster_prioritized},
+    board::{RankBoard, RankBoardRow, RankDropZone},
+    cluster::{
+        ClusterSelectOptions, SelectedCluster, confusability, select_cluster_prioritized,
+        select_cluster_prioritized_with_options,
+    },
     ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
     quantiles::{
         QuantilesWithUncompared, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
