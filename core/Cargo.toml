@@ -14,7 +14,6 @@ sqlx = ["dep:sqlx"]
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
-feed-rs = "3"
 flate2 = "1"
 ip_network = "0.4"
 memchr = "2"

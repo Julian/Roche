@@ -1,15 +1,15 @@
 mod arxiv;
+mod date;
 mod opml;
 mod podcast;
 mod podcast_filter;
 mod rss;
-mod rss_supplemental;
+mod xml_feed;
 mod youtube;
 mod youtube_browse;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
-use chrono::{DateTime, Utc};
 pub use opml::OpmlDocument;
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
@@ -180,34 +180,6 @@ impl<'de> Deserialize<'de> for FeedSource {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).map_err(serde::de::Error::custom)
     }
-}
-
-/// Shared helper to pick the preferred (`rel="alternate"`) validated HTTP(S) link from a `feed-rs` entry.
-///
-/// Excludes `rel="enclosure"` links so episode/article webpage permalinks (including `<guid>` / `<id>`)
-/// take priority over media enclosures.
-#[must_use]
-pub(super) fn select_entry_link(links: &[feed_rs::model::Link]) -> Option<Url> {
-    links
-        .iter()
-        .filter(|l| l.rel.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("alternate")))
-        .find_map(|l| parse_public_url(&l.href).ok())
-        .or_else(|| {
-            links
-                .iter()
-                .filter(|l| l.rel.as_deref().is_none_or(|r| !r.eq_ignore_ascii_case("enclosure")))
-                .find_map(|l| parse_public_url(&l.href).ok())
-        })
-}
-
-/// Shared helper to extract the UTC publication/update timestamp (truncated to whole seconds) from a `feed-rs` entry.
-#[must_use]
-pub(super) fn extract_entry_timestamp(entry: &feed_rs::model::Entry) -> Option<DateTime<Utc>> {
-    entry
-        .published
-        .as_ref()
-        .or(entry.updated.as_ref())
-        .and_then(|dt| DateTime::from_timestamp(dt.timestamp().as_second(), 0))
 }
 
 fn parse_non_negative_digits(s: &str) -> Option<i64> {

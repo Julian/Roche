@@ -4,7 +4,6 @@ use std::{
 };
 
 use chrono::Datelike;
-use quick_xml::{Reader, events::Event};
 use roche_core::document_meta::{
     CrossrefWorkCandidate, ExtractedDocumentMetadata, crossref_work_matches_paper,
     document_metadata_matches_paper, encode_doi_for_url_path, extract_all_arxiv_ids_from_text,
@@ -17,7 +16,7 @@ use roche_core::document_meta::{
 use tokio::io::AsyncReadExt as _;
 use url::Url;
 
-use super::{HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html, xml_util};
+use super::{HtmlSanitizer, MAX_SUMMARY_CHARS, TextFetcher, extract_reflowed_pdf_html};
 use crate::{
     feeds::ArxivParser,
     util::{
@@ -75,9 +74,9 @@ pub async fn fetch_arxiv_atom_record<F: TextFetcher>(
         if xml.contains("arxiv.org/api/errors") {
             return None;
         }
-        let linked_doi = extract_arxiv_doi_from_atom_xml(&xml);
         let parsed = ArxivParser::parse(&xml).ok()?;
         let paper = parsed.items.into_iter().next()?;
+        let linked_doi = paper.doi;
         let clean_title = paper.title.split_whitespace().collect::<Vec<_>>().join(" ");
         if paper.abstract_url.is_none()
             || clean_title.eq_ignore_ascii_case("error")
@@ -648,50 +647,6 @@ fn build_crossref_bibliographic_query(
     let joined = parts.join(" ");
     let end = joined.floor_char_boundary(240);
     joined[..end].trim().to_owned()
-}
-
-/// Extracts an authoritative published DOI from an arXiv Atom API response's first `<entry>`
-/// (`<arxiv:doi>...</arxiv:doi>`), which `feed_rs` does not surface.
-#[must_use]
-fn extract_arxiv_doi_from_atom_xml(xml: &str) -> Option<String> {
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().check_end_names = false;
-    let mut in_entry = false;
-    let mut in_doi = false;
-    let mut buf = String::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let name = tag.name();
-                let raw = name.as_ref();
-                if raw.eq_ignore_ascii_case("entry") {
-                    in_entry = true;
-                } else if in_entry && raw.eq_ignore_ascii_case("arxiv:doi") {
-                    in_doi = true;
-                    buf.clear();
-                }
-            }
-            Ok(Event::Text(text)) if in_doi => {
-                buf.push_str(&xml_util::decode_text(&text));
-            }
-            Ok(Event::GeneralRef(entity)) if in_doi => {
-                buf.push_str(&xml_util::decode_entity(&entity));
-            }
-            Ok(Event::End(tag)) => {
-                let name = tag.name();
-                let raw = name.as_ref();
-                if in_doi && raw.eq_ignore_ascii_case("arxiv:doi") {
-                    return normalize_doi(&buf);
-                }
-                if in_entry && raw.eq_ignore_ascii_case("entry") {
-                    return None;
-                }
-            }
-            Ok(Event::Eof) | Err(_) => return None,
-            _ => {}
-        }
-    }
 }
 
 async fn fetch_crossref_work_candidate<F: TextFetcher>(
