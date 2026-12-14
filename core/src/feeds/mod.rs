@@ -1,5 +1,5 @@
 mod arxiv;
-mod date;
+pub(crate) mod date;
 mod opml;
 mod podcast;
 mod podcast_filter;
@@ -7,19 +7,19 @@ mod rss;
 mod xml_feed;
 mod youtube;
 mod youtube_browse;
-mod youtube_html;
+pub mod youtube_html;
 
 use anyhow::Result;
 pub use arxiv::{ArxivFeed, ArxivPaper, ArxivParser};
+use chrono::{DateTime, Utc};
 pub use date::parse_feed_date;
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
-    backfill_podcast_metadata_json_with_progress, extract_chapters_from_metadata_json_str,
-    extract_podcast_metadata_from_value, merge_podcast_metadata_json,
-    merge_podcast_metadata_json_str, normalize_podcast_chapters, parse_podcast_json_chapters,
-    parse_podlove_timestamp_ms, sanitize_entry_metadata_podcast_fields,
-    sanitize_entry_metadata_podcast_json_str,
+    backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_value,
+    merge_podcast_metadata_json, merge_podcast_metadata_json_with_progress,
+    normalize_podcast_chapters, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+    sanitize_entry_metadata_podcast_fields,
 };
 pub use podcast_filter::{matches_podcast_episode_filter, parse_podcast_filter_terms};
 pub use rss::{RssFeed, RssItem, RssParser};
@@ -32,16 +32,17 @@ pub use youtube_browse::{
     build_youtube_browse_continuation_url, build_youtube_browse_post_body,
     extract_innertube_api_key, extract_innertube_client_version, extract_yt_initial_data_json,
     is_valid_youtube_api_key, is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-    parse_clock_duration_secs, parse_relative_published_at, parse_relative_published_at_epoch_secs,
-    parse_youtube_browse_continuation, parse_youtube_browse_continuation_at_epoch,
+    parse_clock_duration_secs, parse_relative_published_at, parse_youtube_browse_continuation,
     parse_youtube_browse_continuation_with_options, parse_youtube_browse_html,
-    parse_youtube_browse_html_at_epoch, parse_youtube_browse_html_with_options,
+    parse_youtube_browse_html_with_options,
 };
 pub use youtube_html::{
-    build_origin_fallback_feed_urls, clean_youtube_channel_title, decode_html_entities,
+    DiscoveredFeedMetadata, YouTubeWatchMetadata, build_origin_fallback_feed_urls,
+    clean_youtube_channel_title, decode_html_entities, discover_feed_metadata,
     extract_feed_candidates_from_html, extract_youtube_html_channel_avatar,
     extract_youtube_html_channel_title, extract_youtube_video_duration_secs,
-    format_plain_description_to_html, parse_iso8601_duration_secs,
+    format_plain_description_to_html, format_plain_text_description_html,
+    parse_iso8601_duration_secs, parse_youtube_watch_metadata,
 };
 
 use crate::{
@@ -426,6 +427,188 @@ pub fn resolve_subscribed_feed_title(
     )
 }
 
+/// Normalized item returned by [`parse_feed_xml`] across RSS, Atom, RDF, Podcast, arXiv, and
+/// `YouTube` Atom feeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFeedItem {
+    pub title: String,
+    pub url: Option<Url>,
+    pub guid: Option<String>,
+    pub authors: Vec<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub description: String,
+    pub content_html: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub audio_url: Option<Url>,
+    pub video_url: Option<Url>,
+    pub enclosure_mime_type: Option<String>,
+    pub enclosure_file_size: Option<i64>,
+    pub duration_secs: Option<i64>,
+    pub chapters: Vec<PodcastChapter>,
+    pub podcastindex_chapter_url: Option<String>,
+    pub podcastindex_transcript_url: Option<String>,
+    pub podcastindex_transcript_type: Option<String>,
+    pub is_short: bool,
+    pub is_youtube_plain_description: bool,
+}
+
+/// Normalized feed batch returned by [`parse_feed_xml`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFeedBatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub site_url: Option<Url>,
+    pub feed_thumbnail_url: Option<String>,
+    pub items: Vec<ParsedFeedItem>,
+}
+
+fn non_empty_opt(s: String) -> Option<String> {
+    (!s.trim().is_empty()).then_some(s)
+}
+
+fn parse_youtube_feed_batch(xml: &str) -> Result<ParsedFeedBatch> {
+    let yt = YouTubeParser::parse(xml)?;
+    let items = yt
+        .items
+        .into_iter()
+        .map(|video| {
+            let is_youtube_plain_description =
+                video.raw_content.is_none() && !video.description.is_empty();
+            ParsedFeedItem {
+                title: video.title,
+                url: Some(video.watch_url),
+                guid: video.guid,
+                authors: video.explicit_author.into_iter().collect(),
+                published_at: video.published_at,
+                description: video.description,
+                content_html: video.raw_content,
+                thumbnail_url: video.thumbnail_url,
+                audio_url: None,
+                video_url: None,
+                enclosure_mime_type: None,
+                enclosure_file_size: None,
+                duration_secs: None,
+                chapters: Vec::new(),
+                podcastindex_chapter_url: None,
+                podcastindex_transcript_url: None,
+                podcastindex_transcript_type: None,
+                is_short: video.is_short,
+                is_youtube_plain_description,
+            }
+        })
+        .collect();
+    Ok(ParsedFeedBatch {
+        title: non_empty_opt(yt.channel_title),
+        description: None,
+        language: None,
+        site_url: yt.site_url,
+        feed_thumbnail_url: None,
+        items,
+    })
+}
+
+fn parse_arxiv_feed_batch(xml: &str, feed_url: Option<&Url>) -> Result<ParsedFeedBatch> {
+    let arxiv = ArxivParser::parse_with_base(xml, feed_url)?;
+    let items = arxiv
+        .items
+        .into_iter()
+        .map(|paper| {
+            let content_html = (!paper.summary.trim().is_empty()).then(|| paper.summary.clone());
+            ParsedFeedItem {
+                title: paper.title,
+                url: paper.abstract_url,
+                guid: paper.guid,
+                authors: paper.authors,
+                published_at: paper.published_at,
+                description: paper.summary,
+                content_html,
+                thumbnail_url: None,
+                audio_url: None,
+                video_url: None,
+                enclosure_mime_type: None,
+                enclosure_file_size: None,
+                duration_secs: None,
+                chapters: Vec::new(),
+                podcastindex_chapter_url: None,
+                podcastindex_transcript_url: None,
+                podcastindex_transcript_type: None,
+                is_short: false,
+                is_youtube_plain_description: false,
+            }
+        })
+        .collect();
+    Ok(ParsedFeedBatch {
+        title: non_empty_opt(arxiv.title),
+        description: None,
+        language: None,
+        site_url: arxiv.site_url,
+        feed_thumbnail_url: None,
+        items,
+    })
+}
+
+fn parse_rss_feed_batch(xml: &str, feed_url: Option<&Url>) -> Result<ParsedFeedBatch> {
+    let (feed, raw_items) = RssParser::parse_with_base(xml, feed_url)?;
+    let items = raw_items
+        .into_iter()
+        .map(|item| {
+            let is_short = item.link.as_ref().is_some_and(|u| {
+                is_youtube_host(u.host_str())
+                    && u.as_str().to_ascii_lowercase().contains("/shorts/")
+            });
+            ParsedFeedItem {
+                title: item.title,
+                url: item.link,
+                guid: item.guid,
+                authors: item.authors,
+                published_at: item.pub_date,
+                description: item.description,
+                content_html: item.content_html,
+                thumbnail_url: item.item_thumbnail_url,
+                audio_url: item.audio_url,
+                video_url: item.video_url,
+                enclosure_mime_type: item.enclosure_mime_type,
+                enclosure_file_size: item.enclosure_file_size,
+                duration_secs: item.duration,
+                chapters: item.chapters,
+                podcastindex_chapter_url: item.podcastindex_chapter_url,
+                podcastindex_transcript_url: item.podcastindex_transcript_url,
+                podcastindex_transcript_type: item.podcastindex_transcript_type,
+                is_short,
+                is_youtube_plain_description: false,
+            }
+        })
+        .collect();
+    Ok(ParsedFeedBatch {
+        title: non_empty_opt(feed.title),
+        description: non_empty_opt(feed.description),
+        language: non_empty_opt(feed.language),
+        site_url: feed.site_url,
+        feed_thumbnail_url: feed.feed_thumbnail_url,
+        items,
+    })
+}
+
+/// Dispatches XML feed parsing across `YouTube` Atom, arXiv, and RSS/Atom/RDF/Podcast feeds based
+/// on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
+pub fn parse_feed_xml(
+    xml: &str,
+    feed_url: Option<&Url>,
+    feed_type: FeedType,
+) -> Result<ParsedFeedBatch> {
+    let http_feed_url = feed_url.filter(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
+    });
+    if feed_type == FeedType::Youtube || http_feed_url.is_some_and(is_youtube_feed_url) {
+        return parse_youtube_feed_batch(xml);
+    }
+    if feed_type == FeedType::Arxiv || http_feed_url.is_some_and(|u| is_arxiv_host(u.host_str())) {
+        return parse_arxiv_feed_batch(xml, feed_url);
+    }
+    parse_rss_feed_batch(xml, feed_url)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -560,5 +743,54 @@ mod tests {
             "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
             yt_feed
         ));
+    }
+
+    #[test]
+    fn test_parse_feed_xml_dispatches_youtube_and_arxiv() {
+        let yt_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+              xmlns:media="http://search.yahoo.com/mrss/"
+              xmlns="http://www.w3.org/2005/Atom">
+          <title>Channel One</title>
+          <entry>
+            <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+            <title>Short Clip</title>
+            <link rel="alternate" href="https://www.youtube.com/shorts/dQw4w9WgXcQ"/>
+            <author><name>Channel One</name></author>
+            <media:group>
+              <media:description>See https://example.com/info</media:description>
+            </media:group>
+          </entry>
+        </feed>"#;
+        let yt_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCuAXFkgsw1L7xaCfnd5JJOw",
+        )
+        .unwrap();
+        let yt_batch = parse_feed_xml(yt_xml, Some(&yt_url), FeedType::Rss).unwrap();
+        assert_eq!(yt_batch.title.as_deref(), Some("Channel One"));
+        assert_eq!(yt_batch.items.len(), 1);
+        assert!(yt_batch.items[0].is_short);
+        assert!(yt_batch.items[0].is_youtube_plain_description);
+        assert_eq!(yt_batch.items[0].content_html, None);
+        assert!(yt_batch.items[0].description.contains("https://example.com/info"));
+
+        let arxiv_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <channel>
+            <title>cs.AI updates on arXiv.org</title>
+            <item>
+              <title>Fast Attention</title>
+              <link>https://arxiv.org/abs/2501.00001</link>
+              <dc:creator>Ada Lovelace</dc:creator>
+              <description>arXiv:2501.00001v1 Announce Type: new
+Abstract: We study attention.</description>
+            </item>
+          </channel>
+        </rss>"#;
+        let arxiv_url = Url::parse("https://rss.arxiv.org/rss/cs.AI").unwrap();
+        let arxiv_batch = parse_feed_xml(arxiv_xml, Some(&arxiv_url), FeedType::Rss).unwrap();
+        assert_eq!(arxiv_batch.items.len(), 1);
+        assert_eq!(arxiv_batch.items[0].title, "Fast Attention");
+        assert!(arxiv_batch.items[0].content_html.is_some());
     }
 }

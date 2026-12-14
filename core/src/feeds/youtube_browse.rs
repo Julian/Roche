@@ -5,7 +5,13 @@ use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use serde_json::Value;
 use url::Url;
 
-use super::{MAX_PARSED_FEED_ENTRIES, parse_clock_duration_parts};
+use super::{
+    MAX_PARSED_FEED_ENTRIES, parse_clock_duration_parts,
+    youtube_html::{
+        MAX_JSON_SCAN_ATTEMPTS, clean_youtube_channel_title, extract_json_string_for_key_matching,
+        scan_bounded_json_object,
+    },
+};
 use crate::{
     media_urls,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
@@ -15,8 +21,6 @@ const MAX_RELATIVE_TIME_UNITS: i64 = 100_000;
 const MAX_YT_API_KEY_LEN: usize = 256;
 const MAX_YT_CLIENT_VERSION_LEN: usize = 64;
 const MAX_YT_CONTINUATION_LEN: usize = 4_096;
-const MAX_JSON_SCAN_ATTEMPTS: usize = 32;
-const MAX_JSON_STRING_WINDOW_BYTES: usize = 4 * 1024;
 pub const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260101.00.00";
 
 /// Validates a `YouTube` `InnerTube` API key (`^[A-Za-z0-9_-]{1,256}$`).
@@ -104,7 +108,7 @@ pub fn extract_yt_initial_data_json(html: &str) -> Option<String> {
         if budget == 0 {
             break;
         }
-        let (maybe_obj, consumed) = scan_balanced_json_object_budgeted(value_start, budget);
+        let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
         budget = budget.saturating_sub(consumed);
         if let Some(obj) = maybe_obj {
             return Some(obj.to_owned());
@@ -172,18 +176,6 @@ pub fn parse_youtube_browse_html_with_options(
     })
 }
 
-/// Like [`parse_youtube_browse_html_with_options`], accepting `now` as UTC Unix epoch seconds.
-pub fn parse_youtube_browse_html_at_epoch(
-    html: &str,
-    now_epoch_secs: i64,
-    is_playlist: bool,
-    default_author: Option<&str>,
-) -> Result<YouTubeBrowsePage> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0)
-        .context("Invalid UTC epoch timestamp for YouTube browse HTML parse")?;
-    parse_youtube_browse_html_with_options(html, now, is_playlist, default_author)
-}
-
 /// Parses a `POST /youtubei/v1/browse` continuation JSON response, extracting appended video items
 /// and the next continuation token (if more pages exist).
 pub fn parse_youtube_browse_continuation(
@@ -191,19 +183,6 @@ pub fn parse_youtube_browse_continuation(
     now: DateTime<Utc>,
 ) -> Result<YouTubeBrowsePage> {
     parse_youtube_browse_continuation_with_options(json_body, now, false, None)
-}
-
-/// Like [`parse_youtube_browse_continuation_with_options`], accepting `now` as UTC Unix epoch
-/// seconds.
-pub fn parse_youtube_browse_continuation_at_epoch(
-    json_body: &str,
-    now_epoch_secs: i64,
-    is_playlist: bool,
-    default_author: Option<&str>,
-) -> Result<YouTubeBrowsePage> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0)
-        .context("Invalid UTC epoch timestamp for YouTube browse continuation parse")?;
-    parse_youtube_browse_continuation_with_options(json_body, now, is_playlist, default_author)
 }
 
 /// Like [`parse_youtube_browse_continuation`], accepting explicit playlist mode and optional
@@ -254,13 +233,6 @@ pub fn parse_relative_published_at(raw: &str, now: DateTime<Utc>) -> Option<Date
         }
     }
     None
-}
-
-/// Epoch-second wrapper over [`parse_relative_published_at`] safe for FFI callers.
-#[must_use]
-pub fn parse_relative_published_at_epoch_secs(raw: &str, now_epoch_secs: i64) -> Option<i64> {
-    let now = DateTime::from_timestamp(now_epoch_secs, 0)?;
-    parse_relative_published_at(raw, now).map(|dt| dt.timestamp())
 }
 
 fn parse_relative_segment_secs(raw: &str) -> Option<i64> {
@@ -353,67 +325,13 @@ fn find_yt_initial_data_slices(html: &str) -> Vec<&str> {
     slices
 }
 
-fn scan_balanced_json_object_budgeted(source: &str, max_bytes: usize) -> (Option<&str>, usize) {
-    let bytes = source.as_bytes();
-    if bytes.first() != Some(&b'{') || max_bytes == 0 {
-        return (None, 0);
-    }
-    let limit = bytes.len().min(max_bytes);
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (idx, &b) in bytes.iter().enumerate().take(limit) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-        } else {
-            match b {
-                b'"' => in_string = true,
-                b'{' => depth += 1,
-                b'}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return (Some(&source[..=idx]), idx + 1);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    (None, limit)
-}
-
-fn scan_bounded_json_string(source: &str, max_bytes: usize) -> (Option<&str>, usize) {
-    let bytes = source.as_bytes();
-    if bytes.first() != Some(&b'"') {
-        return (None, 0);
-    }
-    let limit = bytes.len().min(max_bytes);
-    let mut escaped = false;
-    for (idx, &b) in bytes.iter().enumerate().take(limit).skip(1) {
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            return (Some(&source[..=idx]), idx + 1);
-        }
-    }
-    (None, source.floor_char_boundary(limit))
-}
-
 fn extract_yt_initial_data(html: &str) -> Option<Value> {
     let mut budget = html.len().saturating_mul(2).max(65_536);
     for value_start in find_yt_initial_data_slices(html) {
         if budget == 0 {
             break;
         }
-        let (maybe_obj, consumed) = scan_balanced_json_object_budgeted(value_start, budget);
+        let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
         budget = budget.saturating_sub(consumed);
         if let Some(obj_slice) = maybe_obj
             && let Ok(parsed) = serde_json::from_str::<Value>(obj_slice)
@@ -430,50 +348,10 @@ fn extract_validated_json_string_for_key(
     key: &str,
     validator: fn(&str) -> bool,
 ) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let mut search_start = 0usize;
-    let mut attempts = 0usize;
-    while attempts < MAX_JSON_SCAN_ATTEMPTS
-        && search_start < haystack.len()
-        && let Some(rel) = haystack[search_start..].find(&needle)
-    {
-        attempts += 1;
-        let after_key = search_start + rel + needle.len();
-        let rest = haystack[after_key..].trim_start();
-        if let Some(after_colon) = rest.strip_prefix(':') {
-            let value_start = after_colon.trim_start();
-            if value_start.starts_with('"') {
-                let val_offset = haystack.len() - value_start.len();
-                let (maybe_lit, consumed) =
-                    scan_bounded_json_string(value_start, MAX_JSON_STRING_WINDOW_BYTES);
-                if let Some(lit) = maybe_lit
-                    && let Ok(decoded) = serde_json::from_str::<String>(lit)
-                {
-                    let trimmed = decoded.trim();
-                    if !trimmed.is_empty() && validator(trimmed) {
-                        return Some(trimmed.to_owned());
-                    }
-                }
-                search_start = (val_offset + consumed).max(after_key);
-                continue;
-            }
-        }
-        search_start = after_key;
-    }
-    None
-}
-
-fn clean_browse_page_title(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed.strip_suffix(" - YouTube").unwrap_or(trimmed).trim();
-    if stripped.is_empty()
-        || stripped.eq_ignore_ascii_case("YouTube")
-        || stripped.eq_ignore_ascii_case("YouTube Channel")
-        || stripped.eq_ignore_ascii_case("YouTube Playlist")
-    {
-        return None;
-    }
-    Some(stripped.to_owned())
+    extract_json_string_for_key_matching(haystack, key, |decoded| {
+        let trimmed = decoded.trim();
+        (!trimmed.is_empty() && validator(trimmed)).then(|| trimmed.to_owned())
+    })
 }
 
 fn extract_browse_page_title(root: &Value, is_playlist: bool) -> Option<String> {
@@ -493,7 +371,7 @@ fn extract_browse_page_title(root: &Value, is_playlist: bool) -> Option<String> 
     } else {
         [channel_meta, playlist_meta, page_header, c4_header, playlist_header, microformat]
     };
-    candidates.into_iter().flatten().find_map(clean_browse_page_title)
+    candidates.into_iter().flatten().find_map(clean_youtube_channel_title)
 }
 
 struct BrowseCollector<'a> {

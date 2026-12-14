@@ -97,18 +97,7 @@ pub fn validate_branded_https_url_for_scheme(scheme: &str, raw_url: &str) -> Opt
         return None;
     }
     let norm = normalize_identifier_scheme(scheme);
-    validated_branded_https_url(trimmed, |host| match norm.as_str() {
-        "wikipedia" => is_wikipedia_host(host),
-        "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
-        "spotify" => matches!(host, "open.spotify.com" | "play.spotify.com"),
-        "youtube_music" => host == "music.youtube.com",
-        "youtube" => is_youtube_host(Some(host)),
-        "imdb" => matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com"),
-        "doi" => matches!(host, "doi.org" | "dx.doi.org"),
-        "rym" => matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com"),
-        "hacker_news" => host == HN_WEB_HOST,
-        other => is_allowed_host_for_scheme(other, host),
-    })
+    validated_branded_https_url(&norm, trimmed)
 }
 
 fn is_http_url(v: &str) -> bool {
@@ -135,17 +124,30 @@ fn is_safe_bare_identifier(v: &str) -> bool {
         && !v.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn validated_branded_https_url(v: &str, allowed_host: impl Fn(&str) -> bool) -> Option<String> {
+fn parse_branded_https_url(scheme: &str, v: &str) -> Option<url::Url> {
     let parsed = url::Url::parse(v).ok()?;
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
     let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    allowed_host(&host).then(|| parsed.into())
+    is_allowed_host_for_scheme(scheme, &host).then_some(parsed)
+}
+
+fn validated_branded_https_url(scheme: &str, v: &str) -> Option<String> {
+    parse_branded_https_url(scheme, v).map(String::from)
 }
 
 fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
     match scheme {
+        "wikipedia" => is_wikipedia_host(host),
+        "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
+        "spotify" => matches!(host, "open.spotify.com" | "play.spotify.com"),
+        "youtube_music" => host == "music.youtube.com",
+        "youtube" => is_youtube_host(Some(host)),
+        "imdb" => matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com"),
+        "doi" => matches!(host, "doi.org" | "dx.doi.org"),
+        "rym" => matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com"),
+        "hacker_news" => host == HN_WEB_HOST,
         "tmdb_movie" | "tmdb_tv" | "tmdb" => {
             matches!(host, "themoviedb.org" | "www.themoviedb.org")
         }
@@ -173,7 +175,7 @@ fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
 
 fn direct_or_prefixed_url(scheme: &str, prefix: &str, v: &str) -> Option<String> {
     if is_http_url(v) {
-        validated_branded_https_url(v, |host| is_allowed_host_for_scheme(scheme, host))
+        validated_branded_https_url(scheme, v)
     } else if is_safe_bare_identifier(v) {
         Some(format!("{prefix}{v}"))
     } else {
@@ -210,17 +212,7 @@ pub fn sanitize_youtube_music_token(raw: &str) -> String {
 
 fn format_youtube_music_url(v: &str) -> Option<String> {
     if is_http_url(v) {
-        let parsed = url::Url::parse(v).ok()?;
-        if parsed.scheme() != "https"
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-        {
-            return None;
-        }
-        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-        if host != "music.youtube.com" {
-            return None;
-        }
+        let parsed = parse_branded_https_url("youtube_music", v)?;
         let browse_seg = parsed
             .path()
             .split_once("/browse/")
@@ -305,9 +297,7 @@ fn format_spotify_external_url(v: &str, kind: Option<EntryKind>) -> Option<Strin
         return Some(format!("https://open.spotify.com/{entity}/{id}"));
     }
     if is_http_url(v) {
-        return validated_branded_https_url(v, |host| {
-            matches!(host, "open.spotify.com" | "play.spotify.com")
-        });
+        return validated_branded_https_url("spotify", v);
     }
     if !is_safe_bare_identifier(v) || v.contains(':') || v.contains('/') {
         return None;
@@ -317,7 +307,7 @@ fn format_spotify_external_url(v: &str, kind: Option<EntryKind>) -> Option<Strin
 
 fn format_youtube_external_url(v: &str) -> Option<String> {
     if is_http_url(v) {
-        validated_branded_https_url(v, |host| is_youtube_host(Some(host)))
+        validated_branded_https_url("youtube", v)
     } else if is_valid_youtube_channel_id(v) {
         Some(format!("https://www.youtube.com/channel/{v}"))
     } else if is_valid_youtube_video_id(v) {
@@ -329,7 +319,7 @@ fn format_youtube_external_url(v: &str) -> Option<String> {
 
 fn format_doi_external_url(v: &str) -> Option<String> {
     if is_http_url(v) {
-        return validated_branded_https_url(v, |host| matches!(host, "doi.org" | "dx.doi.org"));
+        return validated_branded_https_url("doi", v);
     }
     let clean = v
         .get(..4)
@@ -344,15 +334,8 @@ fn format_hacker_news_external_url(v: &str) -> Option<String> {
         return Some(format!("https://news.ycombinator.com/item?id={v}"));
     }
     if is_http_url(v) {
-        let parsed = url::Url::parse(v).ok()?;
-        if parsed.scheme() != "https"
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-        {
-            return None;
-        }
-        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-        if host != HN_WEB_HOST || parsed.path().trim_end_matches('/') != "/item" {
+        let parsed = parse_branded_https_url("hacker_news", v)?;
+        if parsed.path().trim_end_matches('/') != "/item" {
             return None;
         }
         let id = parsed
@@ -415,16 +398,14 @@ pub fn external_identifier_url_for_kind(
         "youtube" => format_youtube_external_url(v),
         "imdb" => {
             if is_http_url(v) {
-                validated_branded_https_url(v, |host| {
-                    matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com")
-                })
+                validated_branded_https_url("imdb", v)
             } else {
                 is_safe_bare_identifier(v).then(|| format!("https://www.imdb.com/title/{v}/"))
             }
         }
         "wikipedia" => {
             if is_http_url(v) {
-                validated_branded_https_url(v, is_wikipedia_host)
+                validated_branded_https_url("wikipedia", v)
             } else if !v.contains("://") && !v.contains("..") && !v.chars().any(char::is_control) {
                 let encoded = v.replace('#', "%23").replace('?', "%3F");
                 Some(format!("https://en.wikipedia.org/wiki/{encoded}"))
@@ -434,12 +415,8 @@ pub fn external_identifier_url_for_kind(
         }
         "doi" => format_doi_external_url(v),
         "hacker_news" => format_hacker_news_external_url(v),
-        "bandcamp" => validated_branded_https_url(v, |host| {
-            host == "bandcamp.com" || host.ends_with(".bandcamp.com")
-        }),
-        "rym" => validated_branded_https_url(v, |host| {
-            matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com")
-        }),
+        "bandcamp" => validated_branded_https_url("bandcamp", v),
+        "rym" => validated_branded_https_url("rym", v),
         "url" | "feed_url" => parse_public_url(v).ok().map(String::from),
         other => prefixed_external_url(other, v, kind),
     }

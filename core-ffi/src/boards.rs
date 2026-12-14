@@ -1,9 +1,41 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::boards::{
-    HackerNewsSection, ParsedHnItem, extract_hn_item_id, hn_item_api_url,
+    DiscussionLink, HackerNewsSection, ParsedHnItem, extract_discussions_from_metadata_json,
+    extract_discussions_with_hn_ids, extract_hn_item_id, hn_item_api_url, merge_discussion_lists,
+    merge_discussions_into_metadata_json, merge_discussions_json_array_strings,
     parse_hn_item_json_with_fallback, parse_hn_story_ids_lenient,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDiscussionLink {
+    pub source: String,
+    pub url: String,
+    pub external_id: Option<String>,
+    pub label: Option<String>,
+}
+
+impl From<DiscussionLink> for FfiDiscussionLink {
+    fn from(link: DiscussionLink) -> Self {
+        Self {
+            source: link.source,
+            url: link.url,
+            external_id: link.external_id,
+            label: link.label,
+        }
+    }
+}
+
+impl From<FfiDiscussionLink> for DiscussionLink {
+    fn from(link: FfiDiscussionLink) -> Self {
+        Self {
+            source: link.source,
+            url: link.url,
+            external_id: link.external_id,
+            label: link.label,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiParsedHnItem {
@@ -87,6 +119,64 @@ pub fn board_hn_item_api_url(item_id: String) -> Option<String> {
     Some(hn_item_api_url(parsed_id))
 }
 
+// --- Discussion links ---
+
+#[uniffi::export]
+#[must_use]
+pub fn discussions_parse_from_metadata(metadata_json: String) -> Vec<FfiDiscussionLink> {
+    extract_discussions_from_metadata_json(&metadata_json)
+        .into_iter()
+        .map(FfiDiscussionLink::from)
+        .collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn discussions_extract_for_entry(
+    metadata_json: String,
+    hacker_news_id: Option<String>,
+) -> Vec<FfiDiscussionLink> {
+    let hn_ids: Vec<String> = hacker_news_id.into_iter().collect();
+    extract_discussions_with_hn_ids(&metadata_json, &hn_ids)
+        .into_iter()
+        .map(FfiDiscussionLink::from)
+        .collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn discussions_merge_lists(
+    existing: Vec<FfiDiscussionLink>,
+    incoming: Vec<FfiDiscussionLink>,
+) -> Vec<FfiDiscussionLink> {
+    let ex_core: Vec<DiscussionLink> = existing.into_iter().map(DiscussionLink::from).collect();
+    let inc_core: Vec<DiscussionLink> = incoming.into_iter().map(DiscussionLink::from).collect();
+    merge_discussion_lists(&ex_core, &inc_core).into_iter().map(FfiDiscussionLink::from).collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn discussions_merge_into_metadata(
+    existing_metadata_json: Option<String>,
+    link: FfiDiscussionLink,
+) -> String {
+    let base =
+        existing_metadata_json.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("{}");
+    let source = {
+        let trimmed = link.source.trim().to_ascii_lowercase();
+        if trimmed.is_empty() { "hacker_news".to_owned() } else { trimmed }
+    };
+    let core_link =
+        DiscussionLink { source, url: link.url, external_id: link.external_id, label: link.label };
+    merge_discussions_into_metadata_json(base, &[core_link])
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn discussions_merge_json_arrays(existing_json: String, incoming_json: String) -> String {
+    merge_discussions_json_array_strings(&existing_json, &incoming_json)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -123,5 +213,18 @@ mod tests {
             board_hn_item_api_url("42001".to_owned()).as_deref(),
             Some("https://hacker-news.firebaseio.com/v0/item/42001.json")
         );
+
+        let with_disc = discussions_merge_into_metadata(
+            Some(r#"{"edited_hlc":"001780315200000-0001-peer-a"}"#.to_owned()),
+            FfiDiscussionLink {
+                source: "hacker_news".to_owned(),
+                url: "https://news.ycombinator.com/item?id=42".to_owned(),
+                external_id: Some("42".to_owned()),
+                label: Some("Hacker News".to_owned()),
+            },
+        );
+        let parsed_links = discussions_parse_from_metadata(with_disc);
+        assert_eq!(parsed_links.len(), 1);
+        assert_eq!(parsed_links[0].url, "https://news.ycombinator.com/item?id=42");
     }
 }

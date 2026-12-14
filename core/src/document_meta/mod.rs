@@ -94,6 +94,22 @@ impl ExtractedDocumentMetadata {
     }
 }
 
+/// Extracts bibliographic metadata from plain document text, truncating before any
+/// `References`/`Bibliography` section and clearing titles that look like URL/filename
+/// placeholders for `source_url`.
+#[must_use]
+pub fn extract_metadata_from_plain_text_cleaned(
+    text: &str,
+    source_url: Option<&str>,
+) -> ExtractedDocumentMetadata {
+    let front = strip_references_section(text);
+    let mut meta = extract_metadata_from_plain_text(front);
+    if meta.title.as_deref().is_some_and(|title| is_placeholder_entry_title(title, source_url)) {
+        meta.title = None;
+    }
+    meta
+}
+
 pub(crate) fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -212,6 +228,16 @@ I have not checked most of the details.
         assert_eq!(meta.release_year, Some(2026));
         assert_eq!(meta.published_at.unwrap().format("%Y-%m-%d").to_string(), "2026-10-20");
         assert!(meta.summary.as_deref().unwrap().starts_with("I offer some thoughts"));
+
+        let cleaned_placeholder = extract_metadata_from_plain_text_cleaned(
+            "subnlogn.pdf\nAda Lovelace\n2024\nReferences\n[1] Cited 10.1145/9999999.0000001 arXiv:1901.00001\n",
+            Some("https://example.org/subnlogn.pdf"),
+        );
+        assert!(cleaned_placeholder.title.is_none());
+        assert_eq!(cleaned_placeholder.authors, vec!["Ada Lovelace"]);
+        assert_eq!(cleaned_placeholder.release_year, Some(2024));
+        assert!(cleaned_placeholder.doi.is_none());
+        assert!(cleaned_placeholder.arxiv_id.is_none());
     }
 
     #[test]

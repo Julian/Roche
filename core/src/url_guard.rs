@@ -66,43 +66,10 @@ fn extract_strict_http_raw_host(trimmed: &str) -> std::result::Result<&str, Ssrf
     Ok(raw_host)
 }
 
-/// Parsed hierarchical URL components shared across Rust and FFI callers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedUrlParts {
-    pub scheme: String,
-    pub user_info: Option<String>,
-    pub host: String,
-    pub port: Option<u16>,
-    pub path: String,
-    pub query: Option<String>,
-    pub fragment: Option<String>,
-}
-
 /// Returns `true` when `port` is one of the allowed outbound HTTP(S) ports (`80`, `443`, `8080`, `8443`).
 #[must_use]
 pub const fn is_allowed_public_port(port: u16) -> bool {
     matches!(port, 80 | 443 | 8080 | 8443)
-}
-
-/// Parses a hierarchical URL (requiring a non-empty host) into normalized WHATWG components.
-#[must_use]
-pub fn parse_hierarchical_url(raw_url: &str) -> Option<ParsedUrlParts> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
-    let host = parsed.host_str().filter(|h| !h.is_empty())?.to_owned();
-    let user_info = match (parsed.username(), parsed.password()) {
-        ("", None) => None,
-        (user, None) => Some(user.to_owned()),
-        (user, Some(pass)) => Some(format!("{user}:{pass}")),
-    };
-    Some(ParsedUrlParts {
-        scheme: parsed.scheme().to_owned(),
-        user_info,
-        host,
-        port: parsed.port(),
-        path: parsed.path().to_owned(),
-        query: parsed.query().map(str::to_owned),
-        fragment: parsed.fragment().map(str::to_owned),
-    })
 }
 
 /// Parses and validates an external HTTP(S) [`Url`], rejecting SSRF targets and parser differentials.
@@ -225,30 +192,6 @@ pub fn is_public_host(raw_host: &str) -> bool {
         };
         validate_public_host(&borrowed).is_ok()
     })
-}
-
-/// Returns `true` when `raw_ip` is a strict IPv4 or (optionally bracketed) IPv6 literal without a
-/// zone ID that is globally routable.
-#[must_use]
-pub fn is_public_ip_str(raw_ip: &str) -> bool {
-    let trimmed = raw_ip.trim();
-    let unbracketed =
-        trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(trimmed);
-    if unbracketed.is_empty() || unbracketed.contains('%') {
-        return false;
-    }
-    unbracketed.parse::<IpAddr>().is_ok_and(is_global_ip)
-}
-
-/// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a globally routable IP.
-#[must_use]
-pub fn is_global_ip_bytes(bytes: &[u8]) -> bool {
-    match bytes.len() {
-        4 => is_global_ip(IpAddr::V4(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]))),
-        16 => <[u8; 16]>::try_from(bytes)
-            .is_ok_and(|octets| is_global_ip(IpAddr::V6(Ipv6Addr::from(octets)))),
-        _ => false,
-    }
 }
 
 /// Returns `true` when `raw_host` refers to a loopback address (`localhost`, `127.0.0.0/8`, `::1`,
@@ -466,6 +409,23 @@ pub fn extract_query_param(raw_query: &str, key: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn clean_display_host(host: &str) -> Option<String> {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let clean = normalized
+        .strip_prefix("www.")
+        .filter(|rest| rest.contains('.'))
+        .unwrap_or(normalized.as_str());
+    Some(clean.to_owned())
+}
+
+pub(crate) fn extract_clean_domain_opt(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    clean_display_host(parsed.host_str()?)
+}
+
 /// Extracts a clean display domain (lowercase, trailing dot and leading `www.` stripped) from a
 /// URL, falling back to the trimmed raw string when parsing fails.
 #[must_use]
@@ -474,21 +434,7 @@ pub fn extract_clean_domain(raw_url: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let Some(parsed) = Url::parse(trimmed).ok() else {
-        return trimmed.to_owned();
-    };
-    let Some(host) = parsed.host_str() else {
-        return trimmed.to_owned();
-    };
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    if normalized.is_empty() {
-        return trimmed.to_owned();
-    }
-    let clean = normalized
-        .strip_prefix("www.")
-        .filter(|rest| rest.contains('.'))
-        .unwrap_or(normalized.as_str());
-    clean.to_owned()
+    extract_clean_domain_opt(trimmed).unwrap_or_else(|| trimmed.to_owned())
 }
 
 /// Builds `{scheme}://{host}{:port}/apple-touch-icon.png` for a valid HTTP(S) URL.
@@ -516,11 +462,7 @@ pub fn resolve_fallback_favicon_url(raw_url: &str) -> Option<String> {
         return None;
     };
     validate_public_host(&Host::Domain(domain)).ok()?;
-    let normalized = domain.strip_suffix('.').unwrap_or(domain).to_ascii_lowercase();
-    let clean = normalized
-        .strip_prefix("www.")
-        .filter(|rest| rest.contains('.'))
-        .unwrap_or(normalized.as_str());
+    let clean = clean_display_host(domain)?;
     Some(format!("https://icons.duckduckgo.com/ip3/{clean}.ico"))
 }
 
@@ -553,7 +495,7 @@ pub fn is_emoji_image_url(raw_url: &str) -> bool {
 /// Returns `true` when `raw_url` points to an icon, vector graphic, emoji asset, or tracking pixel
 /// that should not be used as an article thumbnail.
 #[must_use]
-pub fn is_non_thumbnail_url_str(raw_url: &str) -> bool {
+pub fn is_non_thumbnail_url(raw_url: &str) -> bool {
     let path_part =
         raw_url.split('#').next().unwrap_or(raw_url).split('?').next().unwrap_or(raw_url);
     if std::path::Path::new(path_part).extension().is_some_and(|ext| {
@@ -586,7 +528,7 @@ pub fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Optio
         }
         _ => return None,
     };
-    if !matches!(parsed.scheme(), "http" | "https") || is_non_thumbnail_url(&parsed) {
+    if !matches!(parsed.scheme(), "http" | "https") || is_non_thumbnail_url(parsed.as_str()) {
         return None;
     }
     Some(parsed.into())
@@ -606,15 +548,10 @@ pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> 
         Err(_) => return None,
     };
     validate_public_url(&parsed).ok()?;
-    if is_non_thumbnail_url(&parsed) {
+    if is_non_thumbnail_url(parsed.as_str()) {
         return None;
     }
     Some(parsed.into())
-}
-
-#[must_use]
-pub(crate) fn is_non_thumbnail_url(url: &Url) -> bool {
-    is_non_thumbnail_url_str(url.as_str())
 }
 
 #[cfg(test)]
@@ -722,15 +659,6 @@ mod tests {
         assert!(!is_public_host("[::ffff:127.0.0.1]"));
         assert!(!is_public_host("[::ffff:7f00:1]"));
 
-        assert!(is_public_ip_str("93.184.216.34"));
-        assert!(is_public_ip_str("[2606:4700:4700::1111]"));
-        assert!(!is_public_ip_str("0177.0.0.1"));
-        assert!(!is_public_ip_str("2606:4700:4700::1111%eth0"));
-        assert!(is_global_ip_bytes(&[93, 184, 216, 34]));
-        assert!(!is_global_ip_bytes(&[127, 0, 0, 1]));
-        assert!(!is_global_ip_bytes(&[100, 64, 0, 1]));
-        assert!(!is_global_ip_bytes(&[1, 2, 3]));
-
         assert!(is_syncable_item_url("https://example.com:8443/article"));
         assert!(is_syncable_item_url("http://127.0.0.1:8080/article"));
         assert!(!is_syncable_item_url("https://user:pass@example.com/article"));
@@ -771,7 +699,7 @@ mod tests {
         assert!(is_emoji_image_url(
             "https://example.com/wp-includes/images/smilies/icon_smile.gif"
         ));
-        assert!(is_non_thumbnail_url_str("https://example.com/icon.svg?v=2"));
+        assert!(is_non_thumbnail_url("https://example.com/icon.svg?v=2"));
         assert_eq!(
             resolve_article_image_url("/b.jpg", Some("https://example.com/post/")).as_deref(),
             Some("https://example.com/b.jpg")

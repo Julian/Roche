@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
 use quick_xml::{
-    Reader, XmlVersion,
+    XmlVersion,
     escape::unescape,
-    events::{BytesRef, BytesStart, BytesText, Event, attributes::Attribute},
+    events::{BytesRef, BytesStart, BytesText, attributes::Attribute},
 };
 
 /// Decodes a `quick_xml` attribute value using XML normalization, falling back to the raw value
@@ -61,33 +61,15 @@ pub fn decode_entity(entity: &BytesRef<'_>) -> String {
     raw
 }
 
-/// Reads all text, entity, and CDATA content inside an element until its matching `end_tag`.
-/// Unknown entities fall back to their raw representation instead of aborting mid-element.
-#[must_use]
-pub(crate) fn read_element_text(reader: &mut Reader<&[u8]>, end_tag: &str) -> Option<String> {
-    let mut out = String::new();
-    loop {
-        match reader.read_event() {
-            Ok(Event::Text(text)) => {
-                out.push_str(&decode_text(&text));
-            }
-            Ok(Event::GeneralRef(entity)) => {
-                out.push_str(&decode_entity(&entity));
-            }
-            Ok(Event::CData(cdata)) => {
-                out.push_str(cdata.as_ref());
-            }
-            Ok(Event::End(tag)) if tag.name().as_ref() == end_tag => break,
-            Ok(Event::Eof) | Err(_) => return None,
-            _ => {}
-        }
-    }
-    Some(out)
-}
-
 /// Resolves XML built-in entities, common HTML named entities, and strict decimal/hex numeric
 /// character references (`&#...;`, `&#x...;`, `&#X...;`), rejecting NUL (`&#0;`), leading signs
 /// (`&#+65;`), surrogates, and out-of-range scalar values.
+///
+/// Uses an O(1) static lookup table instead of `html5ever::tokenizer` because `html5ever` keeps
+/// its WHATWG named-entity table private; instantiating a `Tokenizer` per unknown entity would
+/// incur heavy allocation overhead (a `DoS` vector on entity-dense text) and decode HTML5 legacy
+/// semicolon-less prefixes (e.g. `&notreal;` -> `¬real;`). Full HTML documents already decode
+/// the full WHATWG entity set via `crate::html::dom::parse_html_document`.
 ///
 /// Never expands custom DTD entities (safe against Billion Laughs / XXE).
 #[must_use]

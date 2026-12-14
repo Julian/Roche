@@ -2,23 +2,35 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::html::HtmlSanitizer;
+use url::Url;
+
+fn parse_optional_base_url(base_url: Option<&str>) -> Option<Url> {
+    let trimmed = base_url?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Url::parse(trimmed).ok()
+}
 
 #[uniffi::export]
 #[must_use]
 pub fn html_sanitize(raw_html: String, base_url: Option<String>) -> String {
-    HtmlSanitizer::clean_with_base_str(&raw_html, base_url.as_deref())
+    let parsed = parse_optional_base_url(base_url.as_deref());
+    HtmlSanitizer::clean_with_base(&raw_html, parsed.as_ref())
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn html_extract_article(raw_html: String, base_url: Option<String>) -> String {
-    HtmlSanitizer::extract_article_html_with_base_str(&raw_html, base_url.as_deref())
+    let parsed = parse_optional_base_url(base_url.as_deref());
+    HtmlSanitizer::extract_article_html_with_base(&raw_html, parsed.as_ref())
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn html_preprocess_semantic_fragment(raw_html: String, base_url: Option<String>) -> String {
-    HtmlSanitizer::preprocess_reader_fragment_with_base_str(&raw_html, base_url.as_deref())
+    let parsed = parse_optional_base_url(base_url.as_deref());
+    HtmlSanitizer::preprocess_reader_fragment(&raw_html, parsed.as_ref())
 }
 
 #[cfg(test)]

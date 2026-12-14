@@ -3,9 +3,9 @@
 
 use roche_core::document_meta::{
     ExtractedDocumentMetadata, ParsedPublicationDate, encode_doi_for_url_path,
-    extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text,
+    extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text_cleaned,
     extract_pdf_metadata_with_options, is_placeholder_entry_title, parse_crossref_work_json,
-    parse_publication_date_str, split_author_names, strip_references_section,
+    parse_publication_date_str, split_author_names,
 };
 
 const MAX_FFI_PDF_BYTES: usize = 25 * 1024 * 1024;
@@ -106,16 +106,10 @@ pub fn doc_extract_metadata_from_plain_text(
     text: String,
     source_url: Option<String>,
 ) -> FfiExtractedDocumentMetadata {
-    let front = strip_references_section(&text);
-    let mut meta = extract_metadata_from_plain_text(front);
-    if meta
-        .title
-        .as_deref()
-        .is_some_and(|title| is_placeholder_entry_title(title, source_url.as_deref()))
-    {
-        meta.title = None;
-    }
-    FfiExtractedDocumentMetadata::from(meta)
+    FfiExtractedDocumentMetadata::from(extract_metadata_from_plain_text_cleaned(
+        &text,
+        source_url.as_deref(),
+    ))
 }
 
 #[uniffi::export]

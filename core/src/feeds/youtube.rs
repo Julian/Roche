@@ -1,16 +1,11 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use quick_xml::{
-    Reader,
-    events::{BytesStart, Event},
-};
 use url::Url;
 
-use super::{MAX_PARSED_FEED_ENTRIES, date::parse_feed_date};
+use super::xml_feed::{RawXmlEntry, RawXmlLink, parse_xml_feed};
 use crate::{
     media_urls,
     url_guard::{parse_public_url, resolve_and_validate_thumbnail_url},
-    xml_util,
 };
 
 #[derive(Debug, Clone)]
@@ -36,69 +31,37 @@ pub struct YouTubeVideo {
     pub is_short: bool,
 }
 
-#[derive(Default)]
-struct RawYouTubeEntry {
-    video_id: Option<String>,
-    guid: Option<String>,
-    title: Option<String>,
-    media_title: Option<String>,
-    author: Option<String>,
-    description: Option<String>,
-    summary: Option<String>,
-    content: Option<String>,
-    thumbnail_url: Option<String>,
-    published_at: Option<DateTime<Utc>>,
-    updated_at: Option<DateTime<Utc>>,
-    is_short: bool,
+fn is_alternate_link(link: &RawXmlLink) -> bool {
+    link.rel.as_deref().is_none_or(|r| r.trim().eq_ignore_ascii_case("alternate"))
 }
 
-fn is_youtube_shorts_href(href: &str) -> bool {
-    href.to_ascii_lowercase().contains("/shorts/")
-}
-
-fn apply_entry_link_attrs(entry: &mut RawYouTubeEntry, tag: &BytesStart<'_>) {
-    let rel = xml_util::find_attr_ignore_ascii_case(tag, "rel");
-    let is_alternate = rel.as_deref().is_none_or(|r| r.trim().eq_ignore_ascii_case("alternate"));
-    if is_alternate && let Some(href) = xml_util::find_non_empty_attr(tag, "href") {
-        if is_youtube_shorts_href(&href) {
-            entry.is_short = true;
-        }
-        if entry.video_id.is_none()
-            && let Ok(parsed) = Url::parse(&href)
-            && let Some(vid) = media_urls::extract_youtube_video_id(&parsed)
-        {
-            entry.video_id = Some(vid);
-        }
-    }
-}
-
-fn apply_feed_link_attrs(site_url: &mut Option<Url>, tag: &BytesStart<'_>) {
-    if site_url.is_some() {
-        return;
-    }
-    let rel = xml_util::find_attr_ignore_ascii_case(tag, "rel");
-    let is_alternate = rel.as_deref().is_none_or(|r| r.trim().eq_ignore_ascii_case("alternate"));
-    if is_alternate
-        && let Some(href) = xml_util::find_non_empty_attr(tag, "href")
-        && let Ok(parsed) = parse_public_url(&href)
-    {
-        *site_url = Some(parsed);
-    }
-}
-
-fn apply_thumbnail_attr(entry: &mut RawYouTubeEntry, tag: &BytesStart<'_>) {
-    if entry.thumbnail_url.is_none()
-        && let Some(url) = xml_util::find_non_empty_attr(tag, "url")
-    {
-        entry.thumbnail_url = Some(url);
-    }
-}
-
-fn finalize_raw_entry(
-    raw: RawYouTubeEntry,
+fn finalize_entry(
+    entry: RawXmlEntry,
     channel_author_fallback: Option<&str>,
 ) -> Option<YouTubeVideo> {
-    let video_id = raw.video_id?.trim().to_owned();
+    let is_short = entry
+        .links
+        .iter()
+        .any(|link| is_alternate_link(link) && link.href.to_ascii_lowercase().contains("/shorts/"));
+
+    let video_id = entry
+        .yt_video_id
+        .or_else(|| {
+            entry
+                .guid
+                .as_deref()
+                .and_then(|g| g.strip_prefix("yt:video:"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| {
+            entry.links.iter().filter(|l| is_alternate_link(l)).find_map(|link| {
+                Url::parse(&link.href).ok().and_then(|u| media_urls::extract_youtube_video_id(&u))
+            })
+        })?
+        .trim()
+        .to_owned();
     if !media_urls::is_valid_youtube_video_id(&video_id) {
         return None;
     }
@@ -107,243 +70,66 @@ fn finalize_raw_entry(
     // so deterministic item UUIDs match Android across peer sync.
     let watch_url =
         parse_public_url(&format!("https://www.youtube.com/watch?v={video_id}")).ok()?;
-    let title = raw.title.or(raw.media_title).unwrap_or_default();
-    let explicit_author = raw.author.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    let title = entry.title.or(entry.media_title).unwrap_or_default();
+    let explicit_author =
+        entry.named_authors.into_iter().map(|a| a.trim().to_owned()).find(|a| !a.is_empty());
     let author = explicit_author.clone().or_else(|| channel_author_fallback.map(ToOwned::to_owned));
-    let raw_content = raw
-        .content
+    let raw_content = entry
+        .content_html
         .filter(|s| !s.is_empty())
-        .or_else(|| raw.summary.clone().filter(|s| !s.is_empty()));
-    let description = raw
-        .description
+        .or_else(|| entry.summary.clone().filter(|s| !s.is_empty()));
+    let description = entry
+        .media_description
         .filter(|d| !d.is_empty())
-        .or_else(|| raw.summary.filter(|s| !s.is_empty()))
+        .or_else(|| entry.summary.filter(|s| !s.is_empty()))
         .or_else(|| raw_content.clone())
         .unwrap_or_default();
-    let thumbnail_url = raw
-        .thumbnail_url
-        .as_deref()
-        .and_then(|raw_thumb| resolve_and_validate_thumbnail_url(raw_thumb, Some(&watch_url)))
+    let thumbnail_url = entry
+        .media_thumbnails
+        .iter()
+        .find_map(|thumb| resolve_and_validate_thumbnail_url(&thumb.raw, Some(&watch_url)))
         .or_else(|| media_urls::youtube_thumbnail_url(&watch_url));
-    let published_at = raw.published_at.or(raw.updated_at);
+    let published_at = entry.published_at.or(entry.updated_at);
 
     Some(YouTubeVideo {
         watch_url,
         title,
         author,
         explicit_author,
-        guid: raw.guid,
+        guid: entry.guid,
         description,
         raw_content,
         thumbnail_url,
         published_at,
-        is_short: raw.is_short,
+        is_short,
     })
-}
-
-fn read_trimmed_text(reader: &mut Reader<&[u8]>, tag_name: &str) -> Option<String> {
-    xml_util::read_element_text(reader, tag_name).map(|s| s.trim().to_owned())
-}
-
-fn handle_entry_start_tag(
-    reader: &mut Reader<&[u8]>,
-    tag: &BytesStart<'_>,
-    entry: &mut RawYouTubeEntry,
-    in_author: &mut bool,
-) {
-    let name = tag.name();
-    let tag_name = name.as_ref();
-    match tag_name {
-        "author" => *in_author = true,
-        "name" if *in_author => {
-            if entry.author.is_none()
-                && let Some(text) = read_trimmed_text(reader, tag_name)
-                && !text.is_empty()
-            {
-                entry.author = Some(text);
-            }
-        }
-        "yt:videoId" => {
-            if let Some(vid) = read_trimmed_text(reader, tag_name)
-                && !vid.is_empty()
-            {
-                entry.video_id = Some(vid);
-            }
-        }
-        "id" => {
-            if let Some(raw_id) = read_trimmed_text(reader, tag_name)
-                && !raw_id.is_empty()
-            {
-                if entry.guid.is_none() {
-                    entry.guid = Some(raw_id.clone());
-                }
-                if entry.video_id.is_none()
-                    && let Some(vid) = raw_id.strip_prefix("yt:video:")
-                {
-                    let trimmed = vid.trim();
-                    if !trimmed.is_empty() {
-                        entry.video_id = Some(trimmed.to_owned());
-                    }
-                }
-            }
-        }
-        "title" if !*in_author => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.title = Some(text);
-            }
-        }
-        "media:title" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name)
-                && !text.is_empty()
-            {
-                entry.media_title = Some(text);
-            }
-        }
-        "media:description" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.description = Some(text);
-            }
-        }
-        "summary" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.summary = Some(text);
-            }
-        }
-        "content" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.content = Some(text);
-            }
-        }
-        "published" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.published_at = parse_feed_date(&text);
-            }
-        }
-        "updated" => {
-            if let Some(text) = read_trimmed_text(reader, tag_name) {
-                entry.updated_at = parse_feed_date(&text);
-            }
-        }
-        "link" => apply_entry_link_attrs(entry, tag),
-        "media:thumbnail" => apply_thumbnail_attr(entry, tag),
-        _ => {}
-    }
-}
-
-fn handle_entry_empty_tag(tag: &BytesStart<'_>, entry: &mut RawYouTubeEntry) {
-    match tag.name().as_ref() {
-        "link" => apply_entry_link_attrs(entry, tag),
-        "media:thumbnail" => apply_thumbnail_attr(entry, tag),
-        _ => {}
-    }
-}
-
-fn is_feed_root_tag(tag_name: &str) -> bool {
-    tag_name.eq_ignore_ascii_case("feed")
-        || tag_name.rsplit_once(':').is_some_and(|(_, local)| local.eq_ignore_ascii_case("feed"))
 }
 
 pub struct YouTubeParser;
 
 impl YouTubeParser {
-    /// Parses a `YouTube` Atom feed directly via `quick_xml`, handling empty
-    /// `<media:description></media:description>` elements cleanly and tolerating unknown HTML
-    /// entities inside descriptions.
+    /// Parses a `YouTube` Atom feed via the shared XML feed parser in [`super::xml_feed`],
+    /// handling empty `<media:description></media:description>` elements cleanly and tolerating
+    /// unknown HTML entities inside descriptions.
     pub fn parse(content: &str) -> Result<YouTubeFeed> {
-        let clean = content.strip_prefix('\u{FEFF}').unwrap_or(content);
-        let mut reader = Reader::from_str(clean);
-        let mut saw_feed_root = false;
-        let mut in_entry = false;
-        let mut in_author = false;
-        let mut channel_title = String::new();
-        let mut site_url: Option<Url> = None;
-        let mut raw_entries: Vec<RawYouTubeEntry> = Vec::new();
-        let mut current: Option<RawYouTubeEntry> = None;
+        let raw_feed = parse_xml_feed(content, None)?;
+        anyhow::ensure!(
+            raw_feed.is_atom,
+            "Unable to parse YouTube Atom feed: unsupported root element"
+        );
 
-        loop {
-            match reader.read_event() {
-                Ok(Event::DocType(dt)) if !saw_feed_root => {
-                    if xml_util::doctype_contains_external_entity(dt.as_ref()) {
-                        anyhow::bail!("External XML entities are not allowed in feed XML");
-                    }
-                }
-                Ok(Event::Start(tag)) => {
-                    let name = tag.name();
-                    let tag_name = name.as_ref();
-                    if !saw_feed_root {
-                        anyhow::ensure!(
-                            is_feed_root_tag(tag_name),
-                            "Unable to parse YouTube Atom feed: unsupported root element '{tag_name}'"
-                        );
-                        saw_feed_root = true;
-                        continue;
-                    }
-                    if in_entry {
-                        if let Some(entry) = current.as_mut() {
-                            handle_entry_start_tag(&mut reader, &tag, entry, &mut in_author);
-                        }
-                    } else {
-                        match tag_name {
-                            "entry" if raw_entries.len() < MAX_PARSED_FEED_ENTRIES => {
-                                in_entry = true;
-                                in_author = false;
-                                current = Some(RawYouTubeEntry::default());
-                            }
-                            "author" => in_author = true,
-                            "title" if !in_author && channel_title.is_empty() => {
-                                if let Some(text) = read_trimmed_text(&mut reader, tag_name) {
-                                    channel_title = text;
-                                }
-                            }
-                            "link" => apply_feed_link_attrs(&mut site_url, &tag),
-                            _ => {}
-                        }
-                    }
-                }
-                Ok(Event::Empty(tag)) => {
-                    let name = tag.name();
-                    let tag_name = name.as_ref();
-                    if !saw_feed_root {
-                        anyhow::ensure!(
-                            is_feed_root_tag(tag_name),
-                            "Unable to parse YouTube Atom feed: unsupported root element '{tag_name}'"
-                        );
-                        saw_feed_root = true;
-                        continue;
-                    }
-                    if in_entry {
-                        if let Some(entry) = current.as_mut() {
-                            handle_entry_empty_tag(&tag, entry);
-                        }
-                    } else if tag_name == "link" {
-                        apply_feed_link_attrs(&mut site_url, &tag);
-                    }
-                }
-                Ok(Event::End(tag)) => match tag.name().as_ref() {
-                    "author" => in_author = false,
-                    "entry" if in_entry => {
-                        in_entry = false;
-                        in_author = false;
-                        if let Some(entry) = current.take() {
-                            raw_entries.push(entry);
-                        }
-                    }
-                    _ => {}
-                },
-                Ok(Event::Eof) => break,
-                Err(err) => {
-                    anyhow::ensure!(saw_feed_root, "Unable to parse YouTube Atom feed: {err}");
-                    break;
-                }
-                _ => {}
-            }
-        }
+        let site_url = raw_feed
+            .links
+            .iter()
+            .filter(|l| is_alternate_link(l))
+            .find_map(|l| parse_public_url(&l.href).ok());
 
-        anyhow::ensure!(saw_feed_root, "Unable to parse YouTube Atom feed: missing <feed> element");
+        let channel_title = raw_feed.title;
         let fallback = (!channel_title.trim().is_empty()).then(|| channel_title.trim().to_owned());
-        let items = raw_entries
+        let items = raw_feed
+            .entries
             .into_iter()
-            .filter_map(|entry| finalize_raw_entry(entry, fallback.as_deref()))
+            .filter_map(|entry| finalize_entry(entry, fallback.as_deref()))
             .collect();
         Ok(YouTubeFeed { channel_title, site_url, items })
     }
@@ -468,9 +254,11 @@ mod tests {
         <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
               xmlns:media="http://search.yahoo.com/mrss/"
               xmlns="http://www.w3.org/2005/Atom">
+         <yt:channelId>UCX6OQ3DkcsbYNE6H8uQQuVA</yt:channelId>
          <entry>
           <yt:videoId>vidWithEnt1</yt:videoId>
-          <media:description>Hello&nbsp;world &mdash; Rust &amp; Friends</media:description>
+          <yt:channelId>UCX6OQ3DkcsbYNE6H8uQQuVA</yt:channelId>
+          <media:description>Hello&nbsp;world &mdash; Rust &amp; &notarealentity; Friends</media:description>
          </entry>
          <entry>
           <yt:videoId>vidAfterEnt</yt:videoId>
@@ -481,7 +269,7 @@ mod tests {
         let descriptions = YouTubeParser::extract_all_media_descriptions(xml);
         assert_eq!(
             descriptions.get("vidWithEnt1").map(String::as_str),
-            Some("Hello&nbsp;world &mdash; Rust & Friends")
+            Some("Hello\u{00A0}world \u{2014} Rust & &notarealentity; Friends")
         );
         assert_eq!(
             descriptions.get("vidAfterEnt").map(String::as_str),
@@ -573,6 +361,12 @@ mod tests {
         );
 
         assert!(YouTubeParser::parse("<!DOCTYPE html><html><body>Error</body></html>").is_err());
+        assert!(
+            YouTubeParser::parse(
+                "<rss version=\"2.0\"><channel><title>RSS</title></channel></rss>"
+            )
+            .is_err()
+        );
 
         // Empty <summary></summary> must not shadow non-empty <content>.
         let empty_summary_xml = r#"<?xml version="1.0" encoding="UTF-8"?>

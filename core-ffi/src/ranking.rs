@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use roche_core::ranking::{
-    ClusterSelectOptions, EpComponent, RankBoard, RankDropZone, Score, confusability,
+    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, Score, confusability,
     extract_ep_components, infer_scores, rescale_to_quantiles,
     rescale_to_quantiles_with_uncompared, select_cluster_with_seed, solve_ep_component, tier_label,
     validate_ordering,
@@ -94,6 +94,24 @@ pub struct FfiRankBoardRow {
     pub is_tied_with_above: bool,
     pub can_move_up: bool,
     pub can_move_down: bool,
+}
+
+impl From<RankBoardRow> for FfiRankBoardRow {
+    fn from(row: RankBoardRow) -> Self {
+        let can_move_up = row.can_move_up();
+        let can_move_down = row.can_move_down();
+        Self {
+            entry_id: row.entry_id,
+            flat_index: to_u32_saturating(row.flat_index),
+            display_rank: to_u32_saturating(row.display_rank),
+            bucket_index: to_u32_saturating(row.bucket_index),
+            index_in_bucket: to_u32_saturating(row.index_in_bucket),
+            bucket_size: to_u32_saturating(row.bucket_size),
+            is_tied_with_above: row.is_tied_with_above,
+            can_move_up,
+            can_move_down,
+        }
+    }
 }
 
 fn to_u32_saturating(value: usize) -> u32 {
@@ -241,23 +259,7 @@ pub fn ranking_select_cluster_prioritized(
 #[uniffi::export]
 #[must_use]
 pub fn rank_board_rows(buckets: Vec<Vec<String>>) -> Vec<FfiRankBoardRow> {
-    let board = RankBoard::from_buckets(buckets);
-    let total_buckets = board.bucket_count();
-    board
-        .flat_rows()
-        .into_iter()
-        .map(|row| FfiRankBoardRow {
-            entry_id: row.entry_id,
-            flat_index: to_u32_saturating(row.flat_index),
-            display_rank: to_u32_saturating(row.display_rank),
-            bucket_index: to_u32_saturating(row.bucket_index),
-            index_in_bucket: to_u32_saturating(row.index_in_bucket),
-            bucket_size: to_u32_saturating(row.bucket_size),
-            is_tied_with_above: row.is_tied_with_above,
-            can_move_up: row.bucket_size > 1 || row.bucket_index > 0,
-            can_move_down: row.bucket_size > 1 || row.bucket_index + 1 < total_buckets,
-        })
-        .collect()
+    RankBoard::from_buckets(buckets).flat_rows().into_iter().map(FfiRankBoardRow::from).collect()
 }
 
 #[uniffi::export]

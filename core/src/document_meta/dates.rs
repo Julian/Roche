@@ -2,6 +2,7 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::identifiers::strip_prefix_ignore_ascii_case;
+use crate::feeds::date::{is_weekday_token, parse_day_token, parse_month_token};
 
 /// Normalized publication date extracted from a document, feed, web page, or user edit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,7 +171,7 @@ fn parse_natural_month_date(raw: &str) -> Option<ParsedPublicationDate> {
 
     for tok in &tokens {
         if month.is_none()
-            && let Some(m) = parse_month_name(tok)
+            && let Some(m) = parse_month_token(tok)
         {
             month = Some(m);
             continue;
@@ -185,7 +186,7 @@ fn parse_natural_month_date(raw: &str) -> Option<ParsedPublicationDate> {
             continue;
         }
         if day.is_none()
-            && let Some(d) = parse_ordinal_day(tok)
+            && let Some(d) = parse_day_token(tok)
         {
             day = Some(d);
             continue;
@@ -216,58 +217,6 @@ fn strip_date_label_prefix(raw: &str) -> &str {
     trimmed
 }
 
-fn parse_ordinal_day(tok: &str) -> Option<u32> {
-    let lower = tok.to_ascii_lowercase();
-    let num_str = lower
-        .strip_suffix("st")
-        .or_else(|| lower.strip_suffix("nd"))
-        .or_else(|| lower.strip_suffix("rd"))
-        .or_else(|| lower.strip_suffix("th"))
-        .unwrap_or(&lower);
-    if num_str.is_empty() || num_str.len() > 2 || !num_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let d: u32 = num_str.parse().ok()?;
-    (1..=31).contains(&d).then_some(d)
-}
-
-fn parse_month_name(tok: &str) -> Option<u32> {
-    match tok.to_ascii_lowercase().as_str() {
-        "jan" | "january" => Some(1),
-        "feb" | "february" => Some(2),
-        "mar" | "march" => Some(3),
-        "apr" | "april" => Some(4),
-        "may" => Some(5),
-        "jun" | "june" => Some(6),
-        "jul" | "july" => Some(7),
-        "aug" | "august" => Some(8),
-        "sep" | "sept" | "september" => Some(9),
-        "oct" | "october" => Some(10),
-        "nov" | "november" => Some(11),
-        "dec" | "december" => Some(12),
-        _ => None,
-    }
-}
-
 fn is_ignorable_date_token(tok: &str) -> bool {
-    matches!(
-        tok.to_ascii_lowercase().as_str(),
-        "of" | "mon"
-            | "monday"
-            | "tue"
-            | "tues"
-            | "tuesday"
-            | "wed"
-            | "wednesday"
-            | "thu"
-            | "thur"
-            | "thurs"
-            | "thursday"
-            | "fri"
-            | "friday"
-            | "sat"
-            | "saturday"
-            | "sun"
-            | "sunday"
-    )
+    tok.eq_ignore_ascii_case("of") || is_weekday_token(tok)
 }

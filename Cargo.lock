@@ -2947,9 +2947,12 @@ dependencies = [
 name = "roche-core-ffi"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "roche-core",
+ "serde_json",
  "thiserror 2.0.21",
  "uniffi",
+ "url",
 ]
 
 [[package]]

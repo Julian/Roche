@@ -5,7 +5,6 @@ pub mod http;
 pub mod pdf_reflow;
 mod process;
 pub mod reader_html;
-pub mod youtube_html;
 
 pub use html::{HtmlSanitizer, MAX_SUMMARY_CHARS};
 pub use http::{

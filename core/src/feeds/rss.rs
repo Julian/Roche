@@ -96,15 +96,6 @@ impl RssParser {
         Self::parse_with_base(content, None)
     }
 
-    pub fn parse_with_base_str(
-        content: &str,
-        feed_url: Option<&str>,
-    ) -> Result<(RssFeed, Vec<RssItem>)> {
-        let parsed_base =
-            feed_url.map(str::trim).filter(|s| !s.is_empty()).and_then(|u| Url::parse(u).ok());
-        Self::parse_with_base(content, parsed_base.as_ref())
-    }
-
     pub fn parse_with_base(
         content: &str,
         feed_url: Option<&Url>,
@@ -1342,9 +1333,8 @@ mod tests {
                 </media:group>
             </item>
         </channel></rss>"#;
-        let (_, items) =
-            RssParser::parse_with_base_str(mrss, Some("https://media.example.com/rss.xml"))
-                .unwrap();
+        let media_base = Url::parse("https://media.example.com/rss.xml").unwrap();
+        let (_, items) = RssParser::parse_with_base(mrss, Some(&media_base)).unwrap();
         assert_eq!(
             items[0].link.as_ref().map(Url::as_str),
             Some("https://cdn.example.com/clip1.mp4")

@@ -14,7 +14,15 @@ use super::{
     parse_clock_duration_parts,
     podcast::{MAX_PODCAST_CHAPTERS, parse_podlove_timestamp_ms},
 };
-use crate::{html_escape::push_escaped_html, url_guard::validate_public_url, xml_util};
+use crate::{
+    html::{
+        dom::{extract_plain_text, parse_html_document},
+        policy::{META_CLEAN_CONTENT_TAGS, is_void_tag},
+    },
+    html_escape::push_escaped_html,
+    url_guard::validate_public_url,
+    xml_util,
+};
 
 const MAX_XML_BASE_DEPTH: usize = 64;
 const MAX_XML_BASE_LEN: usize = 4_096;
@@ -96,6 +104,7 @@ pub(super) struct RawXmlEntry {
     pub(super) podcastindex_chapter_url: Option<RawXmlUrl>,
     pub(super) transcripts: Vec<RawXmlTranscript>,
     pub(super) arxiv_doi: Option<String>,
+    pub(super) yt_video_id: Option<String>,
     pub(super) xml_base: Option<Rc<Url>>,
 }
 
@@ -111,6 +120,7 @@ impl RawXmlEntry {
 
 #[derive(Debug, Default)]
 pub(super) struct RawXmlFeed {
+    pub(super) is_atom: bool,
     pub(super) title: String,
     pub(super) description: String,
     pub(super) itunes_summary: Option<String>,
@@ -162,6 +172,7 @@ enum CaptureTarget {
     EntryItunesAuthor,
     EntryDuration,
     EntryArxivDoi,
+    EntryYtVideoId,
     AuthorName,
     AuthorEmail,
 }
@@ -194,6 +205,7 @@ impl CaptureTarget {
             | Self::EntryItunesAuthor
             | Self::EntryDuration
             | Self::EntryArxivDoi
+            | Self::EntryYtVideoId
             | Self::AuthorName
             | Self::AuthorEmail => MAX_TEXT_CAPTURE_BYTES,
         }
@@ -377,6 +389,7 @@ impl XmlFeedParserState {
                 bail!("Unsupported feed root element: {raw_name}");
             }
             self.saw_root = true;
+            self.feed.is_atom = local.eq_ignore_ascii_case("feed");
             self.root_prefix = prefix.map(str::to_owned);
             if !is_empty {
                 self.maybe_push_xml_base(raw_name, tag, false);
@@ -812,10 +825,9 @@ impl XmlFeedParserState {
         }
     }
 
-    fn handle_entry_extension_open(
+    fn handle_entry_podcast_extension_open(
         &mut self,
         raw_name: &str,
-        prefix: Option<&str>,
         local: &str,
         tag: &BytesStart<'_>,
         is_empty: bool,
@@ -859,6 +871,21 @@ impl XmlFeedParserState {
             return true;
         }
 
+        false
+    }
+
+    fn handle_entry_extension_open(
+        &mut self,
+        raw_name: &str,
+        prefix: Option<&str>,
+        local: &str,
+        tag: &BytesStart<'_>,
+        is_empty: bool,
+    ) -> bool {
+        if self.handle_entry_podcast_extension_open(raw_name, local, tag, is_empty) {
+            return true;
+        }
+
         if is_prefix_eq(prefix, "itunes") {
             if !self.handle_entry_itunes_open(raw_name, local, tag, is_empty) && !is_empty {
                 self.push_unknown_container(raw_name);
@@ -891,6 +918,20 @@ impl XmlFeedParserState {
             if !is_empty && self.current_entry.as_ref().is_some_and(|e| e.arxiv_doi.is_none()) {
                 self.begin_capture(
                     CaptureTarget::EntryArxivDoi,
+                    CaptureMode::PlainText,
+                    raw_name,
+                    None,
+                );
+            } else if !is_empty {
+                self.push_unknown_container(raw_name);
+            }
+            return true;
+        }
+
+        if is_prefix_eq(prefix, "yt") && local.eq_ignore_ascii_case("videoid") {
+            if !is_empty && self.current_entry.as_ref().is_some_and(|e| e.yt_video_id.is_none()) {
+                self.begin_capture(
+                    CaptureTarget::EntryYtVideoId,
                     CaptureMode::PlainText,
                     raw_name,
                     None,
@@ -1581,6 +1622,13 @@ impl XmlFeedParserState {
                     entry.arxiv_doi = Some(finalized);
                 }
             }
+            CaptureTarget::EntryYtVideoId => {
+                if let Some(ref mut entry) = self.current_entry
+                    && entry.yt_video_id.is_none()
+                {
+                    entry.yt_video_id = Some(finalized);
+                }
+            }
         }
     }
 
@@ -1890,21 +1938,12 @@ const fn is_supported_feed_root(local: &str) -> bool {
         || local.eq_ignore_ascii_case("feed")
 }
 
-const fn is_html_void_element(local: &str) -> bool {
-    local.eq_ignore_ascii_case("area")
-        || local.eq_ignore_ascii_case("base")
-        || local.eq_ignore_ascii_case("br")
-        || local.eq_ignore_ascii_case("col")
-        || local.eq_ignore_ascii_case("embed")
-        || local.eq_ignore_ascii_case("hr")
-        || local.eq_ignore_ascii_case("img")
-        || local.eq_ignore_ascii_case("input")
-        || local.eq_ignore_ascii_case("link")
-        || local.eq_ignore_ascii_case("meta")
-        || local.eq_ignore_ascii_case("param")
-        || local.eq_ignore_ascii_case("source")
-        || local.eq_ignore_ascii_case("track")
-        || local.eq_ignore_ascii_case("wbr")
+fn is_html_void_element(local: &str) -> bool {
+    if local.bytes().any(|b| b.is_ascii_uppercase()) {
+        is_void_tag(&local.to_ascii_lowercase())
+    } else {
+        is_void_tag(local)
+    }
 }
 
 fn is_valid_html_tag_name(name: &str) -> bool {
@@ -2100,25 +2139,79 @@ fn decode_feed_entity(entity: &BytesRef<'_>) -> Cow<'static, str> {
     xml_util::resolve_entity_name(name).unwrap_or_else(|| Cow::Owned(format!("&{name};")))
 }
 
-/// Strips HTML tags from an explicit `type="html"` Atom title/subtitle and performs a single
-/// lenient pass of HTML entity decoding.
-fn strip_html_tags_and_decode_entities(raw_html: &str) -> String {
-    let mut stripped = String::with_capacity(raw_html.len());
-    let mut rest = raw_html;
-    while let Some(lt_idx) = rest.find('<') {
-        stripped.push_str(&rest[..lt_idx]);
-        let after_lt = &rest[lt_idx + 1..];
-        let starts_tag = after_lt
-            .as_bytes()
-            .first()
-            .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'/' || b == b'!' || b == b'?');
-        if starts_tag && let Some(gt_idx) = after_lt.find('>') {
-            rest = &after_lt[gt_idx + 1..];
-            continue;
-        }
-        stripped.push('<');
-        rest = after_lt;
+/// Escapes literal zero numeric character references (`&#0;`, `&#x0;`, `&#X00;`, ...) before
+/// HTML5 parsing so `html5ever` preserves them verbatim instead of mapping NUL to U+FFFD.
+fn escape_nul_char_refs(raw: &str) -> Cow<'_, str> {
+    if !raw.contains("&#") {
+        return Cow::Borrowed(raw);
     }
-    stripped.push_str(rest);
-    xml_util::decode_html_entities(stripped.trim())
+    let bytes = raw.as_bytes();
+    let mut out = String::new();
+    let mut copied = 0usize;
+    let mut pos = 0usize;
+    while let Some(rel) = memchr::memchr(b'&', &bytes[pos..]) {
+        let amp = pos + rel;
+        if bytes.get(amp + 1) == Some(&b'#') {
+            let mut i = amp + 2;
+            if bytes.get(i).is_some_and(|&b| b == b'x' || b == b'X') {
+                i += 1;
+            }
+            let digits_start = i;
+            while bytes.get(i) == Some(&b'0') {
+                i += 1;
+            }
+            if i > digits_start && bytes.get(i) == Some(&b';') {
+                if out.is_empty() {
+                    out.reserve(raw.len() + 8);
+                }
+                out.push_str(&raw[copied..amp]);
+                out.push_str("&amp;");
+                copied = amp + 1;
+                pos = i + 1;
+                continue;
+            }
+        }
+        pos = amp + 1;
+    }
+    if out.is_empty() {
+        Cow::Borrowed(raw)
+    } else {
+        out.push_str(&raw[copied..]);
+        Cow::Owned(out)
+    }
+}
+
+/// Strips HTML tags from an explicit `type="html"` Atom title/subtitle via `html5ever`, skipping
+/// non-prose subtrees, decoding HTML5 entities, and normalizing whitespace and block boundaries.
+fn strip_html_tags_and_decode_entities(raw_html: &str) -> String {
+    let safe = escape_nul_char_refs(raw_html);
+    let doc = parse_html_document(&safe);
+    extract_plain_text(&doc.nodes, &META_CLEAN_CONTENT_TAGS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_html_tags_and_decode_entities_uses_html5_dom() {
+        assert_eq!(
+            strip_html_tags_and_decode_entities("<em>Rust</em> &amp; Systems"),
+            "Rust & Systems"
+        );
+        assert_eq!(
+            strip_html_tags_and_decode_entities("<p>First</p><p>Second<br>Line</p>"),
+            "First Second Line"
+        );
+        assert_eq!(
+            strip_html_tags_and_decode_entities(
+                "<!-- hidden --><script>evil()</script>Safe &mdash; Title"
+            ),
+            "Safe \u{2014} Title"
+        );
+        assert_eq!(
+            strip_html_tags_and_decode_entities("Alpha A &#0; &#x0; <b>Beta</b>"),
+            "Alpha A &#0; &#x0; Beta"
+        );
+    }
 }

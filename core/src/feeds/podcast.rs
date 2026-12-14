@@ -323,27 +323,22 @@ pub fn merge_podcast_metadata_json(
     existing: Option<&Value>,
     patch: &PodcastEpisodeMeta,
 ) -> Option<Value> {
-    let mut obj = existing.and_then(Value::as_object).cloned().unwrap_or_default();
-    let _ = apply_podcast_metadata_patch(&mut obj, patch, None, true, None);
-    (!obj.is_empty()).then_some(Value::Object(obj))
+    merge_podcast_metadata_json_with_progress(existing, patch, None)
 }
 
-/// String-based wrapper over [`merge_podcast_metadata_json`] that also supports
-/// `played_duration_ms` and always returns a JSON object string (defaulting to `"{}"`).
+/// Like [`merge_podcast_metadata_json`], additionally accepting an optional `played_duration_ms`
+/// field. Returns `None` when the merged object would be empty.
 #[must_use]
-pub fn merge_podcast_metadata_json_str(
-    existing_json: Option<&str>,
+pub fn merge_podcast_metadata_json_with_progress(
+    existing: Option<&Value>,
     patch: &PodcastEpisodeMeta,
     played_duration_ms: Option<i64>,
-) -> String {
-    let mut obj = existing_json
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+) -> Option<Value> {
+    let mut obj = existing.and_then(Value::as_object).cloned().unwrap_or_default();
     if !patch.is_empty() || played_duration_ms.is_some() {
         let _ = apply_podcast_metadata_patch(&mut obj, patch, played_duration_ms, true, None);
     }
-    Value::Object(obj).to_string()
+    (!obj.is_empty()).then_some(Value::Object(obj))
 }
 
 /// Backfills missing podcast metadata keys into `existing_json` without clobbering existing fields
@@ -379,15 +374,6 @@ pub fn backfill_podcast_metadata_json_with_progress(
     let changed =
         apply_podcast_metadata_patch(&mut obj, patch, played_duration_ms, false, rotated_video_url);
     changed.then(|| Value::Object(obj).to_string())
-}
-
-/// Extracts and normalizes structured chapters stored in an `entries.metadata_json` JSON string.
-#[must_use]
-pub fn extract_chapters_from_metadata_json_str(raw_json: &str) -> Vec<PodcastChapter> {
-    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
-        return Vec::new();
-    };
-    extract_podcast_metadata_from_value(Some(&val)).chapters
 }
 
 /// Extracts structured podcast metadata (chapters, transcript/chapter links, enclosure details,
@@ -491,24 +477,6 @@ pub fn sanitize_entry_metadata_podcast_fields(val: &mut Value) {
             obj.remove("chapters");
         }
     }
-}
-
-/// Parses `raw_json` as a JSON object, sanitizes its podcast metadata keys via
-/// [`sanitize_entry_metadata_podcast_fields`], and returns the re-encoded JSON string.
-///
-/// Returns `None` when `raw_json` is blank, malformed, or not a JSON object.
-#[must_use]
-pub fn sanitize_entry_metadata_podcast_json_str(raw_json: &str) -> Option<String> {
-    let trimmed = raw_json.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut val = serde_json::from_str::<Value>(trimmed).ok()?;
-    if !val.is_object() {
-        return None;
-    }
-    sanitize_entry_metadata_podcast_fields(&mut val);
-    Some(val.to_string())
 }
 
 #[cfg(test)]
@@ -680,11 +648,11 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title, "Valid Chapter");
 
-        let sanitized = sanitize_entry_metadata_podcast_json_str(
+        let mut val: Value = serde_json::from_str(
             r#"{"podcastindex_transcript_url":"javascript:alert(1)","podcastindex_transcript_type":"text/vtt","other":"ok"}"#,
         )
         .unwrap();
-        let val: Value = serde_json::from_str(&sanitized).unwrap();
+        sanitize_entry_metadata_podcast_fields(&mut val);
         assert!(val.get("podcastindex_transcript_url").is_none());
         assert!(val.get("podcastindex_transcript_type").is_none());
         assert_eq!(val["other"], "ok");
