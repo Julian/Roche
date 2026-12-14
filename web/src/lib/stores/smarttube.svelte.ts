@@ -1,14 +1,10 @@
-import { api, ApiError, sendProgressBeacon } from '../api/client';
+import { ApiError, sendProgressBeacon } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type {
   TvControlAction,
-  TvControlResponse,
   TvDevice,
-  TvDevicesResponse,
-  TvPairResponse,
   TvPlaybackState,
   TvPlaybackStatus,
-  TvPlayResponse,
-  TvQueueResponse,
   TvStatusResponse,
 } from '../api/types';
 import {
@@ -79,7 +75,7 @@ class SmartTubeStore {
 
   async loadDevices(): Promise<void> {
     try {
-      const res = await api.get<TvDevicesResponse>('/api/v1/tv/devices');
+      const res = await endpoints.tv.listDevices();
       this.devices = res.devices;
       if (this.activeDeviceId && !res.devices.some((d) => d.id === this.activeDeviceId)) {
         this.activeDeviceId = null;
@@ -114,7 +110,7 @@ class SmartTubeStore {
   ): Promise<TvDevice> {
     const cleanCode = pairingCode.trim();
     const cleanName = name?.trim();
-    const res = await api.post<TvPairResponse>('/api/v1/tv/devices/pair', {
+    const res = await endpoints.tv.pair({
       pairing_code: cleanCode,
       name: cleanName || undefined,
     });
@@ -139,7 +135,7 @@ class SmartTubeStore {
 
   async removeDevice(id: string, opts?: { silent?: boolean }): Promise<void> {
     const existing = this.devices.find((d) => d.id === id);
-    await api.delete(`/api/v1/tv/devices/${encodeURIComponent(id)}`);
+    await endpoints.tv.deleteDevice(id);
     this.devices = this.devices.filter((d) => d.id !== id);
     if (id in this.deviceOnline) {
       const next = { ...this.deviceOnline };
@@ -161,9 +157,7 @@ class SmartTubeStore {
   async refreshStatus(id: string): Promise<TvStatusResponse> {
     this.checkingStatusId = id;
     try {
-      const res = await api.get<TvStatusResponse>(
-        `/api/v1/tv/devices/${encodeURIComponent(id)}/status`,
-      );
+      const res = await endpoints.tv.status(id);
       this.deviceOnline = { ...this.deviceOnline, [id]: res.online };
       if (this.activePlayback && this.activePlayback.deviceId === id) {
         this.#applyStatusResponse(res);
@@ -220,14 +214,11 @@ class SmartTubeStore {
         opts.startSeconds > 0
           ? Math.floor(opts.startSeconds)
           : undefined;
-      const res = await api.post<TvPlayResponse>(
-        `/api/v1/tv/devices/${encodeURIComponent(device.id)}/play`,
-        {
-          video_id: opts.videoId,
-          item_id: opts.itemId ?? undefined,
-          start_seconds: startSec,
-        },
-      );
+      const res = await endpoints.tv.play(device.id, {
+        video_id: opts.videoId,
+        item_id: opts.itemId ?? undefined,
+        start_seconds: startSec,
+      });
       // Guard against the user disconnecting or switching TVs while the request was in flight.
       if (this.activeDeviceId !== device.id) {
         return false;
@@ -281,13 +272,10 @@ class SmartTubeStore {
       return false;
     }
     try {
-      const res = await api.post<TvQueueResponse>(
-        `/api/v1/tv/devices/${encodeURIComponent(device.id)}/queue`,
-        {
-          video_id: opts.videoId,
-          item_id: opts.itemId ?? undefined,
-        },
-      );
+      const res = await endpoints.tv.queue(device.id, {
+        video_id: opts.videoId,
+        item_id: opts.itemId ?? undefined,
+      });
       const trackedVideoId = res?.video_id || opts.videoId;
       this.#trackQueuedVideo(trackedVideoId, {
         itemId: opts.itemId ?? null,
@@ -317,10 +305,7 @@ class SmartTubeStore {
       this.#stopPolling();
       this.activePlayback = null;
       try {
-        await api.post<TvControlResponse>(
-          `/api/v1/tv/devices/${encodeURIComponent(deviceId)}/control`,
-          { action: 'stop' },
-        );
+        await endpoints.tv.control(deviceId, { action: 'stop' });
       } catch (err) {
         toast.show(err instanceof ApiError ? err.message : 'Unable to stop TV playback.', {
           isError: true,
@@ -339,14 +324,11 @@ class SmartTubeStore {
     }
 
     try {
-      const res = await api.post<TvControlResponse>(
-        `/api/v1/tv/devices/${encodeURIComponent(deviceId)}/control`,
-        {
-          action,
-          position_seconds: opts.positionSeconds,
-          volume: opts.volume,
-        },
-      );
+      const res = await endpoints.tv.control(deviceId, {
+        action,
+        position_seconds: opts.positionSeconds,
+        volume: opts.volume,
+      });
       if (this.activePlayback && this.activePlayback.deviceId === deviceId && res.playback) {
         this.#applyPlaybackUpdate(res.playback);
       }
@@ -455,9 +437,7 @@ class SmartTubeStore {
     if (!pb || this.#pollInFlight) return;
     this.#pollInFlight = true;
     try {
-      const res = await api.get<TvStatusResponse>(
-        `/api/v1/tv/devices/${encodeURIComponent(pb.deviceId)}/status`,
-      );
+      const res = await endpoints.tv.status(pb.deviceId);
       this.deviceOnline = { ...this.deviceOnline, [pb.deviceId]: res.online };
       if (!this.activePlayback || this.activePlayback.deviceId !== pb.deviceId) return;
       this.#applyStatusResponse(res);

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
-  import type { CatalogEntry, RankSessionPayload, RankSubmitResponse } from '../lib/api/types';
+  import { ApiError, buildQuery } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { CatalogEntry, RankSessionPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -132,20 +133,20 @@
     loading = true;
     errorMsg = null;
     try {
-      const qs = buildQuery({
-        want: wantParam ? true : undefined,
-        focus: focusParam || undefined,
-        round: roundParam || undefined,
-        skip: skipParam || undefined,
-        max_rounds: maxRoundsParam || undefined,
-        done: doneParam ? true : undefined,
-        random: randomParam || undefined,
-        covered: coveredParam || undefined,
-        excluded: excludedParam || undefined,
-        k: kParam || undefined,
-      });
-      const payload = await api.get<RankSessionPayload>(
-        `/api/v1/catalog/rank/${encodeURIComponent(slug)}/session${qs}`,
+      const payload = await endpoints.catalog.rankSession(
+        slug,
+        {
+          want: wantParam ? true : undefined,
+          focus: focusParam || undefined,
+          round: roundParam || undefined,
+          skip: skipParam || undefined,
+          max_rounds: maxRoundsParam || undefined,
+          done: doneParam ? true : undefined,
+          random: randomParam || undefined,
+          covered: coveredParam || undefined,
+          excluded: excludedParam || undefined,
+          k: kParam || undefined,
+        },
         signal,
       );
       if (signal.aborted) return;
@@ -295,17 +296,14 @@
       const prevCovered = coveredParam;
       const prevExcluded = excludedParam;
       writeRankKCookie(kToPersist);
-      const res = await api.post<RankSubmitResponse>(
-        `/api/v1/catalog/rank/${encodeURIComponent(slug)}/submit`,
-        {
-          ordering: board.buckets,
-          want: data.want,
-          covered: prevCovered || null,
-          excluded: prevExcluded || null,
-          round_excluded: manualExcludedIds(board),
-          k: kToPersist,
-        },
-      );
+      const res = await endpoints.catalog.submitRank(slug, {
+        ordering: board.buckets,
+        want: data.want,
+        covered: prevCovered || null,
+        excluded: prevExcluded || null,
+        round_excluded: manualExcludedIds(board),
+        k: kToPersist,
+      });
       try {
         sessionStorage.setItem(
           `${UNDO_STORAGE_PREFIX}${res.comparison.id}`,
@@ -360,7 +358,7 @@
     const startNavVersion = router.navVersion;
     undoing = true;
     try {
-      await api.post(`/api/v1/catalog/comparisons/${encodeURIComponent(undoCompParam)}/undo`);
+      await endpoints.catalog.undoComparison(undoCompParam);
       toast.show('Undid last comparison');
 
       let savedPrev: { prevExcluded?: string; prevCovered?: string } | null = null;

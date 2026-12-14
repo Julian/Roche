@@ -30,12 +30,23 @@ pub(in crate::api) struct ItemReaderQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ReaderDiscussionLink {
     label: String,
     url: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub(in crate::api) enum PdfMode {
+    Extracted,
+    Pdf,
+    Split,
+}
+
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ItemReaderPayload {
     detail: ItemDetail,
     feed: Option<Feed>,
@@ -53,12 +64,15 @@ pub(in crate::api) struct ItemReaderPayload {
     video_media_id: Option<String>,
     audio_media_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     video_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable, type = "ItemMetadata | null"))]
     metadata: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     chapters: Vec<PodcastChapter>,
-    pdf_mode: Option<&'static str>,
+    pdf_mode: Option<PdfMode>,
     pdf_unextracted: bool,
     discussions: Vec<ReaderDiscussionLink>,
 }
@@ -177,14 +191,14 @@ async fn build_item_reader_payload(
     detail.item.content_html = None;
 
     let pdf_mode = has_local_pdf.then(|| match requested_view {
-        Some("pdf") => "pdf",
-        Some("split") => "split",
-        Some("extracted") => "extracted",
+        Some("pdf") => PdfMode::Pdf,
+        Some("split") => PdfMode::Split,
+        Some("extracted") => PdfMode::Extracted,
         _ => {
             if content_html.is_some() {
-                "extracted"
+                PdfMode::Extracted
             } else {
-                "pdf"
+                PdfMode::Pdf
             }
         }
     });
@@ -247,10 +261,13 @@ pub(in crate::api) async fn item_reader_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct FetchFullContentRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     undo_auto_finish: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     requeue_non_feed: bool,
 }
 
@@ -311,12 +328,15 @@ pub(in crate::api) async fn item_audio_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct FinishItemRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     notes: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct FinishItemResponse {
     item: ItemDetail,
     has_feed: bool,
@@ -340,8 +360,10 @@ pub(in crate::api) async fn item_finish_post(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct UnfinishItemRequest {
     #[serde(default = "crate::util::default_true")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     requeue: bool,
 }
 

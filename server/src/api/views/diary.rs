@@ -34,6 +34,7 @@ pub(in crate::api) struct DiaryPageQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct DiaryPagePayload {
     entries: Vec<ConsumptionLogView>,
     total_for_filter: usize,
@@ -46,6 +47,7 @@ pub(in crate::api) struct DiaryPagePayload {
     cadence_year: Option<i32>,
     cadence_months: Vec<(String, usize)>,
     artist_links: HashMap<String, String>,
+    #[cfg_attr(test, ts(type = "Record<string, TierLetter>"))]
     diary_tiers: HashMap<String, char>,
     title_html: HashMap<String, String>,
 }
@@ -142,6 +144,7 @@ pub(in crate::api) struct QueuesQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct QueuesPayload {
     in_progress: Vec<InProgressRow>,
     queues: Vec<RankedCollectionView>,
@@ -219,12 +222,15 @@ pub(in crate::api) async fn quick_log_post(
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct WantCompleteRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     rank_after: bool,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct WantCompleteResponse {
     logged: ConsumptionLogView,
     rank_slug: Option<String>,

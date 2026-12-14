@@ -8,6 +8,7 @@ use roche_core::document_meta::{
 use url::Url;
 
 use super::{
+    code_highlight::normalize_code_class_attr,
     html_dom::{self, DomElement, ParsedHtmlDocument},
     html_policy::{
         META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml,
@@ -79,6 +80,7 @@ impl HtmlSanitizer {
         configure_safe_mathml(&mut builder);
         builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
         builder.add_allowed_classes("span", ["paper-eqno"]);
+        builder.add_tag_attributes("code", ["class"]);
         builder.add_generic_attributes(["id"]);
         builder.set_tag_attribute_value("img", "referrerpolicy", "no-referrer");
         builder.set_tag_attribute_value("img", "loading", "lazy");
@@ -89,6 +91,9 @@ impl HtmlSanitizer {
         builder.attribute_filter(move |element, attribute, value| {
             if attribute.eq_ignore_ascii_case("id") {
                 return normalize_prose_id(value);
+            }
+            if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
+                return normalize_code_class_attr(value).map(Cow::Owned);
             }
             match filter_mathml_layout_attr(element, attribute, value) {
                 MathMlAttrFilter::Keep(v) => return Some(v),

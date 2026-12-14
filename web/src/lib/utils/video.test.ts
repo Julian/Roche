@@ -213,79 +213,92 @@ describe('video and YouTube utilities', () => {
   });
 
   it('formats YouTube backfill toasts and passes cursor state to the backfill endpoint', async () => {
+    const backfillRes = (
+      overrides: Partial<import('../api/types').FeedBackfillResponse>,
+    ): import('../api/types').FeedBackfillResponse => ({
+      feed_id: 'f1',
+      pages_fetched: 1,
+      videos_seen: 0,
+      inserted: 0,
+      linked: 0,
+      existing: 0,
+      skipped_shorts: 0,
+      continuation: null,
+      api_key: null,
+      client_version: null,
+      has_more: false,
+      ...overrides,
+    });
+
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 1,
-        videos_seen: 30,
-        inserted: 1,
-        existing: 29,
-        skipped_shorts: 0,
-        has_more: true,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 1,
+          videos_seen: 30,
+          inserted: 1,
+          existing: 29,
+          has_more: true,
+        }),
+      ),
     ).toBe('Loaded 1 older video');
 
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 2,
-        videos_seen: 45,
-        inserted: 12,
-        existing: 33,
-        skipped_shorts: 2,
-        has_more: false,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 2,
+          videos_seen: 45,
+          inserted: 12,
+          existing: 33,
+          skipped_shorts: 2,
+          has_more: false,
+        }),
+      ),
     ).toBe('Loaded 12 older videos · reached end of history');
 
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 1,
-        videos_seen: 20,
-        inserted: 0,
-        linked: 12,
-        existing: 8,
-        skipped_shorts: 0,
-        has_more: true,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 1,
+          videos_seen: 20,
+          linked: 12,
+          existing: 8,
+          has_more: true,
+        }),
+      ),
     ).toBe('Loaded 12 older videos');
 
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 1,
-        videos_seen: 12,
-        inserted: 0,
-        linked: 1,
-        existing: 11,
-        skipped_shorts: 0,
-        has_more: false,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 1,
+          videos_seen: 12,
+          linked: 1,
+          existing: 11,
+          has_more: false,
+        }),
+      ),
     ).toBe('Loaded 1 older video · reached end of history');
 
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 1,
-        videos_seen: 10,
-        inserted: 0,
-        existing: 10,
-        skipped_shorts: 0,
-        has_more: false,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 1,
+          videos_seen: 10,
+          existing: 10,
+          has_more: false,
+        }),
+      ),
     ).toBe('All available videos loaded');
 
     expect(
-      formatBackfillToast({
-        feed_id: 'f1',
-        pages_fetched: 3,
-        videos_seen: 90,
-        inserted: 0,
-        linked: 0,
-        existing: 90,
-        skipped_shorts: 0,
-        has_more: true,
-      }),
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 3,
+          videos_seen: 90,
+          existing: 90,
+          has_more: true,
+        }),
+      ),
     ).toBe('No new older videos on that page — click again to keep loading');
 
     const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({

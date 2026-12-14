@@ -35,6 +35,7 @@ use crate::{
 
 /// Result of resolving or creating an entry and adding it to a collection.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ResolveAddListEntryOutcome {
     pub entry: CatalogEntry,
     pub linked_existing: bool,
@@ -42,6 +43,7 @@ pub struct ResolveAddListEntryOutcome {
 
 /// Result of toggling an entry's membership in a Want queue.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EntryQueueToggleOutcome {
     pub in_queue: bool,
     pub queue_slug: String,
@@ -50,24 +52,31 @@ pub struct EntryQueueToggleOutcome {
 
 /// Input parameters for the Quick Log / Quick Want workflow.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "QuickLogRequest"))]
 pub struct QuickLogInput {
     pub title: String,
     pub kind: String,
     pub action: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub creators: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub release_year: Option<i32>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub identifier: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub notes: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub rank_after: bool,
 }
 
 /// Outcome of the Quick Log / Quick Want workflow.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "QuickLogResponse"))]
 pub struct QuickLogOutcome {
     pub action: String,
     pub entry: CatalogEntry,

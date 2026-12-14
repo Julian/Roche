@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -46,10 +47,7 @@
     if (!drawn || busy) return;
     busy = true;
     try {
-      const res = await api.post<{
-        completed_entry: { id: string; title: string };
-        generator: CollectionGeneratorState;
-      }>(`/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/generator/finish`, {
+      const res = await endpoints.catalog.finishGenerator(listSlug, {
         notes: finishNotes.trim() || null,
       });
       finishNotes = '';
@@ -72,7 +70,7 @@
     if (!drawn || busy) return;
     busy = true;
     try {
-      await api.post(`/api/v1/catalog/lists/${encodeURIComponent(listSlug)}/generator/abandon`, {
+      await endpoints.catalog.abandonGenerator(listSlug, {
         notes: skipNotes.trim() || null,
       });
       skipNotes = '';

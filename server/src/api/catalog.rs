@@ -15,56 +15,76 @@ use crate::{
 };
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct CreateCollectionRequest {
     title: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     slug: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     role: CollectionRole,
+    #[cfg_attr(test, ts(optional = nullable))]
     summary: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     color: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct AddCollectionEntryRequest {
     entry_id: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     position: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct MergeEntryRequest {
     canonical_id: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct LogConsumptionRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     entry_id: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     entry: Option<UpsertEntryInput>,
     status: ConsumptionStatus,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     notes: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     ts: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct GeneratorUpdateRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     enabled: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     current_entry_id: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     drawn_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct GeneratorAdvanceRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     notes: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct GeneratorAdvanceResponse {
     completed_entry: CatalogEntry,
     generator: CollectionGeneratorState,
@@ -116,41 +136,54 @@ pub(super) async fn catalog_entries_upsert(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct UpdateEntryRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     kind: Option<EntryKind>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     title: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     creators: Option<Vec<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     url: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<DateTime<Utc>>"))]
     published_at: Option<Option<DateTime<Utc>>>,
     /// Optional human-friendly date string (e.g. `"2026-10-20"`, `"2026-10"`, `"2026"`) when callers
     /// prefer date strings over RFC3339 `published_at`.
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     published_date: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<i32>"))]
     release_year: Option<Option<i32>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     summary: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     thumbnail_url: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     doi: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     isbn: Option<Option<String>>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     arxiv_id: Option<Option<String>>,
 }
 
@@ -214,11 +247,15 @@ pub(super) async fn catalog_entry_update(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct UpdateDiaryLogRequest {
+    #[cfg_attr(test, ts(optional = nullable))]
     status: Option<ConsumptionStatus>,
     #[allow(clippy::option_option)]
     #[serde(default, deserialize_with = "super::deserialize_optional_nullable")]
+    #[cfg_attr(test, ts(optional = nullable, as = "Option<String>"))]
     notes: Option<Option<String>>,
+    #[cfg_attr(test, ts(optional = nullable))]
     ts: Option<DateTime<Utc>>,
 }
 

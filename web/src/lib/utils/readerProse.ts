@@ -1,4 +1,3 @@
-import { highlightCodeBlocks } from './highlight';
 import { attachProseVideoEmbedHandlers } from './video';
 
 export interface TocHeading {
@@ -48,15 +47,14 @@ export interface ProcessReaderProseOptions {
 }
 
 /**
- * Post-processes rendered reader prose: highlights code blocks, deduplicates
- * heading IDs & builds TOC entries, wires prose video embeds, and tracks the
- * currently visible heading via IntersectionObserver.
+ * Post-processes rendered reader prose: deduplicates heading IDs & builds TOC
+ * entries, wires prose video embeds, and tracks the currently visible heading
+ * via IntersectionObserver.
  */
 export function processReaderProse(
   proseEl: HTMLElement,
   options: ProcessReaderProseOptions,
 ): { tocItems: TocHeading[]; cleanup: () => void } {
-  highlightCodeBlocks(proseEl);
   const headings = Array.from(proseEl.querySelectorAll<HTMLElement>('h2, h3, h4'));
   const tocItems = assignHeadingIdsAndExtractToc(headings, options.idPrefix ?? 'sec');
 

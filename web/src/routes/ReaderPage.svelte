@@ -1,11 +1,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { api, ApiError, sendProgressBeacon } from '../lib/api/client';
+  import { ApiError, sendProgressBeacon } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
   import type {
-    Feed,
     FetchFullContentRequest,
-    FinishItemResponse,
-    ItemDetail,
     ItemReaderPayload,
     PodcastChapter,
   } from '../lib/api/types';
@@ -181,10 +179,7 @@
       onUndo: async () => {
         autoFinishToastId = null;
         try {
-          const updated = await api.post<ItemDetail>(
-            `/api/v1/items/${encodeURIComponent(itemId)}/unfinish`,
-            { requeue: true },
-          );
+          const updated = await endpoints.items.unfinish(itemId, { requeue: true });
           if (destroyed || fetchGen !== snapGen) return;
           autoFinishTriggered = false;
           autoFinishedFromQueue = false;
@@ -240,9 +235,7 @@
   });
   let directVideoUrl = $derived(resolveDirectVideoUrl(data));
   let videoSrc = $derived(
-    data?.video_media_id
-      ? `/api/v1/media/${encodeURIComponent(data.video_media_id)}`
-      : directVideoUrl,
+    data?.video_media_id ? endpoints.media.url(data.video_media_id) : directVideoUrl,
   );
   let videoPoster = $derived(
     safeHttpHref(data?.detail.thumbnail_url ?? data?.feed?.thumbnail_url ?? null),
@@ -336,11 +329,7 @@
     shellRef?.clearShortDwell();
     dismissAutoFinishToast();
     try {
-      const q = viewParam ? `?view=${encodeURIComponent(viewParam)}` : '';
-      const payload = await api.get<ItemReaderPayload>(
-        `/api/v1/items/${encodeURIComponent(id)}/reader${q}`,
-        activeSignal,
-      );
+      const payload = await endpoints.items.reader(id, { view: viewParam }, activeSignal);
       if (destroyed || activeSignal.aborted) return;
       data = payload;
       if (payload.feed) {
@@ -451,11 +440,9 @@
         undo_auto_finish: shouldUndoAutoFinish,
         requeue_non_feed: requeueNonFeed,
       };
-      const updated = await api.post<ItemReaderPayload>(
-        `/api/v1/items/${encodeURIComponent(itemId)}/fetch-full-content`,
-        body,
-        { signal: controller.signal },
-      );
+      const updated = await endpoints.items.fetchFullContent(itemId, body, {
+        signal: controller.signal,
+      });
       if (destroyed || controller.signal.aborted || data?.detail.id !== itemId) return;
       fetchGen += 1;
       data = updated;
@@ -506,9 +493,10 @@
     const prevValue = Boolean(data.feed.fetch_full_content);
     const nextValue = !prevValue;
     try {
-      const updatedFeed = await api.patch<Feed>(
-        `/api/v1/feeds/${encodeURIComponent(feedId)}?background=true`,
+      const updatedFeed = await endpoints.feeds.update(
+        feedId,
         { fetch_full_content: nextValue },
+        { background: true },
       );
       if (destroyed || data?.feed?.id !== feedId) return;
       data = { ...data, feed: updatedFeed };
@@ -538,7 +526,7 @@
     const next = !prev;
     data = { ...data, detail: { ...data.detail, is_favorite: next } };
     try {
-      await api.patch(`/api/v1/items/${encodeURIComponent(data.detail.id)}`, { is_favorite: next });
+      await endpoints.items.update(data.detail.id, { is_favorite: next });
     } catch (err) {
       data = { ...data, detail: { ...data.detail, is_favorite: prev } };
       toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
@@ -580,10 +568,7 @@
     try {
       if (isFinished) {
         if (!window.confirm('Undo Finished and remove this item from your Diary?')) return;
-        const updated = await api.post<ItemDetail>(
-          `/api/v1/items/${encodeURIComponent(data.detail.id)}/unfinish`,
-          { requeue: true },
-        );
+        const updated = await endpoints.items.unfinish(data.detail.id, { requeue: true });
         void audioQueue.load(true);
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
@@ -591,10 +576,7 @@
         data = { ...data, detail: updated, triage_state: 'new', is_consumed: false };
         toast.show('Marked unfinished');
       } else {
-        const res = await api.post<FinishItemResponse>(
-          `/api/v1/items/${encodeURIComponent(data.detail.id)}/finish`,
-          {},
-        );
+        const res = await endpoints.items.finish(data.detail.id, {});
         audioQueue.pruneLocal(data.detail.id);
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
@@ -629,9 +611,7 @@
     dismissAutoFinishToast();
     try {
       if (isDismissed) {
-        const updated = await api.post<ItemDetail>(
-          `/api/v1/items/${encodeURIComponent(data.detail.id)}/mark-new`,
-        );
+        const updated = await endpoints.items.markNew(data.detail.id);
         autoFinishTriggered = false;
         autoFinishedFromQueue = false;
         suppressAutoFinish = true;
@@ -642,12 +622,12 @@
         autoFinishedFromQueue = false;
         const snapId = data.detail.id;
         const snapReturnTo = returnTo;
-        await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/dismiss`);
+        await endpoints.items.dismiss(snapId);
         audioQueue.pruneLocal(snapId);
         router.navigate(snapReturnTo);
         toast.show('Dismissed', {
           onUndo: async () => {
-            await api.post(`/api/v1/items/${encodeURIComponent(snapId)}/mark-new`);
+            await endpoints.items.markNew(snapId);
             void audioQueue.load(true);
             router.navigate(
               `/reader/${encodeURIComponent(snapId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
@@ -1031,7 +1011,7 @@
         </div>
         <a
           class="reader-pdf-tab-link"
-          href={`/api/v1/media/${encodeURIComponent(data.pdf_media_id)}`}
+          href={endpoints.media.url(data.pdf_media_id)}
           target="_blank"
           rel="noopener noreferrer"
           data-native-nav="1"
@@ -1245,7 +1225,7 @@
             <iframe
               class="reader-pdf-frame"
               title={stripMathDelimiters(data.detail.title)}
-              src={`/api/v1/media/${encodeURIComponent(data.pdf_media_id)}`}
+              src={endpoints.media.url(data.pdf_media_id)}
             ></iframe>
           {/if}
         </div>

@@ -75,24 +75,33 @@ impl BoardReaderCache {
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CreateBoardRequest"))]
 pub struct CreateBoardInput {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub adapter_type: Option<BoardType>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub url: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub section: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable, type = "Record<string, unknown> | null"))]
     pub source_config: Option<serde_json::Value>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub title: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub order_mode: Option<BoardOrderMode>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub poll_interval: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardItemsPage {
     pub board: Board,
     pub items: Vec<BoardItemView>,
@@ -106,6 +115,7 @@ pub struct BoardItemsPage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum BoardReaderFallbackReason {
     SelfPostEmpty,
@@ -117,6 +127,7 @@ pub enum BoardReaderFallbackReason {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardReaderView {
     pub board: Board,
     pub item: BoardItemView,
@@ -126,11 +137,13 @@ pub struct BoardReaderView {
     pub is_self_post: bool,
     pub from_cache: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub fallback_reason: Option<BoardReaderFallbackReason>,
     pub linked_entry: Option<Item>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardDismissOutcome {
     pub board_id: String,
     pub external_id: String,
@@ -139,6 +152,7 @@ pub struct BoardDismissOutcome {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardPromoteResult {
     pub entry_id: String,
     pub created_new: bool,

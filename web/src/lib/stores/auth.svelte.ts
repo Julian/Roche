@@ -1,4 +1,5 @@
-import { api, configureApiAuthBridge } from '../api/client';
+import { configureApiAuthBridge } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { SessionStatus } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { router } from '../router.svelte';
@@ -26,7 +27,7 @@ class AuthStore {
 
   async bootstrap(): Promise<SessionStatus> {
     try {
-      const status = await api.get<SessionStatus>('/api/v1/auth/session');
+      const status = await endpoints.auth.session();
       this.applyStatus(status);
       return status;
     } catch {
@@ -58,7 +59,7 @@ class AuthStore {
 
   async refreshSessionCsrf(): Promise<string | null> {
     try {
-      const status = await api.get<SessionStatus>('/api/v1/auth/session');
+      const status = await endpoints.auth.session();
       this.applyStatus(status);
       return status.csrf_token;
     } catch {
@@ -87,14 +88,10 @@ class AuthStore {
     pairingCode: string,
     deviceName?: string,
   ): Promise<void> {
-    const res = await api.post<{ authenticated: boolean; csrf_token: string }>(
-      '/api/v1/auth/login',
-      {
-        pairing_code: pairingCode,
-        device_name: deviceName?.trim() || undefined,
-      },
-      { skipUnauthorizedHandler: true },
-    );
+    const res = await endpoints.auth.login({
+      pairing_code: pairingCode,
+      device_name: deviceName?.trim() || undefined,
+    });
     this.authenticated = res.authenticated;
     this.csrfToken = res.csrf_token;
     this.sessionExpiredBanner = false;
@@ -107,11 +104,7 @@ class AuthStore {
   }
 
   async loginWithTailscale(): Promise<void> {
-    const res = await api.post<{ authenticated: boolean; csrf_token: string }>(
-      '/api/v1/auth/login/tailscale',
-      {},
-      { skipUnauthorizedHandler: true },
-    );
+    const res = await endpoints.auth.loginTailscale();
     this.authenticated = res.authenticated;
     this.csrfToken = res.csrf_token;
     this.sessionExpiredBanner = false;
@@ -125,9 +118,7 @@ class AuthStore {
 
   async logout(): Promise<void> {
     try {
-      await api.post<void>('/api/v1/auth/logout', undefined, {
-        skipUnauthorizedHandler: true,
-      });
+      await endpoints.auth.logout();
     } finally {
       this.authenticated = false;
       this.csrfToken = null;

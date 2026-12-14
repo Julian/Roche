@@ -57,6 +57,8 @@ pub use self::{
 
 #[cfg(test)]
 pub use self::auth::{create_device_token, create_pairing_code};
+#[cfg(test)]
+pub use self::boards::BoardReaderFallbackReason;
 use self::{
     audio_queue::AudioQueueService,
     auth::{
@@ -96,6 +98,7 @@ pub enum ArticleSnapshotError {
 /// either a live reader/audio `Item` with `IN_PROGRESS_MIN_PROGRESS <= progress < READER_AUTO_READ_THRESHOLD`,
 /// or a diary-visible catalog entry whose latest `consumption_log` status is `started`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum InProgressRow {
     Item {
@@ -146,6 +149,7 @@ impl InProgressRow {
 
 /// Grouped workspace-wide search results across Catalog, Lists, Want Queues, Inbox, and Diary.
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceSearchResults {
     pub query: String,
     pub catalog_entries: Vec<CatalogEntry>,

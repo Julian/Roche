@@ -69,6 +69,7 @@ impl From<InboxPageQuery> for ItemFilter {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct InboxPagePayload {
     #[serde(flatten)]
     page: ItemPage,
@@ -85,15 +86,23 @@ pub(in crate::api) async fn inbox_page_get(
     Ok(Json(InboxPagePayload { page, title_html }))
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct RefreshAllResponse {
+    feeds_refreshed: usize,
+    boards_refreshed: usize,
+    total: usize,
+}
+
 pub(in crate::api) async fn refresh_all_sources(
     State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<RefreshAllResponse>, ApiError> {
     let outcome = service.refresh_all_sources_in_background().await?;
-    Ok(Json(serde_json::json!({
-        "feeds_refreshed": outcome.feeds,
-        "boards_refreshed": outcome.boards,
-        "total": outcome.total,
-    })))
+    Ok(Json(RefreshAllResponse {
+        feeds_refreshed: outcome.feeds,
+        boards_refreshed: outcome.boards,
+        total: outcome.total,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +112,7 @@ pub(in crate::api) struct HomeQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct HomePayload {
     in_progress: Vec<InProgressRow>,
     unread_items: Vec<Item>,
@@ -115,6 +125,7 @@ pub(in crate::api) struct HomePayload {
     generator_tags: HashMap<String, Vec<String>>,
     recent_diary: Vec<ConsumptionLogView>,
     artist_links: HashMap<String, String>,
+    #[cfg_attr(test, ts(type = "Record<string, TierLetter>"))]
     diary_tiers: HashMap<String, char>,
     reader_item_ids: HashSet<String>,
     title_html: HashMap<String, String>,
@@ -258,6 +269,7 @@ pub(in crate::api) struct RichSearchQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RichSearchPayload {
     results: WorkspaceSearchResults,
     artist_links: HashMap<String, String>,

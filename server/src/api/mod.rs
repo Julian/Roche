@@ -11,6 +11,8 @@ mod sync;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ts_bindings;
 mod tv;
 mod views;
 

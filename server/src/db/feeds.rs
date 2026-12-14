@@ -30,6 +30,7 @@ use crate::{
 /// Read-only feed subscription projection over the unified `entries` + `collection_specs`
 /// (`mode = 'feed'`, `collection_role = 'feed'`) + `feed_sources` tables.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[allow(clippy::struct_field_names)]
 pub struct Feed {
     pub id: String,

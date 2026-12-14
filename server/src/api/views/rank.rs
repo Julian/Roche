@@ -54,6 +54,7 @@ pub(in crate::api) struct RankSessionApiQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[allow(clippy::struct_excessive_bools)]
 pub(in crate::api) struct RankSessionPayload {
     collection: CollectionSummary,
@@ -242,21 +243,28 @@ pub(in crate::api) async fn rank_session_get(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RankSubmitRequest {
     ordering: Vec<Vec<String>>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     want: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     covered: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     excluded: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     round_excluded: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     k: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RankSubmitResponse {
     comparison: ComparisonRecord,
     next_covered: String,

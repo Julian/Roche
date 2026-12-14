@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
 use roche_core::boards::BoardOrderMode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery};
 use crate::{
@@ -11,15 +11,26 @@ use crate::{
 };
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct UpdateBoardRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     title: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     order_mode: Option<BoardOrderMode>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     poll_interval: Option<i64>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     is_active: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct BoardsListResponse {
+    boards: Vec<Board>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,9 +51,9 @@ pub(super) struct BoardItemsQuery {
 
 pub(super) async fn boards_list(
     State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BoardsListResponse>, ApiError> {
     let boards = service.boards().list().await?;
-    Ok(Json(serde_json::json!({ "boards": boards })))
+    Ok(Json(BoardsListResponse { boards }))
 }
 
 pub(super) async fn boards_create(

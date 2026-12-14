@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { api, ApiError, buildQuery } from '../lib/api/client';
-  import type { CatalogEntry, ListDetailPayload, ListStatusFilter } from '../lib/api/types';
+  import { ApiError, buildQuery } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { ListDetailPayload, ListStatusFilter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -145,15 +146,15 @@
     loading = true;
     errorMsg = null;
     try {
-      const qs = buildQuery({
-        page: pageParam,
-        status: statusParam || undefined,
-        tier: tierParam || undefined,
-        kind: kindParam || undefined,
-        q: qParam || undefined,
-      });
-      const payload = await api.get<ListDetailPayload>(
-        `/api/v1/catalog/lists/${encodeURIComponent(slug)}/detail${qs}`,
+      const payload = await endpoints.catalog.listDetail(
+        slug,
+        {
+          page: pageParam,
+          status: statusParam || undefined,
+          tier: tierParam || undefined,
+          kind: kindParam || undefined,
+          q: qParam || undefined,
+        },
         activeSignal,
       );
       if (destroyed || activeSignal.aborted) return;
@@ -195,15 +196,12 @@
     addBusy = true;
     try {
       const yr = addYear.trim() ? Number.parseInt(addYear.trim(), 10) : null;
-      const res = await api.post<{ entry: CatalogEntry; linked_existing: boolean }>(
-        `/api/v1/catalog/lists/${encodeURIComponent(slug)}/entries/resolve`,
-        {
-          title_or_id: title,
-          kind: addKind || null,
-          creators: parseCsvList(addCreators),
-          release_year: yr && Number.isFinite(yr) ? yr : null,
-        },
-      );
+      const res = await endpoints.catalog.resolveAddListEntry(slug, {
+        title_or_id: title,
+        kind: addKind || null,
+        creators: parseCsvList(addCreators),
+        release_year: yr && Number.isFinite(yr) ? yr : null,
+      });
       addTitle = '';
       addCreators = '';
       addYear = '';
@@ -222,14 +220,10 @@
 
   async function handleRemoveEntry(entryId: string, title: string): Promise<void> {
     try {
-      await api.delete(
-        `/api/v1/catalog/lists/${encodeURIComponent(slug)}/entries/${encodeURIComponent(entryId)}`,
-      );
+      await endpoints.catalog.removeListEntry(slug, entryId);
       toast.show(`Removed '${title}' from list`, {
         onUndo: async () => {
-          await api.post(`/api/v1/catalog/lists/${encodeURIComponent(slug)}/entries`, {
-            entry_id: entryId,
-          });
+          await endpoints.catalog.addListEntry(slug, { entry_id: entryId });
           await loadDetail();
         },
       });
@@ -245,7 +239,7 @@
     if (genBusy) return;
     genBusy = true;
     try {
-      await api.patch(`/api/v1/catalog/lists/${encodeURIComponent(slug)}/generator`, { enabled });
+      await endpoints.catalog.updateGenerator(slug, { enabled });
       toast.show(enabled ? 'Enabled collection draw' : 'Paused collection draw');
       await loadDetail();
     } catch (err) {

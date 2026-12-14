@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api/client';
-  import type { EntryKind, QuickLogResponse } from '../lib/api/types';
+  import { ApiError } from '../lib/api/client';
+  import { endpoints } from '../lib/api/endpoints';
+  import type { EntryKind, QuickLogRequest, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { LOGGABLE_KINDS, parseCsvList } from '../lib/utils/format';
@@ -115,7 +116,7 @@
     onError?.(null);
     try {
       const yearNum = releaseYear.trim() ? Number.parseInt(releaseYear.trim(), 10) : null;
-      const payload: Record<string, unknown> = {
+      const payload: QuickLogRequest = {
         title: cleanTitle,
         kind,
         action: effectiveAction,
@@ -129,7 +130,7 @@
       if (showNotes) {
         payload.notes = notes.trim() || null;
       }
-      const res = await api.post<QuickLogResponse>('/api/v1/catalog/quick-log', payload);
+      const res = await endpoints.catalog.quickLog(payload);
 
       title = '';
       creators = '';

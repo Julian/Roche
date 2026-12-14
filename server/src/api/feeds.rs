@@ -6,7 +6,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::error::{
     ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString,
@@ -20,16 +20,28 @@ use crate::{
 };
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct CreateFeedRequest {
     url: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     feed_type: FeedType,
+    #[cfg_attr(test, ts(optional = nullable))]
     title: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     description: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     include_shorts: Option<bool>,
+    #[cfg_attr(test, ts(optional = nullable))]
     fetch_full_content: Option<bool>,
     #[serde(flatten)]
     podcast_settings: PodcastFeedSettingsPatch,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct FeedsListResponse {
+    feeds: Vec<Feed>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,27 +49,41 @@ struct OpmlImportRequest {
     opml: String,
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct OpmlImportResponse {
+    imported_count: usize,
+    feeds: Vec<Feed>,
+}
+
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FeedBackfillRequest"))]
 pub(super) struct BackfillFeedRequest {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     continuation: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     api_key: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     client_version: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     max_pages: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     skip_known_pages: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     archive_only: Option<bool>,
 }
 
 pub(super) async fn feeds_list(
     State(service): State<Arc<RocheService>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<FeedsListResponse>, ApiError> {
     let feeds = service.feeds().list().await?;
-    Ok(Json(serde_json::json!({ "feeds": feeds })))
+    Ok(Json(FeedsListResponse { feeds }))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -161,7 +187,7 @@ pub(super) async fn import_opml(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(q): ProblemQuery<BackgroundQuery>,
     ProblemString(body): ProblemString,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OpmlImportResponse>, ApiError> {
     let opml_str = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
         if body.trim_start().starts_with('{') {
             serde_json::from_str::<OpmlImportRequest>(&body)
@@ -178,10 +204,7 @@ pub(super) async fn import_opml(
     if q.background && !imported.is_empty() {
         let _ = service.feeds().refresh_all_in_background().await;
     }
-    Ok(Json(serde_json::json!({
-        "imported_count": imported.len(),
-        "feeds": imported,
-    })))
+    Ok(Json(OpmlImportResponse { imported_count: imported.len(), feeds: imported }))
 }
 
 pub(super) async fn export_feeds_opml(

@@ -28,6 +28,7 @@ function makeRow(
     thumbnail_url: null,
     metadata: {},
     identifiers: [],
+    merged_into_id: null,
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     ...overrides.entry,
@@ -38,7 +39,8 @@ function makeRow(
     score: { mean: overrides.mean ?? 0, variance: 1 },
     tier: null,
     bar_pct: 50,
-    added_at: overrides.added_at,
+    added_at: overrides.added_at ?? null,
+    is_unranked: false,
   };
 }
 
@@ -60,11 +62,14 @@ function makeItem(id: string, overrides: Partial<Item> = {}): Item {
     audio_url: null,
     duration: null,
     status: 'unread',
+    inbox_state: 'unread',
     is_favorite: false,
     is_finished: false,
     in_want_to_read: false,
     read_progress: 0.4,
     read_at: null,
+    interaction_updated_at: null,
+    thumbnail_media_id: null,
     tag_names: [],
     discussions: [],
     created_at: '2026-04-01T00:00:00Z',
@@ -245,7 +250,7 @@ describe('filterInProgressRows', () => {
       source: 'item',
       activity_at: '2026-05-10T10:00:00Z',
       item: makeItem('item-1', {
-        entry_kind: null, // defaults to 'article'
+        entry_kind: 'article',
         title: 'Grid Systems in Modern CSS',
         author: 'Rachel Andrew',
         feed_title: 'Layout Weekly',

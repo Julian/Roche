@@ -1,4 +1,5 @@
-import { api, sendProgressBeacon } from '../api/client';
+import { sendProgressBeacon } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt, safeHttpHref } from '../utils/format';
@@ -242,7 +243,7 @@ class AudioPlayerStore {
     startTimeSeconds?: number | null;
     triggerEl?: HTMLElement | null;
   }): void {
-    const src = `/api/v1/items/${encodeURIComponent(opts.itemId)}/audio`;
+    const src = endpoints.items.audioUrl(opts.itemId);
     const validAudioUrl = safeHttpHref(opts.audioUrl);
     const validArtworkUrl = safeHttpHref(opts.artworkUrl);
     const feedId = opts.feedId?.trim() || null;
@@ -1095,7 +1096,7 @@ class AudioPlayerStore {
     this.syncMediaSessionPositionState();
     toast.show(`Skipped ${trimLabel} outro · Finished episode`, {
       onUndo: async () => {
-        await api.post(`/api/v1/items/${encodeURIComponent(finishedId)}/unfinish`, {
+        await endpoints.items.unfinish(finishedId, {
           requeue: true,
         });
         toast.show('Marked unfinished');
@@ -1126,7 +1127,7 @@ class AudioPlayerStore {
     if (!opts?.suppressToast) {
       toast.show('Finished episode & logged to Diary', {
         onUndo: async () => {
-          await api.post(`/api/v1/items/${encodeURIComponent(itemId)}/unfinish`, {
+          await endpoints.items.unfinish(itemId, {
             requeue: true,
           });
           toast.show('Marked unfinished');

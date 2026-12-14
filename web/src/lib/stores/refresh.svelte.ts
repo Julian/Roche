@@ -1,5 +1,5 @@
-import { api, ApiError } from '../api/client';
-import type { SyncStatus } from '../api/types';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import { toast } from './toast.svelte';
 
 type RefreshCompleteListener = (deltaUnread: number) => void;
@@ -69,7 +69,7 @@ class RefreshStore {
   async triggerRefreshAll(): Promise<void> {
     this.startPolling();
     try {
-      await api.post('/api/v1/refresh-all', {});
+      await endpoints.refresh.all();
     } catch (err) {
       this.stopPolling();
       toast.show(err instanceof ApiError ? err.message : 'Unable to start refresh.', {
@@ -104,7 +104,7 @@ class RefreshStore {
   private async pollOnce(): Promise<void> {
     this.#timer = null;
     try {
-      const status = await api.get<SyncStatus>('/api/v1/sync/status');
+      const status = await endpoints.sync.status();
       this.#errorCount = 0;
       this.unreadCount = status.unread_items_count;
       this.activeCount = status.active_refresh_count;

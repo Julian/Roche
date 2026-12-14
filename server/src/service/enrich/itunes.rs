@@ -18,6 +18,7 @@ const MAX_DISCOGRAPHY_ALBUMS: usize = 60;
 pub(super) const CURRENT_DISCOGRAPHY_VERSION: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AlbumTrack {
     pub number: u32,
     pub disc: u32,
@@ -258,6 +259,7 @@ pub fn parse_itunes_lookup_album(json_str: &str) -> ItunesAlbumLookup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DiscographyAlbum {
     pub title: String,
     pub release_year: Option<i32>,

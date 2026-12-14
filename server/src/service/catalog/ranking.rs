@@ -16,10 +16,12 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RankedEntryRow {
     pub rank: usize,
     pub entry: CatalogEntry,
     pub score: Score,
+    #[cfg_attr(test, ts(type = "TierLetter | null"))]
     pub tier: Option<char>,
     pub bar_pct: f64,
     #[serde(default)]
@@ -29,6 +31,7 @@ pub struct RankedEntryRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RankedCollectionView {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
@@ -63,11 +66,13 @@ pub struct RankedCollectionPage {
 
 /// Summary of an entry's rank, list size, and optional quality tier on a global list.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EntryListAppearance {
     pub slug: String,
     pub title: String,
     pub rank: Option<usize>,
     pub total: usize,
+    #[cfg_attr(test, ts(type = "TierLetter | null"))]
     pub tier: Option<char>,
 }
 

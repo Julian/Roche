@@ -49,6 +49,7 @@ impl TvDeviceRow {
 
 /// Public API projection of a paired TV device (intentionally excludes `lounge_token`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvDevice"))]
 pub struct TvDeviceSummary {
     pub id: String,
     pub name: String,

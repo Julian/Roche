@@ -44,6 +44,7 @@ fn is_valid_sync_item_url(url: &Url) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SyncStatus {
     pub status: &'static str,
     pub feeds_count: usize,

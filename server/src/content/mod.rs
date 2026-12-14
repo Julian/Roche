@@ -1,3 +1,4 @@
+pub mod code_highlight;
 pub mod document;
 pub mod html;
 pub mod html_dom;

@@ -206,6 +206,7 @@ const fn default_item_entry_kind() -> EntryKind {
 ///
 /// Only rows matching `merged_into_id IS NULL` and [`IS_LIVE_ITEM_SQL`] are exposed as `Item`s.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Item {
     pub id: String,
     #[serde(default = "default_item_entry_kind")]
@@ -226,6 +227,7 @@ pub struct Item {
     #[serde(default)]
     pub audio_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub video_url: Option<String>,
     pub content_type: ContentType,
     pub status: ItemStatus,
@@ -244,6 +246,7 @@ pub struct Item {
     pub duration: Option<i64>,
     #[serde(default)]
     #[sqlx(try_from = "&'a str")]
+    #[cfg_attr(test, ts(as = "Vec<String>"))]
     pub tag_names: TagNames,
     #[serde(default)]
     #[sqlx(try_from = "RawDiscussionsJson")]
@@ -312,6 +315,7 @@ pub struct ManualItemInput<'a> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ItemPage {
     pub items: Vec<Item>,
     pub page: usize,

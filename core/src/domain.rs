@@ -21,6 +21,7 @@ pub const READER_AUTO_READ_THRESHOLD: f64 = 0.98;
 /// Origin of a reading or playback progress update so audio/video playback completion can be
 /// distinguished from article/show-notes scrolling on items that have both text and playable media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProgressSource {
     Reader,
@@ -30,6 +31,7 @@ pub enum ProgressSource {
 
 /// Target insertion placement when adding an entry to the synced ordered audio queue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AudioQueuePlacement {
     Top,
@@ -61,6 +63,7 @@ pub const MAX_FOCUSED_ROUNDS: usize = 5;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum FeedType {
@@ -85,6 +88,7 @@ const PODCAST_MIN_DURATION_SECS_MAX: i64 = 86_400;
 /// Action taken when a new podcast episode arrives on a subscribed podcast feed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
 pub enum NewEpisodesAction {
@@ -189,6 +193,7 @@ fn sanitize_podcast_filter_for_sync(raw: &str) -> String {
 /// Synced per-podcast feed settings stored on `feed_sources` and exposed flat on `Feed` and
 /// `SyncFeedSource`.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PodcastFeedSettings {
     #[serde(default)]
     pub auto_download_episodes: bool,
@@ -239,24 +244,34 @@ impl PodcastFeedSettings {
 /// Partial update patch for [`PodcastFeedSettings`] supporting explicit `null` clears on nullable
 /// fields (`custom_playback_speed`, `skip_silence`, `min_duration_secs`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PodcastFeedSettingsPatch {
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub auto_download_episodes: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, as = "Option<f64>"))]
     pub custom_playback_speed: Option<Option<f64>>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub skip_intro_secs: Option<i64>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub skip_ending_secs: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, as = "Option<bool>"))]
     pub skip_silence: Option<Option<bool>>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub new_episodes_action: Option<NewEpisodesAction>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub include_filter: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub exclude_filter: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable, as = "Option<i64>"))]
     pub min_duration_secs: Option<Option<i64>>,
 }
 
@@ -357,6 +372,7 @@ pub struct OpmlOutline {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum ItemStatus {
@@ -441,6 +457,7 @@ impl ArchiveBatchScope {
 /// - `Dismissed`: cleared from New / Want queue without being `'consumed'`.
 /// - `New`: unseen / active in Feed Inbox or Want queue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum EntryTriageState {
     #[default]
@@ -450,6 +467,7 @@ pub enum EntryTriageState {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ItemStatusFilter {
     #[serde(alias = "new")]
@@ -463,6 +481,7 @@ pub enum ItemStatusFilter {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum ContentType {
@@ -490,6 +509,7 @@ impl ContentType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum MediaType {
@@ -500,6 +520,7 @@ pub enum MediaType {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ItemSortField {
     CreatedAt,
@@ -511,6 +532,7 @@ pub enum ItemSortField {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     Asc,
@@ -520,6 +542,7 @@ pub enum SortOrder {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
 pub enum EntryKind {
@@ -734,6 +757,7 @@ impl EntryKind {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum InboxState {
@@ -754,6 +778,7 @@ impl From<ItemStatus> for InboxState {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum CollectionRole {
@@ -767,6 +792,7 @@ pub enum CollectionRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "lowercase"))]
 pub enum ConsumptionStatus {
@@ -845,6 +871,7 @@ pub enum ActivityAction {
 /// Validated CSS hex color (`#RRGGBB`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(as = "String"))]
 #[serde(try_from = "String", into = "String")]
 #[cfg_attr(feature = "sqlx", sqlx(transparent))]
 pub struct HexColor(String);
@@ -899,6 +926,7 @@ impl From<HexColor> for String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct EntryIdentifier {
     pub scheme: String,
     pub value: String,
@@ -986,6 +1014,7 @@ pub fn matches_dynamic_collection_rule(
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ListStatusFilter {
     /// Started or finished (including implied-started albums with a started/finished track),
