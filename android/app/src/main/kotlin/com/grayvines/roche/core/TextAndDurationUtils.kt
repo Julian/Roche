@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlinx.serialization.json.Json
 import uniffi.roche_core_ffi.feedDecodeHtmlEntities
 import uniffi.roche_core_ffi.feedParseDurationSecs
+import uniffi.roche_core_ffi.htmlPlainText
 
 private const val MAX_HTML_TAG_SCAN_CHARS = 2_048
 private const val ARTICLE_WORDS_PER_MINUTE = 180
@@ -33,6 +34,8 @@ internal fun decodeCreatorsJson(raw: String?): List<String> =
         .orEmpty()
 
 internal fun decodeHtmlEntities(raw: String): String = feedDecodeHtmlEntities(raw)
+
+internal fun extractPlainTextFromHtml(rawHtml: String): String = htmlPlainText(rawHtml)
 
 internal fun stripHtmlTags(raw: String): String =
     decodeHtmlEntities(raw.replace(HTML_TAG_REGEX, " ")).replace(MULTI_WHITESPACE_REGEX, " ").trim()

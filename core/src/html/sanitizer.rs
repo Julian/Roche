@@ -5,27 +5,46 @@ use url::Url;
 
 use super::{
     code_lang::normalize_code_class_attr,
-    dom::{self, DomElement, ParsedHtmlDocument},
+    dom::{self, DomElement, DomNode, ParsedHtmlDocument},
     policy::{
-        META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PROSE_CLEAN_CONTENT_TAGS, configure_safe_mathml,
-        filter_mathml_layout_attr, normalize_prose_id, resolve_public_canonical_url,
-        resolve_thumbnail_from_img_attrs,
+        META_CLEAN_CONTENT_TAGS, MathMlAttrFilter, PLAIN_TEXT_SKIP_TAGS, PROSE_CLEAN_CONTENT_TAGS,
+        configure_safe_mathml, filter_mathml_layout_attr, normalize_prose_id,
+        resolve_public_canonical_url, resolve_thumbnail_from_img_attrs,
     },
     semantic,
 };
 use crate::{
     document_meta::{
-        ParsedPublicationDate, extract_doi_from_text, normalize_doi, normalize_isbn,
-        parse_publication_date_str, split_author_names,
+        ParsedPublicationDate, collapse_whitespace, extract_doi_from_text, normalize_doi,
+        normalize_isbn, parse_publication_date_str, split_author_names,
     },
+    feeds::youtube_html::{extract_json_duration_fallbacks, parse_meta_duration_secs},
+    media_urls::is_youtube_any_host,
     url_guard::{
-        resolve_and_validate_thumbnail_url, sanitize_public_http_href, validate_public_url,
+        decode_percent_utf8, resolve_and_validate_thumbnail_url, sanitize_public_http_href,
+        validate_public_url,
     },
 };
 
 pub const MAX_SUMMARY_CHARS: usize = 320;
 
 pub struct HtmlSanitizer;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractSnapshotOptions {
+    /// Whether to extract and sanitize the primary article body HTML.
+    pub include_body_html: bool,
+    /// When `true`, preserves channel/handle author names (microdata `[itemprop=author]`,
+    /// `<meta name="author">`, and JSON-LD `author`) without person-name heuristic filtering
+    /// and extracts video duration metadata.
+    pub preserve_channel_authors: bool,
+}
+
+impl Default for ExtractSnapshotOptions {
+    fn default() -> Self {
+        Self { include_body_html: true, preserve_channel_authors: false }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedSnapshot {
@@ -40,6 +59,7 @@ pub struct ExtractedSnapshot {
     pub content_html: String,
     pub thumbnail_url: Option<String>,
     pub canonical_url: Option<Url>,
+    pub duration_secs: Option<i64>,
 }
 
 #[derive(Default)]
@@ -48,14 +68,21 @@ struct HtmlMetaAccumulator {
     title: Option<String>,
     og_title: Option<String>,
     citation_authors: Vec<String>,
+    dc_creators: Vec<String>,
     meta_authors: Vec<String>,
+    meta_channel_authors: Vec<String>,
+    microdata_authors: Vec<String>,
+    microdata_channel_authors: Vec<String>,
+    citation_abstract: Option<String>,
     meta_desc: Option<String>,
     raw_meta_images: Vec<String>,
     canonical_link: Option<Url>,
     og_url: Option<Url>,
     citation_date: Option<ParsedPublicationDate>,
     meta_date: Option<ParsedPublicationDate>,
+    itemprop_date: Option<ParsedPublicationDate>,
     time_date: Option<ParsedPublicationDate>,
+    meta_duration_secs: Option<i64>,
     doi: Option<String>,
     isbn: Option<String>,
 }
@@ -174,6 +201,21 @@ impl HtmlSanitizer {
         Some(Cow::Owned(resolved.into()))
     }
 
+    /// Extracts full whitespace-collapsed, entity-decoded plain text from an HTML fragment or
+    /// document, skipping `<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`, and other
+    /// non-prose container elements.
+    #[must_use]
+    pub fn plain_text(html_or_text: &str) -> String {
+        if html_or_text.trim().is_empty() {
+            return String::new();
+        }
+        if !html_or_text.contains('<') && !html_or_text.contains('&') {
+            return collapse_whitespace(html_or_text);
+        }
+        let nodes = dom::parse_html_fragment(html_or_text);
+        dom::extract_plain_text(&nodes, &PLAIN_TEXT_SKIP_TAGS)
+    }
+
     /// Converts raw HTML into a single-line plain-text excerpt of at most `max_chars` characters.
     #[must_use]
     pub fn plain_text_excerpt(html_or_text: &str, max_chars: usize) -> String {
@@ -216,61 +258,79 @@ impl HtmlSanitizer {
 
     #[must_use]
     pub fn extract_snapshot_with_base(raw_html: &str, base_url: Option<&Url>) -> ExtractedSnapshot {
+        Self::extract_snapshot_with_options(raw_html, base_url, ExtractSnapshotOptions::default())
+    }
+
+    /// Extracts `<title>`, meta/microdata/JSON-LD bibliographic & video metadata, and optionally
+    /// sanitized article `content_html` from a raw HTML5 document in a single `html5ever` parse.
+    #[must_use]
+    pub fn extract_snapshot_with_options(
+        raw_html: &str,
+        base_url: Option<&Url>,
+        options: ExtractSnapshotOptions,
+    ) -> ExtractedSnapshot {
         let doc = dom::parse_html_document(raw_html);
         let mut acc = Self::collect_title_and_meta(&doc, base_url);
-        let jsonld = Self::extract_jsonld_metadata_from_dom(&doc);
-        let css_rules = semantic::parse_stylesheet_typographic_rules_from_dom(&doc);
+        let mut jsonld = Self::extract_jsonld_metadata_from_dom(&doc);
 
         let canonical_url = acc.canonical_link.take().or_else(|| acc.og_url.take());
         let effective_base = base_url.or(canonical_url.as_ref());
 
-        let title = acc.citation_title.or(acc.title).or(acc.og_title).or(jsonld.title);
-        let authors = if !acc.citation_authors.is_empty() {
-            dedup_preserve_order(acc.citation_authors)
-        } else if !acc.meta_authors.is_empty() {
-            dedup_preserve_order(acc.meta_authors)
-        } else {
-            dedup_preserve_order(jsonld.authors)
-        };
+        let title = acc
+            .citation_title
+            .take()
+            .or_else(|| acc.og_title.take())
+            .or_else(|| acc.title.take())
+            .or_else(|| jsonld.title.take());
+        let authors =
+            resolve_snapshot_authors(&mut acc, &mut jsonld, options.preserve_channel_authors);
         let author = (!authors.is_empty()).then(|| authors.join(", "));
 
-        let best_date = acc.citation_date.or(acc.meta_date).or(jsonld.date).or(acc.time_date);
+        let best_date = acc
+            .citation_date
+            .or(acc.meta_date)
+            .or(acc.itemprop_date)
+            .or(jsonld.date)
+            .or(acc.time_date);
         let published_at = best_date.and_then(|d| d.published_at);
         let release_year =
             best_date.and_then(|d| d.release_year).or_else(|| published_at.map(|dt| dt.year()));
-        let doi = acc.doi.take().or(jsonld.doi);
-        let isbn = acc.isbn.take().or(jsonld.isbn);
+        let doi = acc.doi.take().or_else(|| jsonld.doi.take()).or_else(|| {
+            base_url.and_then(|u| {
+                normalize_doi(u.as_str())
+                    .or_else(|| extract_doi_from_text(&decode_percent_utf8(u.path())))
+                    .or_else(|| {
+                        u.query_pairs().find_map(|(k, v)| {
+                            k.eq_ignore_ascii_case("doi").then(|| normalize_doi(&v)).flatten()
+                        })
+                    })
+            })
+        });
+        let isbn = acc.isbn.take().or_else(|| jsonld.isbn.take());
         let meta_image = acc
             .raw_meta_images
             .iter()
             .find_map(|raw| Self::resolve_and_validate_thumbnail_url(raw, effective_base));
         let meta_summary = acc
-            .meta_desc
+            .citation_abstract
+            .take()
+            .or_else(|| acc.meta_desc.take())
             .map(|desc| Self::plain_text_truncate(&desc, MAX_SUMMARY_CHARS))
             .filter(|s| !s.is_empty());
 
-        let body_nodes = doc.into_body_children();
-        let preprocessed = semantic::preprocess_parsed_dom(
-            body_nodes,
-            &css_rules,
-            effective_base,
-            semantic::PreprocessDomOptions {
-                extract_article: true,
-                find_first_image: meta_image.is_none(),
-                extract_summary_fallbacks: meta_summary.is_none(),
-                preserve_img_class: false,
-            },
-        );
-        let content_html = Self::sanitize_prepared_html(&preprocessed.html, effective_base);
-        let thumbnail_url = meta_image.or(preprocessed.first_thumbnail);
-        let summary = meta_summary
-            .or_else(|| {
-                preprocessed
-                    .first_paragraph
-                    .map(|p| Self::plain_text_truncate(&p, MAX_SUMMARY_CHARS))
-                    .filter(|s| !s.is_empty())
-            })
-            .or(preprocessed.plain_text_fallback);
+        let is_yt = base_url.is_some_and(|u| is_youtube_any_host(u.host_str()))
+            || canonical_url.as_ref().is_some_and(|u| is_youtube_any_host(u.host_str()));
+        let duration_secs = if options.preserve_channel_authors || is_yt {
+            acc.meta_duration_secs.or_else(|| extract_json_duration_fallbacks(raw_html, None))
+        } else {
+            None
+        };
+
+        let (content_html, thumbnail_url, summary) = if options.include_body_html {
+            Self::extract_snapshot_body_and_fallbacks(doc, effective_base, meta_image, meta_summary)
+        } else {
+            (String::new(), meta_image, meta_summary)
+        };
 
         ExtractedSnapshot {
             title,
@@ -284,7 +344,40 @@ impl HtmlSanitizer {
             content_html,
             thumbnail_url,
             canonical_url,
+            duration_secs,
         }
+    }
+
+    fn extract_snapshot_body_and_fallbacks(
+        doc: ParsedHtmlDocument,
+        effective_base: Option<&Url>,
+        meta_image: Option<String>,
+        meta_summary: Option<String>,
+    ) -> (String, Option<String>, Option<String>) {
+        let css_rules = semantic::parse_stylesheet_typographic_rules_from_dom(&doc);
+        let body_nodes = doc.into_body_children();
+        let preprocessed = semantic::preprocess_parsed_dom(
+            body_nodes,
+            &css_rules,
+            effective_base,
+            semantic::PreprocessDomOptions {
+                extract_article: true,
+                find_first_image: meta_image.is_none(),
+                extract_summary_fallbacks: meta_summary.is_none(),
+                preserve_img_class: false,
+            },
+        );
+        let sanitized = Self::sanitize_prepared_html(&preprocessed.html, effective_base);
+        let thumb = meta_image.or(preprocessed.first_thumbnail);
+        let sum = meta_summary
+            .or_else(|| {
+                preprocessed
+                    .first_paragraph
+                    .map(|p| Self::plain_text_truncate(&p, MAX_SUMMARY_CHARS))
+                    .filter(|s| !s.is_empty())
+            })
+            .or(preprocessed.plain_text_fallback);
+        (sanitized, thumb, sum)
     }
 
     /// Extracts a public canonical URL from `<link rel="canonical" href="...">` or
@@ -384,19 +477,36 @@ impl HtmlSanitizer {
         base_url: Option<&Url>,
     ) -> HtmlMetaAccumulator {
         let mut acc = HtmlMetaAccumulator::default();
-        dom::walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+        Self::walk_meta_nodes(&doc.nodes, false, base_url, &mut acc);
+        acc
+    }
+
+    fn walk_meta_nodes(
+        nodes: &[DomNode],
+        inside_author: bool,
+        base_url: Option<&Url>,
+        acc: &mut HtmlMetaAccumulator,
+    ) {
+        for node in nodes {
+            let DomNode::Element(el) = node else {
+                continue;
+            };
+            if META_CLEAN_CONTENT_TAGS.contains(&el.tag.as_str()) {
+                continue;
+            }
+            let child_inside_author = inside_author
+                || el.attr("itemprop").is_some_and(|v| {
+                    v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("author"))
+                });
             match el.tag.as_str() {
                 "title" if acc.title.is_none() => {
-                    let text = el.plain_text();
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        acc.title = Some(trimmed.to_owned());
+                    let clean = collapse_whitespace(&el.plain_text());
+                    if !clean.is_empty() {
+                        acc.title = Some(clean);
                     }
                 }
-                "meta" => Self::inspect_meta_element(el, base_url, &mut acc),
-                "link" if acc.canonical_link.is_none() => {
-                    acc.canonical_link = Self::inspect_canonical_link_element(el, base_url);
-                }
+                "meta" => Self::inspect_meta_element(el, inside_author, base_url, acc),
+                "link" => Self::inspect_link_element(el, inside_author, base_url, acc),
                 "time" if acc.time_date.is_none() => {
                     if let Some(dt_attr) = el.attr("datetime")
                         && let Some(parsed) = parse_publication_date_str(dt_attr)
@@ -406,9 +516,29 @@ impl HtmlSanitizer {
                 }
                 _ => {}
             }
-            true
-        });
-        acc
+            if !el.children.is_empty() {
+                Self::walk_meta_nodes(&el.children, child_inside_author, base_url, acc);
+            }
+        }
+    }
+
+    fn inspect_link_element(
+        el: &DomElement,
+        inside_author: bool,
+        base_url: Option<&Url>,
+        acc: &mut HtmlMetaAccumulator,
+    ) {
+        if acc.canonical_link.is_none() {
+            acc.canonical_link = Self::inspect_canonical_link_element(el, base_url);
+        }
+        if inside_author
+            && el
+                .attr("itemprop")
+                .is_some_and(|v| v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("name")))
+            && let Some(raw_content) = el.attr("content")
+        {
+            record_microdata_author(raw_content, acc);
+        }
     }
 
     fn extract_jsonld_metadata_from_dom(doc: &ParsedHtmlDocument) -> JsonLdMetadata {
@@ -462,7 +592,7 @@ impl HtmlSanitizer {
                     }
                 }
                 if out.date.is_none() {
-                    for key in ["datePublished", "dateCreated"] {
+                    for key in ["datePublished", "dateCreated", "uploadDate"] {
                         if let Some(raw_date) = map.get(key).and_then(serde_json::Value::as_str)
                             && let Some(parsed) = parse_publication_date_str(raw_date)
                         {
@@ -471,10 +601,13 @@ impl HtmlSanitizer {
                         }
                     }
                 }
-                if out.authors.is_empty()
-                    && let Some(author_val) = map.get("author")
-                {
-                    collect_jsonld_authors(author_val, &mut out.authors);
+                if let Some(author_val) = map.get("author") {
+                    if out.authors.is_empty() {
+                        collect_jsonld_authors(author_val, &mut out.authors);
+                    }
+                    if out.raw_authors.is_empty() {
+                        collect_jsonld_raw_authors(author_val, &mut out.raw_authors);
+                    }
                 }
                 if out.isbn.is_none()
                     && let Some(raw_isbn) = map.get("isbn").and_then(serde_json::Value::as_str)
@@ -498,24 +631,31 @@ impl HtmlSanitizer {
 
     fn inspect_meta_element(
         el: &DomElement,
+        inside_author: bool,
         base_url: Option<&Url>,
         acc: &mut HtmlMetaAccumulator,
     ) {
-        let mut attr_names: Vec<String> = Vec::new();
+        let mut attr_names: Vec<(bool, String)> = Vec::new();
+        let mut itemprop_tokens: Vec<String> = Vec::new();
         let mut attr_content: Option<&str> = None;
 
         for (key, val) in &el.attrs {
             if key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("property") {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
-                    attr_names.push(trimmed.to_ascii_lowercase());
+                    attr_names
+                        .push((key.eq_ignore_ascii_case("name"), trimmed.to_ascii_lowercase()));
+                }
+            } else if key.eq_ignore_ascii_case("itemprop") {
+                for tok in val.split_whitespace() {
+                    itemprop_tokens.push(tok.to_ascii_lowercase());
                 }
             } else if key.eq_ignore_ascii_case("content") {
                 attr_content = Some(val.as_str());
             }
         }
 
-        if attr_names.is_empty() {
+        if attr_names.is_empty() && itemprop_tokens.is_empty() {
             return;
         }
         let Some(content) = attr_content.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty())
@@ -523,72 +663,103 @@ impl HtmlSanitizer {
             return;
         };
 
-        for lower in attr_names {
-            match lower.as_str() {
-                "citation_title" if acc.citation_title.is_none() => {
-                    acc.citation_title = Some(content.clone());
+        for (is_name_attr, lower) in attr_names {
+            Self::apply_named_meta_tag(is_name_attr, &lower, &content, base_url, acc);
+        }
+        for tok in itemprop_tokens {
+            match tok.as_str() {
+                "name" if inside_author => record_microdata_author(&content, acc),
+                "datepublished" | "uploaddate" if acc.itemprop_date.is_none() => {
+                    acc.itemprop_date = parse_publication_date_str(&content);
                 }
-                "og:title" if acc.og_title.is_none() => {
-                    acc.og_title = Some(content.clone());
-                }
-                "citation_abstract" | "description" | "og:description" | "twitter:description"
-                    if acc.meta_desc.is_none() =>
-                {
-                    acc.meta_desc = Some(content.clone());
-                }
-                "citation_author" => {
-                    if !content.starts_with("http://") && !content.starts_with("https://") {
-                        acc.citation_authors.push(content.clone());
-                    }
-                }
-                "author" | "article:author" | "dc.creator" | "dcterms.creator" | "byl" => {
-                    if !content.starts_with("http://") && !content.starts_with("https://") {
-                        let parsed = split_author_names(&content);
-                        if parsed.is_empty() {
-                            acc.meta_authors.push(content.clone());
-                        } else {
-                            acc.meta_authors.extend(parsed);
-                        }
-                    }
-                }
-                "citation_publication_date" | "citation_date" | "citation_online_date"
-                    if acc.citation_date.is_none() =>
-                {
-                    acc.citation_date = parse_publication_date_str(&content);
-                }
-                "article:published_time"
-                | "og:article:published_time"
-                | "pubdate"
-                | "publishdate"
-                | "publish_date"
-                | "datepublished"
-                | "dc.date"
-                | "dc.date.issued"
-                | "dcterms.issued"
-                | "dcterms.created"
-                | "sailthru.date"
-                | "date"
-                    if acc.meta_date.is_none() =>
-                {
-                    acc.meta_date = parse_publication_date_str(&content);
-                }
-                "citation_doi" | "prism.doi" | "doi" if acc.doi.is_none() => {
-                    acc.doi = normalize_doi(&content);
-                }
-                "dc.identifier" | "dcterms.identifier" if acc.doi.is_none() => {
-                    acc.doi = normalize_doi(&content).or_else(|| extract_doi_from_text(&content));
-                }
-                "citation_isbn" | "book:isbn" | "isbn" if acc.isbn.is_none() => {
-                    acc.isbn = normalize_isbn(&content);
-                }
-                "og:image" | "twitter:image" if acc.raw_meta_images.len() < 16 => {
-                    acc.raw_meta_images.push(content.clone());
-                }
-                "og:url" if acc.og_url.is_none() => {
-                    acc.og_url = resolve_public_canonical_url(&content, base_url);
+                "duration" if acc.meta_duration_secs.is_none() => {
+                    acc.meta_duration_secs = parse_meta_duration_secs(&content);
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn apply_named_meta_tag(
+        is_name_attr: bool,
+        lower: &str,
+        content: &str,
+        base_url: Option<&Url>,
+        acc: &mut HtmlMetaAccumulator,
+    ) {
+        match lower {
+            "citation_title" if acc.citation_title.is_none() => {
+                let clean = collapse_whitespace(content);
+                if !clean.is_empty() {
+                    acc.citation_title = Some(clean);
+                }
+            }
+            "og:title" if acc.og_title.is_none() => {
+                let clean = collapse_whitespace(content);
+                if !clean.is_empty() {
+                    acc.og_title = Some(clean);
+                }
+            }
+            "citation_abstract" if acc.citation_abstract.is_none() => {
+                acc.citation_abstract = Some(content.to_owned());
+            }
+            "description" | "og:description" | "twitter:description" if acc.meta_desc.is_none() => {
+                acc.meta_desc = Some(content.to_owned());
+            }
+            "citation_author" => {
+                if !is_http_or_https_url(content) {
+                    acc.citation_authors.push(content.to_owned());
+                }
+            }
+            "dc.creator" | "dcterms.creator" => {
+                collect_split_or_raw_author(content, &mut acc.dc_creators);
+            }
+            "author" | "article:author" | "byl" => {
+                if is_name_attr
+                    && lower == "author"
+                    && let Some(clean) = clean_video_channel_name(content)
+                {
+                    acc.meta_channel_authors.push(clean);
+                }
+                collect_split_or_raw_author(content, &mut acc.meta_authors);
+            }
+            "citation_publication_date" | "citation_date" | "citation_online_date"
+                if acc.citation_date.is_none() =>
+            {
+                acc.citation_date = parse_publication_date_str(content);
+            }
+            "article:published_time"
+            | "og:article:published_time"
+            | "pubdate"
+            | "publishdate"
+            | "publish_date"
+            | "datepublished"
+            | "dc.date"
+            | "dc.date.issued"
+            | "dcterms.issued"
+            | "dcterms.created"
+            | "sailthru.date"
+            | "date"
+                if acc.meta_date.is_none() =>
+            {
+                acc.meta_date = parse_publication_date_str(content);
+            }
+            "citation_doi" | "prism.doi" | "doi" if acc.doi.is_none() => {
+                acc.doi = normalize_doi(content);
+            }
+            "dc.identifier" | "dcterms.identifier" if acc.doi.is_none() => {
+                acc.doi = normalize_doi(content).or_else(|| extract_doi_from_text(content));
+            }
+            "citation_isbn" | "book:isbn" | "books:isbn" | "isbn" if acc.isbn.is_none() => {
+                acc.isbn = normalize_isbn(content);
+            }
+            "og:image" | "twitter:image" if acc.raw_meta_images.len() < 16 => {
+                acc.raw_meta_images.push(content.to_owned());
+            }
+            "og:url" if acc.og_url.is_none() => {
+                acc.og_url = resolve_public_canonical_url(content, base_url);
+            }
+            _ => {}
         }
     }
 }
@@ -598,8 +769,69 @@ struct JsonLdMetadata {
     title: Option<String>,
     date: Option<ParsedPublicationDate>,
     authors: Vec<String>,
+    raw_authors: Vec<String>,
     doi: Option<String>,
     isbn: Option<String>,
+}
+
+fn is_http_or_https_url(raw: &str) -> bool {
+    raw.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+        || raw.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+}
+
+fn clean_video_channel_name(raw: &str) -> Option<String> {
+    let clean = collapse_whitespace(raw);
+    (!clean.is_empty() && !is_http_or_https_url(&clean)).then_some(clean)
+}
+
+fn collect_split_or_raw_author(raw: &str, out: &mut Vec<String>) {
+    if is_http_or_https_url(raw) {
+        return;
+    }
+    let parsed = split_author_names(raw);
+    if parsed.is_empty() {
+        out.push(raw.to_owned());
+    } else {
+        out.extend(parsed);
+    }
+}
+
+fn record_microdata_author(raw: &str, acc: &mut HtmlMetaAccumulator) {
+    if let Some(clean) = clean_video_channel_name(raw) {
+        acc.microdata_channel_authors.push(clean);
+    }
+    if !is_http_or_https_url(raw.trim()) {
+        acc.microdata_authors.extend(split_author_names(raw));
+    }
+}
+
+fn resolve_snapshot_authors(
+    acc: &mut HtmlMetaAccumulator,
+    jsonld: &mut JsonLdMetadata,
+    preserve_channel_authors: bool,
+) -> Vec<String> {
+    if preserve_channel_authors {
+        if !acc.microdata_channel_authors.is_empty() {
+            return dedup_preserve_order(std::mem::take(&mut acc.microdata_channel_authors));
+        }
+        if !acc.meta_channel_authors.is_empty() {
+            return dedup_preserve_order(std::mem::take(&mut acc.meta_channel_authors));
+        }
+        if !jsonld.raw_authors.is_empty() {
+            return dedup_preserve_order(std::mem::take(&mut jsonld.raw_authors));
+        }
+    }
+    if !acc.citation_authors.is_empty() {
+        dedup_preserve_order(std::mem::take(&mut acc.citation_authors))
+    } else if !acc.dc_creators.is_empty() {
+        dedup_preserve_order(std::mem::take(&mut acc.dc_creators))
+    } else if !acc.meta_authors.is_empty() {
+        dedup_preserve_order(std::mem::take(&mut acc.meta_authors))
+    } else if !jsonld.authors.is_empty() {
+        dedup_preserve_order(std::mem::take(&mut jsonld.authors))
+    } else {
+        dedup_preserve_order(std::mem::take(&mut acc.microdata_authors))
+    }
 }
 
 fn extract_jsonld_doi(val: &serde_json::Value) -> Option<String> {
@@ -618,24 +850,44 @@ fn collect_jsonld_authors(val: &serde_json::Value, out: &mut Vec<String>) {
     match val {
         serde_json::Value::String(s) => {
             let trimmed = s.trim();
-            if !trimmed.is_empty()
-                && !trimmed.starts_with("http://")
-                && !trimmed.starts_with("https://")
-            {
+            if !trimmed.is_empty() && !is_http_or_https_url(trimmed) {
                 out.extend(split_author_names(trimmed));
             }
         }
         serde_json::Value::Object(obj) => {
             if let Some(name) = obj.get("name").and_then(serde_json::Value::as_str) {
                 let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    out.push(trimmed.to_owned());
+                if !trimmed.is_empty() && !is_http_or_https_url(trimmed) {
+                    collect_split_or_raw_author(trimmed, out);
                 }
             }
         }
         serde_json::Value::Array(arr) => {
             for item in arr.iter().take(24) {
                 collect_jsonld_authors(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_jsonld_raw_authors(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            if let Some(clean) = clean_video_channel_name(s) {
+                out.push(clean);
+            }
+        }
+        serde_json::Value::Object(obj) => {
+            if let Some(name) = obj.get("name").and_then(serde_json::Value::as_str)
+                && let Some(clean) = clean_video_channel_name(name)
+            {
+                out.push(clean);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter().take(24) {
+                collect_jsonld_raw_authors(item, out);
             }
         }
         _ => {}
@@ -1409,5 +1661,114 @@ mod tests {
             sanitized.contains(r#"<figure class="video-embed">"#),
             "mixed-case video-embed figure class not normalized: {sanitized}"
         );
+    }
+
+    #[test]
+    fn test_plain_text_collapses_whitespace_decodes_entities_and_skips_non_prose_containers() {
+        assert_eq!(HtmlSanitizer::plain_text("  Plain\n  snippet\t "), "Plain snippet");
+        assert_eq!(HtmlSanitizer::plain_text("   "), "");
+        assert_eq!(
+            HtmlSanitizer::plain_text(
+                "<html><head><title>Page Title</title><style>.x { color: red; }</style></head>\
+                 <body><script>evil()</script><noscript>Hidden</noscript><template>Tpl</template>\
+                 <svg><text>Icon</text></svg><p>CO<sub>2</sub> &amp; H<sub>2</sub>O</p>\
+                 <p>Line 1<br/>Line 2</p></body></html>"
+            ),
+            "CO2 & H2O Line 1 Line 2"
+        );
+        assert_eq!(HtmlSanitizer::plain_text("a < b &amp; c > d"), "a < b & c > d");
+        assert_eq!(
+            HtmlSanitizer::plain_text(
+                r#"<p>Value <math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x</annotation></semantics></math> ok</p><textarea>draft</textarea>"#
+            ),
+            "Value x ok"
+        );
+    }
+
+    #[test]
+    fn test_extract_snapshot_with_options_handles_video_channels_duration_doi_url_and_no_body() {
+        let yt_url = Url::parse("https://www.youtube.com/watch?v=abc123XYZ89").unwrap();
+        let yt_html = r#"<html><head>
+            <title>Essence of Linear Algebra - YouTube</title>
+            <meta property="og:title" content="Essence of Linear Algebra" />
+            <meta property="og:description" content="Visual intuition for matrices." />
+            <meta property="og:image" content="https://i.ytimg.com/vi/abc123XYZ89/hqdefault.jpg" />
+            <meta itemprop="datePublished" content="2024-06-15" />
+            <meta itemprop="duration" content="PT45M10S" />
+        </head><body>
+            <span itemprop="author"><link itemprop="name" content="3Blue1Brown" /></span>
+            <article><p>Should not be stored as reader HTML</p></article>
+        </body></html>"#;
+
+        let snap = HtmlSanitizer::extract_snapshot_with_options(
+            yt_html,
+            Some(&yt_url),
+            ExtractSnapshotOptions { include_body_html: false, preserve_channel_authors: true },
+        );
+        assert_eq!(snap.title.as_deref(), Some("Essence of Linear Algebra"));
+        assert_eq!(snap.authors, vec!["3Blue1Brown"]);
+        assert_eq!(snap.author.as_deref(), Some("3Blue1Brown"));
+        assert_eq!(snap.release_year, Some(2024));
+        assert_eq!(
+            snap.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()).as_deref(),
+            Some("2024-06-15T12:00:00Z")
+        );
+        assert_eq!(snap.summary.as_deref(), Some("Visual intuition for matrices."));
+        assert_eq!(
+            snap.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/abc123XYZ89/hqdefault.jpg")
+        );
+        assert_eq!(snap.duration_secs, Some(2_710));
+        assert_eq!(snap.content_html, "");
+
+        // Fallback JSON duration + JSON-LD uploadDate & raw channel author
+        let vimeo_url = Url::parse("https://vimeo.com/123456789").unwrap();
+        let vimeo_html = r#"<html><head>
+            <script type="application/ld+json">
+              {"@type":"VideoObject","name":"Talk","author":{"@type":"Person","name":"2MinutePapers"},"uploadDate":"2025-02-01"}
+            </script>
+        </head><body><script>{"lengthSeconds":"615"}</script></body></html>"#;
+        let vimeo_snap = HtmlSanitizer::extract_snapshot_with_options(
+            vimeo_html,
+            Some(&vimeo_url),
+            ExtractSnapshotOptions { include_body_html: false, preserve_channel_authors: true },
+        );
+        assert_eq!(vimeo_snap.authors, vec!["2MinutePapers"]);
+        assert_eq!(vimeo_snap.release_year, Some(2025));
+        assert_eq!(vimeo_snap.duration_secs, Some(615));
+
+        // DOI fallback from page URL (query/fragment stripping, %2F decoding, ?doi= query param)
+        let doi_url =
+            Url::parse("https://dl.acm.org/doi/10.1145/359545.359563?utm_source=hn#abstract")
+                .unwrap();
+        let book_html = r#"<html><head>
+            <meta name="description" content="Generic site description" />
+            <meta name="citation_abstract" content="Primary abstract summary." />
+            <meta property="books:isbn" content="978-0-306-40615-7" />
+        </head><body><article><p>Body.</p></article></body></html>"#;
+        let book_snap = HtmlSanitizer::extract_snapshot_with_base(book_html, Some(&doi_url));
+        assert_eq!(book_snap.doi.as_deref(), Some("10.1145/359545.359563"));
+        assert_eq!(book_snap.isbn.as_deref(), Some("9780306406157"));
+        assert_eq!(book_snap.summary.as_deref(), Some("Primary abstract summary."));
+        assert_eq!(book_snap.duration_secs, None);
+
+        let pct_doi_url =
+            Url::parse("https://onlinelibrary.wiley.com/doi/10.1002%2Fasi.24567?ref=1").unwrap();
+        let pct_snap = HtmlSanitizer::extract_snapshot_with_options(
+            "<html><body><p>Hi</p></body></html>",
+            Some(&pct_doi_url),
+            ExtractSnapshotOptions { include_body_html: false, preserve_channel_authors: false },
+        );
+        assert_eq!(pct_snap.doi.as_deref(), Some("10.1002/asi.24567"));
+
+        let query_doi_url =
+            Url::parse("https://publisher.example/article?doi=10.1145/359545.359563&ref=1")
+                .unwrap();
+        let query_snap = HtmlSanitizer::extract_snapshot_with_options(
+            "<html><body><p>Hi</p></body></html>",
+            Some(&query_doi_url),
+            ExtractSnapshotOptions { include_body_html: false, preserve_channel_authors: false },
+        );
+        assert_eq!(query_snap.doi.as_deref(), Some("10.1145/359545.359563"));
     }
 }

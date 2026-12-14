@@ -8,6 +8,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import uniffi.roche_core_ffi.FfiMathScript
+import uniffi.roche_core_ffi.FfiStyledMathRun
+import uniffi.roche_core_ffi.mathRenderLatexExprStyledRuns
 
 internal data class ValidatedArticleImg(
     val url: String,
@@ -65,7 +68,7 @@ internal fun applyMarkBackgroundHex(html: String, markBackgroundHex: String): St
 
 private fun rewriteMarkTags(root: Element, markBackgroundHex: String) {
     for (mark in root.select("mark").toList()) {
-        mark.tagName("span")
+        mark.tagName(TAG_SPAN)
         mark.attr("style", "background-color:$markBackgroundHex")
     }
 }
@@ -503,8 +506,9 @@ internal fun transformInlineImages(root: Element, baseUrl: String?) {
 }
 
 internal fun replaceLatexImageNode(img: Element, alt: String) {
-    if (alt.isNotEmpty()) {
-        img.replaceWith(Element(TAG_EM).html(formatLatexAltToHtml(alt)))
+    val renderedHtml = if (alt.isNotEmpty()) formatLatexAltToHtml(alt) else ""
+    if (renderedHtml.isNotEmpty()) {
+        img.replaceWith(Element(TAG_SPAN).html(renderedHtml))
     } else {
         removeNodeAndEmptyAnchor(img)
     }
@@ -526,65 +530,31 @@ internal fun isInlineLatexSource(src: String, classAttr: String): Boolean =
     src.contains("/latex.php") || classAttr.contains("latex")
 
 internal fun formatLatexAltToHtml(rawLatex: String): String {
-    val trimmed = rawLatex.trim().removeSurrounding("$")
-    val formatted =
-        LATEX_COMMAND_REGEX.replace(trimmed) { match ->
-            val cmd = match.value
-            if (cmd in LATEX_FONT_COMMANDS) {
-                ""
-            } else {
-                LATEX_SYMBOL_REPLACEMENTS[cmd] ?: cmd
-            }
-        }
-    return convertLatexScripts(formatted)
-}
-
-internal fun convertLatexScripts(text: String): String {
-    val sb = StringBuilder(text.length)
-    var index = 0
-    while (index < text.length) {
-        val ch = text[index]
-        val consumed =
-            if ((ch == '^' || ch == '_') && index + 1 < text.length) {
-                appendLatexScriptToken(text, index, sb)
-            } else {
-                0
-            }
-        if (consumed > 0) {
-            index += consumed
-        } else {
-            if (ch != '{' && ch != '}') {
-                appendHtmlEscapedChar(sb, ch)
-            }
-            index++
-        }
-    }
-    return collapseSpaces(sb.toString()).trim()
-}
-
-internal fun appendLatexScriptToken(text: String, index: Int, out: StringBuilder): Int {
-    val tag = if (text[index] == '^') "sup" else "sub"
-    val next = text[index + 1]
-    val closeIdx =
-        if (next == '{') text.indexOf('}', startIndex = index + LATEX_SCRIPT_BRACE_OFFSET) else -1
-    return when {
-        closeIdx > index + LATEX_SCRIPT_BRACE_OFFSET -> {
-            val inner = escapeHtmlText(text.substring(index + LATEX_SCRIPT_BRACE_OFFSET, closeIdx))
-            out.append("<$tag>$inner</$tag>")
-            closeIdx - index + 1
-        }
-        isSingleLatexScriptChar(next) -> {
-            out.append("<$tag>$next</$tag>")
-            LATEX_SCRIPT_BRACE_OFFSET
-        }
-        else -> {
-            0
+    val runs = mathRenderLatexExprStyledRuns(rawLatex)
+    if (runs.isEmpty()) return ""
+    return buildString {
+        for (run in runs) {
+            if (run.text.isEmpty()) continue
+            appendStyledMathRunHtml(this, run)
         }
     }
 }
 
-internal fun isSingleLatexScriptChar(ch: Char): Boolean =
-    ch.isLetterOrDigit() || ch == '+' || ch == '-' || ch == '='
+private fun appendStyledMathRunHtml(out: StringBuilder, run: FfiStyledMathRun) {
+    val scriptTag =
+        when (run.script) {
+            FfiMathScript.NORMAL -> null
+            FfiMathScript.SUBSCRIPT -> "sub"
+            FfiMathScript.SUPERSCRIPT -> "sup"
+        }
+    if (scriptTag != null) out.append('<').append(scriptTag).append('>')
+    if (run.bold) out.append("<b>")
+    if (run.italic) out.append("<i>")
+    out.append(escapeHtmlText(run.text))
+    if (run.italic) out.append("</i>")
+    if (run.bold) out.append("</b>")
+    if (scriptTag != null) out.append("</").append(scriptTag).append('>')
+}
 
 internal fun escapeHtmlText(raw: String): String {
     val sb = StringBuilder(raw.length)
@@ -601,23 +571,6 @@ internal fun appendHtmlEscapedChar(out: StringBuilder, ch: Char) {
         '>' -> out.append("&gt;")
         else -> out.append(ch)
     }
-}
-
-internal fun collapseSpaces(text: String): String {
-    val sb = StringBuilder(text.length)
-    var prevWhitespace = false
-    for (ch in text) {
-        if (ch.isWhitespace()) {
-            if (!prevWhitespace) {
-                sb.append(' ')
-                prevWhitespace = true
-            }
-        } else {
-            sb.append(ch)
-            prevWhitespace = false
-        }
-    }
-    return sb.toString()
 }
 
 internal fun unwrapLineNumberTables(root: Element) {
@@ -996,7 +949,6 @@ internal fun collapseExcessBrTags(html: String): String {
 private const val MIN_INLINE_IMG_DIMENSION_PX = 32
 private const val MAX_NESTING_PASSES = 4
 private const val LINE_NUMBER_TABLE_PRE_COUNT = 2
-private const val LATEX_SCRIPT_BRACE_OFFSET = 2
 private const val BLANK_LINE_NEWLINES = 2
 private const val HTTPS_SCHEME_PREFIX_LEN = 8
 private const val HTTP_SCHEME_PREFIX_LEN = 7
@@ -1015,6 +967,7 @@ private const val TAG_PRE = "pre"
 private const val TAG_TABLE = "table"
 private const val TAG_BLOCKQUOTE = "blockquote"
 private const val TAG_P = "p"
+private const val TAG_SPAN = "span"
 private const val TAG_BR = "br"
 private const val TAG_EM = "em"
 private const val TAG_STRONG = "strong"
@@ -1036,87 +989,3 @@ private const val INLINE_UNWRAP_CONTAINERS_QUERY =
     "div, section, article, header, footer, main, aside, details, summary, center, span"
 
 private val INLINE_LIST_WRAPPER_TAGS = setOf("b", "strong", "i", "em")
-
-private val LATEX_COMMAND_REGEX = Regex("""\\[A-Za-z]+""")
-
-private val LATEX_FONT_COMMANDS =
-    setOf(
-        """\mathrm""",
-        """\mathbf""",
-        """\mathit""",
-        """\mathsf""",
-        """\mathtt""",
-        """\mathcal""",
-        """\mathbb""",
-        """\text""",
-        """\textbf""",
-        """\textit""",
-        """\textrm""",
-        """\texttt""",
-        """\operatorname""",
-    )
-
-private val LATEX_SYMBOL_REPLACEMENTS =
-    mapOf(
-        """\geq""" to " ≥ ",
-        """\ge""" to " ≥ ",
-        """\leq""" to " ≤ ",
-        """\le""" to " ≤ ",
-        """\neq""" to " ≠ ",
-        """\ne""" to " ≠ ",
-        """\approx""" to " ≈ ",
-        """\equiv""" to " ≡ ",
-        """\sim""" to " ∼ ",
-        """\times""" to " × ",
-        """\cdot""" to " · ",
-        """\pm""" to " ± ",
-        """\infty""" to "∞",
-        """\notin""" to " ∉ ",
-        """\in""" to " ∈ ",
-        """\subseteq""" to " ⊆ ",
-        """\subset""" to " ⊂ ",
-        """\supseteq""" to " ⊇ ",
-        """\supset""" to " ⊃ ",
-        """\cup""" to " ∪ ",
-        """\cap""" to " ∩ ",
-        """\forall""" to "∀",
-        """\exists""" to "∃",
-        """\emptyset""" to "∅",
-        """\rightarrow""" to " → ",
-        """\to""" to " → ",
-        """\leftarrow""" to " ← ",
-        """\mapsto""" to " ↦ ",
-        """\Rightarrow""" to " ⇒ ",
-        """\iff""" to " ⇔ ",
-        """\ell""" to "ℓ",
-        """\alpha""" to "α",
-        """\beta""" to "β",
-        """\gamma""" to "γ",
-        """\delta""" to "δ",
-        """\epsilon""" to "ε",
-        """\varepsilon""" to "ε",
-        """\zeta""" to "ζ",
-        """\eta""" to "η",
-        """\theta""" to "θ",
-        """\lambda""" to "λ",
-        """\mu""" to "μ",
-        """\nu""" to "ν",
-        """\pi""" to "π",
-        """\rho""" to "ρ",
-        """\sigma""" to "σ",
-        """\tau""" to "τ",
-        """\phi""" to "φ",
-        """\varphi""" to "φ",
-        """\chi""" to "χ",
-        """\psi""" to "ψ",
-        """\omega""" to "ω",
-        """\Gamma""" to "Γ",
-        """\Delta""" to "Δ",
-        """\Theta""" to "Θ",
-        """\Lambda""" to "Λ",
-        """\Pi""" to "Π",
-        """\Sigma""" to "Σ",
-        """\Phi""" to "Φ",
-        """\Psi""" to "Ψ",
-        """\Omega""" to "Ω",
-    )

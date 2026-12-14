@@ -1,11 +1,10 @@
 package com.grayvines.roche.playback
 
-import com.grayvines.roche.core.decodeHtmlEntities
-import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
 import java.util.Locale
 import kotlin.math.roundToLong
+import uniffi.roche_core_ffi.podcastParseShowNotesChapters
 
 enum class PlayerDrawerTab(val label: String) {
     SHOW_NOTES("Show Notes"),
@@ -80,46 +79,12 @@ private fun formatRemainingMinutes(adjustedSeconds: Long): String {
     }
 }
 
-internal fun parseChaptersFromEpisodeNotes(rawHtmlOrText: String): List<PodcastChapter> {
-    if (rawHtmlOrText.isBlank()) return emptyList()
-    val plainLines =
-        decodeHtmlEntities(
-                rawHtmlOrText
-                    .replace(BR_TAG_REGEX, "\n")
-                    .replace(BLOCK_END_TAG_REGEX, "\n")
-                    .replace(ANY_TAG_REGEX, " ")
-            )
-            .replace('\u00A0', ' ')
-            .lines()
-
-    return plainLines
-        .mapNotNull(::parseSingleChapterLine)
-        .distinctBy { it.first }
-        .sortedBy { it.first }
-        .mapIndexed { idx, (startMs, title) ->
-            PodcastChapter(index = idx + 1, title = title, startMs = startMs)
-        }
-}
-
-private fun parseSingleChapterLine(line: String): Pair<Long, String>? {
-    val match = CHAPTER_LINE_REGEX.find(line.trim()) ?: return null
-    val timeToken = match.groupValues[1]
-    val rawRest = match.groupValues[2].trim()
-    if (CLOCK_MERIDIEM_PREFIX_REGEX.containsMatchIn(rawRest)) return null
-    val title = rawRest.trimStart('-', '–', '—', ':', '·').trim()
-    val seconds = if (title.isBlank()) null else parseShowNotesTimestampSeconds(timeToken)
-    return seconds?.takeIf { it >= 0L }?.let { it * MILLIS_PER_SEC to title }
-}
-
-private fun parseShowNotesTimestampSeconds(timeToken: String): Long? {
-    val parts = timeToken.split(':')
-    val invalidComponent =
-        parts.size !in TWO_TIME_PARTS..THREE_TIME_PARTS ||
-            parts.drop(1).any { it.toLongOrNull() !in 0L..MAX_CLOCK_COMPONENT }
-    if (invalidComponent) return null
-    return parseDurationToSecondsLong(timeToken)
-        ?: if (timeToken in ZERO_TIMESTAMP_TOKENS) 0L else null
-}
+internal fun parseChaptersFromEpisodeNotes(rawHtmlOrText: String): List<PodcastChapter> =
+    if (rawHtmlOrText.isBlank()) {
+        emptyList()
+    } else {
+        podcastParseShowNotesChapters(rawHtmlOrText).toDomainChapters()
+    }
 
 private const val MILLIS_PER_SEC = 1_000L
 private const val HALF_MINUTE_SECS = 30L
@@ -128,14 +93,3 @@ private const val MINS_PER_HOUR = 60L
 private const val SECS_PER_HOUR = 3_600L
 private const val HUNDREDTHS_SCALE = 100f
 private const val TENTHS_DIVISOR = 10L
-private const val TWO_TIME_PARTS = 2
-private const val THREE_TIME_PARTS = 3
-private const val MAX_CLOCK_COMPONENT = 59L
-private val ZERO_TIMESTAMP_TOKENS = setOf("00:00", "0:00", "00:00:00", "000:00")
-private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-private val BLOCK_END_TAG_REGEX = Regex("""</(p|li|div|h[1-6])>""", RegexOption.IGNORE_CASE)
-private val ANY_TAG_REGEX = Regex("""<[^>]+>""")
-private val CHAPTER_LINE_REGEX =
-    Regex("""^(?:[-*•·]\s+)?(?:[\[(])?(\d{1,3}:\d{2}(?::\d{2})?)(?:[\])])?\s+(.+)$""")
-private val CLOCK_MERIDIEM_PREFIX_REGEX =
-    Regex("""^(?:a\.?m\.?|p\.?m\.?)(?:\s|[,.;:\-–—]|$)""", RegexOption.IGNORE_CASE)

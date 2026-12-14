@@ -32,7 +32,6 @@ import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.FeedType
 import java.io.File
 import kotlinx.coroutines.test.runTest
-import org.jsoup.Jsoup
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -254,22 +253,10 @@ class YoutubeChannelSubscriptionTest {
     fun `duration parser handles ISO8601, lengthSeconds, approxDurationMs, and plain description formatter`() {
         assertEquals(
             "1:02:03",
-            extractVideoDurationLabel(
-                Jsoup.parse("""<meta itemprop="duration" content="PT1H2M3S"/>"""),
-                "",
-            ),
+            extractVideoDurationLabel("""<meta itemprop="duration" content="PT1H2M3S"/>"""),
         )
-        assertEquals(
-            "10:15",
-            extractVideoDurationLabel(Jsoup.parse("<html></html>"), """{"lengthSeconds":"615"}"""),
-        )
-        assertEquals(
-            "1:30",
-            extractVideoDurationLabel(
-                Jsoup.parse("<html></html>"),
-                """{"approxDurationMs":"90000"}""",
-            ),
-        )
+        assertEquals("10:15", extractVideoDurationLabel("""{"lengthSeconds":"615"}"""))
+        assertEquals("1:30", extractVideoDurationLabel("""{"approxDurationMs":"90000"}"""))
         val rawDesc =
             listOf("First line", "Second line", "", "Visit https://example.com/a.")
                 .joinToString("\n")

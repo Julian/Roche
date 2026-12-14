@@ -4414,3 +4414,124 @@ async fn test_api_podcast_playback_settings_partial_patch_preserves_other_fields
     assert_eq!(j3["skip_ending_secs"], 28);
     assert_eq!(j3["min_duration_secs"], 300);
 }
+
+async fn fetch_reader_json(app: &Router, auth: &str, item_id: &str) -> serde_json::Value {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/items/{item_id}/reader"))
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn test_api_reader_populates_show_notes_chapters_for_audio_and_skips_plain_articles() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let auth = format!("Bearer {token}");
+
+    let pod_url = Url::parse("https://shownotes-pod.example.com/feed.xml").unwrap();
+    let pod_feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Podcast, &pod_url, Some("Show Notes Pod"), None)
+        .await
+        .unwrap();
+
+    // 1. Audio podcast episode with show-notes timestamps and NO structured chapters
+    // 2. Audio podcast episode with BOTH structured chapters and show-notes timestamps
+    let pod_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+         xmlns:psc="http://podlove.org/simple-chapters"
+         xmlns:content="http://purl.org/rss/1.0/modules/content/">
+    <channel>
+        <title>Show Notes Pod</title>
+        <item>
+            <title>Show Notes Fallback Episode</title>
+            <guid>ep-notes-only</guid>
+            <link>https://shownotes-pod.example.com/ep/notes</link>
+            <enclosure url="https://cdn.shownotes-pod.example.com/notes.mp3" length="5000000" type="audio/mpeg"/>
+            <content:encoded><![CDATA[
+                <p>Episode topics:</p>
+                <ul>
+                  <li>00:00 Intro &amp; Setup</li>
+                  <li>[05:30] Deep Dive</li>
+                  <li>10:30 AM Live Q&amp;A</li>
+                </ul>
+            ]]></content:encoded>
+        </item>
+        <item>
+            <title>Structured Preferred Episode</title>
+            <guid>ep-structured</guid>
+            <link>https://shownotes-pod.example.com/ep/structured</link>
+            <enclosure url="https://cdn.shownotes-pod.example.com/structured.mp3" length="5000000" type="audio/mpeg"/>
+            <psc:chapters version="1.2">
+                <psc:chapter start="00:00:00" title="Structured Intro"/>
+                <psc:chapter start="00:08:00" title="Structured Core"/>
+            </psc:chapters>
+            <content:encoded><![CDATA[<p>00:00 Notes Ignored<br/>02:00 Also Ignored</p>]]></content:encoded>
+        </item>
+    </channel>
+    </rss>"#;
+    let pod_batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Podcast, pod_xml)
+            .unwrap();
+    let pod_inserted = db.feeds().record_poll_batch(&pod_feed.id, &pod_batch).await.unwrap();
+    assert_eq!(pod_inserted.len(), 2);
+
+    // Show-notes fallback populates chapters on GET /api/v1/items/{id}/reader
+    let notes_json = fetch_reader_json(&app, &auth, &pod_inserted[0].0).await;
+    assert!(notes_json["detail"]["content_html"].is_null());
+    let notes_chapters = notes_json["chapters"].as_array().unwrap();
+    assert_eq!(notes_chapters.len(), 2);
+    assert_eq!(notes_chapters[0]["title"], "Intro & Setup");
+    assert_eq!(notes_chapters[0]["start_ms"], 0);
+    assert_eq!(notes_chapters[1]["title"], "Deep Dive");
+    assert_eq!(notes_chapters[1]["start_ms"], 330_000);
+
+    // Structured chapters win over show notes when present
+    let struct_json = fetch_reader_json(&app, &auth, &pod_inserted[1].0).await;
+    let struct_chapters = struct_json["chapters"].as_array().unwrap();
+    assert_eq!(struct_chapters.len(), 2);
+    assert_eq!(struct_chapters[0]["title"], "Structured Intro");
+    assert_eq!(struct_chapters[1]["title"], "Structured Core");
+    assert_eq!(struct_chapters[1]["start_ms"], 480_000);
+
+    // 3. Plain non-audio/non-video article containing timestamps MUST NOT fabricate chapters
+    let blog_url = Url::parse("https://blog-not-pod.example.com/rss.xml").unwrap();
+    let blog_feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Rss, &blog_url, Some("Plain Blog"), None)
+        .await
+        .unwrap();
+    let blog_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+    <channel>
+        <title>Plain Blog</title>
+        <item>
+            <title>Incident Timeline</title>
+            <guid>post-timeline-1</guid>
+            <link>https://blog-not-pod.example.com/post/timeline</link>
+            <content:encoded><![CDATA[<p>00:00 Alert fired<br/>05:30 Mitigation deployed</p>]]></content:encoded>
+        </item>
+    </channel>
+    </rss>"#;
+    let blog_batch =
+        crate::ingest::FeedIngester::parse_feed_content(crate::domain::FeedType::Rss, blog_xml)
+            .unwrap();
+    let blog_inserted = db.feeds().record_poll_batch(&blog_feed.id, &blog_batch).await.unwrap();
+    let article_json = fetch_reader_json(&app, &auth, &blog_inserted[0].0).await;
+    assert!(
+        article_json.get("chapters").is_none(),
+        "plain article must not fabricate chapters: {article_json}"
+    );
+}

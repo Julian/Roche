@@ -347,21 +347,23 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `formatLatexAltToHtml preserves prefix-sharing commands and strips noscript template object embed`() {
+    fun `formatLatexAltToHtml renders styled math via roche-core and strips noscript template object embed`() {
         val latex =
             formatLatexAltToHtml(
                 """\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)"""
             )
-        assertTrue(latex.contains("""\left"""))
-        assertTrue(latex.contains("""\int"""))
-        assertTrue(latex.contains("""\top"""))
-        assertTrue(latex.contains("α"))
-        assertTrue(latex.contains("≤"))
-        assertTrue(latex.contains("∈"))
+        assertEquals(
+            "(∫<sub>0</sub><sup>1</sup><i>x</i><sup>⊤</sup><i>α</i> ≤ <b>M</b> ∈ ℝ)",
+            latex,
+        )
         assertFalse(latex.contains("≤ft"))
         assertFalse(latex.contains("∈t"))
         assertFalse(latex.contains("→p"))
         assertFalse(latex.contains("bf"))
+        assertEquals(
+            "<i>a</i>&lt;<i>b</i>&amp;<i>c</i>&gt;<i>d</i>",
+            formatLatexAltToHtml("a < b & c > d"),
+        )
 
         val body =
             parsePreprocessedHtmlBody(

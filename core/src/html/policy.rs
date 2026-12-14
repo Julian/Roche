@@ -30,6 +30,29 @@ pub const PROSE_CLEAN_CONTENT_TAGS: [&str; 15] = [
     "plaintext",
 ];
 
+/// Container tags whose contents are discarded during plain-text extraction (every tag in
+/// [`PROSE_CLEAN_CONTENT_TAGS`] plus `MathML` `<annotation>` / `<annotation-xml>` so presentation
+/// `MathML` text is preserved without doubling hidden TeX/source annotations).
+pub(crate) const PLAIN_TEXT_SKIP_TAGS: [&str; 17] = [
+    "head",
+    "title",
+    "script",
+    "style",
+    "noscript",
+    "template",
+    "svg",
+    "iframe",
+    "object",
+    "embed",
+    "noembed",
+    "noframes",
+    "xmp",
+    "textarea",
+    "plaintext",
+    "annotation",
+    "annotation-xml",
+];
+
 /// Strictly safe presentation `MathML` element allowlist shared across HTML preprocessing and
 /// sanitization.
 pub const SAFE_MATHML_TAGS: [&str; 22] = [

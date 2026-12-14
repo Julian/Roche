@@ -20,7 +20,6 @@ import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.FeedType
 import java.io.File
 import kotlinx.coroutines.test.runTest
-import org.jsoup.Jsoup
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -239,20 +238,14 @@ class YoutubeFeedTitleHealingTest {
             val chanHtml =
                 """<html><head><link rel="canonical" href="https://www.youtube.com/channel/$CHAN_ID">""" +
                     """<meta property="og:title" content="3Blue1Brown - YouTube"></head></html>"""
-            assertEquals(
-                "3Blue1Brown",
-                extractYoutubeChannelTitle(Jsoup.parse(chanHtml, chanUrl), chanHtml, chanUrl),
-            )
+            assertEquals("3Blue1Brown", extractYoutubeChannelTitle(chanHtml, chanUrl))
 
             val watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
             val watchHtml =
                 """<html><head><meta property="og:title" content="Video Title Not Channel">""" +
                     """<script>var p = {"videoDetails":{"author":"Rick Astley","channelId":"$CHAN_ID"}};</script>""" +
                     """</head></html>"""
-            assertEquals(
-                "Rick Astley",
-                extractYoutubeChannelTitle(Jsoup.parse(watchHtml, watchUrl), watchHtml, watchUrl),
-            )
+            assertEquals("Rick Astley", extractYoutubeChannelTitle(watchHtml, watchUrl))
 
             val env = TestRocheEnv(tempDir, "yt_opml_url_title.preferences_pb")
             try {

@@ -1,8 +1,45 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use roche_core::html::HtmlSanitizer;
+use roche_core::html::{ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer};
 use url::Url;
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiWebPageSnapshot {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub authors: Vec<String>,
+    pub published_at: Option<String>,
+    pub release_year: Option<i32>,
+    pub doi: Option<String>,
+    pub isbn: Option<String>,
+    pub summary: Option<String>,
+    pub content_html: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub canonical_url: Option<String>,
+    pub duration_secs: Option<i64>,
+}
+
+impl From<ExtractedSnapshot> for FfiWebPageSnapshot {
+    fn from(snap: ExtractedSnapshot) -> Self {
+        let published_at = snap.published_at.map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        let content_html = (!snap.content_html.trim().is_empty()).then_some(snap.content_html);
+        Self {
+            title: snap.title,
+            author: snap.author,
+            authors: snap.authors,
+            published_at,
+            release_year: snap.release_year,
+            doi: snap.doi,
+            isbn: snap.isbn,
+            summary: snap.summary,
+            content_html,
+            thumbnail_url: snap.thumbnail_url,
+            canonical_url: snap.canonical_url.map(String::from),
+            duration_secs: snap.duration_secs,
+        }
+    }
+}
 
 fn parse_optional_base_url(base_url: Option<&str>) -> Option<Url> {
     let trimmed = base_url?.trim();
@@ -31,6 +68,29 @@ pub fn html_extract_article(raw_html: String, base_url: Option<String>) -> Strin
 pub fn html_preprocess_semantic_fragment(raw_html: String, base_url: Option<String>) -> String {
     let parsed = parse_optional_base_url(base_url.as_deref());
     HtmlSanitizer::preprocess_reader_fragment(&raw_html, parsed.as_ref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_extract_snapshot(
+    raw_html: String,
+    page_url: String,
+    include_body_html: bool,
+    preserve_channel_authors: bool,
+) -> FfiWebPageSnapshot {
+    let parsed = parse_optional_base_url(Some(&page_url));
+    HtmlSanitizer::extract_snapshot_with_options(
+        &raw_html,
+        parsed.as_ref(),
+        ExtractSnapshotOptions { include_body_html, preserve_channel_authors },
+    )
+    .into()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_plain_text(raw_html: String) -> String {
+    HtmlSanitizer::plain_text(&raw_html)
 }
 
 #[cfg(test)]
@@ -117,5 +177,48 @@ mod tests {
         assert!(out.contains(r#"class="latex""#));
         assert!(out.contains(r#"class="wp-smiley""#));
         assert!(!out.contains("secret.png"));
+    }
+
+    #[test]
+    fn test_html_extract_snapshot_and_plain_text_ffi() {
+        let html = r#"<html><head>
+            <meta property="og:title" content="Essence of Linear Algebra" />
+            <meta property="og:description" content="Visual intuition." />
+            <meta property="og:image" content="https://i.ytimg.com/vi/abc123XYZ89/hqdefault.jpg" />
+            <meta itemprop="datePublished" content="2024-06-15" />
+            <meta itemprop="duration" content="PT12M34S" />
+        </head><body>
+            <span itemprop="author"><link itemprop="name" content="3Blue1Brown" /></span>
+            <article><p>Body text</p></article>
+        </body></html>"#;
+
+        let video_snap = html_extract_snapshot(
+            html.to_owned(),
+            "https://www.youtube.com/watch?v=abc123XYZ89".to_owned(),
+            false,
+            true,
+        );
+        assert_eq!(video_snap.title.as_deref(), Some("Essence of Linear Algebra"));
+        assert_eq!(video_snap.authors, vec!["3Blue1Brown"]);
+        assert_eq!(video_snap.published_at.as_deref(), Some("2024-06-15T12:00:00Z"));
+        assert_eq!(video_snap.release_year, Some(2024));
+        assert_eq!(video_snap.duration_secs, Some(754));
+        assert_eq!(video_snap.content_html, None);
+
+        let article_snap = html_extract_snapshot(
+            html.to_owned(),
+            "https://example.org/essay".to_owned(),
+            true,
+            false,
+        );
+        assert!(article_snap.content_html.as_deref().unwrap_or("").contains("Body text"));
+        assert_eq!(article_snap.duration_secs, None);
+
+        assert_eq!(
+            html_plain_text(
+                "<script>bad()</script><p>Hello &amp; <b>world</b><br/>Next</p>".to_owned()
+            ),
+            "Hello & world Next"
+        );
     }
 }

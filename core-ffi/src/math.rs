@@ -2,7 +2,8 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::math::{
-    MathScript, StyledMathRun, render_inline_math_styled_runs, strip_inline_math_delimiters,
+    MathScript, StyledMathRun, render_inline_math_styled_runs, render_latex_expr_styled_runs,
+    strip_inline_math_delimiters,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -53,6 +54,12 @@ pub fn math_render_inline_styled_runs(text: String) -> Vec<FfiStyledMathRun> {
     render_inline_math_styled_runs(&text).into_iter().map(FfiStyledMathRun::from).collect()
 }
 
+#[uniffi::export]
+#[must_use]
+pub fn math_render_latex_expr_styled_runs(raw_latex: String) -> Vec<FfiStyledMathRun> {
+    render_latex_expr_styled_runs(&raw_latex).into_iter().map(FfiStyledMathRun::from).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +87,11 @@ mod tests {
         assert!(runs.iter().any(|r| r.text == "2" && r.script == FfiMathScript::Superscript));
         assert!(runs.iter().any(|r| r.text == "o" && r.italic));
         assert!(runs.iter().all(|r| !(r.italic && r.text.contains("log"))));
+
+        let latex_runs = math_render_latex_expr_styled_runs(r"p \geq 17 + x^\top".to_owned());
+        let latex_text: String = latex_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(latex_text, "p ≥ 17+x⊤");
+        assert!(latex_runs.iter().any(|r| r.text == "p" && r.italic));
+        assert!(latex_runs.iter().any(|r| r.text == "⊤" && r.script == FfiMathScript::Superscript));
     }
 }
