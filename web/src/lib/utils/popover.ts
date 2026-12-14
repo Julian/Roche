@@ -17,3 +17,15 @@ export function hasOpenModalDialog(): boolean {
     return false;
   }
 }
+
+/** Hides a native Popover element when currently open, ignoring unsupported or closed states. */
+export function hidePopoverSafely(el: HTMLElement | null): void {
+  if (!el || typeof el.hidePopover !== 'function') return;
+  try {
+    if (el.matches(':popover-open')) {
+      el.hidePopover();
+    }
+  } catch {
+    // Ignore if popover is already closed or unsupported
+  }
+}

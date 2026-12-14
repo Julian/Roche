@@ -458,123 +458,121 @@
         All queues are empty. Save a URL, add a book, movie, or album on the right, or use Play Next / + Up Next on any podcast episode.
       </p>
     {:else if data && hasWantContent}
-      {#if hasWantContent}
-        <div class="queue-controls">
-          <div class="queue-controls-bar">
-            <div class="queue-filter-search">
-              <div class="search-kbd-wrap queue-filter-input-wrap">
-                <label for="queue-filter-input" class="sr-only">Filter queued items</label>
-                <input
-                  id="queue-filter-input"
-                  type="search"
-                  placeholder="Filter queue by title, author, or site…"
-                  bind:value={filterQuery}
-                  oninput={syncUrl}
-                  use:registerPageSearch
-                />
-                {#if !filterQuery}
-                  <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
-                {/if}
-              </div>
-              {#if filterQuery.trim().length > 0}
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost"
-                  aria-label="Clear search filter"
-                  onclick={() => {
-                    filterQuery = '';
-                    syncUrl();
-                  }}
-                >
-                  Clear
-                </button>
+      <div class="queue-controls">
+        <div class="queue-controls-bar">
+          <div class="queue-filter-search">
+            <div class="search-kbd-wrap queue-filter-input-wrap">
+              <label for="queue-filter-input" class="sr-only">Filter queued items</label>
+              <input
+                id="queue-filter-input"
+                type="search"
+                placeholder="Filter queue by title, author, or site…"
+                bind:value={filterQuery}
+                oninput={syncUrl}
+                use:registerPageSearch
+              />
+              {#if !filterQuery}
+                <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
               {/if}
             </div>
-
-            {#if data.queues.length > 0}
-              <div class="queue-sort-control">
-                <label for="queue-sort">Sort</label>
-                <select
-                  id="queue-sort"
-                  value={sort}
-                  onchange={(e) => {
-                    const next = (e.currentTarget as HTMLSelectElement).value as QueueSortOption;
-                    sort = next;
-                    syncUrl();
-                    void loadQueues(next, true);
-                  }}
-                >
-                  {#each QUEUE_SORT_OPTIONS as opt (opt.value)}
-                    <option value={opt.value}>{opt.label}</option>
-                  {/each}
-                </select>
-              </div>
+            {#if filterQuery.trim().length > 0}
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                aria-label="Clear search filter"
+                onclick={() => {
+                  filterQuery = '';
+                  syncUrl();
+                }}
+              >
+                Clear
+              </button>
             {/if}
           </div>
 
-          {#if data.queues.length > 1}
-            <div class="pill-bar queue-pill-strip" role="group" aria-label="Filter by queue">
-              <button
-                type="button"
-                class="pill"
-                class:is-active={selectedQueue === 'all'}
-                aria-pressed={selectedQueue === 'all'}
-                onclick={() => {
-                  selectedQueue = 'all';
+          {#if data.queues.length > 0}
+            <div class="queue-sort-control">
+              <label for="queue-sort">Sort</label>
+              <select
+                id="queue-sort"
+                value={sort}
+                onchange={(e) => {
+                  const next = (e.currentTarget as HTMLSelectElement).value as QueueSortOption;
+                  sort = next;
                   syncUrl();
+                  void loadQueues(next, true);
                 }}
               >
-                All ({totalQueuedItems})
-              </button>
-              {#each data.queues as qview (qview.collection.id)}
-                <button
-                  type="button"
-                  class="pill"
-                  class:is-active={selectedQueue === qview.collection.id}
-                  aria-pressed={selectedQueue === qview.collection.id}
-                  onclick={() => {
-                    selectedQueue = selectedQueue === qview.collection.id ? 'all' : qview.collection.id;
-                    syncUrl();
-                  }}
-                >
-                  {qview.collection.title} ({qview.rows.length})
-                </button>
-              {/each}
-            </div>
-          {/if}
-
-          {#if availableKinds.length > 1}
-            <div class="pill-bar queue-pill-strip" role="group" aria-label="Filter by media type">
-              <button
-                type="button"
-                class="pill"
-                class:is-active={selectedKind === 'all'}
-                aria-pressed={selectedKind === 'all'}
-                onclick={() => {
-                  selectedKind = 'all';
-                  syncUrl();
-                }}
-              >
-                All types
-              </button>
-              {#each availableKinds as kindOpt (kindOpt.kind)}
-                <button
-                  type="button"
-                  class="pill"
-                  class:is-active={selectedKind === kindOpt.kind}
-                  aria-pressed={selectedKind === kindOpt.kind}
-                  onclick={() => {
-                    selectedKind = selectedKind === kindOpt.kind ? 'all' : kindOpt.kind;
-                    syncUrl();
-                  }}
-                >
-                  {kindOpt.label} ({kindOpt.count})
-                </button>
-              {/each}
+                {#each QUEUE_SORT_OPTIONS as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
             </div>
           {/if}
         </div>
-      {/if}
+
+        {#if data.queues.length > 1}
+          <div class="pill-bar queue-pill-strip" role="group" aria-label="Filter by queue">
+            <button
+              type="button"
+              class="pill"
+              class:is-active={selectedQueue === 'all'}
+              aria-pressed={selectedQueue === 'all'}
+              onclick={() => {
+                selectedQueue = 'all';
+                syncUrl();
+              }}
+            >
+              All ({totalQueuedItems})
+            </button>
+            {#each data.queues as qview (qview.collection.id)}
+              <button
+                type="button"
+                class="pill"
+                class:is-active={selectedQueue === qview.collection.id}
+                aria-pressed={selectedQueue === qview.collection.id}
+                onclick={() => {
+                  selectedQueue = selectedQueue === qview.collection.id ? 'all' : qview.collection.id;
+                  syncUrl();
+                }}
+              >
+                {qview.collection.title} ({qview.rows.length})
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if availableKinds.length > 1}
+          <div class="pill-bar queue-pill-strip" role="group" aria-label="Filter by media type">
+            <button
+              type="button"
+              class="pill"
+              class:is-active={selectedKind === 'all'}
+              aria-pressed={selectedKind === 'all'}
+              onclick={() => {
+                selectedKind = 'all';
+                syncUrl();
+              }}
+            >
+              All types
+            </button>
+            {#each availableKinds as kindOpt (kindOpt.kind)}
+              <button
+                type="button"
+                class="pill"
+                class:is-active={selectedKind === kindOpt.kind}
+                aria-pressed={selectedKind === kindOpt.kind}
+                onclick={() => {
+                  selectedKind = selectedKind === kindOpt.kind ? 'all' : kindOpt.kind;
+                  syncUrl();
+                }}
+              >
+                {kindOpt.label} ({kindOpt.count})
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
 
       <div class:is-reloading={loadingSort || loading} aria-busy={loadingSort || loading}>
       {#if hasActiveFilters && visibleQueues.length === 0 && visibleInProgress.length === 0}

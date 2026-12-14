@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import crossStackVectors from '../../../../testdata/cross_stack_vectors.json';
 import {
   LOGGABLE_KINDS,
   classifyReturnTo,
@@ -132,19 +133,70 @@ describe('format utilities', () => {
     expect(safePublicHttpHref('http://[fc00::1]/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://[fd12:3456::1]/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://[::ffff:127.0.0.1]/ep.mp4')).toBeNull();
-    expect(safePublicHttpHref('http://[::ffff:8.8.8.8]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('http://[::ffff:10.0.0.1]/ep.mp4')).toBeNull();
 
-    // Internal suffixes and single-label hosts rejected
+    // Valid public IPv4-mapped IPv6 addresses pass (mirroring Rust is_global_ip)
+    expect(safePublicHttpHref('http://[::ffff:93.184.216.34]/ep.mp4')).toBe(
+      'http://[::ffff:5db8:d822]/ep.mp4',
+    );
+    expect(safePublicHttpHref('http://[::ffff:8.8.8.8]/ep.mp4')).toBe(
+      'http://[::ffff:808:808]/ep.mp4',
+    );
+
+    // Non-canonical IPv4 literals, control chars, zone IDs, 2001::/23 block, and authority confusion rejected
+    expect(safePublicHttpHref('http://0127.0.0.1/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://0x5db8d822/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://1572395042/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://93.12113954/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://93.184.216.34../ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://example.com../ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://example.com\\@127.0.0.1/admin')).toBeNull();
+    expect(safePublicHttpHref('https://example.com/a\r\nX-Injected: 1')).toBeNull();
+    expect(safePublicHttpHref('http://[2606:4700:4700::1111%25eth0]/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://[2001:1::1]/')).toBeNull();
+    expect(safePublicHttpHref('https://[2001:3::1]/')).toBeNull();
+
+    // Browser-facing links/media allow custom ports on public hosts (matching Rust sanitize_public_http_href),
+    // while still blocking non-public targets and supporting strict outbound port filtering via restrictPorts
+    expect(safePublicHttpHref('https://media.example.com:8888/ep.mp4')).toBe(
+      'https://media.example.com:8888/ep.mp4',
+    );
+    expect(safePublicHttpHref('http://127.0.0.1:8888/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://example.com:6379/ep.mp4', { restrictPorts: true })).toBeNull();
+
+    // Internal suffixes (including bare home.arpa) and single-label hosts rejected
     expect(safePublicHttpHref('http://nas.local/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://app.localhost/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://svc.internal/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://nas.lan/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://nas.home/ep.mp4')).toBeNull();
+    expect(safePublicHttpHref('https://home.arpa/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://nas.home.arpa/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('https://box.tail1234.ts.net/ep.mp4')).toBeNull();
     expect(safePublicHttpHref('http://intranet/ep.mp4')).toBeNull();
     expect(safePublicHttpHref(null)).toBeNull();
     expect(safePublicHttpHref(undefined)).toBeNull();
+  });
+
+  it('matches 100% of shared cross-stack SSRF IP and URL validation vectors', () => {
+    const { ips, urls } = crossStackVectors.ssrf_url_validation;
+    expect(ips.length).toBeGreaterThanOrEqual(25);
+    expect(urls.length).toBeGreaterThanOrEqual(20);
+
+    for (const { ip, expected_allowed } of ips) {
+      const candidateUrl = ip.includes(':') ? `https://[${ip}]/` : `https://${ip}/`;
+      expect(
+        safePublicHttpHref(candidateUrl) !== null,
+        `IP vector ${ip} (${candidateUrl})`,
+      ).toBe(expected_allowed);
+    }
+
+    for (const { url, expected_allowed } of urls) {
+      expect(
+        safePublicHttpHref(url, { restrictPorts: true }) !== null,
+        `URL vector ${url}`,
+      ).toBe(expected_allowed);
+    }
   });
 
   it('detects dynamic collections via server dynamic_collection_ids or rule_json', () => {
@@ -158,12 +210,19 @@ describe('format utilities', () => {
 
   it('blocks private, local, loopback, and tailnet hosts from public favicon lookups', () => {
     expect(isPublicFaviconHost('https://example.com/post')).toBe('example.com');
+    expect(isPublicFaviconHost('https://example.com./post')).toBe('example.com');
     expect(isPublicFaviconHost('https://localhost:8080/x')).toBeNull();
     expect(isPublicFaviconHost('http://127.0.0.1/x')).toBeNull();
+    expect(isPublicFaviconHost('https://93.184.216.34/x')).toBeNull();
     expect(isPublicFaviconHost('https://my-node.tail1234.ts.net/x')).toBeNull();
     expect(isPublicFaviconHost('http://printer.local/x')).toBeNull();
+    expect(isPublicFaviconHost('https://home.arpa/x')).toBeNull();
+    expect(isPublicFaviconHost('https://nas.home.arpa/x')).toBeNull();
     expect(isPublicFaviconHost('http://192.168.1.5/x')).toBeNull();
     expect(isPublicFaviconHost('http://[::1]/x')).toBeNull();
+    expect(isPublicFaviconHost('https://[2606:4700:4700::1111]/x')).toBeNull();
+    expect(isPublicFaviconHost('https://user:pass@example.com/x')).toBeNull();
+    expect(isPublicFaviconHost('https://example.com../x')).toBeNull();
   });
 
   it('validates safe local return_to paths and blocks open redirects', () => {

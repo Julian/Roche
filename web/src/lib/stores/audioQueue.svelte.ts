@@ -4,18 +4,16 @@ import type { AudioQueuePlacement, AudioQueueResponse, Item } from '../api/types
 import { computeRemainingSeconds } from '../utils/format';
 import { toast } from './toast.svelte';
 
-function computeDurations(list: readonly Item[]): { total: number; remaining: number } {
-  let total = 0;
+function computeRemainingDuration(list: readonly Item[]): number {
   let remaining = 0;
   for (const item of list) {
     const dur =
       typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
         ? Math.round(item.duration)
         : 0;
-    total += dur;
     remaining += computeRemainingSeconds(dur, item.read_progress, item.is_finished);
   }
-  return { total, remaining };
+  return remaining;
 }
 
 function addToastMessage(placement: AudioQueuePlacement): string {
@@ -34,7 +32,6 @@ class AudioQueueStore {
   loading = $state(false);
   loaded = $state(false);
   error = $state<string | null>(null);
-  totalDurationSecs = $state(0);
   remainingDurationSecs = $state(0);
 
   count = $derived(this.items.length);
@@ -64,24 +61,18 @@ class AudioQueueStore {
     if (!entryId || !this.has(entryId)) return;
     this.#mutationGen += 1;
     const nextItems = this.items.filter((item) => item.id !== entryId);
-    const nextDur = computeDurations(nextItems);
     this.items = nextItems;
-    this.totalDurationSecs = nextDur.total;
-    this.remainingDurationSecs = nextDur.remaining;
+    this.remainingDurationSecs = computeRemainingDuration(nextItems);
   }
 
   private applyResponse(res: AudioQueueResponse): void {
     this.items = Array.isArray(res.items) ? res.items : [];
-    const fallback = computeDurations(this.items);
-    this.totalDurationSecs =
-      typeof res.total_duration_secs === 'number' && Number.isFinite(res.total_duration_secs)
-        ? res.total_duration_secs
-        : fallback.total;
+    const fallbackRemaining = computeRemainingDuration(this.items);
     this.remainingDurationSecs =
       typeof res.remaining_duration_secs === 'number' &&
       Number.isFinite(res.remaining_duration_secs)
         ? res.remaining_duration_secs
-        : fallback.remaining;
+        : fallbackRemaining;
     this.loaded = true;
     this.error = null;
   }
@@ -158,16 +149,13 @@ class AudioQueueStore {
   async remove(entryId: string, opts?: { silent?: boolean }): Promise<boolean> {
     if (!entryId) return false;
     const prevItems = [...this.items];
-    const prevTotal = this.totalDurationSecs;
     const prevRemaining = this.remainingDurationSecs;
     const prevIdx = prevItems.findIndex((item) => item.id === entryId);
 
     const myGen = ++this.#mutationGen;
     const nextItems = prevItems.filter((item) => item.id !== entryId);
-    const nextDur = computeDurations(nextItems);
     this.items = nextItems;
-    this.totalDurationSecs = nextDur.total;
-    this.remainingDurationSecs = nextDur.remaining;
+    this.remainingDurationSecs = computeRemainingDuration(nextItems);
 
     try {
       const res = await endpoints.audioQueue.removeItem(entryId);
@@ -185,7 +173,6 @@ class AudioQueueStore {
     } catch (err) {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
-        this.totalDurationSecs = prevTotal;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -231,7 +218,6 @@ class AudioQueueStore {
 
   async reorder(entryIds: string[], opts?: { silent?: boolean }): Promise<boolean> {
     const prevItems = [...this.items];
-    const prevTotal = this.totalDurationSecs;
     const prevRemaining = this.remainingDurationSecs;
 
     const byId = new Map(prevItems.map((item) => [item.id, item]));
@@ -251,11 +237,9 @@ class AudioQueueStore {
       }
     }
 
-    const nextDur = computeDurations(nextItems);
     const myGen = ++this.#mutationGen;
     this.items = nextItems;
-    this.totalDurationSecs = nextDur.total;
-    this.remainingDurationSecs = nextDur.remaining;
+    this.remainingDurationSecs = computeRemainingDuration(nextItems);
 
     try {
       const res = await endpoints.audioQueue.reorder(entryIds);
@@ -266,7 +250,6 @@ class AudioQueueStore {
     } catch (err) {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
-        this.totalDurationSecs = prevTotal;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -317,14 +300,12 @@ class AudioQueueStore {
 
   async clear(): Promise<boolean> {
     const prevItems = [...this.items];
-    const prevTotal = this.totalDurationSecs;
     const prevRemaining = this.remainingDurationSecs;
     if (prevItems.length === 0) return true;
 
     const prevIds = prevItems.map((item) => item.id);
     const myGen = ++this.#mutationGen;
     this.items = [];
-    this.totalDurationSecs = 0;
     this.remainingDurationSecs = 0;
 
     try {
@@ -341,7 +322,6 @@ class AudioQueueStore {
     } catch (err) {
       if (myGen === this.#mutationGen) {
         this.items = prevItems;
-        this.totalDurationSecs = prevTotal;
         this.remainingDurationSecs = prevRemaining;
       } else {
         void this.load(true);
@@ -413,7 +393,6 @@ class AudioQueueStore {
     this.loading = false;
     this.loaded = false;
     this.error = null;
-    this.totalDurationSecs = 0;
     this.remainingDurationSecs = 0;
   }
 }

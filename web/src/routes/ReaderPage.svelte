@@ -32,7 +32,7 @@
     resolveSkipIntroTarget,
     shouldTriggerSkipEnding,
   } from '../lib/utils/playbackTrim';
-  import { computeScrollProgress } from '../lib/utils/readerProgress';
+  import { computeScrollProgress, READER_SHORT_PAGE_MAX_SCROLL } from '../lib/utils/readerProgress';
   import {
     addItemToQueue,
     extractYouTubeVideoId,
@@ -495,7 +495,7 @@
       // Only re-enable auto-finish if the fetched article is scrollable (or we just reversed an
       // automatic teaser finish); if the user explicitly clicked Undo and the fetched page still
       // fits in one viewport, keep suppressAutoFinish=true to avoid re-auto-finishing 4s later.
-      if (maxScroll > 8 || didUndoAutoFinish) {
+      if (maxScroll > READER_SHORT_PAGE_MAX_SCROLL || didUndoAutoFinish) {
         suppressAutoFinish = false;
       }
       shellRef?.scheduleShortDwell();
@@ -1233,7 +1233,6 @@
           {/each}
         </div>
         <a
-          class="reader-pdf-tab-link"
           href={endpoints.media.url(data.pdf_media_id)}
           target="_blank"
           rel="noopener noreferrer"

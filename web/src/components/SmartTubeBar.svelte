@@ -23,7 +23,7 @@
 </script>
 
 {#if playback}
-  <aside id="roche-tv-bar" class="player-bar tv-bar" aria-label="TV playback">
+  <aside id="roche-tv-bar" class="player-bar" aria-label="TV playback">
     <div class="player-inner">
       <div class="player-meta">
         <div class="player-title" title={playback.title}>
@@ -35,7 +35,7 @@
             {playback.title}
           {/if}
         </div>
-        <div class="player-sub tv-sub">
+        <div class="tv-sub">
           <span class="tv-device-tag" title={playback.deviceName}>
             <Icons name="tv" />
             <span class="tv-device-name">{playback.deviceName}</span>
@@ -120,6 +120,9 @@
     font-size: 0.76rem;
     color: var(--ink-faint);
     min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .tv-device-tag {

@@ -436,7 +436,7 @@
           {/if}
           <button
             type="button"
-            class="btn btn-finished"
+            class="btn"
             class:btn-primary={!isFinished}
             class:btn-ghost={isFinished}
             class:is-done={isFinished}
@@ -450,7 +450,7 @@
           {#if !isFinished && canRank}
             <button
               type="button"
-              class="btn btn-ghost reader-end-rank-btn"
+              class="btn btn-ghost"
               disabled={triageDisabled}
               onclick={() => void onFinishToggle(true)}
             >
@@ -899,6 +899,10 @@
   }
 
   @media (pointer: coarse) {
+    .rail-icon-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
     .reader-rail-links :global(.reader-rail-link) {
       min-height: 44px;
     }

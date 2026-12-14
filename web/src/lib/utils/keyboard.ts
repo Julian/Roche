@@ -3,7 +3,7 @@ import { hasOpenAutoPopover } from './popover';
 const EDITABLE_SELECTOR = 'input, textarea, select, dialog[open], [contenteditable="true"]';
 const INTERACTIVE_ENTER_SELECTOR = 'a, button, summary';
 
-export function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
   return Boolean((target as Element).closest(EDITABLE_SELECTOR));
 }
