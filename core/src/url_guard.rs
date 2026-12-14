@@ -1,4 +1,7 @@
-use std::{borrow::Cow, net::IpAddr};
+use std::{
+    borrow::Cow,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use anyhow::Result;
 use ip_network::IpNetwork;
@@ -10,9 +13,110 @@ use url::{Host, Url};
 #[error("{0}")]
 pub struct SsrfBlockedError(pub String);
 
-/// Parses and validates an external HTTP(S) [`Url`], rejecting SSRF targets.
+const TAILSCALE_ULA_PREFIX: [u8; 6] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0];
+
+fn has_ascii_control_byte(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x1F || b == 0x7F)
+}
+
+fn is_strict_decimal_ipv4(raw_host: &str) -> bool {
+    let single_dot_trimmed = raw_host.strip_suffix('.').unwrap_or(raw_host);
+    single_dot_trimmed.parse::<Ipv4Addr>().is_ok()
+}
+
+/// Validates strict raw HTTP(S) URL syntax before WHATWG parsing and returns the raw host slice.
+///
+/// Rejects ASCII control characters (`\t`, `\r`, `\n`, etc.), missing or malformed `://`,
+/// leading `/` or `\` in the authority, and any `@` or `\` inside the raw authority.
+fn extract_strict_http_raw_host(trimmed: &str) -> std::result::Result<&str, SsrfBlockedError> {
+    if has_ascii_control_byte(trimmed) {
+        return Err(SsrfBlockedError("URL must not contain control characters".to_owned()));
+    }
+    let after_scheme = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return Err(SsrfBlockedError("URL scheme must be http or https".to_owned()));
+    };
+    if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\']) {
+        return Err(SsrfBlockedError("URL must include a valid host".to_owned()));
+    }
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() {
+        return Err(SsrfBlockedError("URL must include a valid host".to_owned()));
+    }
+    if authority.contains('@') {
+        return Err(SsrfBlockedError("URL must not contain embedded credentials".to_owned()));
+    }
+    if authority.contains('\\') {
+        return Err(SsrfBlockedError("URL authority must not contain backslashes".to_owned()));
+    }
+    let raw_host = if authority.starts_with('[') {
+        let Some(close_idx) = authority.find(']') else {
+            return Err(SsrfBlockedError("URL has malformed IPv6 host".to_owned()));
+        };
+        &authority[..=close_idx]
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if raw_host.is_empty() {
+        return Err(SsrfBlockedError("URL must include a valid host".to_owned()));
+    }
+    Ok(raw_host)
+}
+
+/// Parsed hierarchical URL components shared across Rust and FFI callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUrlParts {
+    pub scheme: String,
+    pub user_info: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+    pub path: String,
+    pub query: Option<String>,
+    pub fragment: Option<String>,
+}
+
+/// Returns `true` when `port` is one of the allowed outbound HTTP(S) ports (`80`, `443`, `8080`, `8443`).
+#[must_use]
+pub const fn is_allowed_public_port(port: u16) -> bool {
+    matches!(port, 80 | 443 | 8080 | 8443)
+}
+
+/// Parses a hierarchical URL (requiring a non-empty host) into normalized WHATWG components.
+#[must_use]
+pub fn parse_hierarchical_url(raw_url: &str) -> Option<ParsedUrlParts> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str().filter(|h| !h.is_empty())?.to_owned();
+    let user_info = match (parsed.username(), parsed.password()) {
+        ("", None) => None,
+        (user, None) => Some(user.to_owned()),
+        (user, Some(pass)) => Some(format!("{user}:{pass}")),
+    };
+    Some(ParsedUrlParts {
+        scheme: parsed.scheme().to_owned(),
+        user_info,
+        host,
+        port: parsed.port(),
+        path: parsed.path().to_owned(),
+        query: parsed.query().map(str::to_owned),
+        fragment: parsed.fragment().map(str::to_owned),
+    })
+}
+
+/// Parses and validates an external HTTP(S) [`Url`], rejecting SSRF targets and parser differentials.
 pub fn parse_public_url(raw_url: &str) -> Result<Url> {
-    let parsed = Url::parse(raw_url.trim())?;
+    let trimmed = raw_url.trim();
+    let raw_host = extract_strict_http_raw_host(trimmed)?;
+    let parsed = Url::parse(trimmed)?;
+    if matches!(parsed.host(), Some(Host::Ipv4(_))) && !is_strict_decimal_ipv4(raw_host) {
+        return Err(SsrfBlockedError(
+            "Non-canonical IPv4 address literals are not allowed".to_owned(),
+        )
+        .into());
+    }
     validate_public_url(&parsed)?;
     Ok(parsed)
 }
@@ -26,7 +130,7 @@ pub fn validate_public_url(parsed: &Url) -> std::result::Result<(), SsrfBlockedE
         return Err(SsrfBlockedError("URL must not contain embedded credentials".to_owned()));
     }
     if let Some(port) = parsed.port()
-        && !matches!(port, 80 | 443 | 8080 | 8443)
+        && !is_allowed_public_port(port)
     {
         return Err(SsrfBlockedError(format!("Disallowed URL port: {port}")));
     }
@@ -41,10 +145,17 @@ pub fn validate_public_url(parsed: &Url) -> std::result::Result<(), SsrfBlockedE
 fn validate_public_host(host: &Host<&str>) -> std::result::Result<(), SsrfBlockedError> {
     match *host {
         Host::Domain(domain) => {
-            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
-            if normalized.is_empty() || !normalized.contains('.') {
+            let normalized = domain.strip_suffix('.').unwrap_or(domain).to_ascii_lowercase();
+            if normalized.is_empty()
+                || !normalized.contains('.')
+                || normalized.split('.').any(str::is_empty)
+                || !normalized
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|tld| tld.as_bytes().first().is_some_and(u8::is_ascii_alphabetic))
+            {
                 return Err(SsrfBlockedError(
-                    "Single-label or empty domain names are not allowed".to_owned(),
+                    "Single-label or invalid domain names are not allowed".to_owned(),
                 ));
             }
             if is_local_or_tailnet_domain(&normalized) {
@@ -72,16 +183,145 @@ fn validate_public_host(host: &Host<&str>) -> std::result::Result<(), SsrfBlocke
     Ok(())
 }
 
+/// Returns `true` when `raw_url` is a valid HTTP(S) URL with a non-empty host and no embedded
+/// credentials (eligible for item sync across peers without requiring a public-internet host).
+#[must_use]
+pub fn is_syncable_item_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if extract_strict_http_raw_host(trimmed).is_err() {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
+/// Returns `true` when `raw_host` resolves to a public host under SSRF rules.
+///
+/// Accepts domains, strict 4-octet decimal IPv4 literals, and bracketed IPv6 literals while
+/// rejecting zone IDs, embedded delimiters, control characters, octal/hex/shorthand IPv4 literals,
+/// private/local/tailnet hosts, and non-global IP literals.
+#[must_use]
+pub fn is_public_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty()
+        || has_ascii_control_byte(trimmed)
+        || trimmed.contains(['%', '\\', '@', '/', '?', '#'])
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    Host::parse(trimmed).is_ok_and(|host| {
+        if matches!(host, Host::Ipv4(_)) && !is_strict_decimal_ipv4(trimmed) {
+            return false;
+        }
+        let borrowed = match &host {
+            Host::Domain(d) => Host::Domain(d.as_str()),
+            Host::Ipv4(v4) => Host::Ipv4(*v4),
+            Host::Ipv6(v6) => Host::Ipv6(*v6),
+        };
+        validate_public_host(&borrowed).is_ok()
+    })
+}
+
+/// Returns `true` when `raw_ip` is a strict IPv4 or (optionally bracketed) IPv6 literal without a
+/// zone ID that is globally routable.
+#[must_use]
+pub fn is_public_ip_str(raw_ip: &str) -> bool {
+    let trimmed = raw_ip.trim();
+    let unbracketed =
+        trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(trimmed);
+    if unbracketed.is_empty() || unbracketed.contains('%') {
+        return false;
+    }
+    unbracketed.parse::<IpAddr>().is_ok_and(is_global_ip)
+}
+
+/// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a globally routable IP.
+#[must_use]
+pub fn is_global_ip_bytes(bytes: &[u8]) -> bool {
+    match bytes.len() {
+        4 => is_global_ip(IpAddr::V4(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]))),
+        16 => <[u8; 16]>::try_from(bytes)
+            .is_ok_and(|octets| is_global_ip(IpAddr::V6(Ipv6Addr::from(octets)))),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `raw_host` refers to a loopback address (`localhost`, `127.0.0.0/8`, `::1`,
+/// or `10.0.2.2` when `allow_emulator_loopback` is enabled).
+#[must_use]
+pub fn is_loopback_host(raw_host: &str, allow_emulator_loopback: bool) -> bool {
+    let lower = raw_host.trim().to_ascii_lowercase();
+    let normalized = lower.trim_end_matches('.');
+    normalized == "localhost"
+        || (allow_emulator_loopback && normalized == "10.0.2.2")
+        || normalized == "[::1]"
+        || normalized == "::1"
+        || normalized.parse::<Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 127)
+}
+
+/// Returns `true` when `raw_host` is a strict decimal IPv4 literal in the Tailscale CGNAT range
+/// (`100.64.0.0/10`).
+#[must_use]
+pub fn is_tailscale_cgnat_ipv4(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim().trim_end_matches('.');
+    trimmed.parse::<Ipv4Addr>().is_ok_and(|ip| {
+        let [a, b, ..] = ip.octets();
+        a == 100 && (64..=127).contains(&b)
+    })
+}
+
+/// Returns `true` when 16-byte IPv6 octets fall inside Tailscale's ULA prefix (`fd7a:115c:a1e0::/48`).
+#[must_use]
+pub fn is_tailscale_ula_bytes(bytes: &[u8]) -> bool {
+    bytes.len() == 16 && bytes[..6] == TAILSCALE_ULA_PREFIX
+}
+
+/// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets belong to Tailscale's CGNAT or ULA
+/// address space.
+#[must_use]
+pub fn is_tailscale_ip_bytes(bytes: &[u8]) -> bool {
+    match bytes.len() {
+        4 => bytes[0] == 100 && (64..=127).contains(&bytes[1]),
+        16 => is_tailscale_ula_bytes(bytes),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `raw_host` is a `*.ts.net` `MagicDNS` hostname, a bracketed Tailscale ULA
+/// IPv6 literal, or a Tailscale CGNAT IPv4 literal.
+#[must_use]
+pub fn is_tailscale_host_or_ip(raw_host: &str) -> bool {
+    let lower = raw_host.trim().to_ascii_lowercase();
+    let normalized = lower.trim_end_matches('.');
+    if normalized.ends_with(".ts.net") && normalized.len() > ".ts.net".len() {
+        return true;
+    }
+    if let Some(inner) = normalized.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok_and(|ip| is_tailscale_ula_bytes(&ip.octets()));
+    }
+    is_tailscale_cgnat_ipv4(normalized)
+}
+
+/// Returns `true` when `raw_host` is the bare `roche` `MagicDNS` label or a Tailscale host/IP.
+#[must_use]
+pub fn is_tailnet_only_host(raw_host: &str) -> bool {
+    let lower = raw_host.trim().to_ascii_lowercase();
+    let normalized = lower.trim_end_matches('.');
+    normalized == "roche" || is_tailscale_host_or_ip(normalized)
+}
+
 /// Ensures a link string is an external `http://` or `https://` URL pointing to a public/global host
 /// with no embedded credentials (suitable for rendering in browser `href` / `src` attributes).
 #[must_use]
 pub fn sanitize_public_http_href(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    let has_http_scheme = trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-        || trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"));
-    if !has_http_scheme {
-        return None;
-    }
+    let raw_host = extract_strict_http_raw_host(trimmed).ok()?;
     let parsed = Url::parse(trimmed).ok()?;
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
@@ -89,7 +329,11 @@ pub fn sanitize_public_http_href(raw: &str) -> Option<&str> {
     {
         return None;
     }
-    validate_public_host(&parsed.host()?).ok()?;
+    let host = parsed.host()?;
+    if matches!(host, Host::Ipv4(_)) && !is_strict_decimal_ipv4(raw_host) {
+        return None;
+    }
+    validate_public_host(&host).ok()?;
     Some(trimmed)
 }
 
@@ -117,8 +361,8 @@ pub fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, c, _] = v4.octets();
-            // RFC 7526: 6to4 Relay Anycast (192.88.99.0/24)
-            if a == 192 && b == 88 && c == 99 {
+            // RFC 6890 IETF Protocol Assignments (192.0.0.0/24) & RFC 7526 6to4 Relay (192.88.99.0/24)
+            if (a == 192 && b == 0 && c == 0) || (a == 192 && b == 88 && c == 99) {
                 return false;
             }
         }
@@ -177,16 +421,161 @@ pub fn bracket_ipv6_host(host: &str) -> Cow<'_, str> {
     }
 }
 
+/// Extracts the first non-empty percent-decoded query parameter value matching `key=` from a raw
+/// URL query string (without a leading `?`).
+#[must_use]
+pub fn extract_query_param(raw_query: &str, key: &str) -> Option<String> {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() || key.is_empty() {
+        return None;
+    }
+    for segment in trimmed.split('&') {
+        if let Some((k, v)) = segment.split_once('=')
+            && k == key
+        {
+            let decoded = decode_percent_utf8(v);
+            let clean = decoded.trim();
+            if !clean.is_empty() {
+                return Some(clean.to_owned());
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Extracts a clean display domain (lowercase, trailing dot and leading `www.` stripped) from a
+/// URL, falling back to the trimmed raw string when parsing fails.
+#[must_use]
+pub fn extract_clean_domain(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(parsed) = Url::parse(trimmed).ok() else {
+        return trimmed.to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return trimmed.to_owned();
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return trimmed.to_owned();
+    }
+    let clean = normalized
+        .strip_prefix("www.")
+        .filter(|rest| rest.contains('.'))
+        .unwrap_or(normalized.as_str());
+    clean.to_owned()
+}
+
+/// Builds `{scheme}://{host}{:port}/apple-touch-icon.png` for a valid HTTP(S) URL.
+#[must_use]
+pub fn resolve_origin_favicon_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str().filter(|h| !h.is_empty())?;
+    let port_part = parsed.port().map_or_else(String::new, |p| format!(":{p}"));
+    Some(format!("{scheme}://{host}{port_part}/apple-touch-icon.png"))
+}
+
+/// Resolves a `DuckDuckGo` fallback favicon URL for public non-IP domain names, blocking private,
+/// local, tailnet, non-HTTP(S), and raw IP hosts so internal hostnames are never leaked.
+#[must_use]
+pub fn resolve_fallback_favicon_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let Host::Domain(domain) = parsed.host()? else {
+        return None;
+    };
+    validate_public_host(&Host::Domain(domain)).ok()?;
+    let normalized = domain.strip_suffix('.').unwrap_or(domain).to_ascii_lowercase();
+    let clean = normalized
+        .strip_prefix("www.")
+        .filter(|rest| rest.contains('.'))
+        .unwrap_or(normalized.as_str());
+    Some(format!("https://icons.duckduckgo.com/ip3/{clean}.ico"))
+}
+
+const EMOJI_IMAGE_URL_MARKERS: [&str; 5] = [
+    "/images/core/emoji/",
+    "/wp-includes/images/smilies/",
+    "/wpcom-smileys/",
+    "twemoji.maxcdn.com/",
+    "/twemoji/",
+];
+
+const TRACKING_IMAGE_URL_MARKERS: [&str; 5] =
+    ["feeds.feedburner.com/~", "/spacer.gif", "/blank.gif", "/1x1.gif", "/pixel.gif"];
+
+fn has_disallowed_image_scheme(candidate: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    lower.starts_with("data:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("blob:")
+}
+
+/// Returns `true` when `raw_url` points to a known WordPress/Twemoji inline emoji asset.
+#[must_use]
+pub fn is_emoji_image_url(raw_url: &str) -> bool {
+    let lower = raw_url.to_ascii_lowercase();
+    EMOJI_IMAGE_URL_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// Returns `true` when `raw_url` points to an icon, vector graphic, emoji asset, or tracking pixel
+/// that should not be used as an article thumbnail.
+#[must_use]
+pub fn is_non_thumbnail_url_str(raw_url: &str) -> bool {
+    let path_part =
+        raw_url.split('#').next().unwrap_or(raw_url).split('?').next().unwrap_or(raw_url);
+    if std::path::Path::new(path_part).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("svg")
+            || ext.eq_ignore_ascii_case("svgz")
+            || ext.eq_ignore_ascii_case("ico")
+    }) {
+        return true;
+    }
+    if is_emoji_image_url(raw_url) {
+        return true;
+    }
+    let full_lower = raw_url.to_ascii_lowercase();
+    TRACKING_IMAGE_URL_MARKERS.iter().any(|marker| full_lower.contains(marker))
+}
+
+/// Resolves an article `<img src>` URL against an optional `base_url`, unescaping `&amp;`,
+/// rejecting non-HTTP(S) schemes, emojis, tracking pixels, and `.svg`/`.ico` assets.
+#[must_use]
+pub fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
+    let candidate = raw_url.trim().replace("&amp;", "&");
+    if candidate.is_empty() || has_disallowed_image_scheme(&candidate) {
+        return None;
+    }
+    let parsed = match Url::parse(&candidate) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let base = Url::parse(base_url?.trim()).ok()?;
+            base.join(&candidate).ok()?
+        }
+        _ => return None,
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || is_non_thumbnail_url(&parsed) {
+        return None;
+    }
+    Some(parsed.into())
+}
+
 /// Resolves and validates a candidate thumbnail image URL against an optional `base_url`,
 /// rejecting SSRF targets, non-HTTP(S) schemes, emojis, tracking pixels, and `.svg`/`.ico` assets.
 #[must_use]
 pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> Option<String> {
     let candidate = raw.trim();
-    if candidate.is_empty()
-        || candidate.starts_with("data:")
-        || candidate.starts_with("javascript:")
-        || candidate.starts_with("mailto:")
-    {
+    if candidate.is_empty() || has_disallowed_image_scheme(candidate) {
         return None;
     }
     let parsed = match Url::parse(candidate) {
@@ -203,22 +592,7 @@ pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> 
 
 #[must_use]
 pub(crate) fn is_non_thumbnail_url(url: &Url) -> bool {
-    let path_lower = url.path().to_ascii_lowercase();
-    if std::path::Path::new(&path_lower)
-        .extension()
-        .is_some_and(|ext| matches!(ext.to_str().unwrap_or(""), "svg" | "svgz" | "ico"))
-    {
-        return true;
-    }
-    let full_lower = url.as_str().to_ascii_lowercase();
-    full_lower.contains("/images/core/emoji/")
-        || full_lower.contains("/wpcom-smileys/")
-        || full_lower.contains("/twemoji/")
-        || full_lower.contains("feeds.feedburner.com/~")
-        || path_lower.ends_with("/spacer.gif")
-        || path_lower.ends_with("/blank.gif")
-        || path_lower.ends_with("/1x1.gif")
-        || path_lower.ends_with("/pixel.gif")
+    is_non_thumbnail_url_str(url.as_str())
 }
 
 #[cfg(test)]
@@ -303,5 +677,152 @@ mod tests {
         assert_eq!(sanitize_public_http_href("HTTPS://box.tail1234.ts.net/"), None);
         assert_eq!(sanitize_public_http_href("FTP://example.com/file"), None);
         assert_eq!(sanitize_public_http_href("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn test_host_ip_bytes_loopback_tailscale_and_favicon_helpers() {
+        assert!(is_allowed_public_port(80));
+        assert!(is_allowed_public_port(443));
+        assert!(is_allowed_public_port(8080));
+        assert!(is_allowed_public_port(8443));
+        assert!(!is_allowed_public_port(0));
+        assert!(!is_allowed_public_port(6379));
+
+        assert!(is_public_host("example.com"));
+        assert!(is_public_host("xn--bcher-kva.example"));
+        assert!(!is_public_host("example..com"));
+        assert!(!is_public_host(".example.com"));
+        assert!(!is_public_host("[2606:2800:220:1::1%eth0]"));
+        assert!(!is_public_host("0177.0.0.1"));
+        assert!(!is_public_host("0x7f.0.0.1"));
+        assert!(!is_public_host("2130706433"));
+        assert!(!is_public_host("127.1"));
+        assert!(!is_public_host("[::ffff:127.0.0.1]"));
+        assert!(!is_public_host("[::ffff:7f00:1]"));
+
+        assert!(is_public_ip_str("93.184.216.34"));
+        assert!(is_public_ip_str("[2606:4700:4700::1111]"));
+        assert!(!is_public_ip_str("0177.0.0.1"));
+        assert!(!is_public_ip_str("2606:4700:4700::1111%eth0"));
+        assert!(is_global_ip_bytes(&[93, 184, 216, 34]));
+        assert!(!is_global_ip_bytes(&[127, 0, 0, 1]));
+        assert!(!is_global_ip_bytes(&[100, 64, 0, 1]));
+        assert!(!is_global_ip_bytes(&[1, 2, 3]));
+
+        assert!(is_syncable_item_url("https://example.com:8443/article"));
+        assert!(is_syncable_item_url("http://127.0.0.1:8080/article"));
+        assert!(!is_syncable_item_url("https://user:pass@example.com/article"));
+        assert!(!is_syncable_item_url("localpdf://doc-1"));
+        assert!(!is_syncable_item_url("ftp://example.com/file"));
+
+        assert!(is_loopback_host("localhost", false));
+        assert!(is_loopback_host("127.0.0.1", false));
+        assert!(is_loopback_host("[::1]", false));
+        assert!(!is_loopback_host("10.0.2.2", false));
+        assert!(is_loopback_host("10.0.2.2", true));
+        assert!(!is_loopback_host("0177.0.0.1", true));
+
+        assert!(is_tailscale_cgnat_ipv4("100.64.0.1"));
+        assert!(!is_tailscale_cgnat_ipv4("100.63.255.255"));
+        assert!(is_tailscale_host_or_ip("roche.tail1234.ts.net"));
+        assert!(is_tailscale_host_or_ip("[fd7a:115c:a1e0::1]"));
+        assert!(!is_tailscale_host_or_ip("example.com"));
+        assert!(is_tailnet_only_host("roche"));
+        assert!(is_tailscale_ip_bytes(&[100, 100, 100, 100]));
+        assert!(is_tailscale_ula_bytes(&[
+            0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        ]));
+
+        let messy = "https://www.ArsTechnica.com:8443/2026/04/my article [draft]|v2?q=a b#s";
+        assert_eq!(extract_clean_domain(messy), "arstechnica.com");
+        assert_eq!(
+            resolve_origin_favicon_url(messy).as_deref(),
+            Some("https://www.arstechnica.com:8443/apple-touch-icon.png")
+        );
+        assert_eq!(
+            resolve_fallback_favicon_url(messy).as_deref(),
+            Some("https://icons.duckduckgo.com/ip3/arstechnica.com.ico")
+        );
+        assert_eq!(resolve_fallback_favicon_url("https://93.184.216.34/feed.xml"), None);
+        assert_eq!(resolve_fallback_favicon_url("https://roche.tail1234.ts.net/feed.xml"), None);
+        assert!(is_emoji_image_url("https://s.w.org/images/core/emoji/15/72x72/1f600.png"));
+        assert!(is_emoji_image_url(
+            "https://example.com/wp-includes/images/smilies/icon_smile.gif"
+        ));
+        assert!(is_non_thumbnail_url_str("https://example.com/icon.svg?v=2"));
+        assert_eq!(
+            resolve_article_image_url("/b.jpg", Some("https://example.com/post/")).as_deref(),
+            Some("https://example.com/b.jpg")
+        );
+        assert_eq!(
+            extract_query_param("a=1&v=dQw4w9WgXcQ&t=5", "v").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+    }
+
+    #[test]
+    fn test_blocks_non_canonical_ipv4_parser_differentials_crlf_and_non_http_favicons() {
+        // Blocking #1: octal, hex, decimal integer, and shorthand IPv4 literals that WHATWG
+        // maps to globally routable IPs must be rejected to prevent parser-differential SSRF.
+        for non_canonical in [
+            "0127.0.0.1",
+            "010.0.0.1",
+            "0100.0100.0.1",
+            "0172.020.0.1",
+            "0x5db8d822",
+            "1572395042",
+            "93.12113954",
+            "93.184.216.34..",
+            "example.com..",
+        ] {
+            assert!(!is_public_host(non_canonical), "is_public_host must reject {non_canonical}");
+            let raw_url = format!("https://{non_canonical}/feed.xml");
+            assert!(parse_public_url(&raw_url).is_err(), "parse_public_url must reject {raw_url}");
+            assert_eq!(
+                sanitize_public_http_href(&raw_url),
+                None,
+                "sanitize_public_http_href must reject {raw_url}"
+            );
+        }
+        // Strict 4-octet decimal IPv4 (with at most one trailing dot) remains allowed.
+        assert!(is_public_host("93.184.216.34"));
+        assert!(is_public_host("93.184.216.34."));
+        assert!(parse_public_url("https://93.184.216.34./rss").is_ok());
+        // RFC 6890 192.0.0.0/24 blocked in full (including 192.0.0.9 / 192.0.0.10).
+        assert!(!is_global_ip(IpAddr::V4(Ipv4Addr::new(192, 0, 0, 9))));
+        assert!(!is_global_ip(IpAddr::V4(Ipv4Addr::new(192, 0, 0, 10))));
+
+        // Blocking #2: authority confusion (`\@`), control chars/CRLF, missing `//`, empty `@`.
+        for malformed in [
+            "https://example.com\\@127.0.0.1/admin",
+            "https://example.com/a\r\nX-Injected: 1",
+            "ht\ttps://example.com/feed",
+            "https:example.com/feed",
+            "https:///example.com/feed",
+            "https:\\\\example.com/feed",
+            "https://\\example.com/feed",
+            "https://@example.com/feed",
+            "https://:@example.com/feed",
+        ] {
+            assert!(
+                parse_public_url(malformed).is_err(),
+                "parse_public_url must reject {malformed:?}"
+            );
+            assert!(
+                !is_syncable_item_url(malformed),
+                "is_syncable_item_url must reject {malformed:?}"
+            );
+            assert_eq!(
+                sanitize_public_http_href(malformed),
+                None,
+                "sanitize_public_http_href must reject {malformed:?}"
+            );
+        }
+
+        // Blocking #3: non-HTTP(S) schemes must never leak to DuckDuckGo favicon resolver.
+        assert_eq!(resolve_fallback_favicon_url("localpdf://tax-return-2025.pdf"), None);
+        assert_eq!(resolve_fallback_favicon_url("ftp://example.com/file"), None);
+        assert_eq!(resolve_fallback_favicon_url("mailto:user@example.com"), None);
+        assert_eq!(resolve_fallback_favicon_url("https://example.com../rss.xml"), None);
     }
 }

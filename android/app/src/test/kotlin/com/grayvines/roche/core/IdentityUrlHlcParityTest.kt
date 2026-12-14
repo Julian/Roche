@@ -1,6 +1,8 @@
 package com.grayvines.roche.core
 
 import com.grayvines.roche.data.sync.normalizeInboxState
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.Locale
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -127,8 +129,52 @@ class IdentityUrlHlcParityTest {
                 "[:::]",
             )
         for (raw in invalidIpv6) {
-            assertNull(canonicalizeIpv6Host(raw), "should reject IPv6 $raw")
+            assertFalse(isPublicHost(raw), "should reject IPv6 host $raw")
+            val rawUrl = "http://$raw/foo"
+            assertFalse(isSyncablePublicUrl(rawUrl), "should reject IPv6 URL $rawUrl")
+            assertEquals(rawUrl.lowercase(Locale.ROOT), canonicalizeSyncUrl(rawUrl))
         }
+
+        val publicV6Bytes = InetAddress.getByName("2606:4700:4700::1111").address
+        assertTrue(isPublicInetAddress(Inet6Address.getByAddress(null, publicV6Bytes, 0)))
+        assertFalse(isPublicInetAddress(Inet6Address.getByAddress(null, publicV6Bytes, 1)))
+        assertTrue(isPublicInetAddress(InetAddress.getByName("93.184.216.34")))
+        assertFalse(isPublicInetAddress(InetAddress.getByName("127.0.0.1")))
+        assertFalse(isPublicInetAddress(InetAddress.getByName("100.64.0.1")))
+
+        val parserDifferentialHosts =
+            listOf(
+                "0127.0.0.1",
+                "010.0.0.1",
+                "0100.0100.0.1",
+                "0172.020.0.1",
+                "0x5db8d822",
+                "1572395042",
+                "93.12113954",
+                "example.com..",
+            )
+        for (host in parserDifferentialHosts) {
+            assertFalse(isPublicHost(host), "should reject non-canonical host $host")
+            assertFalse(isSyncablePublicUrl("https://$host/feed"), "should reject $host")
+        }
+        val parserDifferentialUrls =
+            listOf(
+                "https://example.com\\@127.0.0.1/admin",
+                "https://example.com/a\r\nX-Injected: 1",
+                "ht\ttps://example.com/feed",
+                "https:example.com/feed",
+                "https:///example.com/feed",
+                "https:\\\\example.com/feed",
+                "https://@example.com/feed",
+                "https://:@example.com/feed",
+            )
+        for (bad in parserDifferentialUrls) {
+            assertFalse(isSyncablePublicUrl(bad), "isSyncablePublicUrl must reject $bad")
+            assertFalse(isSyncableItemUrl(bad), "isSyncableItemUrl must reject $bad")
+            assertNull(sanitizePublicHttpUrl(bad), "sanitizePublicHttpUrl must reject $bad")
+        }
+        assertNull(resolveFallbackFaviconUrl("localpdf://tax-return-2025.pdf"))
+        assertNull(resolveFallbackFaviconUrl("ftp://example.com/file"))
     }
 
     @Test
