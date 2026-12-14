@@ -30,12 +30,6 @@ impl ArxivParser {
         Self::parse_with_base(content, None)
     }
 
-    pub fn parse_with_base_str(content: &str, feed_url: Option<&str>) -> Result<ArxivFeed> {
-        let parsed_base =
-            feed_url.map(str::trim).filter(|s| !s.is_empty()).and_then(|u| Url::parse(u).ok());
-        Self::parse_with_base(content, parsed_base.as_ref())
-    }
-
     pub fn parse_with_base(content: &str, feed_url: Option<&Url>) -> Result<ArxivFeed> {
         let raw_feed = parse_xml_feed(content, feed_url)?;
         let site_url = select_preferred_link(&raw_feed.links, feed_url);

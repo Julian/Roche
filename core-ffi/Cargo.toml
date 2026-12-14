@@ -20,9 +20,12 @@ default = []
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
+chrono = "0.4"
 roche-core = { version = "0.1.0", path = "../core" }
+serde_json = "1"
 thiserror = "2"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
+url = "2"
 
 [lints.rust]
 # UniFFI macro scaffolding emits `unsafe` FFI glue; write zero manual `unsafe` in `core-ffi/src/`.

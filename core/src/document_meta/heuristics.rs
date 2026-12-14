@@ -6,6 +6,7 @@ use super::{
     ExtractedDocumentMetadata, LayoutLine, collapse_whitespace, extract_arxiv_id_from_text,
     extract_doi_from_text, parse_publication_date_str,
 };
+use crate::html::dom::truncate_excerpt;
 
 const MAX_ABSTRACT_CHARS: usize = 600;
 const MAX_TITLE_CHARS: usize = 260;
@@ -365,7 +366,7 @@ fn extract_abstract_text(lines: &[LayoutLine], abstract_idx: usize) -> Option<St
     if collapsed.len() < 20 {
         return None;
     }
-    Some(truncate_clean(&collapsed, MAX_ABSTRACT_CHARS))
+    Some(truncate_excerpt(&collapsed, MAX_ABSTRACT_CHARS))
 }
 
 fn strip_abstract_heading_prefix(line: &str) -> Option<&str> {
@@ -739,22 +740,7 @@ fn clean_extracted_title(raw: &str) -> Option<String> {
     if trimmed.len() < 4 || is_junk_pdf_title(trimmed) {
         return None;
     }
-    Some(truncate_clean(trimmed, MAX_TITLE_CHARS))
-}
-
-fn truncate_clean(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_owned();
-    }
-    let budget = max_chars.saturating_sub(1);
-    let prefix: String = s.chars().take(budget).collect();
-    if let Some(last_space) = prefix.rfind(' ')
-        && prefix[..last_space].chars().count() >= budget * 2 / 3
-    {
-        format!("{}…", prefix[..last_space].trim_end())
-    } else {
-        format!("{}…", prefix.trim_end())
-    }
+    Some(truncate_excerpt(trimmed, MAX_TITLE_CHARS))
 }
 
 #[cfg(test)]

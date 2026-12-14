@@ -417,7 +417,8 @@ fn parse_numeric_offset(raw: &str) -> Option<i32> {
     Some(sign * total)
 }
 
-fn is_weekday_token(raw: &str) -> bool {
+#[must_use]
+pub fn is_weekday_token(raw: &str) -> bool {
     let clean = raw.trim_end_matches('.');
     matches!(
         clean.to_ascii_lowercase().as_str(),
@@ -442,21 +443,15 @@ fn is_weekday_token(raw: &str) -> bool {
     )
 }
 
-fn parse_day_token(raw: &str) -> Option<u32> {
-    let stripped = if raw.len() >= 3 {
-        let lower = raw.to_ascii_lowercase();
-        if lower.ends_with("st")
-            || lower.ends_with("nd")
-            || lower.ends_with("rd")
-            || lower.ends_with("th")
-        {
-            &raw[..raw.len() - 2]
-        } else {
-            raw
-        }
-    } else {
-        raw
-    };
+#[must_use]
+pub fn parse_day_token(raw: &str) -> Option<u32> {
+    let lower = raw.to_ascii_lowercase();
+    let stripped = lower
+        .strip_suffix("st")
+        .or_else(|| lower.strip_suffix("nd"))
+        .or_else(|| lower.strip_suffix("rd"))
+        .or_else(|| lower.strip_suffix("th"))
+        .unwrap_or(&lower);
     if stripped.is_empty() || stripped.len() > 2 {
         return None;
     }
@@ -464,7 +459,8 @@ fn parse_day_token(raw: &str) -> Option<u32> {
     (1..=31).contains(&day).then_some(day)
 }
 
-fn parse_month_token(raw: &str) -> Option<u32> {
+#[must_use]
+pub fn parse_month_token(raw: &str) -> Option<u32> {
     let clean = raw.trim_end_matches('.');
     match clean.to_ascii_lowercase().as_str() {
         "jan" | "january" => Some(1),

@@ -60,14 +60,6 @@ struct HtmlMetaAccumulator {
     isbn: Option<String>,
 }
 
-fn parse_optional_base_url(base_url: Option<&str>) -> Option<Url> {
-    let trimmed = base_url?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Url::parse(trimmed).ok()
-}
-
 impl HtmlSanitizer {
     #[must_use]
     pub fn clean(html: &str) -> String {
@@ -79,12 +71,6 @@ impl HtmlSanitizer {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
         let prepared = semantic::preprocess_semantic_fragment(html, valid_base);
         Self::sanitize_prepared_html(&prepared, base_url)
-    }
-
-    #[must_use]
-    pub fn clean_with_base_str(html: &str, base_url: Option<&str>) -> String {
-        let parsed = parse_optional_base_url(base_url);
-        Self::clean_with_base(html, parsed.as_ref())
     }
 
     /// Extracts the primary article body from a full HTML5 webpage, applying inline `<style>`
@@ -107,12 +93,6 @@ impl HtmlSanitizer {
         Self::sanitize_prepared_html(&preprocessed.html, base_url)
     }
 
-    #[must_use]
-    pub fn extract_article_html_with_base_str(raw_html: &str, base_url: Option<&str>) -> String {
-        let parsed = parse_optional_base_url(base_url);
-        Self::extract_article_html_with_base(raw_html, parsed.as_ref())
-    }
-
     /// Preprocesses an HTML fragment for reader rendering without running `ammonia`.
     ///
     /// Strips clean-content container tags, rewrites recognized video embeds, removes unrecognized
@@ -121,15 +101,6 @@ impl HtmlSanitizer {
     pub fn preprocess_reader_fragment(raw_html: &str, base_url: Option<&Url>) -> String {
         let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
         semantic::preprocess_reader_fragment(raw_html, valid_base)
-    }
-
-    #[must_use]
-    pub fn preprocess_reader_fragment_with_base_str(
-        raw_html: &str,
-        base_url: Option<&str>,
-    ) -> String {
-        let parsed = parse_optional_base_url(base_url);
-        Self::preprocess_reader_fragment(raw_html, parsed.as_ref())
     }
 
     fn sanitize_prepared_html(html: &str, base_url: Option<&Url>) -> String {
@@ -1383,10 +1354,8 @@ mod tests {
             r#"<lite-youtube videoid="dQw4w9WgXcQ"></lite-youtube>"#,
             r#"<iframe src="https://evil.example/embed">bad_iframe</iframe>"#,
         );
-        let out = HtmlSanitizer::preprocess_reader_fragment_with_base_str(
-            raw,
-            Some("https://example.org/post"),
-        );
+        let base = Url::parse("https://example.org/post").unwrap();
+        let out = HtmlSanitizer::preprocess_reader_fragment(raw, Some(&base));
         assert!(out.contains(r#"<p><em><a href="https://example.org/a">Author</a></em></p>"#));
         assert!(out.contains("<p>Visible</p>"));
         assert!(out.contains(r#"<figure class="video-embed">"#));
@@ -1412,10 +1381,8 @@ mod tests {
             r#"<p><img class="hidden" src="https://blog.example.org/secret1.png" alt="h1">"#,
             r#"<img style="display:none" src="https://blog.example.org/secret2.png" alt="h2"></p>"#,
         );
-        let reader_out = HtmlSanitizer::preprocess_reader_fragment_with_base_str(
-            raw,
-            Some("https://blog.example.org/post"),
-        );
+        let base = Url::parse("https://blog.example.org/post").unwrap();
+        let reader_out = HtmlSanitizer::preprocess_reader_fragment(raw, Some(&base));
         assert!(reader_out.contains(r#"class="latex""#), "latex img class lost: {reader_out}");
         assert!(
             reader_out.contains(r#"class="wp-smiley""#),
@@ -1427,12 +1394,12 @@ mod tests {
 
         // The ammonia-backed sanitizer still strips `class` from `<img>` while preserving
         // case-insensitive `<figure class="VIDEO-EMBED">`.
-        let sanitized = HtmlSanitizer::clean_with_base_str(
+        let sanitized = HtmlSanitizer::clean_with_base(
             concat!(
                 r#"<p><img class="latex" src="https://blog.example.org/math/eq1.png" alt="x^2 + 1"></p>"#,
                 r#"<figure class="VIDEO-EMBED"><img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" alt="Demo"></figure>"#,
             ),
-            Some("https://blog.example.org/post"),
+            Some(&base),
         );
         assert!(
             !sanitized.contains(r#"class="latex""#),

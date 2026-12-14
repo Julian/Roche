@@ -10,9 +10,6 @@ use crate::{
 };
 
 const FEED_PATH_SUFFIXES: [&str; 6] = [".xml", ".rss", ".atom", "/rss", "/feed", "/atom"];
-const AUDIO_EXTENSIONS: [&str; 8] =
-    [".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"];
-const VIDEO_EXTENSIONS: [&str; 4] = [".mp4", ".m4v", ".webm", ".mov"];
 const DEFAULT_SAVED_HOST: &str = "Saved Link";
 
 fn parse_http_url(raw: &str) -> Option<Url> {
@@ -88,41 +85,15 @@ pub fn has_pdf_magic_header(bytes: &[u8], max_leading_offset: usize) -> bool {
     (0..=max_start).any(|offset| bytes[offset..].starts_with(magic))
 }
 
-#[cfg(test)]
 #[must_use]
-pub(crate) fn infer_feed_type(url: &Url) -> FeedType {
+pub fn infer_feed_type(url: &Url) -> FeedType {
     if is_arxiv_host(url.host_str()) {
         FeedType::Arxiv
-    } else if crate::media_urls::is_youtube_url(url) {
+    } else if is_youtube_any_host(url.host_str()) {
         FeedType::Youtube
     } else {
         FeedType::Rss
     }
-}
-
-/// Returns `true` when `raw_url` is an HTTP(S) URL hosted on an arXiv domain.
-#[must_use]
-pub fn is_arxiv_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).is_some_and(|u| is_arxiv_host(u.host_str()))
-}
-
-/// Returns `true` when `raw_url` is an HTTP(S) arXiv `/abs/` or `/pdf/` paper URL with a valid ID.
-#[must_use]
-pub fn is_arxiv_paper_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).is_some_and(|u| arxiv_pdf_url(&u).is_some())
-}
-
-/// Returns `true` when `raw_url` is an HTTP(S) URL on any `YouTube` host (including `youtu.be`
-/// and `youtube-nocookie.com`).
-#[must_use]
-pub fn is_youtube_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).is_some_and(|u| is_youtube_any_host(u.host_str()))
-}
-
-/// Returns `true` when `raw_url` is an HTTP(S) `YouTube` `/feeds/videos.xml` Atom feed URL.
-#[must_use]
-pub fn is_youtube_feed_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).is_some_and(|u| is_youtube_feed_url(&u))
 }
 
 /// Returns `true` when `raw_url` points directly to a `YouTube` Atom feed, an arXiv feed, or a
@@ -148,72 +119,6 @@ pub fn is_likely_feed_url(raw_url: &str) -> bool {
     is_youtube_channel_or_feed(trimmed) || is_direct_feed_url(trimmed)
 }
 
-/// Infers the [`FeedType`] from a raw feed URL, `YouTube` handle, or channel ID string.
-#[must_use]
-pub fn infer_feed_type_str(raw_url: &str) -> FeedType {
-    parse_http_url(raw_url).map_or_else(
-        || if is_youtube_channel_or_feed(raw_url) { FeedType::Youtube } else { FeedType::Rss },
-        |parsed| {
-            if is_arxiv_host(parsed.host_str()) {
-                FeedType::Arxiv
-            } else if is_youtube_channel_or_feed(raw_url) || is_youtube_any_host(parsed.host_str())
-            {
-                FeedType::Youtube
-            } else {
-                FeedType::Rss
-            }
-        },
-    )
-}
-
-/// Returns `true` when `raw_url` points to a direct audio file extension.
-#[must_use]
-pub fn is_direct_audio_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(raw_url);
-            AUDIO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext))
-        },
-        |u| is_direct_audio_url(&u),
-    )
-}
-
-/// Returns `true` when `raw_url` points to a direct video file extension.
-#[must_use]
-pub fn is_direct_video_url_str(raw_url: &str) -> bool {
-    parse_http_url(raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(raw_url);
-            VIDEO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext))
-        },
-        |u| is_direct_video_url(&u),
-    )
-}
-
-/// Classifies a raw URL string into a [`ContentType`], falling back to path-extension detection
-/// when `raw_url` is not a full HTTP(S) URL.
-#[must_use]
-pub fn infer_content_type_str(raw_url: &str) -> ContentType {
-    parse_http_url(raw_url).map_or_else(
-        || {
-            let clean = fallback_clean_path(raw_url);
-            let is_pdf_ext = std::path::Path::new(&clean)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-            if is_pdf_ext || clean.ends_with("/pdf") {
-                ContentType::Pdf
-            } else if AUDIO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext)) {
-                ContentType::Audio
-            } else if VIDEO_EXTENSIONS.iter().any(|ext| clean.ends_with(ext)) {
-                ContentType::Video
-            } else {
-                ContentType::Article
-            }
-        },
-        |u| classify_url(&u),
-    )
-}
-
 /// Extracts a human-readable fallback title for a URL (`"YouTube Playlist"`, `"YouTube Channel"`,
 /// stripped hostname, or `"Saved Link"`).
 #[must_use]
@@ -225,18 +130,8 @@ pub fn extract_host_title(raw_url: &str) -> String {
     if is_youtube_channel_or_feed(trimmed) {
         return "YouTube Channel".to_owned();
     }
-    let parsed_host = Url::parse(trimmed)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .map(|h| {
-            let norm = h.trim_end_matches('.').to_ascii_lowercase();
-            norm.strip_prefix("www.")
-                .filter(|rest| rest.contains('.'))
-                .unwrap_or(norm.as_str())
-                .to_owned()
-        })
-        .filter(|h| !h.is_empty());
-    parsed_host.unwrap_or_else(|| DEFAULT_SAVED_HOST.to_owned())
+    crate::url_guard::extract_clean_domain_opt(trimmed)
+        .unwrap_or_else(|| DEFAULT_SAVED_HOST.to_owned())
 }
 
 #[cfg(test)]
@@ -283,7 +178,7 @@ mod tests {
 
         let nocookie_str = "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ";
         let nocookie_url = Url::parse(nocookie_str).unwrap();
+        assert!(crate::media_urls::is_youtube_url(&nocookie_url));
         assert_eq!(infer_feed_type(&nocookie_url), FeedType::Youtube);
-        assert_eq!(infer_feed_type_str(nocookie_str), FeedType::Youtube);
     }
 }

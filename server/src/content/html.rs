@@ -1,8 +1,9 @@
-use roche_core::html::HtmlSanitizer as CoreHtmlSanitizer;
 pub use roche_core::html::{ExtractedSnapshot, MAX_SUMMARY_CHARS};
+use roche_core::{
+    feeds::youtube_html::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata},
+    html::HtmlSanitizer as CoreHtmlSanitizer,
+};
 use url::Url;
-
-use super::youtube_html::{self, DiscoveredFeedMetadata, YouTubeWatchMetadata};
 
 pub struct HtmlSanitizer;
 
@@ -61,13 +62,6 @@ impl HtmlSanitizer {
     #[must_use]
     pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedMetadata {
         youtube_html::discover_feed_metadata(raw_html, base_url)
-    }
-
-    /// Discovers candidate RSS/Atom/`YouTube` feed URLs from an HTML document, ordered by confidence.
-    #[cfg(test)]
-    #[must_use]
-    pub fn discover_feed_candidates(raw_html: &str, base_url: &Url) -> Vec<Url> {
-        youtube_html::discover_feed_metadata(raw_html, base_url).candidates
     }
 
     /// Extracts lightweight watch-page metadata (title, channel/author, description, thumbnail,

@@ -21,6 +21,19 @@ pub struct RankBoardRow {
     pub bucket_size: usize,
     pub is_tied_with_above: bool,
     pub is_selected: bool,
+    total_buckets: usize,
+}
+
+impl RankBoardRow {
+    #[must_use]
+    pub const fn can_move_up(&self) -> bool {
+        self.bucket_size > 1 || self.bucket_index > 0
+    }
+
+    #[must_use]
+    pub const fn can_move_down(&self) -> bool {
+        self.bucket_size > 1 || self.bucket_index + 1 < self.total_buckets
+    }
 }
 
 /// Target zone relative to a destination tie bucket during drag-and-drop reordering.
@@ -90,6 +103,7 @@ impl RankBoard {
 
     #[must_use]
     pub fn flat_rows(&self) -> Vec<RankBoardRow> {
+        let total_buckets = self.buckets.len();
         let mut rows = Vec::with_capacity(self.len());
         let mut flat_idx = 0usize;
         for (b_idx, bucket) in self.buckets.iter().enumerate() {
@@ -105,6 +119,7 @@ impl RankBoard {
                     bucket_size: b_len,
                     is_tied_with_above: i_idx > 0,
                     is_selected: id == &self.selected_id,
+                    total_buckets,
                 });
                 flat_idx += 1;
             }
@@ -322,12 +337,23 @@ mod tests {
         assert_eq!(board.to_ordering(), vec![vec![s("c")], vec![s("a"), s("b")]]);
         let rows = board.flat_rows();
         assert_eq!(rows[0].display_rank, 1);
+        assert!(!rows[0].can_move_up());
+        assert!(rows[0].can_move_down());
         assert_eq!(rows[1].display_rank, 2);
+        assert!(rows[1].can_move_up());
+        assert!(rows[1].can_move_down());
         assert_eq!(rows[2].display_rank, 2);
         assert!(rows[2].is_tied_with_above);
+        assert!(rows[2].can_move_up());
+        assert!(rows[2].can_move_down());
 
         board.move_down();
         assert_eq!(board.to_ordering(), vec![vec![s("a"), s("b")], vec![s("c")]]);
+        let moved_rows = board.flat_rows();
+        assert!(moved_rows[0].can_move_up());
+        assert!(moved_rows[0].can_move_down());
+        assert!(moved_rows[2].can_move_up());
+        assert!(!moved_rows[2].can_move_down());
     }
 
     #[test]

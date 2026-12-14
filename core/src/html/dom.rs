@@ -265,6 +265,20 @@ fn collect_paragraph_text(nodes: &[DomNode], buf: &mut String) {
     }
 }
 
+/// Extracts whitespace-normalized plain text from parsed DOM nodes, skipping subtrees rooted at
+/// tags in `skip_tags` and inserting spaces across `<br>` and block-element boundaries.
+#[must_use]
+pub fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
+    let mut state = ExcerptCollector {
+        collapsed: String::new(),
+        target_scan_chars: usize::MAX,
+        collected_chars: 0,
+        pending_space: false,
+    };
+    state.walk(nodes, skip_tags);
+    state.collapsed
+}
+
 /// Extracts a whitespace-collapsed plain-text excerpt of at most `max_chars` characters directly
 /// from parsed DOM nodes.
 #[must_use]
@@ -278,7 +292,7 @@ pub fn extract_plain_text_excerpt(nodes: &[DomNode], max_chars: usize) -> String
         collected_chars: 0,
         pending_space: false,
     };
-    state.walk(nodes);
+    state.walk(nodes, &[]);
     truncate_excerpt(&state.collapsed, max_chars)
 }
 
@@ -312,7 +326,7 @@ struct ExcerptCollector {
 }
 
 impl ExcerptCollector {
-    fn walk(&mut self, nodes: &[DomNode]) {
+    fn walk(&mut self, nodes: &[DomNode], skip_tags: &[&str]) {
         for node in nodes {
             if self.collected_chars >= self.target_scan_chars {
                 return;
@@ -323,11 +337,14 @@ impl ExcerptCollector {
                 }
                 DomNode::TrustedRawHtml(_) => {}
                 DomNode::Element(el) => {
+                    if skip_tags.contains(&el.tag.as_str()) {
+                        continue;
+                    }
                     let is_break = is_block_or_break_tag(&el.tag);
                     if is_break && !self.collapsed.is_empty() {
                         self.pending_space = true;
                     }
-                    self.walk(&el.children);
+                    self.walk(&el.children, skip_tags);
                     if is_break && !self.collapsed.is_empty() {
                         self.pending_space = true;
                     }
@@ -845,5 +862,16 @@ mod tests {
         let mut out = String::new();
         serialize_nodes(&nodes, &mut out);
         assert_eq!(out, "<b></b><p><b>a</b>b</p>");
+    }
+
+    #[test]
+    fn extract_plain_text_skips_ignored_tags_and_separates_blocks() {
+        let doc = parse_html_document(
+            "<p><em>Rust</em> &amp; Systems</p><script>evil()</script><div>Next<br>Line</div>",
+        );
+        assert_eq!(
+            extract_plain_text(&doc.nodes, &["script", "style"]),
+            "Rust & Systems Next Line"
+        );
     }
 }

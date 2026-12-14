@@ -2,28 +2,31 @@
 
 use std::str::FromStr as _;
 
+use chrono::DateTime;
 use roche_core::{
-    classify::{is_arxiv_url_str, is_youtube_feed_url_str},
     domain::{FeedType, NewEpisodesAction, PodcastFeedSettings},
     feeds::{
-        ArxivParser, OpmlDocument, OpmlExportEntry, PodcastChapter, PodcastEpisodeMeta, RssParser,
-        YouTubeBrowseItem, YouTubeBrowsePage, YouTubeParser,
+        OpmlDocument, OpmlExportEntry, ParsedFeedBatch, ParsedFeedItem, PodcastChapter,
+        PodcastEpisodeMeta, YouTubeBrowseItem, YouTubeBrowsePage,
         backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
-        build_youtube_browse_post_body, decode_html_entities, export_opml_xml,
-        extract_chapters_from_metadata_json_str, extract_feed_candidates_from_html,
-        extract_innertube_api_key, extract_innertube_client_version,
+        build_youtube_browse_post_body, clean_non_placeholder_title, decode_html_entities,
+        export_opml_xml, extract_feed_candidates_from_html, extract_innertube_api_key,
+        extract_innertube_client_version, extract_podcast_metadata_from_value,
         extract_youtube_html_channel_avatar, extract_youtube_html_channel_title,
         extract_youtube_video_duration_secs, extract_yt_initial_data_json,
-        format_plain_description_to_html, is_valid_youtube_api_key,
+        format_plain_description_to_html, is_placeholder_feed_title,
+        is_sync_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
         is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-        matches_podcast_episode_filter, merge_podcast_metadata_json_str,
-        normalize_podcast_chapters, parse_duration_secs, parse_podcast_filter_terms,
-        parse_podcast_json_chapters, parse_podlove_timestamp_ms,
-        parse_relative_published_at_epoch_secs, parse_youtube_browse_continuation_at_epoch,
-        parse_youtube_browse_html_at_epoch, sanitize_entry_metadata_podcast_json_str,
+        matches_podcast_episode_filter, merge_podcast_metadata_json_with_progress,
+        normalize_podcast_chapters, parse_duration_secs, parse_feed_xml,
+        parse_podcast_filter_terms, parse_podcast_json_chapters, parse_podlove_timestamp_ms,
+        parse_relative_published_at, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
+        sanitize_entry_metadata_podcast_fields,
     },
-    media_urls::is_youtube_host,
 };
+use serde_json::Value;
+use url::Url;
 
 const MAX_OPML_INPUT_BYTES: usize = 10 * 1024 * 1024;
 
@@ -35,10 +38,6 @@ pub enum FfiFeedError {
 
 fn invalid_input(err: impl ToString) -> FfiFeedError {
     FfiFeedError::InvalidInput { reason: err.to_string() }
-}
-
-fn non_empty_opt(s: String) -> Option<String> {
-    (!s.trim().is_empty()).then_some(s)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -167,6 +166,45 @@ pub struct FfiParsedFeedBatch {
     pub items: Vec<FfiParsedFeedItem>,
 }
 
+impl From<ParsedFeedItem> for FfiParsedFeedItem {
+    fn from(item: ParsedFeedItem) -> Self {
+        Self {
+            title: item.title,
+            url: item.url.map(String::from),
+            guid: item.guid,
+            authors: item.authors,
+            published_at_epoch_secs: item.published_at.map(|dt| dt.timestamp()),
+            description: item.description,
+            content_html: item.content_html,
+            thumbnail_url: item.thumbnail_url,
+            audio_url: item.audio_url.map(String::from),
+            video_url: item.video_url.map(String::from),
+            enclosure_mime_type: item.enclosure_mime_type,
+            enclosure_file_size: item.enclosure_file_size,
+            duration_secs: item.duration_secs,
+            chapters: item.chapters.into_iter().map(FfiPodcastChapter::from).collect(),
+            podcastindex_chapter_url: item.podcastindex_chapter_url,
+            podcastindex_transcript_url: item.podcastindex_transcript_url,
+            podcastindex_transcript_type: item.podcastindex_transcript_type,
+            is_short: item.is_short,
+            is_youtube_plain_description: item.is_youtube_plain_description,
+        }
+    }
+}
+
+impl From<ParsedFeedBatch> for FfiParsedFeedBatch {
+    fn from(batch: ParsedFeedBatch) -> Self {
+        Self {
+            title: batch.title,
+            description: batch.description,
+            language: batch.language,
+            site_url: batch.site_url.map(String::from),
+            feed_thumbnail_url: batch.feed_thumbnail_url,
+            items: batch.items.into_iter().map(FfiParsedFeedItem::from).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiOpmlOutline {
     pub feed_type: String,
@@ -250,144 +288,16 @@ pub fn feed_decode_html_entities(raw: String) -> String {
 // XML Feed Parsing (RSS / Atom / RDF / Podcast / arXiv / YouTube Atom)
 // ---------------------------------------------------------------------------
 
-fn parse_youtube_feed_ffi(xml: &str) -> Result<FfiParsedFeedBatch, FfiFeedError> {
-    let yt = YouTubeParser::parse(xml).map_err(invalid_input)?;
-    let items = yt
-        .items
-        .into_iter()
-        .map(|video| {
-            let is_youtube_plain_description =
-                video.raw_content.is_none() && !video.description.is_empty();
-            FfiParsedFeedItem {
-                title: video.title,
-                url: Some(video.watch_url.into()),
-                guid: video.guid,
-                authors: video.explicit_author.into_iter().collect(),
-                published_at_epoch_secs: video.published_at.map(|dt| dt.timestamp()),
-                description: video.description,
-                content_html: video.raw_content,
-                thumbnail_url: video.thumbnail_url,
-                audio_url: None,
-                video_url: None,
-                enclosure_mime_type: None,
-                enclosure_file_size: None,
-                duration_secs: None,
-                chapters: Vec::new(),
-                podcastindex_chapter_url: None,
-                podcastindex_transcript_url: None,
-                podcastindex_transcript_type: None,
-                is_short: video.is_short,
-                is_youtube_plain_description,
-            }
-        })
-        .collect();
-    Ok(FfiParsedFeedBatch {
-        title: non_empty_opt(yt.channel_title),
-        description: None,
-        language: None,
-        site_url: yt.site_url.map(String::from),
-        feed_thumbnail_url: None,
-        items,
-    })
-}
-
-fn parse_arxiv_feed_ffi(xml: &str, feed_url: &str) -> Result<FfiParsedFeedBatch, FfiFeedError> {
-    let arxiv = ArxivParser::parse_with_base_str(xml, Some(feed_url)).map_err(invalid_input)?;
-    let items = arxiv
-        .items
-        .into_iter()
-        .map(|paper| {
-            let content_html = (!paper.summary.trim().is_empty()).then(|| paper.summary.clone());
-            FfiParsedFeedItem {
-                title: paper.title,
-                url: paper.abstract_url.map(String::from),
-                guid: paper.guid,
-                authors: paper.authors,
-                published_at_epoch_secs: paper.published_at.map(|dt| dt.timestamp()),
-                description: paper.summary,
-                content_html,
-                thumbnail_url: None,
-                audio_url: None,
-                video_url: None,
-                enclosure_mime_type: None,
-                enclosure_file_size: None,
-                duration_secs: None,
-                chapters: Vec::new(),
-                podcastindex_chapter_url: None,
-                podcastindex_transcript_url: None,
-                podcastindex_transcript_type: None,
-                is_short: false,
-                is_youtube_plain_description: false,
-            }
-        })
-        .collect();
-    Ok(FfiParsedFeedBatch {
-        title: non_empty_opt(arxiv.title),
-        description: None,
-        language: None,
-        site_url: arxiv.site_url.map(String::from),
-        feed_thumbnail_url: None,
-        items,
-    })
-}
-
-fn parse_rss_feed_ffi(xml: &str, feed_url: &str) -> Result<FfiParsedFeedBatch, FfiFeedError> {
-    let (feed, raw_items) =
-        RssParser::parse_with_base_str(xml, Some(feed_url)).map_err(invalid_input)?;
-    let items = raw_items
-        .into_iter()
-        .map(|item| {
-            let is_short = item.link.as_ref().is_some_and(|u| {
-                is_youtube_host(u.host_str())
-                    && u.as_str().to_ascii_lowercase().contains("/shorts/")
-            });
-            FfiParsedFeedItem {
-                title: item.title,
-                url: item.link.map(String::from),
-                guid: item.guid,
-                authors: item.authors,
-                published_at_epoch_secs: item.pub_date.map(|dt| dt.timestamp()),
-                description: item.description,
-                content_html: item.content_html,
-                thumbnail_url: item.item_thumbnail_url,
-                audio_url: item.audio_url.map(String::from),
-                video_url: item.video_url.map(String::from),
-                enclosure_mime_type: item.enclosure_mime_type,
-                enclosure_file_size: item.enclosure_file_size,
-                duration_secs: item.duration,
-                chapters: item.chapters.into_iter().map(FfiPodcastChapter::from).collect(),
-                podcastindex_chapter_url: item.podcastindex_chapter_url,
-                podcastindex_transcript_url: item.podcastindex_transcript_url,
-                podcastindex_transcript_type: item.podcastindex_transcript_type,
-                is_short,
-                is_youtube_plain_description: false,
-            }
-        })
-        .collect();
-    Ok(FfiParsedFeedBatch {
-        title: non_empty_opt(feed.title),
-        description: non_empty_opt(feed.description),
-        language: non_empty_opt(feed.language),
-        site_url: feed.site_url.map(String::from),
-        feed_thumbnail_url: feed.feed_thumbnail_url,
-        items,
-    })
-}
-
 #[uniffi::export]
 pub fn feed_parse_xml(
     xml: String,
     feed_url: String,
     feed_type: String,
 ) -> Result<FfiParsedFeedBatch, FfiFeedError> {
-    let trimmed_type = feed_type.trim();
-    if trimmed_type.eq_ignore_ascii_case("youtube") || is_youtube_feed_url_str(&feed_url) {
-        return parse_youtube_feed_ffi(&xml);
-    }
-    if trimmed_type.eq_ignore_ascii_case("arxiv") || is_arxiv_url_str(&feed_url) {
-        return parse_arxiv_feed_ffi(&xml, &feed_url);
-    }
-    parse_rss_feed_ffi(&xml, &feed_url)
+    let parsed_url = Url::parse(feed_url.trim()).ok();
+    parse_feed_xml(&xml, parsed_url.as_ref(), parse_feed_type_opt(&feed_type))
+        .map(FfiParsedFeedBatch::from)
+        .map_err(invalid_input)
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +327,11 @@ pub fn podcast_parse_json_chapters(raw_json: String) -> Vec<FfiPodcastChapter> {
 #[uniffi::export]
 #[must_use]
 pub fn podcast_extract_metadata_chapters(metadata_json: String) -> Vec<FfiPodcastChapter> {
-    extract_chapters_from_metadata_json_str(&metadata_json)
+    let Ok(val) = serde_json::from_str::<Value>(&metadata_json) else {
+        return Vec::new();
+    };
+    extract_podcast_metadata_from_value(Some(&val))
+        .chapters
         .into_iter()
         .map(FfiPodcastChapter::from)
         .collect()
@@ -426,7 +340,16 @@ pub fn podcast_extract_metadata_chapters(metadata_json: String) -> Vec<FfiPodcas
 #[uniffi::export]
 #[must_use]
 pub fn podcast_sanitize_metadata_json(raw_json: String) -> Option<String> {
-    sanitize_entry_metadata_podcast_json_str(&raw_json)
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut val = serde_json::from_str::<Value>(trimmed).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    sanitize_entry_metadata_podcast_fields(&mut val);
+    Some(val.to_string())
 }
 
 #[uniffi::export]
@@ -436,7 +359,10 @@ pub fn podcast_merge_metadata_json(
     patch: FfiPodcastEpisodeMetaPatch,
 ) -> String {
     let (meta, played_duration_ms) = patch.into_core_and_progress();
-    merge_podcast_metadata_json_str(existing_json.as_deref(), &meta, played_duration_ms)
+    let existing = existing_json.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    merge_podcast_metadata_json_with_progress(existing.as_ref(), &meta, played_duration_ms)
+        .as_ref()
+        .map_or_else(|| "{}".to_owned(), ToString::to_string)
 }
 
 #[uniffi::export]
@@ -616,7 +542,8 @@ pub fn youtube_parse_relative_published_at_epoch_secs(
     raw: String,
     now_epoch_secs: i64,
 ) -> Option<i64> {
-    parse_relative_published_at_epoch_secs(&raw, now_epoch_secs)
+    let now = DateTime::from_timestamp(now_epoch_secs, 0)?;
+    parse_relative_published_at(&raw, now).map(|dt| dt.timestamp())
 }
 
 #[uniffi::export]
@@ -626,14 +553,12 @@ pub fn youtube_parse_browse_html(
     is_playlist: bool,
     default_author: Option<String>,
 ) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
-    parse_youtube_browse_html_at_epoch(
-        &html,
-        now_epoch_secs,
-        is_playlist,
-        default_author.as_deref(),
-    )
-    .map(FfiYoutubeBrowsePage::from)
-    .map_err(invalid_input)
+    let now = DateTime::from_timestamp(now_epoch_secs, 0).ok_or_else(|| {
+        invalid_input("Invalid UTC epoch timestamp for YouTube browse HTML parse")
+    })?;
+    parse_youtube_browse_html_with_options(&html, now, is_playlist, default_author.as_deref())
+        .map(FfiYoutubeBrowsePage::from)
+        .map_err(invalid_input)
 }
 
 #[uniffi::export]
@@ -643,14 +568,63 @@ pub fn youtube_parse_browse_continuation(
     is_playlist: bool,
     default_author: Option<String>,
 ) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
-    parse_youtube_browse_continuation_at_epoch(
+    let now = DateTime::from_timestamp(now_epoch_secs, 0).ok_or_else(|| {
+        invalid_input("Invalid UTC epoch timestamp for YouTube browse continuation parse")
+    })?;
+    parse_youtube_browse_continuation_with_options(
         &json_body,
-        now_epoch_secs,
+        now,
         is_playlist,
         default_author.as_deref(),
     )
     .map(FfiYoutubeBrowsePage::from)
     .map_err(invalid_input)
+}
+
+// --- Feed title placeholder helpers ---
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_is_url_placeholder_title(title: Option<String>, feed_url: String) -> bool {
+    is_url_placeholder_feed_title(title.as_deref().unwrap_or(""), &feed_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_is_sync_placeholder_title(title: Option<String>, feed_url: String) -> bool {
+    is_sync_placeholder_feed_title(title.as_deref(), &feed_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_is_placeholder_title(title: Option<String>, feed_url: String) -> bool {
+    is_placeholder_feed_title(title.as_deref(), &feed_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_clean_non_placeholder_title(
+    raw_title: Option<String>,
+    primary_url: String,
+    secondary_url: String,
+) -> Option<String> {
+    clean_non_placeholder_title(raw_title.as_deref(), &primary_url, &secondary_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_resolve_subscribed_title(
+    existing_title: String,
+    existing_url: String,
+    clean_title_override: Option<String>,
+    fallback_title: String,
+) -> String {
+    resolve_subscribed_feed_title(
+        &existing_title,
+        &existing_url,
+        clean_title_override.as_deref(),
+        &fallback_title,
+    )
 }
 
 #[cfg(test)]
@@ -745,5 +719,11 @@ mod tests {
         );
         assert!(youtube_build_browse_continuation_url("bad key!".to_owned()).is_err());
         assert!(youtube_build_browse_post_body("   ".to_owned(), None).is_err());
+
+        let yt_feed =
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw"
+                .to_owned();
+        assert!(feed_is_placeholder_title(Some("youtube.com".to_owned()), yt_feed.clone()));
+        assert!(!feed_is_placeholder_title(Some("3Blue1Brown".to_owned()), yt_feed));
     }
 }

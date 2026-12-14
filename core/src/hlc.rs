@@ -31,15 +31,6 @@ const fn is_valid_hlc_node_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')
 }
 
-/// Converts epoch milliseconds to `DateTime<Utc>`, saturating out-of-range values to
-/// `DateTime::<Utc>::MIN_UTC` (for negative inputs) or `DateTime::<Utc>::MAX_UTC` (for
-/// non-negative inputs) instead of collapsing to 1970.
-#[must_use]
-pub(crate) fn epoch_millis_to_utc(ms: i64) -> DateTime<Utc> {
-    let fallback = if ms < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
-    DateTime::from_timestamp_millis(ms).unwrap_or(fallback)
-}
-
 /// Clamps an incoming peer wall-clock timestamp into `[1970-01-01T00:00:00Z, now + MAX_CLOCK_DRIFT_MS]`.
 #[must_use]
 pub fn clamp_incoming_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
@@ -56,28 +47,6 @@ pub fn clamp_incoming_timestamp_opt(
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     ts.map(|t| clamp_incoming_timestamp(t, now))
-}
-
-/// Clamps an incoming peer wall-clock RFC 3339 timestamp string into `[1970-01-01T00:00:00Z, now_ms + MAX_CLOCK_DRIFT_MS]`.
-///
-/// Preserves the trimmed original string when in-bounds and returns `None` for blank inputs.
-#[must_use]
-pub fn clamp_incoming_timestamp_iso(raw_iso: &str, now_ms: i64) -> Option<String> {
-    let clean = raw_iso.trim();
-    if clean.is_empty() {
-        return None;
-    }
-    let Ok(parsed) = DateTime::parse_from_rfc3339(clean) else {
-        return Some(clean.to_owned());
-    };
-    let parsed_utc = parsed.with_timezone(&Utc);
-    let now = epoch_millis_to_utc(now_ms);
-    let clamped = clamp_incoming_timestamp(parsed_utc, now);
-    if clamped == parsed_utc {
-        Some(clean.to_owned())
-    } else {
-        Some(clamped.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-    }
 }
 
 /// Clamps historical domain dates into `[0001-01-01T00:00:00Z, now + MAX_CLOCK_DRIFT_MS]`.
@@ -375,36 +344,10 @@ mod tests {
             resolve_or_synthesize_hlc_ms(&far_future.encode(), None, now_ms, "ignored"),
             format!("{max_allowed:015}-0000-srv")
         );
-
-        assert_eq!(
-            clamp_incoming_timestamp_iso("2026-06-01T10:00:00Z", 1_780_315_200_000).as_deref(),
-            Some("2026-06-01T10:00:00Z")
-        );
-        assert_eq!(
-            clamp_incoming_timestamp_iso("1960-01-01T00:00:00Z", 1_780_315_200_000).as_deref(),
-            Some("1970-01-01T00:00:00.000Z")
-        );
-        assert_eq!(clamp_incoming_timestamp_iso("   ", 1_780_315_200_000), None);
-        assert_eq!(
-            clamp_incoming_timestamp_iso("not-a-date", 1_780_315_200_000).as_deref(),
-            Some("not-a-date")
-        );
     }
 
     #[test]
     fn test_clamp_incoming_timestamp_overflow_safe_extremes() {
-        let valid_iso = "2026-06-01T10:00:00Z";
-        let near_max_ms = 8_210_298_412_799_000_i64;
-        assert_eq!(
-            clamp_incoming_timestamp_iso(valid_iso, near_max_ms).as_deref(),
-            Some(valid_iso)
-        );
-        assert_eq!(clamp_incoming_timestamp_iso(valid_iso, i64::MAX).as_deref(), Some(valid_iso));
-        assert_eq!(
-            clamp_incoming_timestamp_iso(valid_iso, i64::MIN).as_deref(),
-            Some("1970-01-01T00:00:00.000Z")
-        );
-
         let sample = DateTime::from_timestamp_millis(1_780_315_200_000)
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
         assert_eq!(clamp_incoming_timestamp(sample, DateTime::<Utc>::MAX_UTC), sample);

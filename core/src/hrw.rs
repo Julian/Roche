@@ -454,134 +454,12 @@ pub fn bound_peer_weight(network_tier: NetworkTier, raw_weight: Option<f64>) -> 
     }
 }
 
-/// Epoch-seconds representation of [`PeerNode`] for FFI callers without direct `chrono` types.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PeerNodeEpoch {
-    pub peer_id: String,
-    pub device_name: String,
-    pub network_tier: NetworkTier,
-    pub weight: f64,
-    pub last_seen_epoch_secs: Option<i64>,
-}
-
-/// Epoch-seconds representation of [`FeedPollState`] for FFI callers without direct `chrono` types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedPollStateEpoch {
-    pub url: String,
-    pub poll_interval_mins: i64,
-    pub is_active: bool,
-    pub last_polled_epoch_secs: Option<i64>,
-    pub last_polled_by: Option<String>,
-    pub last_error: Option<String>,
-    pub last_error_by: Option<String>,
-    pub consecutive_failures: i64,
-}
-
-fn epoch_secs_to_utc(secs: i64) -> DateTime<Utc> {
-    let fallback = if secs < 0 { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC };
-    DateTime::from_timestamp(secs, 0).unwrap_or(fallback)
-}
-
-impl PeerNodeEpoch {
-    fn to_peer_node(&self, now: DateTime<Utc>) -> PeerNode {
-        PeerNode {
-            peer_id: self.peer_id.clone(),
-            device_name: self.device_name.clone(),
-            network_tier: self.network_tier,
-            weight: self.weight,
-            last_seen_at: self.last_seen_epoch_secs.map_or(now, epoch_secs_to_utc),
-        }
-    }
-}
-
-impl FeedPollStateEpoch {
-    fn to_feed_poll_state(&self) -> FeedPollState {
-        FeedPollState {
-            url: self.url.clone(),
-            poll_interval: self.poll_interval_mins,
-            is_active: self.is_active,
-            last_polled: self.last_polled_epoch_secs.map(epoch_secs_to_utc),
-            last_polled_by: self.last_polled_by.clone(),
-            last_error: self.last_error.clone(),
-            last_error_by: self.last_error_by.clone(),
-            consecutive_failures: self.consecutive_failures,
-        }
-    }
-}
-
-#[must_use]
-pub fn effective_peer_weight_epoch(
-    peer: &PeerNodeEpoch,
-    last_polled_by: Option<&str>,
-    last_error: Option<&str>,
-    last_error_by: Option<&str>,
-) -> f64 {
-    let node = peer.to_peer_node(DateTime::<Utc>::UNIX_EPOCH);
-    effective_peer_weight(&node, last_polled_by, last_error, last_error_by)
-}
-
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn select_feed_poller_epoch(
-    peers: &[PeerNodeEpoch],
-    feed_url: &str,
-    poll_interval_mins: i64,
-    now_epoch_secs: i64,
-    last_polled_by: Option<&str>,
-    last_error: Option<&str>,
-    last_error_by: Option<&str>,
-    local_boost: Option<(&str, f64)>,
-) -> Option<String> {
-    let now = epoch_secs_to_utc(now_epoch_secs);
-    let nodes: Vec<PeerNode> = peers.iter().map(|p| p.to_peer_node(now)).collect();
-    select_feed_poller(
-        &nodes,
-        feed_url,
-        poll_interval_mins,
-        now,
-        last_polled_by,
-        last_error,
-        last_error_by,
-        local_boost,
-    )
-    .map(str::to_owned)
-}
-
-#[cfg(test)]
-#[must_use]
-fn is_feed_due_or_rescue_epoch(
-    local_peer_id: &str,
-    feed: &FeedPollStateEpoch,
-    now_epoch_secs: i64,
-) -> bool {
-    let now = epoch_secs_to_utc(now_epoch_secs);
-    let state = feed.to_feed_poll_state();
-    is_feed_due_or_rescue_for_peer(local_peer_id, &state, now)
-}
-
-#[must_use]
-pub fn should_peer_poll_feed_epoch(
-    local_peer_id: &str,
-    active_peers: &[PeerNodeEpoch],
-    feed: &FeedPollStateEpoch,
-    now_epoch_secs: i64,
-    force_local_for_non_public: bool,
-) -> bool {
-    let now = epoch_secs_to_utc(now_epoch_secs);
-    let state = feed.to_feed_poll_state();
-    if force_local_for_non_public && crate::url_guard::parse_public_url(&state.url).is_err() {
-        return is_feed_due_or_rescue_for_peer(local_peer_id, &state, now);
-    }
-    let nodes: Vec<PeerNode> = active_peers.iter().map(|p| p.to_peer_node(now)).collect();
-    should_peer_poll_feed(local_peer_id, &nodes, &state, now)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_compute_throughput_weight_non_finite_and_private_feed_override() {
+    fn test_compute_throughput_weight_non_finite_and_due_or_rescue() {
         assert!(
             (compute_throughput_weight(0, 10, 1.0) - DEFAULT_ONLINE_PEER_WEIGHT).abs() <= 1e-12
         );
@@ -594,33 +472,17 @@ mod tests {
                 <= 1e-12
         );
 
-        let peers = vec![
-            PeerNodeEpoch {
-                peer_id: "server".to_owned(),
-                device_name: "Server".to_owned(),
-                network_tier: NetworkTier::Wired,
-                weight: 10.0,
-                last_seen_epoch_secs: None,
-            },
-            PeerNodeEpoch {
-                peer_id: "android-1".to_owned(),
-                device_name: "Pixel".to_owned(),
-                network_tier: NetworkTier::Wifi,
-                weight: 0.2,
-                last_seen_epoch_secs: None,
-            },
-        ];
-        let lan_feed = FeedPollStateEpoch {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let lan_feed = FeedPollState {
             url: "http://192.168.1.50/rss.xml".to_owned(),
-            poll_interval_mins: 30,
+            poll_interval: 30,
             is_active: true,
-            last_polled_epoch_secs: None,
+            last_polled: None,
             last_polled_by: None,
             last_error: None,
             last_error_by: None,
             consecutive_failures: 0,
         };
-        assert!(should_peer_poll_feed_epoch("android-1", &peers, &lan_feed, 1_700_000_000, true));
-        assert!(is_feed_due_or_rescue_epoch("android-1", &lan_feed, 1_700_000_000));
+        assert!(is_feed_due_or_rescue_for_peer("android-1", &lan_feed, now));
     }
 }

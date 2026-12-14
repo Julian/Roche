@@ -3,7 +3,13 @@ use std::{collections::HashSet, path::Path};
 use anyhow::Result;
 use url::Url;
 
-use crate::url_guard::{parse_public_url, resolve_article_image_url};
+use crate::{
+    html::{
+        dom::{parse_html_document, walk_elements},
+        policy::META_CLEAN_CONTENT_TAGS,
+    },
+    url_guard::{parse_public_url, resolve_article_image_url},
+};
 
 #[must_use]
 pub fn is_arxiv_host(host: Option<&str>) -> bool {
@@ -105,13 +111,6 @@ pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
         return None;
     }
     Url::parse(&format!("https://arxiv.org/abs/{versionless}")).ok()
-}
-
-/// String-based wrapper over [`canonical_arxiv_abstract_url`].
-#[must_use]
-pub fn canonical_arxiv_abstract_url_str(raw_url: &str) -> Option<String> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
-    canonical_arxiv_abstract_url(&parsed).map(String::from)
 }
 
 #[must_use]
@@ -469,13 +468,6 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
     None
 }
 
-/// String-based wrapper over [`extract_youtube_video_id`].
-#[must_use]
-pub fn extract_youtube_video_id_str(raw_url: &str) -> Option<String> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
-    extract_youtube_video_id(&parsed)
-}
-
 #[must_use]
 pub fn canonical_youtube_watch_url(url: &Url) -> Option<Url> {
     let video_id = extract_youtube_video_id(url)?;
@@ -517,103 +509,37 @@ pub fn is_direct_video_url(url: &Url) -> bool {
 }
 
 const MAX_IMG_TAG_SCAN_BYTES: usize = 4_096;
-const MAX_IMG_TAG_BODY_SCAN_BYTES: usize = MAX_IMG_TAG_SCAN_BYTES * 2;
 
-fn scan_img_src_in_tag_body(tag_body: &str) -> Option<&str> {
-    let bytes = tag_body.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let name_start = i;
-        while i < len
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'/' | b'"' | b'\'')
+fn contains_ascii_img_tag_hint(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let lt = pos + rel;
+        if let Some(after) = bytes.get(lt + 1..lt + 4)
+            && after.eq_ignore_ascii_case(b"img")
         {
-            i += 1;
+            return true;
         }
-        if i == name_start {
-            i += 1;
-            continue;
-        }
-        let attr_name = &tag_body[name_start..i];
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len {
-            break;
-        }
-        let quote = bytes[i];
-        if quote == b'"' || quote == b'\'' {
-            i += 1;
-            let val_start = i;
-            while i < len && bytes[i] != quote {
-                i += 1;
-            }
-            if i < len && bytes[i] == quote {
-                let val = &tag_body[val_start..i];
-                i += 1;
-                if attr_name.eq_ignore_ascii_case("src")
-                    && !val.is_empty()
-                    && val.len() <= MAX_IMG_TAG_SCAN_BYTES
-                {
-                    return Some(val);
-                }
-            } else {
-                break;
-            }
-        } else {
-            while i < len && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-        }
+        pos = lt + 1;
     }
-    None
+    false
 }
 
-fn scan_html_img_srcs<'a>(html: &'a str, mut on_src: impl FnMut(&'a str) -> bool) {
-    let bytes = html.as_bytes();
-    let len = bytes.len();
-    let mut pos = 0;
-    while pos < len {
-        let Some(rel_lt) = memchr::memchr(b'<', &bytes[pos..]) else {
-            break;
-        };
-        let lt = pos + rel_lt;
-        let tag_start = lt + 4;
-        let is_img =
-            bytes.get(lt + 1..tag_start).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"img"))
-                && bytes.get(tag_start).is_some_and(|&b| b.is_ascii_whitespace() || b == b'/');
-        if !is_img {
-            pos = lt + 1;
-            continue;
-        }
-        let scan_end = tag_start.saturating_add(MAX_IMG_TAG_BODY_SCAN_BYTES).min(len);
-        let mut tag_end = tag_start;
-        while tag_end < scan_end && !matches!(bytes[tag_end], b'<' | b'>') {
-            tag_end += 1;
-        }
-        // Ensure `tag_end` falls on a UTF-8 character boundary if capped by `MAX_IMG_TAG_SCAN_BYTES`.
-        let mut safe_end = tag_end;
-        while safe_end > tag_start && !html.is_char_boundary(safe_end) {
-            safe_end -= 1;
-        }
-        if let Some(raw_src) = scan_img_src_in_tag_body(&html[tag_start..safe_end])
-            && !on_src(raw_src)
-        {
-            return;
-        }
-        pos = if bytes.get(tag_end) == Some(&b'<') { tag_end } else { (tag_end + 1).min(len) };
+fn scan_html_img_srcs(html: &str, mut on_src: impl FnMut(&str) -> bool) {
+    if !contains_ascii_img_tag_hint(html) {
+        return;
     }
+    let doc = parse_html_document(html);
+    walk_elements(&doc.nodes, &META_CLEAN_CONTENT_TAGS, &mut |el| {
+        if el.tag == "img"
+            && let Some(raw_src) = el.attr("src")
+            && !raw_src.is_empty()
+            && raw_src.len() <= MAX_IMG_TAG_SCAN_BYTES
+        {
+            return on_src(raw_src);
+        }
+        true
+    });
 }
 
 /// Extracts the first resolved article thumbnail image URL from raw HTML in guaranteed linear time.
@@ -841,6 +767,18 @@ mod tests {
         assert_eq!(
             extract_first_image_url_from_html(&long_srcset, None).as_deref(),
             Some("https://example.com/hero.jpg")
+        );
+        // Images inside HTML comments, <script>, <style>, <noscript>, and <template> are ignored.
+        let hidden = concat!(
+            r#"<!-- <img src="https://example.com/comment.jpg"> -->"#,
+            r#"<script>const x = '<img src="https://example.com/script.jpg">';</script>"#,
+            r#"<noscript><img src="https://example.com/noscript.jpg"></noscript>"#,
+            r#"<template><img src="https://example.com/template.jpg"></template>"#,
+            r#"<img src="https://example.com/real.jpg?a=1&amp;b=2">"#,
+        );
+        assert_eq!(
+            extract_all_image_urls_from_html(hidden, None),
+            vec!["https://example.com/real.jpg?a=1&b=2"]
         );
         // Path-only channel extraction stops cleanly on non-ID characters and rejects over-long IDs.
         assert_eq!(
